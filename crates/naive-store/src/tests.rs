@@ -26,6 +26,7 @@ fn two_projects() -> SavedState {
                     offset: 35,
                 }),
                 activity: 3,
+                options: [("model".to_owned(), "small".to_owned())].into(),
             },
             SavedSession {
                 directory: "/home/app".into(),
@@ -35,6 +36,7 @@ fn two_projects() -> SavedState {
                 anchor_item_id: None,
                 anchor: None,
                 activity: 0,
+                options: [("model".to_owned(), "small".to_owned())].into(),
             },
         ],
         active: Some(1),
@@ -172,7 +174,9 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
     }
     let mut db = Store::open(dir.path()).await.unwrap();
     let (mut app, first) = App::restore(db.load().await.unwrap());
-    assert_eq!(app.update(Msg::Command(first)).effect, Effect::None);
+    // The active session has no thread, so only its options are needed.
+    let first = app.update(Msg::Command(first)).effect;
+    assert_eq!(first, Effect::Connect(String::new()));
     assert_eq!(app.saved_state(), saved);
     assert_eq!(app.current().unwrap().draft, "draft b");
     let request = app.update(Msg::Command(Command::Alternate));

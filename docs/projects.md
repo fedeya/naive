@@ -32,7 +32,10 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `G` | `transcript.follow` | Follow new output. |
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
-| `n` | `naive.requests.decline` | Decline the first request if it offers that action. |
+| `y` or `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
+| `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. |
+| `<leader>am` / `<leader>ar` / `<leader>ap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |
+| `<leader>aa` | `pickers.options()` | Choose an option, then its value. |
 | `q` | `quit` | Save and [detach this terminal](server.md). |
 
 `<leader>` defaults to Space. A partial mapping opens a [key preview](ui.md#key-preview) after a short pause. `Esc` or an unmatched key clears it without executing a command or changing focus. In a prompt or filter, printable keys enter text.

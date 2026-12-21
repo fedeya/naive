@@ -4,7 +4,13 @@
 ---@field query? string
 ---@field path? string
 
+---@class Naive.CodexChange
+---@field path? string
+---@field diff? string
+---@field kind? {type: string}
+
 ---@class Naive.CodexItem
+---@field changes? Naive.CodexChange[]
 ---@field command? string
 ---@field cwd? string
 ---@field status? string
@@ -36,6 +42,15 @@
 ---@field reason? string
 ---@field message? string
 ---@field error? Naive.RpcError
+---@field changes? Naive.CodexChange[]
+---@field permissions? table
+---@field mode? string
+---@field requestedSchema? {properties?: table}
+---@field networkApprovalContext? {host?: string}
+---@field grantRoot? string
+
+---@class Naive.CodexConfig
+---@field workspace? table
 
 ---@class Naive.CodexOpening
 ---@field run Naive.Run
@@ -44,25 +59,79 @@
 ---@class Naive.CodexTurnState: Naive.CodexOpening
 ---@field turn? string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
----@field requests table<string, {id: Naive.RpcId, method: string}>
+---@field requests table<string, {id: Naive.RpcId, method: string, params: Naive.CodexEvent}>
+---@field edits table<string, string> Titles of patches by item ID.
 
 local worker = naive --[[@as Naive.Worker]]
 local command = require("naive.backends.codex.command")
+local edit = require("naive.backends.codex.edit")
 local history = require("naive.backends.codex.history")
+local options = require("naive.backends.codex.options")
+
 ---@param method string
 ---@param params Naive.CodexEvent
+---@param patch? string
 ---@return string?
-local function description(method, params)
+local function description(method, params, patch)
+  local network = type(params.networkApprovalContext) == "table" and params.networkApprovalContext.host
+  local root = type(params.grantRoot) == "string" and " · and anything under " .. params.grantRoot or ""
   local labels = {
-    ["item/commandExecution/requestApproval"] = type(params.command) == "string" and params.command or "Run command",
-    ["item/fileChange/requestApproval"] = "Edit files",
-    ["item/permissions/requestApproval"] = "Additional permissions",
+    ["item/commandExecution/requestApproval"] = type(network) == "string" and "Connect to " .. network
+      or type(params.command) == "string" and params.command or "Run command",
+    ["item/fileChange/requestApproval"] = (patch and patch:gsub("%s+", " ") or "Edit files") .. root,
+    ["item/permissions/requestApproval"] = "Additional permissions"
+      .. (type(params.permissions) == "table" and " · " .. worker.json.encode(params.permissions) or ""),
     ["mcpServer/elicitation/request"] = type(params.serverName) == "string" and params.serverName or "MCP",
   }
   local label = labels[method]
   if not label then return nil end
   local reason = type(params.reason) == "string" and params.reason or params.message
   return type(reason) == "string" and label .. " · " .. reason or label
+end
+
+-- An empty form only asks for consent. Anything else needs fields that Naive
+-- cannot display yet.
+---@param params Naive.CodexEvent
+---@return boolean
+local function only_consent(params)
+  local schema = params.requestedSchema
+  return params.mode == "form" and type(schema) == "table"
+    and (type(schema.properties) ~= "table" or next(schema.properties) == nil)
+end
+
+---@param method string
+---@param params Naive.CodexEvent
+---@return Naive.RequestAction[]
+local function actions(method, params)
+  local decline = { id = "decline", label = "Decline" }
+  local approve = { id = "approve", label = "Approve" }
+  if method == "mcpServer/elicitation/request" then
+    return only_consent(params) and { approve, decline } or { decline }
+  elseif method == "item/permissions/requestApproval" and type(params.permissions) ~= "table" then
+    return { decline }
+  end
+  return { approve, { id = "approve_session", label = "Approve for this session" }, decline }
+end
+
+---@param request {method: string, params: Naive.CodexEvent}
+---@param action string
+---@return table?
+local function decision(request, action)
+  local approved = action == "approve" or action == "approve_session"
+  if not approved and action ~= "decline" then return nil end
+  if request.method == "mcpServer/elicitation/request" then
+    return {
+      action = approved and "accept" or "decline",
+      content = approved and {} or worker.json.null, _meta = worker.json.null,
+    }
+  elseif request.method == "item/permissions/requestApproval" then
+    return {
+      permissions = approved and request.params.permissions or {},
+      scope = action == "approve_session" and "session" or "turn",
+    }
+  end
+  local decisions = { approve = "accept", approve_session = "acceptForSession", decline = "decline" }
+  return { decision = decisions[action] }
 end
 
 ---@param err Naive.RpcError?
@@ -77,6 +146,8 @@ end
 local function connect(rpc)
   ---@type table<integer, string>, table<string, integer>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
   local threads, owners, pending, active = {}, {}, {}, {}
+  ---@type Naive.CodexConfig
+  local config = {}
   local api = {}
 
   ---@param ready fun()
@@ -88,6 +159,11 @@ local function connect(rpc)
       rpc:notify("initialized", {})
       ready()
     end)
+  end
+
+  ---@param publish fun(options: Naive.OptionSpec[])
+  function api.options(publish)
+    options.describe(rpc, config, publish)
   end
 
   ---@param thread string
@@ -126,21 +202,29 @@ local function connect(rpc)
     if incoming ~= a.turn and not (not incoming and method == "mcpServer/elicitation/request") then
       return unsupported()
     end
+    ---@param item Naive.CodexItem
+    local function patch(item)
+      local snapshot = edit(item)
+      if snapshot then
+        a.edits[snapshot.id] = snapshot.title
+        run:item(snapshot)
+      end
+    end
     if id ~= nil then
-      local label = description(method, p)
+      local label = description(method, p, type(p.itemId) == "string" and a.edits[p.itemId] or nil)
       if not label then
         unsupported()
         return run:notice("Unsupported request · " .. method)
       end
       local key = worker.json.encode(id)
       if a.requests[key] then return end
-      a.requests[key] = { id = id, method = method }
+      a.requests[key] = { id = id, method = method, params = p }
       run:request({
         id = key,
         kind = "approval",
         title = "Approval",
         description = label,
-        actions = { { id = "decline", label = "Decline" } },
+        actions = actions(method, p),
       })
     elseif method == "item/agentMessage/delta" or method == "item/commandExecution/outputDelta" then
       if type(p.itemId) == "string" and type(p.delta) == "string" then run:delta(p.itemId, p.delta) end
@@ -150,6 +234,8 @@ local function connect(rpc)
       if item.type == "commandExecution" then
         local snapshot = command(item)
         if snapshot then run:item(snapshot) end
+      elseif item.type == "fileChange" then
+        patch(item)
       elseif item.type == "agentMessage" and type(item.id) == "string" and item.id:find("%S") then
         if method == "item/started" then
           run:item({ id = item.id, kind = "message", status = "running" })
@@ -157,6 +243,8 @@ local function connect(rpc)
           run:final(item.id, item.text)
         end
       end
+    elseif method == "item/fileChange/patchUpdated" then
+      patch({ id = p.itemId, type = "fileChange", status = "inProgress", changes = p.changes })
     elseif method == "error" then
       run:notice(error_message(p.error, "Codex error"))
     elseif method == "turn/completed" then
@@ -190,17 +278,12 @@ local function connect(rpc)
   ---@param key string
   ---@param action string
   function api.respond(run, key, action)
-    if action ~= "decline" then return end
     local a = active[threads[run.session]]
     local request = a and a.run == run and a.requests[key]
     if not request then return end
+    local result = decision(request, action)
+    if not result then return end
     a.requests[key] = nil
-    local result = { decision = "decline" }
-    if request.method == "item/permissions/requestApproval" then
-      result = { permissions = {}, scope = "turn" }
-    elseif request.method == "mcpServer/elicitation/request" then
-      result = { action = "decline", content = worker.json.null, _meta = worker.json.null }
-    end
     rpc:reply(request.id, result)
     run:resolved(key)
   end
@@ -208,13 +291,14 @@ local function connect(rpc)
   ---@param run Naive.Run
   ---@param thread string
   ---@param text string
-  local function start_turn(run, thread, text)
+  ---@param chosen table<string, string>
+  local function start_turn(run, thread, text, chosen)
     ---@type Naive.CodexTurnState
-    local a = { run = run, early = {}, requests = {} }
+    local a = { run = run, early = {}, requests = {}, edits = {} }
     active[thread] = a
-    rpc:request("turn/start", {
-      threadId = thread, input = { { type = "text", text = text } },
-    }, function(result, err)
+    local params = options.turn(chosen, config)
+    params.threadId, params.input = thread, { { type = "text", text = text } }
+    rpc:request("turn/start", params, function(result, err)
       local id = type(result) == "table" and type(result.turn) == "table" and result.turn.id
       if type(id) ~= "string" or id == "" then
         active[thread] = nil
@@ -232,12 +316,15 @@ local function connect(rpc)
   ---@param text string
   ---@param cwd string
   ---@param native_id? string
-  function api.submit(run, text, cwd, native_id)
+  ---@param chosen? table<string, string>
+  function api.submit(run, text, cwd, native_id, chosen)
+    chosen = chosen or {}
+    local problem = options.problem(chosen)
+    if problem then return run:finish("failed", problem) end
     local session = run.session
-    if threads[session] then return start_turn(run, threads[session], text) end
-    local params = {
-      cwd = cwd, sandbox = "read-only", approvalPolicy = "on-request", approvalsReviewer = "user",
-    }
+    if threads[session] then return start_turn(run, threads[session], text, chosen) end
+    local params = options.thread(chosen)
+    params.cwd = cwd
     if native_id then
       params.threadId, params.excludeTurns = native_id, true
     else
@@ -260,7 +347,7 @@ local function connect(rpc)
       end
       threads[session], owners[id] = id, session
       if opening.cancelled then return run:finish("interrupted") end
-      start_turn(run, id, text)
+      start_turn(run, id, text, chosen)
     end)
   end
   return api

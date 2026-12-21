@@ -267,6 +267,12 @@ impl Vim {
                     if ch == app.keymap.leader() && self.pending.is_empty() {
                         return None;
                     }
+                    // Nothing to yank. Let the workspace use the key, for example to
+                    // approve a request right after sending a prompt.
+                    if ch == 'y' && s.is_empty() && self.pending.is_empty() {
+                        self.cancel();
+                        return None;
+                    }
                     self.state.at = i;
                     enter = self.action(ch)?;
                     if !enter {
@@ -616,6 +622,33 @@ mod tests {
         assert_eq!(editor.text(), "add better tests");
         editor.control('k');
         assert_eq!(editor.app.panel(), editor.app.panels.transcript());
+    }
+
+    #[test]
+    fn approval_keys_work_from_an_empty_prompt_and_yank_text_otherwise() {
+        let mut editor = Editor::new();
+        for (key, id) in [("y", 7), ("n", 8)] {
+            editor
+                .app
+                .keymap
+                .set_binding(key, Some(naive_client::Binding::Callback(id)))
+                .unwrap();
+        }
+        let press = |editor: &mut Editor, ch| {
+            editor.vim.sync(&editor.app.current().unwrap().draft);
+            let event = Event::Key(KeyEvent::from(KeyCode::Char(ch)));
+            match editor.vim.handle(&editor.app, &editor.hits, &event) {
+                None => input::command(&editor.app, &editor.hits, &mut editor.pending, &event),
+                Some(_) => None,
+            }
+        };
+        editor.keys("\x1b");
+        assert_eq!(press(&mut editor, 'y'), Some(Command::Callback(7)));
+        assert_eq!(press(&mut editor, 'n'), Some(Command::Callback(8)));
+        editor.keys("iword\x1b0");
+        assert_eq!(press(&mut editor, 'y'), None);
+        assert_eq!(press(&mut editor, 'w'), None);
+        assert_eq!(editor.text(), "word");
     }
 
     #[test]

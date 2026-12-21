@@ -59,7 +59,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
     let (other, second) = submit(&mut ws, b, &mut p);
     assert_eq!(first["params"]["cwd"], "/a");
     assert_eq!(second["params"]["cwd"], "/b");
-    assert_eq!(first["params"]["sandbox"], "read-only");
+    assert_eq!(first["params"]["sandbox"], "workspace-write");
     assert_eq!(first["params"]["approvalsReviewer"], "user");
     assert_eq!(first["params"]["ephemeral"], false);
     let mut chunks = String::new();
@@ -70,6 +70,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
         for out in p.receive(msg) {
             match out {
                 Output::Send(req) => assert_eq!(req["method"], "turn/start"),
+                Output::Options(_) => panic!("options belong to describe"),
                 Output::Event(ev) => {
                     if let AgentEvent::Turn {
                         run,
@@ -155,33 +156,61 @@ fn early_events_wait_for_the_matching_turn_and_final_text_replaces_deltas() {
 }
 
 #[test]
-fn approval_needs_an_explicit_decline_with_the_original_wire_id() {
+fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
     let (mut p, run) = starting();
     p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
-    for (method, id, expected) in [
-        (
-            "item/commandExecution/requestApproval",
-            json!(7),
-            json!({"decision":"decline"}),
-        ),
+    let command = "item/commandExecution/requestApproval";
+    let access = json!({"network":{"enabled":true},"fileSystem":null});
+    let form = json!({"mode":"form","requestedSchema":{"type":"object","properties":{}}});
+    let fields = json!({"mode":"form","requestedSchema":{"properties":{"token":{}}}});
+    for (index, (method, params, action, expected)) in [
+        (command, json!({}), "decline", json!({"decision":"decline"})),
+        (command, json!({}), "approve", json!({"decision":"accept"})),
         (
             "item/fileChange/requestApproval",
-            json!("7"),
-            json!({"decision":"decline"}),
+            json!({}),
+            "approve_session",
+            json!({"decision":"acceptForSession"}),
         ),
         (
             "item/permissions/requestApproval",
-            json!(8),
+            json!({"permissions":access}),
+            "approve",
+            json!({"permissions":access,"scope":"turn"}),
+        ),
+        (
+            "item/permissions/requestApproval",
+            json!({"permissions":access}),
+            "decline",
             json!({"permissions":{},"scope":"turn"}),
         ),
         (
             "mcpServer/elicitation/request",
-            json!("mcp"),
+            form,
+            "approve",
+            json!({"action":"accept","_meta":null,"content":{}}),
+        ),
+        (
+            "mcpServer/elicitation/request",
+            fields,
+            "decline",
             json!({"action":"decline","_meta":null,"content":null}),
         ),
-    ] {
-        let output = p
-            .receive(json!({"id":id,"method":method,"params":{"threadId":"a","turnId":"current"}}));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // JSON-RPC treats these as different IDs.
+        let id = if index % 2 == 0 {
+            json!(index)
+        } else {
+            json!(index.to_string())
+        };
+        let mut params = params;
+        params["threadId"] = json!("a");
+        params["turnId"] = json!("current");
+        let consent_only = params["requestedSchema"]["properties"]["token"].is_null();
+        let output = p.receive(json!({"id":id,"method":method,"params":params}));
         let [
             Output::Event(AgentEvent::Turn {
                 change: Change::Requested(r),
@@ -191,8 +220,8 @@ fn approval_needs_an_explicit_decline_with_the_original_wire_id() {
         else {
             panic!()
         };
-        assert_eq!(r.actions.len(), 1);
-        assert_eq!(r.actions[0].id, "decline");
+        assert_eq!(r.actions.last().unwrap().id, "decline");
+        assert_eq!(r.actions.len() > 1, consent_only);
         let reply = |action: &str| {
             Action::Respond(naive_core::Response {
                 run,
@@ -201,8 +230,7 @@ fn approval_needs_an_explicit_decline_with_the_original_wire_id() {
             })
         };
         assert!(p.command(reply("accept")).is_empty());
-        let decline = || reply("decline");
-        let out = p.command(decline());
+        let out = p.command(reply(action));
         let [
             Output::Send(response),
             Output::Event(AgentEvent::Turn {
@@ -214,11 +242,175 @@ fn approval_needs_an_explicit_decline_with_the_original_wire_id() {
             panic!()
         };
         assert_eq!(response, &json!({"id":id,"result":expected}));
-        assert!(p.command(decline()).is_empty());
+        assert!(p.command(reply(action)).is_empty());
     }
     let unknown=p.receive(json!({"id":9,"method":"item/tool/requestUserInput","params":{"threadId":"a","turnId":"current"}}));
     assert!(
         matches!(&unknown[..],[Output::Send(reply),Output::Event(AgentEvent::Turn{change:Change::Notice(_),..})] if reply.get("error").is_some())
+    );
+}
+
+#[test]
+fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
+    let (mut p, _) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let patch = json!({"type":"fileChange","id":"patch","status":"inProgress","changes":[
+        {"path":"/work/app/src/main.rs","kind":{"type":"update"},"diff":"@@ -1 +1,2 @@\n-old\n+new\n+more"},
+    ]});
+    let item = |out: &[Output]| match out {
+        [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Item(item),
+                ..
+            }),
+        ] => (item.info.title.clone(), item.text.clone().unwrap()),
+        other => panic!("{other:?}"),
+    };
+    let params = |extra: Value| {
+        let mut params = json!({"threadId":"a","turnId":"current"});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        params
+    };
+    let (title, text) =
+        item(&p.receive(json!({"method":"item/started","params":params(json!({"item":patch}))})));
+    assert_eq!(title, "Edit    app/src/main.rs  +2 -1");
+    assert!(text.starts_with("/work/app/src/main.rs\n@@") && text.ends_with("+more"));
+    let output = p.receive(json!({"id":7,"method":"item/fileChange/requestApproval",
+        "params":params(json!({"itemId":"patch","reason":"Outside the sandbox"}))}));
+    assert!(
+        matches!(&output[..], [Output::Event(AgentEvent::Turn { change: Change::Requested(r), .. })]
+        if r.description == "Edit app/src/main.rs +2 -1 · Outside the sandbox")
+    );
+    // The model can revise a patch while streaming it.
+    let changes = json!([{"path":"/a","kind":{"type":"add"},"diff":"one\ntwo\n"},
+        {"path":"/b","kind":{"type":"delete"},"diff":"gone\n"}]);
+    let (title, _) = item(&p.receive(json!({"method":"item/fileChange/patchUpdated",
+        "params":params(json!({"itemId":"patch","changes":changes}))})));
+    assert_eq!(title, "Edit    /a and 1 more  +2 -1");
+
+    let (mut ws, session, mut p) = restored();
+    let output = p.receive(json!({"id":1,"result":{"nextCursor":null,"data":[
+        {"id":"t","status":"completed","items":[patch]}]}}));
+    let Ok([Output::Event(event)]) = <[Output; 1]>::try_from(output) else {
+        panic!()
+    };
+    assert!(ws.apply(event));
+    // An unfinished patch cannot still be running after a restart.
+    let item = &ws.get(session).unwrap().turns[0].items[0];
+    assert_eq!(item.info.kind, "edit");
+    assert_ne!(item.info.status, naive_core::ItemStatus::Running);
+}
+
+/// Answer the catalog requests and return the published options.
+fn describe(p: &mut Protocol, config: Value, models: Value) -> Vec<naive_core::OptionSpec> {
+    let sent = p.0.describe().unwrap();
+    assert!(matches!(&sent[..], [Output::Send(r)] if r["method"] == "config/read"));
+    let sent = p.receive(json!({"id":1,"result":{"config":config}}));
+    assert!(matches!(&sent[..], [Output::Send(r)] if r["method"] == "model/list"));
+    let Ok([Output::Options(options)]) = <[Output; 1]>::try_from(p.receive(models)) else {
+        panic!("missing options")
+    };
+    options
+}
+
+fn values(options: &[naive_core::OptionSpec]) -> naive_core::Settings {
+    naive_core::resolve(options, &[])
+        .into_iter()
+        .map(|(spec, choice)| (spec.id.clone(), choice.id.clone()))
+        .collect()
+}
+
+#[test]
+fn options_combine_the_catalog_with_the_users_codex_config() {
+    let model = |id: &str, default: bool| {
+        json!({"id":id,"model":id,"displayName":id.to_uppercase(),"description":"Model","isDefault":default,
+            "defaultReasoningEffort":"low","supportedReasoningEfforts":[
+            {"reasoningEffort":"low","description":"Quick"},{"reasoningEffort":"high","description":"Deep"}]})
+    };
+    let models = json!({"id":2,"result":{"data":[model("small", false), model("large", true)],"nextCursor":null}});
+    let options = describe(&mut Protocol::default(), json!({}), models.clone());
+    assert_eq!(options[0].choices[1].label, "LARGE");
+    let expect = |options: &[naive_core::OptionSpec], model: &str, reasoning: &str| {
+        let values = values(options);
+        assert_eq!(values["model"], model);
+        assert_eq!(values["reasoning"], reasoning);
+        assert_eq!(values["permissions"], "workspace");
+    };
+    expect(&options, "large", "low");
+    let config = json!({"model":"small","model_reasoning_effort":"high"});
+    let options = describe(&mut Protocol::default(), config, models.clone());
+    expect(&options, "small", "high");
+    let config = json!({"model":"private","model_reasoning_effort":"high"});
+    let options = describe(&mut Protocol::default(), config, models);
+    expect(&options, "private", "high");
+
+    // Without a catalog Codex picks the model, but permissions still apply.
+    let error = json!({"id":2,"error":{"code":1,"message":"offline"}});
+    let options = describe(&mut Protocol::default(), Value::Null, error);
+    assert_eq!(values(&options).len(), 1);
+}
+
+#[test]
+fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
+    let mut p = Protocol::default();
+    describe(
+        &mut p,
+        json!({"sandbox_workspace_write":{"network_access":true,"writable_roots":["/cache"]}}),
+        json!({"id":2,"error":{"code":1,"message":"offline"}}),
+    );
+    let mut ws = Workspace::default();
+    let session = ws.open("/a".into());
+    let mut send = |p: &mut Protocol, options: &[(&str, &str)]| {
+        for (id, value) in options {
+            ws.set_option(session, (*id).into(), (*value).into());
+        }
+        let (run, request) = submit(&mut ws, session, p);
+        ws.apply(AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Completed),
+        });
+        request
+    };
+    let start = send(
+        &mut p,
+        &[
+            ("model", "small"),
+            ("reasoning", "high"),
+            ("permissions", "read-only"),
+        ],
+    );
+    assert_eq!(start["params"]["model"], "small");
+    assert_eq!(start["params"]["sandbox"], "read-only");
+    assert_eq!(start["params"]["approvalPolicy"], "on-request");
+    let output = p.receive(json!({"id":3,"result":{"thread":{"id":"a"}}}));
+    let [Output::Send(turn)] = &output[..] else {
+        panic!()
+    };
+    assert_eq!(turn["params"]["effort"], "high");
+    assert_eq!(turn["params"]["sandboxPolicy"], json!({"type":"readOnly"}));
+
+    // The thread is already open, so only the turn can carry the change.
+    let turn = send(&mut p, &[("permissions", "workspace"), ("model", "large")]);
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["model"], "large");
+    assert_eq!(
+        turn["params"]["sandboxPolicy"],
+        json!({"type":"workspaceWrite","networkAccess":true,"writableRoots":["/cache"],
+            "excludeSlashTmp":false,"excludeTmpdirEnvVar":false})
+    );
+    let turn = send(&mut p, &[("permissions", "full")]);
+    assert_eq!(turn["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
+    assert_eq!(turn["params"]["approvalPolicy"], "never");
+
+    ws.set_option(session, "permissions".into(), "everything".into());
+    ws.set_draft(session, "test".into());
+    let output = p.command(Action::Submit(ws.submit(session).unwrap()));
+    assert!(
+        matches!(&output[..], [Output::Event(AgentEvent::Turn { change: Change::Finished(Outcome::Failed(reason)), .. })]
+        if reason.contains("everything"))
     );
 }
 
@@ -243,6 +435,7 @@ fn restored() -> (Workspace, SessionId, Protocol) {
         }),
         None,
         0,
+        Default::default(),
     );
     let mut p = Protocol::default();
     let output = p.command(ws.load_history(session).unwrap());
@@ -284,7 +477,7 @@ fn paged_history_is_read_before_resuming_and_sending() {
     assert_eq!(run.index, 2);
     assert_eq!(resume["method"], "thread/resume");
     assert_eq!(resume["params"]["threadId"], "native");
-    assert_eq!(resume["params"]["sandbox"], "read-only");
+    assert_eq!(resume["params"]["sandbox"], "workspace-write");
     assert_eq!(resume["params"]["approvalsReviewer"], "user");
     assert_eq!(resume["params"]["cwd"], "/app");
     assert_eq!(resume["params"]["excludeTurns"], true);

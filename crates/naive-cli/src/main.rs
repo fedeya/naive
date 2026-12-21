@@ -132,6 +132,7 @@ async fn run(
     app.panels = config.panels;
     app.title_model = config.title_model;
     app.default_backend = config.backends.default.clone();
+    app.option_defaults = config.backends.options.clone();
     let control = ipc::Server::start()?;
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
     tui.appearance = config.appearance;
@@ -266,6 +267,10 @@ async fn event_loop(
                     });
                 }
             }
+            Effect::Connect(name) => {
+                // Sending a prompt reports the same failure without losing it.
+                let _ = host.connect(&name);
+            }
             Effect::Agent(action) => {
                 // Never block the UI waiting for a full or disconnected transport.
                 if let Err(event) = host.send(app.backend(action.session()), action) {
@@ -301,6 +306,7 @@ async fn event_loop(
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,
                 Some(event) = events.recv() => break match event {
                     BackendEvent::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
+                    BackendEvent::Options(name, options) => Msg::BackendOptions(name, options),
                     BackendEvent::Agent(event) => Msg::Agent(event),
                     BackendEvent::Disconnected(provider, reason) => Msg::Disconnected(provider, reason),
                 },

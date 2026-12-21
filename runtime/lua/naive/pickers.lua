@@ -113,4 +113,37 @@ function M.requests()
   end)
 end
 
+---@param option Naive.SessionOption
+local function choose_value(option)
+  naive.ui.select(option.choices, {
+    header = option.name, prompt = "Applies to this session", action = "select",
+    start_on_marked = true,
+    format_item = function(choice)
+      return choice.label, choice.detail, choice.id == option.value
+    end,
+  }, function(choice)
+    if choice then naive.sessions.set_option(option.id, choice.id) end
+  end)
+end
+
+---Choose a value for one option, or an option first when it is omitted.
+---@param id? string
+function M.options(id)
+  if not naive.projects.current() then return naive.notify("Open a session first") end
+  local options = naive.sessions.options()
+  if #options == 0 then return naive.notify("The agent has not listed its options yet") end
+  if id then
+    for _, option in ipairs(options) do
+      if option.id == id then return choose_value(option) end
+    end
+    return naive.notify("Not available for this session · " .. id)
+  end
+  naive.ui.select(options, {
+    header = "Agent", prompt = "Change an option", action = "choose",
+    format_item = function(option) return option.name, option.label end,
+  }, function(option)
+    if option then choose_value(option) end
+  end)
+end
+
 return M

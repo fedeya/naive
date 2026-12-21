@@ -4,9 +4,13 @@ use std::{collections::HashSet, path::PathBuf};
 use crate::workspace::{RequestTarget, Resource, Scene};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
-    App, Binding, Choice, Command, Effect, InputBuffer, LiveTerminal, Msg, OpenIntent, Panels,
-    Picker, ResourceId, Response, TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    App, Binding, Choice, Command, Effect, InputBuffer, LiveTerminal, Msg, OpenIntent, OptionSpec,
+    Panels, Picker, ResourceId, Response, TerminalSplit, UiEvent, Update, WindowAction,
+    project_name,
 };
+
+/// Lent to action callbacks with the current values of the active session.
+struct SessionOptions(Vec<(OptionSpec, String)>);
 
 pub struct Runtime {
     pub(crate) lua: Lua,
@@ -76,6 +80,16 @@ impl Runtime {
             "current",
             lua.create_function(|lua, ()| {
                 Ok(lua.app_data_ref::<PathBuf>().map(|path| path.clone()))
+            })?,
+        )?;
+        api.get::<Table>("sessions")?.set(
+            "options",
+            lua.create_function(|lua, ()| match lua.app_data_ref::<SessionOptions>() {
+                Some(options) => crate::workspace::option_list(
+                    lua,
+                    options.0.iter().map(|(spec, value)| (spec, value.as_str())),
+                ),
+                None => lua.create_table(),
             })?,
         )?;
         api.get::<Table>("windows")?.set(
@@ -172,8 +186,14 @@ impl Runtime {
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.scene.invalidate(app, &msg);
         let version = |app: &App| {
-            app.current()
-                .map(|s| (s.id, s.draft_revision(), app.anchor(s.id)))
+            app.current().map(|s| {
+                (
+                    s.id,
+                    s.draft_revision(),
+                    s.options_revision,
+                    app.anchor(s.id),
+                )
+            })
         };
         let previous = version(app);
         let mut update = app.update(msg);
@@ -257,11 +277,18 @@ impl Runtime {
     ) -> mlua::Result<Table> {
         if let Some(current) = app.current() {
             self.lua.set_app_data(current.directory.clone());
+            let options = app.options(current.id).into_iter();
+            self.lua.set_app_data(SessionOptions(
+                options
+                    .map(|(spec, c)| (spec.clone(), c.id.clone()))
+                    .collect(),
+            ));
         }
         self.lua.set_app_data(app.terminals().to_vec());
         self.lua.set_app_data(std::mem::take(&mut app.panels));
         let result = self.run.call((callback, self.scene.requests.clone(), args));
         self.lua.remove_app_data::<PathBuf>();
+        self.lua.remove_app_data::<SessionOptions>();
         self.lua.remove_app_data::<Vec<LiveTerminal>>();
         app.panels = self.lua.remove_app_data::<Panels>().unwrap();
         result
@@ -285,7 +312,39 @@ impl Runtime {
         let focus = pending.get::<Option<usize>>("focus")?;
         let draft = pending.get::<Option<Table>>("draft")?;
         let window = pending.get::<Option<Table>>("window")?;
-        let effect = if let Some(spec) = pending.get::<Option<Table>>("response")? {
+        let options = pending.get::<Option<Vec<Table>>>("options")?;
+        let effect = if let Some(choices) = options {
+            if window.is_some()
+                || draft.is_some()
+                || focus.is_some()
+                || open.is_some()
+                || picker.is_some()
+                || discover.is_some()
+                || pending.contains_key("response")?
+            {
+                return Err(mlua::Error::runtime(
+                    "Session options must change on their own",
+                ));
+            }
+            let session = app
+                .current()
+                .ok_or_else(|| mlua::Error::runtime("Open a session first"))?
+                .id;
+            app.close_picker();
+            let choices = choices
+                .iter()
+                .map(|spec| Ok((spec.get("id")?, spec.get("value")?)))
+                .collect::<mlua::Result<Vec<_>>>()?;
+            // In order, because a new model can bring other reasoning levels.
+            for (option, value) in choices {
+                app.dispatch(Command::SetOption {
+                    session,
+                    option,
+                    value,
+                });
+            }
+            Effect::None
+        } else if let Some(spec) = pending.get::<Option<Table>>("response")? {
             if window.is_some()
                 || draft.is_some()
                 || focus.is_some()
@@ -398,6 +457,7 @@ impl Runtime {
             view.action = text(&spec, "action", "select")?;
             view.placeholder = text(&spec, "placeholder", "Filter…")?;
             view.empty = text(&spec, "empty", "No matches.")?;
+            view.start_on_marked = spec.get("start_on_marked")?;
             if self.picker.is_none()
                 && let Some(loading) = app.picker()
             {

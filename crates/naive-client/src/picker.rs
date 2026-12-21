@@ -24,6 +24,8 @@ pub struct Picker {
     pub empty: String,
     pub query: String,
     pub selected: usize,
+    /// Without a filter, select the marked row instead of the first one.
+    pub start_on_marked: bool,
     pub rows: Vec<Choice>,
     pub(crate) scan: Option<u64>,
     pub(crate) confirm_on_discovery: bool,

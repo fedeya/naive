@@ -15,8 +15,8 @@ pub use windows::{Bounds, ViewState, WindowAction};
 use naive_core::Workspace;
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
-    ItemInfo, ItemSnapshot, ItemStatus, Outcome, Request, RequestAction, ResourceId, Response,
-    RunId, Session, SessionId, Status, Turn,
+    ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
+    ResourceId, Response, RunId, Session, SessionId, Settings, Status, Turn,
 };
 pub use picker::{Choice, Picker, project_name};
 use std::{collections::HashMap, path::PathBuf};
@@ -89,6 +89,11 @@ pub enum Command {
         session: SessionId,
         text: String,
     },
+    SetOption {
+        session: SessionId,
+        option: String,
+        value: String,
+    },
     Submit,
     SubmitDraft(SessionId),
     Interrupt(RunId),
@@ -139,6 +144,8 @@ pub enum Effect {
     Ui(UiEvent),
     None,
     Quit,
+    /// Start this backend early, so its options are known before the first prompt.
+    Connect(String),
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, Option<TerminalSplit>),
@@ -158,6 +165,7 @@ pub enum Msg {
     TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
     BackendCapabilities(String, Capabilities),
+    BackendOptions(String, Vec<OptionSpec>),
     Disconnected(String, String),
     StorageFailed,
     /// Every saved session with its durable ID, after another client wrote.
@@ -190,6 +198,9 @@ pub struct App {
     pub default_backend: String,
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
+    options: HashMap<String, Vec<OptionSpec>>,
+    /// Option values from init.lua, by backend.
+    pub option_defaults: HashMap<String, Settings>,
     storage_failed: bool,
     /// Absent when no other client can reach these sessions.
     pub locks: Option<Box<dyn SessionLocks>>,
@@ -315,6 +326,7 @@ impl App {
                 Msg::Command(
                     Command::SetDraft { .. }
                         | Command::ChangeDraft { .. }
+                        | Command::SetOption { .. }
                         | Command::Focus(_)
                         | Command::Alternate
                 ) | Msg::Resolved(_, Ok(_))
@@ -435,6 +447,22 @@ impl App {
                 self.capabilities.insert(provider, capabilities);
                 Effect::None
             }
+            Msg::BackendOptions(provider, options) => {
+                let unknown = self.option_defaults.get(&provider).and_then(|defaults| {
+                    defaults
+                        .iter()
+                        .find(|(id, value)| !naive_core::accepts(&options, id, value))
+                });
+                if let Some((id, _)) = unknown.filter(|(id, _)| !naive_core::offers(&options, id)) {
+                    self.notice = Some(format!("{provider} has no option \"{id}\""));
+                } else if let Some((id, value)) = unknown {
+                    self.notice = Some(format!(
+                        "{provider} has no {id} \"{value}\" · using default"
+                    ));
+                }
+                self.options.insert(provider, options);
+                Effect::None
+            }
             Msg::Disconnected(provider, reason) => {
                 self.workspace
                     .disconnected(&provider, &self.default_backend, &reason);
@@ -479,6 +507,36 @@ impl App {
 
     pub fn capabilities(&self, id: SessionId) -> Option<&Capabilities> {
         self.capabilities.get(self.backend(id))
+    }
+
+    /// The option values that the next prompt will use. Empty until the backend
+    /// has connected.
+    pub fn options(&self, id: SessionId) -> Vec<(&OptionSpec, &OptionChoice)> {
+        let (Some(session), Some(specs)) =
+            (self.workspace.get(id), self.options.get(self.backend(id)))
+        else {
+            return Vec::new();
+        };
+        let mut layers = vec![&session.options];
+        layers.extend(self.option_defaults.get(self.backend(id)));
+        naive_core::resolve(specs, &layers)
+    }
+
+    /// What to send with a prompt. Pass on values that the backend has not
+    /// listed, so that it can apply or reject them.
+    fn settings(&self, id: SessionId) -> Settings {
+        let backend = self.backend(id);
+        let defaults = self.option_defaults.get(backend);
+        let mut settings = defaults.cloned().unwrap_or_default();
+        if let Some(session) = self.workspace.get(id) {
+            settings.extend(session.options.clone());
+        }
+        if let Some(specs) = self.options.get(backend) {
+            settings.retain(|option, _| !naive_core::offers(specs, option));
+        }
+        let listed = self.options(id).into_iter();
+        settings.extend(listed.map(|(spec, choice)| (spec.id.clone(), choice.id.clone())));
+        settings
     }
 
     pub fn backend(&self, id: SessionId) -> &str {
@@ -538,7 +596,11 @@ impl App {
             return Effect::None;
         };
         picker.rows = rows;
-        picker.selected = 0;
+        picker.selected = picker
+            .rows
+            .iter()
+            .position(|row| row.marked && picker.start_on_marked && picker.query.is_empty())
+            .unwrap_or(0);
         if !picker.searching() && std::mem::take(&mut picker.confirm_on_discovery) {
             return self.dispatch(Command::Confirm);
         }
@@ -610,9 +672,13 @@ impl App {
             self.notice = Some(error.clone());
             return Effect::None;
         }
-        self.workspace
-            .load_history(id)
-            .map_or(Effect::None, Effect::Agent)
+        if let Some(action) = self.workspace.load_history(id) {
+            return Effect::Agent(action);
+        }
+        if self.capabilities(id).is_none() {
+            return Effect::Connect(self.backend(id).to_owned());
+        }
+        Effect::None
     }
 
     pub fn dispatch(&mut self, command: Command) -> Effect {
@@ -750,6 +816,27 @@ impl App {
                     return Effect::Ui(UiEvent::Input(id, action));
                 }
             }
+            Command::SetOption {
+                session,
+                option,
+                value,
+            } => {
+                let offered = self.options(session).iter().any(|(spec, _)| {
+                    spec.id == option && spec.choices.iter().any(|c| c.id == value)
+                });
+                if !offered {
+                    self.notice = Some("This option is no longer available".into());
+                } else if self.claim(session) {
+                    self.workspace.set_option(session, option, value);
+                    if self
+                        .workspace
+                        .get(session)
+                        .is_some_and(|s| s.active_turn().is_some())
+                    {
+                        self.notice = Some("Applies to the next prompt".into());
+                    }
+                }
+            }
             Command::Submit if self.field_focused() => {
                 return self.dispatch(Command::Input(self.panel(), InputAction::Submit));
             }
@@ -778,7 +865,8 @@ impl App {
                     {
                         return Effect::None;
                     }
-                    if let Some(submission) = self.workspace.submit(id) {
+                    if let Some(mut submission) = self.workspace.submit(id) {
+                        submission.options = self.settings(id);
                         return Effect::Agent(Action::Submit(submission));
                     }
                     if self.current().and_then(Session::active_turn).is_some() {
@@ -1127,7 +1215,8 @@ mod async_tests {
         );
         let created = app.update(Msg::Resolved(2, Ok("/work/app".into())));
         assert!(created.persist);
-        assert_eq!(created.effect, Effect::None);
+        // Learn what the backend offers before the first prompt.
+        assert_eq!(created.effect, Effect::Connect("".into()));
         assert!(app.picker().is_none());
         assert_eq!(app.mode(), Mode::Insert);
         let second = app.current().unwrap();

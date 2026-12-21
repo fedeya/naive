@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserData};
 
 use naive_client::{
-    AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, PanelId, Picker,
-    ResourceId, RunId, Session,
+    AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, OptionSpec, PanelId,
+    Picker, ResourceId, RunId, Session,
 };
 use naive_ui::{Activity, Bounds, InputView, Node, Overlay, Pane, Span, View, Workspace};
 use unicode_segmentation::UnicodeSegmentation;
@@ -515,6 +515,34 @@ pub(super) fn terminal_list(lua: &Lua, live: &[LiveTerminal]) -> Result<Table> {
     Ok(items)
 }
 
+/// The options that apply to a session, each with its current value.
+pub(super) fn option_list<'a>(
+    lua: &Lua,
+    options: impl IntoIterator<Item = (&'a OptionSpec, &'a str)>,
+) -> Result<Table> {
+    let items = lua.create_table()?;
+    for (spec, value) in options {
+        let item = lua.create_table()?;
+        item.set("id", spec.id.as_str())?;
+        item.set("name", spec.name.as_str())?;
+        item.set("value", value)?;
+        let choices = lua.create_table()?;
+        for choice in &spec.choices {
+            let entry = lua.create_table()?;
+            entry.set("id", choice.id.as_str())?;
+            entry.set("label", choice.label.as_str())?;
+            entry.set("detail", choice.detail.as_str())?;
+            if choice.id == value {
+                item.set("label", choice.label.as_str())?;
+            }
+            choices.raw_push(entry)?;
+        }
+        item.set("choices", choices)?;
+        items.raw_push(item)?;
+    }
+    Ok(items)
+}
+
 fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -> Result<Table> {
     let ctx = lua.create_table()?;
     ctx.set("width", width)?;
@@ -530,6 +558,9 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         if Some(s.id) == active {
             item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
             item.set("requests", request_list(lua, s)?)?;
+            let options = app.options(s.id);
+            let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
+            item.set("options", option_list(lua, options)?)?;
             ctx.set("session", item.clone())?;
         }
         item.set("title", s.title.as_deref())?;

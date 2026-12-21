@@ -67,6 +67,10 @@ naive.transcript.register("command", function(item, view)
 end)
 ```
 
+## File edits
+
+The Codex adapter turns each `fileChange` into one item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff. While an edit waits for approval, a preview of the diff stays above the request. The [decoder](../runtime/lua/naive/backends/codex/edit.lua) also serves history. Diffs have no colors yet.
+
 ## Verification and remaining work
 
 The [offline replay](../crates/naive-backend/src/replay.rs) covers interleaved commands, a final-only result, null and empty bodies, interruption and full history. A separate terminal check used the real App Server with a local model stub. Reading one existing file and one missing file produced the same command headers, exit code and error preview before and after restarting Naive.

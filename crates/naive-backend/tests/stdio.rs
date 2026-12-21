@@ -7,24 +7,30 @@ use tokio::time::{Duration, timeout};
 #[tokio::test]
 async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("local.lua"), r#"
+    std::fs::write(dir.path().join("local.lua"), r##"
         local adapter = require("naive.backends.codex")
         adapter.command = { "/bin/sh", "-c", [[
           set -eu
-          expect() { IFS= read -r line; case "$line" in *"$1"*) ;; *) exit 2 ;; esac; }
-          expect '"method":"initialize"'
-          echo '{"id":0,"result":{}}'
-          expect '"method":"initialized"'
-          expect '"method":"thread/start"'
-          echo '{"id":1,"result":{"thread":{"id":"remote"}}}'
-          expect '"method":"turn/start"'
-          echo '{"id":2,"result":{"turn":{"id":"turn"}}}'
-          echo '{"method":"item/agentMessage/delta","params":{"threadId":"remote","turnId":"turn","itemId":"item","delta":"streamed"}}'
-          echo '{"method":"turn/completed","params":{"threadId":"remote","turn":{"id":"turn","status":"completed"}}}'
-          cat >/dev/null
+          # Prompts can arrive while the options are still loading.
+          while IFS= read -r line; do
+            id=${line#*'"id":'}; id=${id%%[,\}]*}
+            reply() { echo '{"id":'"$id"',"result":'"$1"'}'; }
+            case "$line" in
+              *'"method":"initialize"'*) reply '{}' ;;
+              *'"method":"initialized"'*) ;;
+              *'"method":"config/read"'*) reply '{"config":{}}' ;;
+              *'"method":"model/list"'*) reply '{"data":[{"model":"stub","isDefault":true}]}' ;;
+              *'"method":"thread/start"'*) reply '{"thread":{"id":"remote"}}' ;;
+              *'"method":"turn/start"'*)
+                reply '{"turn":{"id":"turn"}}'
+                echo '{"method":"item/agentMessage/delta","params":{"threadId":"remote","turnId":"turn","itemId":"item","delta":"streamed"}}'
+                echo '{"method":"turn/completed","params":{"threadId":"remote","turn":{"id":"turn","status":"completed"}}}' ;;
+              *) exit 2 ;;
+            esac
+          done
         ]] }
         return adapter
-    "#).unwrap();
+    "##).unwrap();
     let lua = mlua::Lua::new();
     lua.load("naive = { g = {} }").exec().unwrap();
     Registry::install(&lua).unwrap();
@@ -42,11 +48,16 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     ws.set_draft(id, "Hello".into());
     host.send("localtest", Action::Submit(ws.submit(id).unwrap()))
         .unwrap();
+    let mut options = Vec::new();
     timeout(Duration::from_secs(5), async {
-        while ws.get(id).unwrap().active_turn().is_some() {
+        while ws.get(id).unwrap().active_turn().is_some() || options.is_empty() {
             match events.recv().await.unwrap() {
                 Event::Agent(event) => assert!(ws.apply(event)),
                 Event::Disconnected(_, reason) => panic!("{reason}"),
+                Event::Options(name, published) => {
+                    assert_eq!(name, "localtest");
+                    options = published;
+                }
                 Event::Capabilities(name, caps) => {
                     assert_eq!(name, "localtest");
                     assert!(caps.interrupt && caps.respond && caps.history);
@@ -58,6 +69,7 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     })
     .await
     .unwrap();
+    assert_eq!(options[0].choices[0].id, "stub");
     let session = ws.get(id).unwrap();
     assert_eq!(session.conversation.as_ref().unwrap().provider, "localtest");
     let turn = session.latest().unwrap();
@@ -82,6 +94,7 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
         }),
         None,
         0,
+        Default::default(),
     );
     for provider in ["missing", "codex"] {
         let event = host

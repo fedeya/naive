@@ -1,7 +1,9 @@
 //! Sessions owned by Naive. Paths are resolved by the host before they reach the workspace.
 mod item;
+mod options;
 mod turn;
 pub use item::*;
+pub use options::*;
 use std::path::PathBuf;
 pub use turn::*;
 
@@ -42,6 +44,9 @@ pub struct Session {
     seen_activity: usize,
     /// Each load replaces the turns, including finished ones.
     pub history_revision: u64,
+    /// Choices made for this session. The rest follow the defaults.
+    pub options: Settings,
+    pub options_revision: u64,
 }
 
 impl Session {
@@ -95,7 +100,7 @@ impl Workspace {
     }
 
     pub fn create(&mut self, directory: PathBuf) -> SessionId {
-        self.restore(directory, String::new(), None, None, 0)
+        self.restore(directory, String::new(), None, None, 0, Settings::new())
     }
 
     /// Restore in durable ID order. No directory lookup or agent request here.
@@ -106,6 +111,7 @@ impl Workspace {
         conversation: Option<ConversationRef>,
         title: Option<String>,
         activity: usize,
+        options: Settings,
     ) -> SessionId {
         let id = SessionId(self.sessions.len());
         self.sessions.push(Session {
@@ -124,6 +130,8 @@ impl Workspace {
             activity,
             seen_activity: activity,
             history_revision: 0,
+            options,
+            options_revision: 0,
         });
         id
     }
@@ -137,13 +145,14 @@ impl Workspace {
         conversation: Option<ConversationRef>,
         title: Option<String>,
         activity: usize,
+        options: Settings,
     ) -> bool {
         let Some(s) = self.sessions.get_mut(id.0) else {
             return false;
         };
         if s.active_turn().is_some()
-            || (&s.draft, &s.conversation, &s.title, s.activity)
-                == (&draft, &conversation, &title, activity)
+            || (&s.draft, &s.conversation, &s.title, s.activity, &s.options)
+                == (&draft, &conversation, &title, activity, &options)
         {
             return false;
         }
@@ -163,6 +172,7 @@ impl Workspace {
         }
         s.title = title;
         s.activity = activity;
+        s.options = options;
         true
     }
 
@@ -171,6 +181,13 @@ impl Workspace {
         session.draft_revision += 1;
         session.draft = text;
         Some(())
+    }
+
+    pub fn set_option(&mut self, id: SessionId, option: String, value: String) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.options.insert(option, value);
+            session.options_revision += 1;
+        }
     }
 
     /// A late suggestion must never replace a rename or follow a provider switch.

@@ -5,6 +5,7 @@
 ---@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean}
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
+---@field options? {id: string, value: string}[]
 ---@field draft? {id: integer, text?: string, submit?: boolean}
 ---@field focus? integer
 ---@field notice? string
@@ -72,13 +73,17 @@ function naive.requests.respond(item, action)
   request("response", { handle = item.handle, action = action })
 end
 
-function naive.requests.decline()
+---@param id string
+local function answer_first(id)
   local item = naive.requests.list()[1]
   if not item or item.responding then return end
   for _, action in ipairs(item.actions) do
-    if action.id == "decline" then return naive.requests.respond(item, action.id) end
+    if action.id == id then return naive.requests.respond(item, id) end
   end
 end
+
+function naive.requests.approve() answer_first("approve") end
+function naive.requests.decline() answer_first("decline") end
 
 ---@param id Naive.SessionId
 ---@return Naive.SessionId
@@ -97,6 +102,15 @@ end
 function naive.sessions.set_draft(id, text)
   assert(type(text) == "string", "expected draft text")
   request("draft", { id = session_id(id), text = text })
+end
+
+---@param id string
+---@param value string
+function naive.sessions.set_option(id, value)
+  assert(type(id) == "string" and type(value) == "string", "expected an option and a value")
+  assert(pending, "call this function from an action callback")
+  pending.options = pending.options or {}
+  table.insert(pending.options, { id = id, value = value })
 end
 
 ---@param id Naive.SessionId

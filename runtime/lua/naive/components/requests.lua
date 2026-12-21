@@ -29,7 +29,8 @@ return function(ctx)
     ---@param state Naive.RowState
     ---@return Naive.Line[]
     render = function(action, state)
-      local key = action.id == "decline" and naive.keymap.hint(naive.requests.decline)
+      local shortcut = ({ approve = naive.requests.approve, decline = naive.requests.decline })[action.id]
+      local key = shortcut and naive.keymap.hint(shortcut)
       local label = (state.selected and "▸ " or "  ") .. (key and (key .. " ") or "") .. action.label
       if height == 1 then label = label .. " · " .. title end
       return { { ui.span(label, "warning") } }

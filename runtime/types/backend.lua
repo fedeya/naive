@@ -30,6 +30,18 @@
 ---@field reject fun(self: Naive.Rpc, id: Naive.RpcId, code: integer, message: string)
 ---@field on fun(self: Naive.Rpc, method: string, callback: Naive.RpcHandler)
 
+---@class Naive.OptionChoice
+---@field id string
+---@field label? string Defaults to the ID.
+---@field detail? string
+---@field options? Naive.OptionSpec[] Options that exist only with this choice.
+
+---@class Naive.OptionSpec
+---@field id string
+---@field name string
+---@field default? string Defaults to the first choice.
+---@field choices Naive.OptionChoice[]
+
 ---@class Naive.RequestAction
 ---@field id string
 ---@field label string
@@ -72,7 +84,8 @@
 
 ---@class Naive.Handlers
 ---@field initialize? fun(ready: fun())
----@field submit fun(run: Naive.Run, text: string, cwd: string, native_id?: string)
+---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>)
+---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
 ---@field history? fun(native_id: string, done: Naive.HistoryDone)
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string)

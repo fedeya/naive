@@ -2,7 +2,7 @@
 //! tasks, command queues, pending approvals or copies of provider messages.
 use std::path::PathBuf;
 
-use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId};
+use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SavedState {
@@ -23,6 +23,7 @@ pub struct SavedSession {
     pub anchor_item_id: Option<String>,
     /// Finished turns across every client.
     pub activity: usize,
+    pub options: Settings,
 }
 
 /// Several clients can display a session, but only one can write to it. Calls
@@ -61,6 +62,7 @@ impl App {
             record.conversation,
             record.title,
             record.activity,
+            record.options,
         );
         if let Some(anchor) = record.anchor {
             self.anchors.insert(id, anchor);
@@ -88,6 +90,7 @@ impl App {
                         record.conversation,
                         record.title,
                         record.activity,
+                        record.options,
                     )
                 {
                     self.prune_views(id);
@@ -198,6 +201,7 @@ impl App {
                     draft: s.draft.clone(),
                     conversation: s.conversation.clone(),
                     activity: s.activity,
+                    options: s.options.clone(),
                     anchor: self.anchor(s.id),
                     anchor_item_id: self.anchor(s.id).and_then(|a| {
                         let index = a.item.checked_sub(1)?;
@@ -243,6 +247,7 @@ mod tests {
                     anchor: Some(old),
                     anchor_item_id: saved_id.map(String::from),
                     activity: 0,
+                    options: Settings::new(),
                 }],
                 active: Some(0),
                 previous: None,

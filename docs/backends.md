@@ -53,12 +53,43 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | Handler | Responsibility |
 |---|---|
 | `initialize(ready)` | Optional handshake. Call `ready()` on success. The host queues actions until then. |
-| `submit(run, text, cwd, native_id)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. |
+| `submit(run, text, cwd, native_id, options)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
+| `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
 | `history(native_id, done)` | Complete with `done(turns)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
 
 History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
+
+### Session options
+
+A backend can offer settings such as a model or a permission level. Naive shows them in the prompt border and in the pickers, saves the choices and sends them with each prompt. It gives no option ID a special meaning.
+
+```lua
+function api.options(publish)
+  publish {
+    { id = "model", name = "Model", default = "small", choices = {
+      { id = "small", label = "Small", detail = "Fast" },
+      { id = "large", label = "Large", detail = "Thorough", options = {
+        { id = "effort", name = "Effort", default = "low", choices = { { id = "low" }, { id = "high" } } },
+      } },
+    } },
+  }
+end
+```
+
+Options nested in a choice exist only while that choice is selected. Here **Small** has no effort setting. `label` defaults to the choice ID.
+
+For each option, Naive uses the first value the backend offers from this list.
+
+1. The value chosen for the session, saved in SQLite.
+2. The default from `naive.backends.setup(name, { effort = "high" })` in `init.lua`.
+3. The option's `default`.
+4. The first choice.
+
+The connection opens when a session without a conversation gets focus, so the options are ready before the first prompt. If a prompt leaves before the backend publishes them, `submit` receives the saved and configured values unchecked. Validate any value that grants permissions and fail the turn if it is unknown.
+
+The [Codex options](../runtime/lua/naive/backends/codex/options.lua) read `config/read` and `model/list` from App Server. Neither starts a model turn. Each `turn/start` carries the model, effort, sandbox policy and approval policy, so a change also applies to a running thread.
 
 ### Turn events
 
@@ -111,7 +142,7 @@ Use nonempty strings for IDs, kind, title and labels. The description is optiona
 
 Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
 
-The bundled Codex adapter keeps its read-only sandbox and offers only `decline`. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
+The default `y` and `n` keys select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 
 ### RPC and lifetime
 

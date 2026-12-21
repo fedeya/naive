@@ -8,7 +8,7 @@ A modal terminal workspace for directing coding agents across projects.
 
 Run Codex in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
-Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. By default, each session starts its own read-only Codex thread when you send the first prompt. Codex keeps the conversation history.
+Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. By default, each session starts its own Codex thread when you send the first prompt. Codex can edit files inside the project and asks before going further. [Choose the model, reasoning and permissions](#model-reasoning-and-permissions) for each session. Codex keeps the conversation history.
 
 Run `naive` in as many terminals as you like. They [show the same live workspace](docs/server.md), like tmux. Closing one leaves your agents and shells running. Run `naive` again to return.
 
@@ -103,8 +103,10 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `za` | Toggle the highlighted tool output. Clicking a tool header does the same. Each split keeps its own folds. |
 | `G` or `End` | In the transcript, follow new output again. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
-| `<leader>r` | Search the available responses to pending requests in the current session. |
-| `n` | Decline the first request if it offers that action. The bundled Codex backend only offers **Decline**. |
+| `y` / `n` | Approve or decline the first pending request. In the prompt, these work while the draft is empty. |
+| `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
+| `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
+| `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
 
 One turn can run per session. You can prepare the next draft while a turn runs. Press `Enter` again after it finishes to submit that draft. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
 
@@ -193,6 +195,28 @@ Add a [text panel](docs/ui.md#text-panels-available-today) in `init.lua`. At 98 
 ```lua
 naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 ```
+
+### Model, reasoning and permissions
+
+The prompt border shows what the next turn will use, such as `Codex · GPT-6.2-Sol · high · Edit project`. Press `<leader>am`, `<leader>ar` or `<leader>ap` to change it. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your Codex account.
+
+| Permissions | Value | What Codex can do |
+|---|---|---|
+| Read only | `read-only` | Reads files. Asks before changing anything. |
+| Edit project | `workspace` | Edits files and runs commands inside the project. Asks for network access and other folders. This is the default. |
+| Full access | `full` | Runs without a sandbox and never asks. |
+
+Set your own defaults in `init.lua`. Each entry is optional.
+
+```lua
+naive.backends.setup("codex", {
+  model = "gpt-6.2-sol",
+  reasoning = "high",
+  permissions = "workspace",
+})
+```
+
+A session follows these defaults until you choose a value for it. Without a default, the model and reasoning come from your Codex configuration. If a model lacks the chosen reasoning level, Naive uses the next valid default. Naive sends these values with every turn, so they take priority over a project's `.codex/config.toml`. [Other backends](docs/backends.md#session-options) can publish their own options.
 
 ### Optional AI session titles
 

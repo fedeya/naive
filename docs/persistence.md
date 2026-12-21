@@ -31,7 +31,7 @@ Each client opens one asynchronous SQLx connection and holds a shared lock on `n
 
 Earlier releases recorded migrations 1 and 2 in SQLite's `user_version`. On first open, the [store](../crates/naive-store/src/lib.rs) registers those completed migrations with SQLx and applies any remaining ones in the same transaction. Later launches verify the checksums in `_sqlx_migrations`. A failed migration rolls back and stops startup.
 
-To change the schema, add the next numbered file under `crates/naive-store/migrations/`, such as `005_example.sql`. Set `PRAGMA user_version = 5` at the end of that migration so older binaries can detect the newer format. Keep applied files unchanged. Run `cargo test -p naive-store` to exercise fresh installs and upgrades.
+To change the schema, add the next numbered file under `crates/naive-store/migrations/`, such as `006_example.sql`. Set `PRAGMA user_version = 6` at the end of that migration so older binaries can detect the newer format. Keep applied files unchanged. Run `cargo test -p naive-store` to exercise fresh installs and upgrades.
 
 ## Session titles
 
@@ -53,11 +53,13 @@ T3 Code informed this separation. Its [application thread](https://github.com/pi
 
 The [version 3 migration](../crates/naive-store/migrations/003_anchor_item_id.sql) adds the backend item ID to the saved reading position. When history loads, Naive finds that ID within the saved turn, falling back to its ordinal if the ID changed. An older nonzero ordinal without an ID counts only assistant messages, so inserting commands before a reply preserves its location.
 
+The [version 5 migration](../crates/naive-store/migrations/005_session_options.sql) adds the [options chosen for each session](backends.md#session-options) as a JSON object. Only explicit choices are stored. Everything else follows `init.lua` and the backend's defaults.
+
 ## Restart behavior
 
 1. The [client](../crates/naive-client/src/state.rs) restores the last active session in normal mode. With an empty database it opens the picker. Drafts and navigation work without an agent.
-2. The first time a linked session receives focus, the [adapter](../runtime/lua/naive/backends/codex/history.lua) reads its history using `thread/turns/list` in ascending pages of 50 turns. The TUI displays user text, agent messages and command records. Other sessions load when selected, even within the same project. Loading history never submits a prompt.
-3. The next explicit submission calls [`thread/resume`](https://learn.chatgpt.com/docs/app-server) with the saved native ID, project directory, and read-only policy. The [router](../runtime/lua/naive/backends/codex/init.lua) checks the returned ID before sending `turn/start`. A missing or mismatched thread leaves the draft and reference intact. A failed history read can be retried with `Enter`.
+2. The first time a linked session receives focus, the [adapter](../runtime/lua/naive/backends/codex/history.lua) reads its history using `thread/turns/list` in ascending pages of 50 turns. The TUI displays user text, agent messages, command records and file edits. Other sessions load when selected, even within the same project. Loading history never submits a prompt.
+3. The next explicit submission calls [`thread/resume`](https://learn.chatgpt.com/docs/app-server) with the saved native ID, project directory, model and permissions. The [router](../runtime/lua/naive/backends/codex/init.lua) checks the returned ID before sending `turn/start`. A missing or mismatched thread leaves the draft and reference intact. A failed history read can be retried with `Enter`.
 4. The [writer](../crates/naive-cli/src/storage.rs) batches edits in 75 ms windows. A transaction saves the changed fields, conversation links, and navigation together. Streamed text stays out of SQLite. On normal exit the host waits for the last snapshot. A crash can lose uncommitted edits. A write failure displays a warning and produces an error on exit.
 
 Detaching a terminal [keeps the workspace and its agents running](server.md). Stopping the workspace closes App Server. The next start reads saved turns and treats any unfinished turn as interrupted. Nothing resends automatically. Earlier builds requested ephemeral threads and kept no database, so they left no references to migrate.

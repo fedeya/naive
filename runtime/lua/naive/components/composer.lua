@@ -16,6 +16,9 @@ return function(ctx)
   ---@cast session Naive.ActiveSession
   local name = session.provider ~= "" and session.provider or "Agent"
   local status = session.status
+  -- Show what the next prompt will use, since permissions matter most.
+  local label = { (name:gsub("^%l", string.upper)) }
+  for _, option in ipairs(session.options) do label[#label + 1] = option.label end
   return ui.input {
     key = "composer",
     buffer = ctx.draft,
@@ -25,7 +28,7 @@ return function(ctx)
     height = 3,
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
     border = true,
-    label = name:gsub("^%l", string.upper),
+    label = table.concat(label, " · "),
     badge = ui.span("· " .. status:gsub("_", " "), colors[status] or "muted"),
     on_submit = function() naive.sessions.submit(id) end,
   }

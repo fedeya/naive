@@ -1457,6 +1457,7 @@ name = "naive-store"
 version = "0.1.0"
 dependencies = [
  "naive-client",
+ "serde_json",
  "sqlx",
  "tempfile",
  "tokio",

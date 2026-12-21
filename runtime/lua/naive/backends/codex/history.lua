@@ -1,5 +1,6 @@
 local worker = naive --[[@as Naive.Worker]]
 local command = require("naive.backends.codex.command")
+local edit = require("naive.backends.codex.edit")
 -- Reading saved messages must not acquire a live writer on a restored thread.
 ---@param turn Naive.CodexTurn
 ---@return Naive.HistoricalTurn?
@@ -16,6 +17,9 @@ local function decode(turn)
       items[#items + 1] = { id = item.id, kind = "message", status = "completed", text = item.text }
     elseif item.type == "commandExecution" then
       local snapshot = command(item)
+      if snapshot then items[#items + 1] = snapshot end
+    elseif item.type == "fileChange" then
+      local snapshot = edit(item)
       if snapshot then items[#items + 1] = snapshot end
     end
   end

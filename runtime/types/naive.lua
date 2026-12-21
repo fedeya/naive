@@ -43,7 +43,15 @@
 ---@field status Naive.Status
 ---@field saved boolean
 
+---@class Naive.SessionOption
+---@field id string
+---@field name string
+---@field value string
+---@field label string
+---@field choices {id: string, label: string, detail: string}[]
+
 ---@class Naive.ActiveSession: Naive.Session
+---@field options Naive.SessionOption[] Empty until the backend connects.
 ---@field conversation Naive.Conversation
 ---@field requests Naive.Request[]
 
@@ -52,6 +60,8 @@
 ---@field focus fun(id: Naive.SessionId)
 ---@field submit fun(id: Naive.SessionId)
 ---@field set_draft fun(id: Naive.SessionId, text: string)
+---@field options fun(): Naive.SessionOption[] Options of the active session.
+---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
 ---Opaque handles. Pass them back to the host unchanged.
 ---@class Naive.Conversation
@@ -68,6 +78,7 @@
 ---@class Naive.Requests
 ---@field list fun(): Naive.Request[]
 ---@field respond fun(item: Naive.Request, action: string)
+---@field approve fun() Approve the first pending request once.
 ---@field decline fun()
 
 ---@class Naive.TerminalOptions
@@ -105,6 +116,7 @@
 
 ---@class Naive.Backends
 ---@field register fun(id: string, module: string)
+---@field setup fun(id: string, options: table<string, string>) Default option values for every session.
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string

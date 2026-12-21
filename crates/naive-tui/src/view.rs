@@ -310,8 +310,17 @@ fn selection(frame: &mut Frame, picker: &Picker, editor: &Input, area: Rect, hit
         let line = Line::from(vec![mark.fg(MINT), item.label.as_str().fg(color)]).bg(bg);
         frame.render_widget(line, label);
         if !detail.is_empty() {
-            let location = Line::from(format!(" {} ", item.detail)).fg(MUTED).bg(bg);
-            path_line(frame, location, detail);
+            let line = Line::from(format!(" {} ", item.detail)).fg(MUTED).bg(bg);
+            // The end of a path identifies it. Other text reads from its start.
+            if item.detail.starts_with(['/', '~']) {
+                path_line(frame, line, detail);
+            } else {
+                let cut = line.width() > usize::from(detail.width);
+                frame.render_widget(line, detail);
+                if cut {
+                    frame.render_widget(Line::from("…").right_aligned().fg(MUTED).bg(bg), detail);
+                }
+            }
         }
         hits.targets.push((row, Command::Choose(i)));
     }
@@ -1127,7 +1136,7 @@ mod tests {
                 });
             if let Some(command) = command {
                 let update = config.runtime.update(app, Msg::Command(command));
-                assert_eq!(update.effect, Effect::None);
+                assert!(matches!(update.effect, Effect::None | Effect::Connect(_)));
             }
             hits.panels.clone()
         };
@@ -1248,7 +1257,7 @@ mod tests {
             if width >= 54 {
                 assert!(text.contains("+ Windows") && text.contains("Switch project"));
             } else {
-                assert!(text.contains("… n o p r t w"));
+                assert!(text.contains("+ Agent") && text.contains("… e n o p r t w"));
             }
             let (nested, text) = screen(" w");
             assert_eq!(nested.panels, base.panels);

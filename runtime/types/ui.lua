@@ -128,6 +128,7 @@
 ---@field placeholder? string
 ---@field action? string
 ---@field empty? string
+---@field start_on_marked? boolean Without a filter, select the marked row instead of the first one.
 
 ---@class Naive.Choice
 ---@field label string

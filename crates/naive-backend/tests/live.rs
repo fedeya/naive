@@ -36,6 +36,7 @@ async fn two_projects_and_followup() {
             old.conversation.clone(),
             old.title.clone(),
             old.activity,
+            old.options.clone(),
         );
     }
     drop(workspace);
@@ -123,7 +124,7 @@ async fn agent(stream: &mut mpsc::Receiver<Event>) -> AgentEvent {
     loop {
         match stream.recv().await.expect("App Server disconnected") {
             Event::Agent(event) => return event,
-            Event::Capabilities(..) => continue,
+            Event::Capabilities(..) | Event::Options(..) => continue,
             Event::Disconnected(_, reason) => panic!("{reason}"),
         }
     }

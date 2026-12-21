@@ -19,7 +19,8 @@ local colors = {
   declined = "warning", interrupted = "warning",
 }
 
-register("command", function(item, view)
+---@type Naive.TranscriptRenderer
+local function tool(item, view)
   local color = colors[item.status]
   local data = item.data or {}
   local title = item.title
@@ -33,6 +34,9 @@ register("command", function(item, view)
     ui.span(title, color),
     ui.span(suffix, color),
   } }
-end)
+end
+
+register("command", tool)
+register("edit", tool)
 
 return { register = register, renderers = renderers }

@@ -9,6 +9,7 @@ pub use transport::{Event, Host};
 use std::collections::HashMap;
 
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
+use naive_core::Settings;
 
 #[derive(Clone, Debug)]
 pub struct Provider {
@@ -19,8 +20,14 @@ pub struct Provider {
 
 pub struct Registry {
     pub default: String,
+    /// Option values from init.lua, by backend.
+    pub options: HashMap<String, Settings>,
     providers: HashMap<String, Provider>,
 }
+
+/// Values passed to `naive.backends.setup` while init.lua runs.
+#[derive(Default)]
+struct Defaults(HashMap<String, Settings>);
 
 impl Registry {
     pub fn install(lua: &Lua) -> Result<()> {
@@ -44,6 +51,26 @@ impl Registry {
                     .app_data_mut::<HashMap<String, String>>()
                     .ok_or_else(|| mlua::Error::runtime("Register backends in init.lua"))?;
                 registrations.insert(name, module);
+                Ok(())
+            })?,
+        )?;
+        lua.set_app_data(Defaults::default());
+        backends.set(
+            "setup",
+            lua.create_function(|lua, (name, options): (String, Table)| {
+                let options = options
+                    .pairs::<String, mlua::LuaString>()
+                    .map(|pair| pair.and_then(|(id, value)| Ok((id, value.to_str()?.to_owned()))))
+                    .collect::<Result<Settings>>()
+                    .map_err(|_| {
+                        mlua::Error::runtime("Expected a table of option names and string values")
+                    })?;
+                lua.app_data_mut::<Defaults>()
+                    .ok_or_else(|| mlua::Error::runtime("Set up backends in init.lua"))?
+                    .0
+                    .entry(name)
+                    .or_default()
+                    .extend(options);
                 Ok(())
             })?,
         )?;
@@ -85,7 +112,15 @@ impl Registry {
                 "Unknown default backend · {default}"
             )));
         }
-        Ok(Self { default, providers })
+        let options = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
+        if let Some(name) = options.keys().find(|name| !providers.contains_key(*name)) {
+            return Err(mlua::Error::runtime(format!("Unknown backend · {name}")));
+        }
+        Ok(Self {
+            default,
+            options,
+            providers,
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
@@ -122,6 +157,14 @@ impl Provider {
             (
                 "naive.backends.codex.command",
                 include_str!("../../../runtime/lua/naive/backends/codex/command.lua"),
+            ),
+            (
+                "naive.backends.codex.edit",
+                include_str!("../../../runtime/lua/naive/backends/codex/edit.lua"),
+            ),
+            (
+                "naive.backends.codex.options",
+                include_str!("../../../runtime/lua/naive/backends/codex/options.lua"),
             ),
             (
                 "naive.backends.codex.history",

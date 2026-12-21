@@ -6,14 +6,23 @@ naive.keymap.set("n", "<leader>o", pickers.open, { desc = "Terminal / nvim" })
 naive.keymap.set("n", "<leader>t", pickers.shell, { desc = "Open shell" })
 naive.keymap.set("n", "<leader>e", pickers.editor, { desc = "Open Neovim" })
 
+-- Vim owns plain keys while the prompt has text. These leader keys work there too.
+naive.keymap.set("n", "<leader>ay", naive.requests.approve, { desc = "Approve request" })
+naive.keymap.set("n", "<leader>an", naive.requests.decline, { desc = "Decline request" })
+-- Hints show the last key of an action.
+naive.keymap.set("n", "y", naive.requests.approve, { desc = "Approve request" })
 naive.keymap.set("n", "n", naive.requests.decline, { desc = "Decline request" })
 naive.keymap.set("n", "<leader>r", pickers.requests, { desc = "Pending requests" })
 
-naive.g.which_key_groups = { ["<leader>w"] = "Windows" }
+naive.g.which_key_groups = { ["<leader>w"] = "Windows", ["<leader>a"] = "Agent" }
 
 ---@type Naive.Windows
 local windows = naive.windows
 local map = naive.keymap.set
+map("n", "<leader>aa", function() pickers.options() end, { desc = "All options" })
+map("n", "<leader>am", function() pickers.options("model") end, { desc = "Model" })
+map("n", "<leader>ar", function() pickers.options("reasoning") end, { desc = "Reasoning" })
+map("n", "<leader>ap", function() pickers.options("permissions") end, { desc = "Permissions" })
 map("n", "<leader>wt", function()
   naive.terminals.open({ split = "down" })
 end, { desc = "Shell below" })

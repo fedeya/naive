@@ -1,5 +1,5 @@
 //! Sessions own a durable conversation reference. Wire request IDs stay in the adapter.
-use crate::{Item, ItemInfo, ItemSnapshot, ItemStatus, Session, SessionId};
+use crate::{Item, ItemInfo, ItemSnapshot, ItemStatus, Session, SessionId, Settings};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -37,6 +37,7 @@ pub struct Submission {
     pub run: RunId,
     pub directory: PathBuf,
     pub text: String,
+    pub options: Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +261,7 @@ impl Session {
             run,
             directory: self.directory.clone(),
             text: self.draft.clone(),
+            options: self.options.clone(),
         })
     }
 

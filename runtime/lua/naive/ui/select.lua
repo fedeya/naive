@@ -37,6 +37,7 @@ return function(items, opts, on_choice)
     placeholder = opts.placeholder,
     action = opts.action,
     empty = opts.empty,
+    start_on_marked = opts.start_on_marked,
     rows = rows,
     ---@param index? integer
     choose = function(index)

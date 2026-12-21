@@ -74,7 +74,7 @@ The [editor round trip](./docs/terminal.md#first-test-return-to-a-running-editor
 - Provide [global navigation](./docs/projects.md#modal-navigation) across projects, sessions, requests that need attention, and the previous session. Remember recent projects and the last view in each one.
 - Render Markdown, code, and diffs in the transcript. Navigate by turn, item, and reference.
 - Support Vim-style prompt editing, opening the draft in `$EDITOR`, and steering active turns when the agent supports it.
-- Handle agent approvals and questions.
+- Answer agent questions and MCP forms with fields. [Approvals](./docs/render.md#control-and-recovery) already work, along with [model, reasoning and permission choices](./README.md#model-reasoning-and-permissions) per session.
 - Create, resume, and close sessions.
 - Open file references in a viewer pane.
 - Run commands and attach selected output to a draft. Extend the current full-screen PTYs with split panes, zoom, and focus navigation.

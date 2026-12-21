@@ -1,0 +1,220 @@
+use super::*;
+use naive_client::{Action, AgentEvent, Change, ConversationRef, OptionChoice, OptionSpec};
+use naive_ui::Workspace;
+
+fn spec(id: &str, choices: Vec<OptionChoice>) -> OptionSpec {
+    OptionSpec {
+        id: id.into(),
+        name: id.to_uppercase(),
+        default: choices[0].id.clone(),
+        choices,
+    }
+}
+
+fn choice(id: &str, options: Vec<OptionSpec>) -> OptionChoice {
+    OptionChoice {
+        id: id.into(),
+        label: id.to_uppercase(),
+        detail: String::new(),
+        options,
+    }
+}
+
+fn catalog() -> Vec<OptionSpec> {
+    let levels = |ids: &[&str]| {
+        vec![spec(
+            "reasoning",
+            ids.iter().map(|id| choice(id, vec![])).collect(),
+        )]
+    };
+    vec![
+        spec(
+            "model",
+            vec![
+                choice("large", levels(&["low", "ultra"])),
+                choice("small", levels(&["low", "high"])),
+            ],
+        ),
+        spec(
+            "permissions",
+            vec![choice("workspace", vec![]), choice("full", vec![])],
+        ),
+    ]
+}
+
+fn label(rt: &mut Runtime, app: &mut App) -> String {
+    rt.compose(app, 110, 24)
+        .iter()
+        .find_map(|p| p.input.as_ref())
+        .unwrap()
+        .label
+        .clone()
+}
+
+fn submit(rt: &mut Runtime, app: &mut App) -> naive_client::Settings {
+    let session = app.current().unwrap().id;
+    let text = "test".into();
+    run(rt, app, Command::SetDraft { session, text });
+    let Effect::Agent(Action::Submit(submission)) = run(rt, app, Command::Submit) else {
+        panic!()
+    };
+    submission.options
+}
+
+#[test]
+fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
+    let config = parse(
+        r#"naive.backends.setup("codex", { reasoning = "high", permissions = "workspace" })"#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = config.backends.default.clone();
+    app.option_defaults = config.backends.options.clone();
+    app.open("/a".into());
+    let first = app.current().unwrap().id;
+    assert_eq!(label(&mut rt, &mut app), "Codex");
+    let model = window_key(&config.keymap, " am");
+    run(&mut rt, &mut app, model.clone());
+    assert!(app.picker().is_none() && app.notice().unwrap().contains("not listed"));
+
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    // The large model has no "high" level, so its own default applies.
+    assert_eq!(label(&mut rt, &mut app), "Codex · LARGE · LOW · WORKSPACE");
+    run(&mut rt, &mut app, model);
+    let rows = &app.picker().unwrap().rows;
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.label.as_str(), r.marked))
+            .collect::<Vec<_>>(),
+        [("LARGE", true), ("SMALL", false)]
+    );
+    run(&mut rt, &mut app, Command::Filter("small".into()));
+    let update = rt.update(&mut app, Msg::Command(Command::Confirm));
+    assert!(update.persist && app.picker().is_none());
+    assert_eq!(label(&mut rt, &mut app), "Codex · SMALL · HIGH · WORKSPACE");
+
+    // The picker starts on the current value, so a stray Enter keeps it.
+    run(&mut rt, &mut app, window_key(&config.keymap, " am"));
+    assert_eq!(app.picker().unwrap().selected, 1);
+    run(&mut rt, &mut app, Command::DismissPicker);
+
+    // The general menu leads to the same picker.
+    run(&mut rt, &mut app, window_key(&config.keymap, " aa"));
+    run(&mut rt, &mut app, Command::Filter("perm".into()));
+    run(&mut rt, &mut app, Command::Confirm);
+    run(&mut rt, &mut app, Command::Filter("full".into()));
+    run(&mut rt, &mut app, Command::Confirm);
+    let options = submit(&mut rt, &mut app);
+    assert_eq!(
+        options.values().collect::<Vec<_>>(),
+        ["small", "full", "high"]
+    );
+    assert_eq!(options.len(), 3);
+
+    // Another session keeps the defaults. Values the backend did not list yet
+    // still reach it.
+    app.open("/b".into());
+    assert!(app.current().unwrap().options.is_empty());
+    assert_eq!(label(&mut rt, &mut app), "Codex · LARGE · LOW · WORKSPACE");
+    assert_eq!(app.sessions()[first.index()].options.len(), 2);
+    let mut unlisted = App::default();
+    unlisted.default_backend = "codex".into();
+    unlisted.option_defaults = config.backends.options.clone();
+    unlisted.open("/a".into());
+    assert_eq!(submit(&mut rt, &mut unlisted)["reasoning"], "high");
+}
+
+#[test]
+fn one_callback_can_set_several_options() {
+    let config = parse(
+        r#"naive.keymap.set("n", "<leader>ac", function()
+          naive.sessions.set_option("model", "small")
+          naive.sessions.set_option("reasoning", "high")
+        end)"#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = config.backends.default.clone();
+    app.open("/a".into());
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    let update = rt.update(&mut app, Msg::Command(window_key(&config.keymap, " ac")));
+    assert!(update.persist);
+    assert_eq!(app.notice(), None);
+    let chosen = &app.current().unwrap().options;
+    assert_eq!(chosen["model"], "small");
+    assert_eq!(chosen["reasoning"], "high");
+}
+
+#[test]
+fn unknown_settings_are_reported() {
+    for (source, expected) in [
+        (r#"naive.backends.setup("codx", {})"#, "Unknown backend"),
+        (
+            r#"naive.backends.setup("codex", { model = {} })"#,
+            "string values",
+        ),
+    ] {
+        let error = parse(source).err().unwrap().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    for (id, value, expected) in [
+        ("modle", "large", "no option \"modle\""),
+        ("model", "huge", "no model \"huge\""),
+    ] {
+        let mut app = App::default();
+        app.option_defaults
+            .insert("codex".into(), [(id.into(), value.into())].into());
+        app.update(Msg::BackendOptions("codex".into(), catalog()));
+        assert!(app.notice().unwrap().contains(expected));
+    }
+}
+
+#[test]
+fn y_approves_only_requests_that_offer_it() {
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    submit(&mut rt, &mut app);
+    let run_id = app.current().unwrap().active_turn().unwrap().id;
+    let turn = |rt: &mut Runtime, app: &mut App, change| {
+        rt.update(
+            app,
+            Msg::Agent(AgentEvent::Turn {
+                run: run_id,
+                change,
+            }),
+        );
+        rt.compose(app, 110, 24);
+    };
+    turn(
+        &mut rt,
+        &mut app,
+        Change::Started(ConversationRef {
+            provider: "codex".into(),
+            native_id: "a".into(),
+        }),
+    );
+    let request = |id: &str, action: &str| {
+        Change::Requested(naive_client::Request {
+            id: id.into(),
+            kind: "approval".into(),
+            title: "Approval".into(),
+            description: String::new(),
+            responding: false,
+            actions: vec![naive_client::RequestAction {
+                id: action.into(),
+                label: action.into(),
+            }],
+        })
+    };
+    let approve = window_key(&config.keymap, "y");
+    turn(&mut rt, &mut app, request("one", "decline"));
+    assert_eq!(run(&mut rt, &mut app, approve.clone()), Effect::None);
+    turn(&mut rt, &mut app, Change::Resolved("one".into()));
+    turn(&mut rt, &mut app, request("two", "approve"));
+    let effect = run(&mut rt, &mut app, approve);
+    assert!(matches!(effect, Effect::Agent(Action::Respond(r)) if r.action == "approve"));
+}

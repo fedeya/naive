@@ -8,7 +8,7 @@ use mlua::{
 };
 use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, ItemInfo,
-    ItemSnapshot, ItemStatus, Outcome, Request, RequestAction, RunId,
+    ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction, RunId,
 };
 use serde_json::Value;
 
@@ -18,6 +18,7 @@ use crate::Provider;
 pub(crate) enum Output {
     Send(Value),
     Event(AgentEvent),
+    Options(Vec<OptionSpec>),
 }
 
 #[derive(Default)]
@@ -89,6 +90,49 @@ fn snapshot(lua: &Lua, spec: Table) -> Result<ItemSnapshot> {
         },
         text: spec.get("text")?,
     })
+}
+
+fn options(specs: Table) -> Result<Vec<OptionSpec>> {
+    let mut ids = Vec::new();
+    specs
+        .sequence_values::<Table>()
+        .map(|spec| {
+            let spec = spec?;
+            let id = required(&spec, "id")?;
+            if ids.contains(&id) {
+                return Err(mlua::Error::runtime(format!("Duplicate option · {id}")));
+            }
+            ids.push(id.clone());
+            let choices = spec
+                .get::<Table>("choices")?
+                .sequence_values::<Table>()
+                .map(|choice| {
+                    let choice = choice?;
+                    let id = required(&choice, "id")?;
+                    let nested = choice.get::<Option<Table>>("options")?;
+                    Ok(OptionChoice {
+                        label: choice.get::<Option<_>>("label")?.unwrap_or(id.clone()),
+                        detail: choice.get::<Option<_>>("detail")?.unwrap_or_default(),
+                        options: nested.map(options).transpose()?.unwrap_or_default(),
+                        id,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if choices.is_empty() {
+                return Err(mlua::Error::runtime(format!(
+                    "Option has no choices · {id}"
+                )));
+            }
+            Ok(OptionSpec {
+                name: required(&spec, "name")?,
+                default: spec
+                    .get::<Option<_>>("default")?
+                    .unwrap_or_else(|| choices[0].id.clone()),
+                choices,
+                id,
+            })
+        })
+        .collect()
 }
 
 impl Run {
@@ -344,6 +388,19 @@ impl Protocol {
         Ok(self.drain())
     }
 
+    /// Ask for the session options once the connection is ready. The backend can
+    /// publish them later, and again whenever they change.
+    pub fn describe(&mut self) -> Result<Vec<Output>> {
+        if let Some(describe) = self.api.get::<Option<Function>>("options")? {
+            let publish = self.lua.create_function(|lua, specs: Table| {
+                push(lua, Output::Options(options(specs)?));
+                Ok(())
+            })?;
+            describe.call::<()>(publish)?;
+        }
+        Ok(self.drain())
+    }
+
     pub fn command(&mut self, action: Action) -> Result<Vec<Output>> {
         match action {
             Action::Submit(s) => {
@@ -367,7 +424,7 @@ impl Protocol {
                 self.runs.insert(s.run, handle.clone());
                 self.api
                     .get::<Function>("submit")?
-                    .call::<()>((handle, s.text, cwd, native_id))?;
+                    .call::<()>((handle, s.text, cwd, native_id, s.options))?;
             }
             Action::LoadHistory {
                 session,

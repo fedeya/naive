@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use naive_core::{Action, AgentEvent, Capabilities, Change, Outcome};
+use naive_core::{Action, AgentEvent, Capabilities, Change, OptionSpec, Outcome};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -26,6 +26,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub enum Event {
     Capabilities(String, Capabilities),
+    Options(String, Vec<OptionSpec>),
     Agent(AgentEvent),
     Disconnected(String, String),
 }
@@ -91,9 +92,26 @@ impl Host {
                 "Conversation belongs to another backend".into(),
             ));
         }
+        if let Err(reason) = self.connect(name) {
+            return Err(failure(action, reason));
+        }
+        self.workers[name]
+            .try_send(action)
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(a) => {
+                    failure(a, format!("Backend queue full · {name}"))
+                }
+                mpsc::error::TrySendError::Closed(a) => {
+                    failure(a, format!("Backend disconnected · {name}"))
+                }
+            })
+    }
+
+    /// Start the worker unless it already exists.
+    pub fn connect(&mut self, name: &str) -> Result<(), String> {
         if !self.workers.contains_key(name) {
             let Some(provider) = self.registry.get(name).cloned() else {
-                return Err(failure(action, format!("Backend unavailable · {name}")));
+                return Err(format!("Backend unavailable · {name}"));
             };
             let (tx, rx) = mpsc::channel(32);
             let (done, wait) = oneshot::channel();
@@ -111,22 +129,11 @@ impl Host {
                     }
                     let _ = done.send(());
                 });
-            if let Err(e) = worker {
-                return Err(failure(action, e.to_string()));
-            }
+            worker.map_err(|e| e.to_string())?;
             self.workers.insert(name.to_owned(), tx);
             self.shutdown.push(wait);
         }
-        self.workers[name]
-            .try_send(action)
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(a) => {
-                    failure(a, format!("Backend queue full · {name}"))
-                }
-                mpsc::error::TrySendError::Closed(a) => {
-                    failure(a, format!("Backend disconnected · {name}"))
-                }
-            })
+        Ok(())
     }
 
     pub async fn shutdown(self) {
@@ -163,7 +170,7 @@ async fn run(
         return Ok(());
     }
     let Some(command) = protocol.command.take() else {
-        return communicate(protocol, None, actions, events).await;
+        return communicate(&provider.name, protocol, None, actions, events).await;
     };
     let (program, args) = command
         .split_first()
@@ -183,7 +190,7 @@ async fn run(
     // Dropping the UI must also cancel a blocked write to a stalled child.
     let result = tokio::select! {
         _ = events.closed() => Ok(()),
-        result = communicate(protocol, Some(pipes), actions, events) => result,
+        result = communicate(&provider.name, protocol, Some(pipes), actions, events) => result,
     };
     if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
         let _ = child.kill().await;
@@ -192,6 +199,7 @@ async fn run(
 }
 
 async fn communicate(
+    name: &str,
     mut protocol: Protocol,
     mut pipes: Option<Pipes>,
     mut actions: mpsc::Receiver<Action>,
@@ -199,11 +207,22 @@ async fn communicate(
 ) -> io::Result<()> {
     let mut pending = BTreeMap::new();
     let mut output = protocol.drain();
+    let mut described = false;
     loop {
+        if protocol.ready() && !described {
+            described = true;
+            output.extend(protocol.describe().map_err(lua_error)?);
+        }
         for item in output {
             match item {
                 Output::Event(event) => {
                     if events.send(Event::Agent(event)).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                Output::Options(options) => {
+                    let event = Event::Options(name.to_owned(), options);
+                    if events.send(event).await.is_err() {
                         return Ok(());
                     }
                 }

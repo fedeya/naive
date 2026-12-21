@@ -96,6 +96,7 @@ end
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
 - `opts.format_item(item)` returns a label and optionally a detail string and a boolean marker. It defaults to `tostring`. The default filter searches the label with a case-insensitive substring match. Supply `opts.filter(items, query)` to return your own ordered array.
+- Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
 - `naive.projects.list(done)` discovers directories asynchronously and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Both resolve the path asynchronously.
 - `naive.notify(text)` shows a message in the status line.
@@ -235,9 +236,20 @@ end)
 
 Lua controls the placement and lifetime of this standalone view. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
 
+### Session options
+
+`naive.sessions.options()` lists the [options](backends.md#session-options) of the active session with their current values. `ctx.session.options` holds the same list inside a component. `naive.sessions.set_option(id, value)` changes one from a callback, which can set several in order. This mapping switches to a careful setup.
+
+```lua
+naive.keymap.set("n", "<leader>ac", function()
+  naive.sessions.set_option("permissions", "read-only")
+  naive.sessions.set_option("reasoning", "high")
+end, { desc = "Careful mode" })
+```
+
 ### Interactive requests
 
-The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once below all conversation splits. Click an action or focus the list and press `Enter`. In normal mode, `<leader>r` searches actions across all pending requests in the active session. Set `requests = false` in the defaults to hide the list and keep the picker.
+The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once below all conversation splits. Click an action or focus the list and press `Enter`. In normal mode, `<leader>r` searches actions across all pending requests in the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the list and keep the picker.
 
 Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
 
