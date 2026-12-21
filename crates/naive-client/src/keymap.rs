@@ -168,6 +168,10 @@ impl Keymap {
             .map(|m| m.action)
     }
 
+    pub fn hints(&self) -> impl Iterator<Item = (Binding, &str)> {
+        self.bindings.iter().map(|m| (m.action, m.hint.as_str()))
+    }
+
     pub fn hint(&self, action: Binding) -> Option<&str> {
         self.bindings
             .iter()

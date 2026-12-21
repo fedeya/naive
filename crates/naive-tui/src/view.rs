@@ -14,6 +14,7 @@ use tui_input::Input;
 
 use crate::{
     Appearance,
+    editor::Editors,
     input::{Hits, Scroll},
     transcript::Transcripts,
 };
@@ -33,7 +34,7 @@ pub(crate) const SELECTED: Color = Color::Rgb(32, 55, 54);
 pub fn render(
     frame: &mut Frame,
     app: &mut App,
-    editor: &Input,
+    editors: &mut Editors,
     transcripts: &mut Transcripts,
     appearance: Appearance,
     layout: &mut impl Workspace,
@@ -46,7 +47,26 @@ pub fn render(
         return hits;
     }
 
-    let [header, body, status] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(area);
+    if let Some(picker) = app.picker() {
+        let [header, body, status] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(area);
+        header_line(frame, app, header);
+        selection(frame, picker, editors.visible(app), body, &mut hits);
+        status_line(frame, app, status, &hits);
+    } else {
+        let panes = layout.compose(app, area.width, area.height);
+        editors.prune(app);
+        workspace(frame, app, panes, editors, area, &mut hits, transcripts);
+        dim_inactive(
+            frame.buffer_mut(),
+            &hits.panels,
+            app.panel(),
+            appearance.inactive_dim,
+        );
+    }
+    hits
+}
+
+fn header_line(frame: &mut Frame, app: &App, header: Rect) {
     let heading = match (app.picker(), app.current()) {
         (Some(p), _) => p.header.as_str().into(),
         (_, Some(session)) => session.directory.to_string_lossy(),
@@ -64,25 +84,6 @@ pub fn render(
         brand,
     );
     path_line(frame, Line::from(heading).fg(TEXT), title);
-
-    if let Some(picker) = app.picker() {
-        selection(frame, picker, editor, body, &mut hits);
-    } else if app.current().is_some() {
-        let panes = layout.compose(app, body.width, body.height);
-        workspace(frame, app, panes, editor, body, &mut hits, transcripts);
-        dim_inactive(
-            frame.buffer_mut(),
-            &hits.panels,
-            app.panel(),
-            appearance.inactive_dim,
-        );
-        hits.targets.push((header, Command::Pick));
-    } else {
-        welcome(frame, body);
-        hits.targets.push((body, Command::NewSession));
-    }
-    status_line(frame, app, status);
-    hits
 }
 
 fn blend(color: Color, target: Color, amount: f32) -> Color {
@@ -94,7 +95,6 @@ fn blend(color: Color, target: Color, amount: f32) -> Color {
 }
 
 fn dim_inactive(buffer: &mut Buffer, panels: &[(PanelId, Rect)], focus: PanelId, amount: f32) {
-    // A resize can hide the focused panel for one frame before focus recovers.
     if amount == 0.0 || !panels.iter().any(|(id, _)| *id == focus) {
         return;
     }
@@ -206,12 +206,17 @@ fn text_panel(
     focused: PanelId,
     area: Rect,
 ) -> Scroll {
-    let border = if id == focused { MINT } else { LINE };
-    let block = Block::bordered()
-        .border_style(border)
-        .title(format!(" {} ", panel.title).fg(if id == focused { MINT } else { TEXT }));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = if panel.key.is_some() {
+        area
+    } else {
+        let border = if id == focused { MINT } else { LINE };
+        let block = Block::bordered()
+            .border_style(border)
+            .title(format!(" {} ", panel.title).fg(if id == focused { MINT } else { TEXT }));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        inner
+    };
     let lines = panel.lines.as_deref().unwrap_or_default();
     let offset = panel
         .offset
@@ -238,14 +243,14 @@ fn workspace(
     frame: &mut Frame,
     app: &App,
     panes: &[Pane],
-    editor: &Input,
+    editors: &mut Editors,
     body: Rect,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
-    let current = app.current().expect("workspace has a session");
-    let mut content = Rect::default();
-    let mut prompt = Rect::default();
+    let mut status = None;
+    let mut content = None;
+    let mut prompt = None;
     for pane in panes {
         let id = pane.id;
         let bounds = pane.bounds;
@@ -255,19 +260,71 @@ fn workspace(
             bounds.width,
             bounds.height,
         );
+        if id == app.panels.header() {
+            header_line(frame, app, area);
+            hits.targets.push((area, Command::Pick));
+            continue;
+        }
+        if id == app.panels.statusline() {
+            status = Some(area);
+            continue;
+        }
         hits.panels.push((id, area));
         if id == app.panels.transcript() {
-            content = area;
+            content = Some(area);
         } else if id == app.panels.prompt() {
-            prompt = area;
+            prompt = Some(area);
             hits.enter.push((id, Command::Insert));
         } else if let Some(list) = &pane.list {
             crate::list::draw(frame, id, list, id == app.panel(), area, hits);
         } else if let Some(panel) = app.panels.get(id) {
-            let scroll = text_panel(frame, id, panel, app.panel(), area);
-            hits.scrolls.push((id, scroll));
+            if let Some(text) = &panel.input {
+                let editing = app.panel() == id && app.mode() == Mode::Insert;
+                let input = editors.field(id, text);
+                field(frame, input, area, &panel.title, editing);
+                hits.targets.push((area, Command::EditField(id)));
+                hits.enter.push((id, Command::EditField(id)));
+            } else {
+                let scroll = text_panel(frame, id, panel, app.panel(), area);
+                if panel.scrollable {
+                    hits.scrolls.push((id, scroll));
+                }
+            }
         }
     }
+    if let Some(content) = content {
+        if let Some(current) = app.current() {
+            transcript(
+                frame,
+                app,
+                current,
+                content,
+                prompt.is_some(),
+                hits,
+                transcripts,
+            );
+        } else {
+            welcome(frame, content);
+            hits.targets.push((content, Command::NewSession));
+        }
+    }
+    if let (Some(prompt), Some(current)) = (prompt, app.current()) {
+        composer(frame, app, current, prompt, editors.visible(app), hits);
+    }
+    if let Some(status) = status {
+        status_line(frame, app, status, hits);
+    }
+}
+
+fn transcript(
+    frame: &mut Frame,
+    app: &App,
+    current: &naive_client::Session,
+    content: Rect,
+    has_prompt: bool,
+    hits: &mut Hits,
+    transcripts: &mut Transcripts,
+) {
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
         let can_interrupt = caps.is_none_or(|c| c.interrupt);
@@ -295,7 +352,9 @@ fn workspace(
             transcripts.draw(frame, history.inner(Margin::new(2, 0)), app, current)
         {
             // Normal-mode scrolling from the prompt follows its transcript.
-            hits.scrolls.push((app.panels.prompt(), scroll.clone()));
+            if has_prompt {
+                hits.scrolls.push((app.panels.prompt(), scroll.clone()));
+            }
             hits.scrolls.push((app.panels.transcript(), scroll));
         }
         if let Some(message) = alert {
@@ -365,7 +424,17 @@ fn workspace(
             _ => welcome(frame, content),
         }
     }
-    let editing = app.mode() == Mode::Insert;
+}
+
+fn composer(
+    frame: &mut Frame,
+    app: &App,
+    current: &naive_client::Session,
+    prompt: Rect,
+    editor: &Input,
+    hits: &mut Hits,
+) {
+    let editing = app.mode() == Mode::Insert && app.panel() == app.panels.prompt();
     let border = if editing {
         LILAC
     } else if app.panel() == app.panels.prompt() {
@@ -387,7 +456,7 @@ fn workspace(
             format!(" {} ", backend_label(app.backend(current.id))).fg(border),
             format!("· {status} ").fg(color),
         ]));
-    if app.anchor(current.id).is_some() {
+    if hits.visible(app.panels.transcript()) && app.anchor(current.id).is_some() {
         let end = app.keymap.hint(Binding::Follow).unwrap_or("End");
         block = block.title(
             Line::from(format!(" {end} follow "))
@@ -433,7 +502,7 @@ fn shortcut(app: &App, binding: Binding) -> &str {
     app.keymap.hint(binding).unwrap_or_default()
 }
 
-fn status_line(frame: &mut Frame, app: &App, area: Rect) {
+fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits) {
     let (mode, color) = match app.mode() {
         Mode::Normal => (" NORMAL ", MINT),
         Mode::Insert => (" INSERT ", LILAC),
@@ -447,20 +516,21 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect) {
             "Ctrl-C quit".into(),
         ]
     } else if app.mode() == Mode::Insert {
-        vec!["Enter send".into(), "Esc normal".into()]
+        let action = if app.field_focused() {
+            "Enter submit"
+        } else {
+            "Enter send"
+        };
+        vec![action.into(), "Esc normal".into()]
     } else if app
         .panels
         .get(app.panel())
         .is_some_and(|p| p.list.is_some())
     {
         vec!["↑↓ select".into(), "Enter open".into(), "Esc back".into()]
-    } else if app.panel() == app.panels.prompt() {
+    } else if app.panel() == app.panels.prompt() || app.field_focused() {
         vec!["Enter edit".into(), "Esc back".into()]
-    } else if app
-        .panels
-        .get(app.panel())
-        .is_some_and(|p| p.lines.is_some())
-    {
+    } else if app.panels.get(app.panel()).is_some_and(|p| p.scrollable) {
         vec!["↑↓ scroll".into(), "Esc back".into()]
     } else {
         let mut hints = vec![];
@@ -470,7 +540,7 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect) {
                 hints.push(format!("{keys} {label}"));
             }
         };
-        if app.current().is_some() {
+        if hits.visible(app.panels.prompt()) {
             add(Binding::Insert, "write");
         }
         add(Binding::NewSession, "new");
@@ -563,11 +633,10 @@ mod tests {
         runtime: &mut Runtime,
     ) -> Hits {
         let mut editors = Editors::default();
-        let input = editors.visible(app);
         render(
             frame,
             app,
-            input,
+            &mut editors,
             &mut Transcripts::default(),
             appearance,
             runtime,
@@ -705,8 +774,7 @@ mod tests {
         assert_eq!(app.panel(), first);
         assert_eq!(app.panels.get(first).unwrap().offset, 4);
         assert_eq!(app.panels.get(second).unwrap().offset, 0);
-        let narrow = panel_hits(&mut app, 80);
-        app.dispatch(narrow.recover_focus(&app).unwrap());
+        panel_hits(&mut app, 80);
         assert_eq!(app.panel(), app.panels.transcript());
         let wide = panel_hits(&mut app, 110);
         press(&mut app, &wide, Char('l'), KeyModifiers::CONTROL);
@@ -743,12 +811,7 @@ mod tests {
         press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
         let sessions = app.panel();
         assert_eq!(
-            app.panels
-                .get(sessions)
-                .unwrap()
-                .list
-                .as_ref()
-                .map(|l| l.key.as_str()),
+            app.panels.get(sessions).unwrap().key.as_deref(),
             Some("sessions")
         );
         assert_eq!(app.mode(), Mode::Normal);
@@ -807,7 +870,7 @@ mod tests {
             &file,
             r#"
             local ui = naive.ui
-            ui.sidebar = function(ctx)
+            require("naive.defaults").setup { sidebar = function(ctx)
               if ctx.width >= 100 then
                 ctx.sessions[1], ctx.sessions[2] = ctx.sessions[2], ctx.sessions[1]
               end
@@ -816,7 +879,7 @@ mod tests {
                 row_height = 2, render = function() return { "Review", "API" } end,
                 on_activate = function(item) naive.sessions.focus(item.id) end,
               }
-            end
+            end }
         "#,
         )
         .unwrap();
@@ -888,6 +951,78 @@ mod tests {
     }
 
     #[test]
+    fn browser_owns_the_full_frame_and_enter_never_submits_the_agent_draft() {
+        use crate::editor::Edit;
+        use crossterm::event::{KeyCode::*, KeyEvent};
+        use naive_client::{Effect, Msg, PendingKeys};
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/browser.lua");
+        let mut config = Source::Explicit(path).load().unwrap();
+        let mut app = App::default();
+        app.keymap = config.keymap;
+        app.open("/alpha".into());
+        let alpha = app.current().unwrap().id;
+        app.open("/beta".into());
+        let beta = app.current().unwrap().id;
+        app.dispatch(Command::SetDraft {
+            session: beta,
+            text: "unsent".into(),
+        });
+        let original = app.saved_state();
+        let mut pending = PendingKeys::default();
+        let mut editors = Editors::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        let mut hits = Hits::default();
+        let mut step = |app: &mut App, event: Event| {
+            terminal
+                .draw(|frame| {
+                    hits = render(
+                        frame,
+                        app,
+                        &mut editors,
+                        &mut Transcripts::default(),
+                        Appearance::default(),
+                        &mut config.runtime,
+                    );
+                })
+                .unwrap();
+            let command =
+                input::command(app, &hits, &mut pending, &event).or_else(|| {
+                    match editors.edit(app, &event) {
+                        Some(Edit::Changed(command)) => Some(command),
+                        _ => None,
+                    }
+                });
+            if let Some(command) = command {
+                let update = config.runtime.update(app, Msg::Command(command));
+                assert_eq!(update.effect, Effect::None);
+            }
+            hits.panels.clone()
+        };
+        let key = |code| Event::Key(KeyEvent::from(code));
+        step(&mut app, key(Char(' ')));
+        step(&mut app, key(Char('b')));
+        let panels = step(&mut app, key(Char('i')));
+        assert_eq!(panels[0].1, Rect::new(0, 0, 100, 1));
+        assert_eq!(panels[2].1, Rect::new(0, 15, 100, 1));
+        assert!(app.field_focused());
+        step(&mut app, Event::Paste("alpha".into()));
+        step(&mut app, key(Enter));
+        assert_eq!(app.saved_state(), original);
+        step(
+            &mut app,
+            Event::Key(KeyEvent::new(Char('j'), KeyModifiers::CONTROL)),
+        );
+        step(&mut app, key(Char('i')));
+        assert_eq!(app.mode(), Mode::Normal);
+        step(&mut app, key(Enter));
+        assert_eq!(app.current().unwrap().id, alpha);
+        let restored = step(&mut app, key(Esc));
+        assert!(restored.iter().any(|(id, _)| *id == app.panels.prompt()));
+        assert_eq!(app.sessions()[beta.index()].draft, "unsent");
+    }
+
+    #[test]
     fn hidden_panels_and_picker_keep_navigation_inside_the_visible_layout() {
         use crossterm::event::KeyCode::Char;
         let mut app = App::default();
@@ -946,15 +1081,25 @@ mod tests {
     #[test]
     fn new_session_shortcut_and_picker_hints_follow_focus_without_a_new_mode() {
         let mut app = App::default();
-        app.keymap = naive_client::Keymap::new(',');
-        app.keymap.set(",c", Some("sessions.new")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        std::fs::write(
+            &file,
+            r#"
+            naive.g.mapleader = ","
+            naive.keymap.set("n","<leader>c",require("naive.pickers").new_session)
+        "#,
+        )
+        .unwrap();
+        let mut config = Source::Explicit(file).load().unwrap();
+        app.keymap = config.keymap;
         app.open("/app".into());
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
         let mut screen = |app: &mut App| {
             let mut hits = Hits::default();
             terminal
                 .draw(|frame| {
-                    hits = draw(frame, app, Appearance::default(), &mut bundled());
+                    hits = draw(frame, app, Appearance::default(), &mut config.runtime);
                 })
                 .unwrap();
             let text: String = terminal

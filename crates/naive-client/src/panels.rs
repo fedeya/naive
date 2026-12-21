@@ -19,13 +19,15 @@ pub enum ItemId {
 
 pub struct Panel {
     pub title: String,
+    pub key: Option<String>,
+    pub input: Option<String>,
+    pub scrollable: bool,
     pub lines: Option<Vec<String>>,
     pub offset: usize,
     pub list: Option<ListState>,
 }
 
 pub struct ListState {
-    pub key: String,
     pub cursor: Option<ItemId>,
     active: Option<ItemId>,
     follow_active: bool,
@@ -46,6 +48,9 @@ impl Registry {
             id,
             Panel {
                 title,
+                key: None,
+                input: None,
+                scrollable: lines.is_some(),
                 lines,
                 offset: 0,
                 list: None,
@@ -55,10 +60,12 @@ impl Registry {
     }
 }
 
-/// The client keeps handles to its two editing surfaces. Additional instances
+/// The client keeps handles to native surfaces. Additional instances
 /// share the same registry, regardless of their title or renderer.
 pub struct Panels {
     registry: Registry,
+    header: PanelId,
+    statusline: PanelId,
     transcript: PanelId,
     prompt: PanelId,
     focused: PanelId,
@@ -70,6 +77,8 @@ impl Default for Panels {
         let transcript = registry.insert("Transcript".into(), None);
         let prompt = registry.insert("Prompt".into(), None);
         Self {
+            header: registry.insert("Header".into(), None),
+            statusline: registry.insert("Status".into(), None),
             registry,
             transcript,
             prompt,
@@ -79,6 +88,18 @@ impl Default for Panels {
 }
 
 impl Panels {
+    pub fn header(&self) -> PanelId {
+        self.header
+    }
+
+    pub fn statusline(&self) -> PanelId {
+        self.statusline
+    }
+
+    pub fn focusable(&self, id: PanelId) -> bool {
+        id != self.header && id != self.statusline && self.get(id).is_some()
+    }
+
     pub fn transcript(&self) -> PanelId {
         self.transcript
     }
@@ -103,6 +124,55 @@ impl Panels {
         self.registry.insert(title.into(), None)
     }
 
+    // Reuse only a view with the same key and kind. A replaced view gets a
+    // fresh handle so its queued actions cannot reach the replacement.
+    fn view(
+        &mut self,
+        key: &str,
+        title: String,
+        matches: impl Fn(&Panel) -> bool,
+    ) -> (PanelId, &mut Panel) {
+        let existing = self
+            .iter()
+            .find(|(_, p)| p.key.as_deref() == Some(key) && matches(p))
+            .map(|(id, _)| id);
+        let id = existing.unwrap_or_else(|| self.register(String::new()));
+        let panel = self.registry.entries.get_mut(&id).unwrap();
+        panel.key = Some(key.into());
+        panel.title = title;
+        (id, panel)
+    }
+
+    pub fn text(&mut self, key: &str, title: String, text: &str, scrollable: bool) -> PanelId {
+        let (id, panel) = self.view(key, title, |p| p.lines.is_some());
+        let lines = text_lines(text);
+        panel.offset = if scrollable {
+            panel.offset.min(lines.len().saturating_sub(1))
+        } else {
+            0
+        };
+        panel.scrollable = scrollable;
+        panel.lines = Some(lines);
+        id
+    }
+
+    pub fn input(&mut self, key: &str, title: String, initial: String) -> PanelId {
+        let (id, panel) = self.view(key, title, |p| p.input.is_some());
+        panel.input.get_or_insert(initial);
+        id
+    }
+
+    pub(crate) fn edit(&mut self, id: PanelId, text: String) {
+        if let Some(value) = self
+            .registry
+            .entries
+            .get_mut(&id)
+            .and_then(|p| p.input.as_mut())
+        {
+            *value = text;
+        }
+    }
+
     pub fn list(
         &mut self,
         key: &str,
@@ -110,20 +180,13 @@ impl Panels {
         active: Option<ItemId>,
         follow_active: bool,
     ) -> PanelId {
-        let existing = self
-            .iter()
-            .find(|(_, p)| p.list.as_ref().is_some_and(|l| l.key == key))
-            .map(|(id, _)| id);
-        let id = existing.unwrap_or_else(|| self.register(String::new()));
-        let panel = self.registry.entries.get_mut(&id).unwrap();
-        panel.title = title;
+        let (id, panel) = self.view(key, title, |p| p.list.is_some());
         let cursor = panel
             .list
             .take()
             .filter(|old| !follow_active || old.active == active)
             .and_then(|old| old.cursor);
         panel.list = Some(ListState {
-            key: key.into(),
             cursor,
             active,
             follow_active,
@@ -131,10 +194,10 @@ impl Panels {
         id
     }
 
-    pub fn retain_lists(&mut self, keep: impl Fn(PanelId) -> bool) {
+    pub fn retain_views(&mut self, keep: impl Fn(PanelId) -> bool) {
         let removed: Vec<_> = self
             .iter()
-            .filter(|(id, p)| p.list.is_some() && !keep(*id))
+            .filter(|(id, p)| p.key.is_some() && !keep(*id))
             .map(|(id, _)| id)
             .collect();
         for id in removed {
@@ -151,16 +214,12 @@ impl Panels {
     }
 
     pub fn add_text(&mut self, title: impl Into<String>, text: impl AsRef<str>) -> PanelId {
-        let lines = text
-            .as_ref()
-            .lines()
-            .map(|line| line.replace(char::is_control, " "))
-            .collect();
+        let lines = text_lines(text.as_ref());
         self.registry.insert(title.into(), Some(lines))
     }
 
     pub fn remove(&mut self, id: PanelId) -> bool {
-        if [self.transcript, self.prompt].contains(&id) {
+        if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
             return false;
         }
         if self.registry.entries.remove(&id).is_none() {
@@ -173,7 +232,7 @@ impl Panels {
     }
 
     pub(crate) fn focus(&mut self, id: PanelId) -> bool {
-        if id == self.focused || self.get(id).is_none() {
+        if id == self.focused || !self.focusable(id) {
             return false;
         }
         if let Some(list) = self
@@ -197,4 +256,10 @@ impl Panels {
             panel.offset = panel.offset.min(last).saturating_add_signed(step).min(last);
         }
     }
+}
+
+fn text_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.replace(char::is_control, " "))
+        .collect()
 }

@@ -58,6 +58,8 @@ pub enum Command {
         step: isize,
         height: usize,
     },
+    EditField(PanelId),
+    SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
     Activate(PanelId, Option<ItemId>),
     Alternate,
@@ -206,6 +208,32 @@ impl App {
             return;
         }
         self.mode = Mode::Normal;
+    }
+
+    /// Resolve focus before rendering so a hidden field cannot consume input.
+    pub fn reconcile_focus(&mut self, visible: impl Iterator<Item = PanelId>) {
+        let mut fallback = None;
+        for id in visible {
+            if id == self.panel() {
+                fallback = None;
+                break;
+            }
+            if self.panels.focusable(id) && (fallback.is_none() || id == self.panels.transcript()) {
+                fallback = Some(id);
+            }
+        }
+        if let Some(id) = fallback {
+            self.focus_panel(id);
+        }
+        if self.panel() != self.panels.prompt() && !self.field_focused() {
+            self.mode = Mode::Normal;
+        }
+    }
+
+    pub fn field_focused(&self) -> bool {
+        self.panels
+            .get(self.panel())
+            .is_some_and(|p| p.input.is_some())
     }
 
     pub fn picker(&self) -> Option<&Picker> {
@@ -537,6 +565,13 @@ impl App {
                 step,
                 height,
             } => self.panels.scroll(panel, step, height),
+            Command::EditField(id) => {
+                if self.panels.get(id).is_some_and(|p| p.input.is_some()) {
+                    self.focus_panel(id);
+                    self.mode = Mode::Insert;
+                }
+            }
+            Command::SetField(id, text) => self.panels.edit(id, text),
             Command::SelectItem(panel, key) => {
                 self.panels.select(panel, Some(key));
             }
@@ -602,6 +637,9 @@ impl App {
                 if self.workspace.set_draft(session, text).is_none() {
                     self.notice = Some("Unknown session".into());
                 }
+            }
+            Command::Submit if self.field_focused() => {
+                return Effect::Ui(UiEvent::Activate(self.panel(), None));
             }
             Command::Submit => {
                 if let Some(error) = self

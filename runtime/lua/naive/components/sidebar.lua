@@ -1,4 +1,4 @@
-local ui = naive.ui
+local ui = require("naive.ui")
 local pickers = require("naive.pickers")
 
 local activity = {
@@ -32,7 +32,7 @@ return function(ctx)
     key = "sessions",
     title = "Sessions",
     heading = "  Sessions  " .. #ctx.sessions,
-    button = "  + New session  " .. ctx.new_session_hint,
+    button = "  + New session  " .. (naive.keymap.hint(pickers.new_session) or ""),
     on_button = pickers.new_session,
     items = ctx.sessions,
     active = ctx.active,

@@ -32,11 +32,10 @@ fn item_key(value: Value) -> Result<ItemId> {
 }
 
 impl ListSpec {
-    pub(super) fn parse(spec: &Table) -> Result<Self> {
-        let key = spec.get::<String>("key")?;
+    pub(super) fn parse(spec: &Table, key: String, title: String) -> Result<Self> {
         let row_height = spec.get::<Option<u16>>("row_height")?.unwrap_or(1);
-        if key.is_empty() || row_height == 0 {
-            return Err(Error::runtime("Lists need a key and a positive row height"));
+        if row_height == 0 {
+            return Err(Error::runtime("Lists need a positive row height"));
         }
         let mut items = HashMap::new();
         let mut keys = Vec::new();
@@ -56,10 +55,7 @@ impl ListSpec {
             ));
         }
         Ok(Self {
-            title: clean(
-                spec.get::<Option<String>>("title")?
-                    .unwrap_or_else(|| key.clone()),
-            ),
+            title,
             heading: spec.get::<Option<String>>("heading")?.map(clean),
             key,
             button,

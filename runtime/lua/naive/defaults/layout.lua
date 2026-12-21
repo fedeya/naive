@@ -1,22 +1,31 @@
-local ui = naive.ui
+local ui = require("naive.ui")
 
-return function(ctx)
-  local columns = {}
-  if ctx.width >= 72 and ui.sidebar then
-    local sidebar = ui.sidebar(ctx)
+return function(ctx, components)
+  local header = components.header and components.header(ctx)
+  local status = components.statusline and components.statusline(ctx)
+  local height = ctx.height - (header and header.height or 0) - (status and status.height or 0)
+  local columns, main = {}, {}
+  for _, component in ipairs({ components.transcript, components.composer }) do
+    if component then main[#main + 1] = component(ctx) end
+  end
+  if components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then
+    local sidebar = components.sidebar(ctx)
     if sidebar then
-      sidebar.width = sidebar.width or 29
+      if #main > 0 then sidebar.width = sidebar.width or 29 end
       columns[#columns + 1] = sidebar
     end
   end
-
-  columns[#columns + 1] = ui.column { ctx.transcript, ctx.prompt }
-  if ctx.width >= 98 and #ctx.panels > 0 then
+  if #main > 0 then columns[#columns + 1] = ui.column(main) end
+  if ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
     local panels = { width = 26 }
-    for i = 1, math.min(#ctx.panels, ctx.height // 3) do
+    for i = 1, math.min(#ctx.panels, height // 3) do
       panels[i] = ctx.panels[i]
     end
     columns[#columns + 1] = ui.column(panels)
   end
-  return ui.row(columns)
+  local rows = {}
+  if header then rows[#rows + 1] = header end
+  rows[#rows + 1] = ui.row(columns)
+  if status then rows[#rows + 1] = status end
+  return ui.column(rows)
 end

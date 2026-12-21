@@ -2,13 +2,14 @@
 use std::collections::HashMap;
 
 use crossterm::event::Event;
-use naive_client::{App, Command, Mode, SessionId};
+use naive_client::{App, Command, Mode, PanelId, SessionId};
 use tui_input::{Input, backend::crossterm::to_input_request};
 
 #[derive(Default)]
 pub struct Editors {
     query: Input,
     drafts: HashMap<SessionId, Input>,
+    fields: HashMap<PanelId, Input>,
 }
 
 impl Editors {
@@ -27,11 +28,27 @@ impl Editors {
         input
     }
 
+    pub fn prune(&mut self, app: &App) {
+        self.fields.retain(|id, _| app.panels.get(*id).is_some());
+    }
+
+    pub fn field(&mut self, id: PanelId, text: &str) -> &mut Input {
+        let field = self.fields.entry(id).or_default();
+        if field.value() != text {
+            *field = Input::from(text);
+        }
+        field
+    }
+
     pub fn edit(&mut self, app: &App, event: &Event) -> Option<Edit> {
         if app.picker().is_none() && app.mode() != Mode::Insert {
             return None;
         }
-        let input = self.visible(app);
+        let input = if app.picker().is_none() && app.field_focused() {
+            self.field(app.panel(), app.panels.get(app.panel())?.input.as_deref()?)
+        } else {
+            self.visible(app)
+        };
         if let Event::Paste(text) = event {
             paste(input, text);
         } else {
@@ -43,6 +60,8 @@ impl Editors {
         let text = input.value().to_owned();
         Some(Edit::Changed(if app.picker().is_some() {
             Command::Filter(text)
+        } else if app.field_focused() {
+            Command::SetField(app.panel(), text)
         } else {
             Command::SetDraft {
                 session: app.current()?.id,

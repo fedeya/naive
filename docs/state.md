@@ -37,7 +37,9 @@ The [UI Lua runtime](../crates/naive-runtime/src/runtime.rs) stays on the UI thr
 
 Each [Lua backend](backends.md) runs in its own worker with a separate Lua state. The [client](../crates/naive-client/src/lib.rs) applies a `Msg` synchronously and returns an `Update`. The [CLI loop](../crates/naive-cli/src/main.rs) runs its effect, schedules a frame when needed, and keeps reading input during filesystem operations and agent turns. The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) maps protocol identifiers to local turns. See [streaming and interruptions](render.md) for runtime behavior and test results.
 
-The [workspace runtime](../crates/naive-runtime/src/workspace.rs) invokes `naive.ui.workspace(ctx)` for the available body size. [Taffy](../crates/naive-ui/src/layout.rs) allocates rectangles for native surfaces and Lua lists. The runtime retains the Lua items and callbacks until the next composition. A cursor movement refreshes visible rows without rerunning the layout. Agent text deltas and final text reuse the existing workspace snapshot. The transcript updates separately.
+The [workspace runtime](../crates/naive-runtime/src/workspace.rs) calls the renderer installed with [`naive.ui.root`](ui.md#lua-workspace) for the full viewport. [Taffy](../crates/naive-ui/src/layout.rs) allocates rectangles for native surfaces, lists, text, and input fields. The client reconciles focus before rendering rows. If the focused view disappears, focus moves to the visible transcript or the first focusable view and insert mode ends. A Lua input stores its value by panel ID until the view disappears. Submitting it calls its Lua handler and leaves the session draft alone.
+
+The runtime retains the Lua items and callbacks until the next composition. A cursor movement refreshes visible rows without rerunning the layout. Agent text deltas and final text reuse the existing workspace snapshot. The transcript updates separately.
 
 ## What other projects do
 

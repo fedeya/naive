@@ -117,6 +117,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
             map.describe(&keys, desc);
         }
     }
+    runtime.install_hints(&map)?;
     let title_model = settings.get::<Option<String>>("title_model")?;
     if title_model.as_ref().is_some_and(|m| {
         m.is_empty() || m.starts_with('-') || m.chars().any(|c| c.is_whitespace() || c.is_control())

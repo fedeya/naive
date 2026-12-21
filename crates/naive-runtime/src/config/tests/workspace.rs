@@ -9,28 +9,28 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     app.open("/a".into());
     app.open("/b".into());
     let runtime = &mut config.runtime;
-    let panes = runtime.compose(&mut app, 120, 22);
-    assert_eq!(panes.len(), 5);
+    let panes = runtime.compose(&mut app, 120, 24);
+    assert_eq!(panes.len(), 7);
     assert_eq!(
-        panes[2].bounds,
+        panes[3].bounds,
         Bounds {
             x: 80,
-            y: 0,
+            y: 1,
             width: 40,
             height: 9
         }
     );
     assert_eq!(
-        panes[3].bounds,
+        panes[4].bounds,
         Bounds {
             x: 0,
-            y: 9,
+            y: 10,
             width: 120,
             height: 10
         }
     );
-    assert_eq!(panes[2].list.as_ref().unwrap().rows.len(), 2);
-    let old = panes[2].id;
+    assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 2);
+    let old = panes[3].id;
     let id = app.current().unwrap().id;
     run(
         runtime,
@@ -44,20 +44,20 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
         run(runtime, &mut app, Command::Submit),
         Effect::Agent(Action::Submit(_))
     ));
-    let panes = runtime.compose(&mut app, 120, 22);
+    let panes = runtime.compose(&mut app, 120, 24);
     assert_eq!(
-        panes[1].list.as_ref().unwrap().rows[0].key,
+        panes[2].list.as_ref().unwrap().rows[0].key,
         ItemId::Integer(2)
     );
-    assert_eq!(panes[2].list.as_ref().unwrap().rows.len(), 1);
+    assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
-    let panes = runtime.compose(&mut app, 120, 22);
-    assert_eq!(panes.len(), 3);
+    let panes = runtime.compose(&mut app, 120, 24);
+    assert_eq!(panes.len(), 5);
     assert_eq!(
-        panes[0].bounds,
+        panes[1].bounds,
         Bounds {
             x: 0,
-            y: 0,
+            y: 1,
             width: 29,
             height: 22
         }
@@ -76,7 +76,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     let mut runtime = parse(
         r#"
         local ui = naive.ui
-        ui.sidebar = function(ctx)
+        ui.root(function(ctx)
           local function list(key)
             return ui.list {
               key = key,
@@ -86,7 +86,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
             }
           end
           return ui.column { list("one"), list("two") }
-        end
+        end)
     "#,
     )
     .unwrap()
@@ -125,9 +125,9 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
 fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
     let mut runtime = parse(
         r#"
-        local sidebar = naive.ui.sidebar
+        local sidebar = require("naive.components.sidebar")
         builds, renders = 0, 0
-        naive.ui.sidebar = function(ctx)
+        require("naive.defaults").setup { sidebar = function(ctx)
           builds = builds + 1
           local view = sidebar(ctx)
           local render = view.render
@@ -136,7 +136,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
             return render(...)
           end
           return view
-        end
+        end }
     "#,
     )
     .unwrap()
@@ -158,7 +158,7 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
     else {
         panic!("expected submission")
     };
-    runtime.compose(&mut app, 100, 12);
+    runtime.compose(&mut app, 100, 14);
     for _ in 0..50 {
         let update = runtime.update(
             &mut app,
@@ -171,11 +171,11 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
             }),
         );
         assert!(update.redraw);
-        runtime.compose(&mut app, 100, 12);
+        runtime.compose(&mut app, 100, 14);
     }
     assert_eq!(runtime.lua.globals().get::<usize>("builds").unwrap(), 1);
     assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 5);
-    runtime.compose(&mut app, 100, 14);
+    runtime.compose(&mut app, 100, 16);
     assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 11);
 }
 
@@ -183,15 +183,17 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
 fn broken_views_leave_usable_native_surfaces_and_can_recover() {
     for broken in [
         "error('bad sidebar')",
+        "return naive.ui.surface(ctx.surfaces.prompt)",
+        "return naive.ui.column { naive.ui.text('a', { key = 'same' }), naive.ui.text('b', { key = 'same' }) }",
         "local view = sidebar(ctx); view.items[2] = view.items[1]; return view",
         "local view = sidebar(ctx); view.render = function() error('bad row') end; return view",
         "local view = naive.ui.column {}; view[1] = view; return view",
     ] {
         let mut config = parse(&format!(
             r#"
-            local sidebar = naive.ui.sidebar
-            naive.ui.sidebar = function(ctx) {broken} end
-            naive.keymap.set("n", "<leader>b", function() naive.ui.sidebar = sidebar end)
+            local sidebar = require("naive.components.sidebar")
+            require("naive.defaults").setup {{ sidebar = function(ctx) {broken} end }}
+            naive.keymap.set("n", "<leader>b", function() require("naive.defaults").setup() end)
         "#
         ))
         .unwrap();
@@ -199,14 +201,134 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         let mut app = App::default();
         app.open("/project".into());
         let panes = runtime.compose(&mut app, 100, 12);
-        assert_eq!(panes.len(), 2);
+        assert_eq!(panes.len(), 3);
         assert_eq!(panes[0].id, app.panels.transcript());
         assert_eq!(panes[1].id, app.panels.prompt());
         assert!(app.notice().unwrap().contains("Lua"));
         let prompt = app.panels.prompt();
         run(runtime, &mut app, Command::FocusPanel(prompt));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 2);
-        run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);
+        run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
+        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 5);
     }
+}
+
+#[test]
+fn defaults_can_hide_or_replace_each_component_without_special_ui_fields() {
+    let mut runtime = parse(
+        r#"
+        local ui = require("naive.ui")
+        assert(ui == naive.ui and ui.sidebar == nil and ui.workspace == nil)
+        require("naive.defaults").setup {
+          header = false, statusline = false, sidebar = false, composer = false,
+          transcript = function(ctx)
+            assert(ctx.new_session_hint == nil)
+            return ui.text("No session required")
+          end,
+        }
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    for width in [60, 120] {
+        let panes = runtime.compose(&mut app, width, 18);
+        assert_eq!(panes.len(), 1);
+        assert_eq!(
+            panes[0].bounds,
+            Bounds {
+                x: 0,
+                y: 0,
+                width,
+                height: 18
+            }
+        );
+        assert_eq!(app.panel(), panes[0].id);
+        assert_eq!(
+            app.panels
+                .get(app.panel())
+                .unwrap()
+                .lines
+                .as_deref()
+                .unwrap(),
+            ["No session required"]
+        );
+        app.open("/work".into());
+    }
+}
+
+#[test]
+fn reusing_components_and_function_hints_respects_remaps() {
+    let mut runtime = parse(
+        r#"
+        local ui = require("naive.ui")
+        local transcript = require("naive.components.transcript")
+        local composer = require("naive.components.composer")
+        local action = function() end
+        naive.g.mapleader = ","
+        naive.keymap.set("n","<leader>r",action)
+        naive.keymap.del("n","<leader>n")
+        ui.root(function(ctx)
+          assert(naive.keymap.hint(action) == ",r")
+          assert(naive.keymap.hint(require("naive.pickers").new_session) == nil)
+          return ui.column { composer(ctx), transcript(ctx) }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/app".into());
+    let panes = runtime.compose(&mut app, 90, 18);
+    assert!(app.notice().is_none());
+    assert_eq!(panes[0].id, app.panels.prompt());
+    assert_eq!(panes[1].id, app.panels.transcript());
+}
+
+#[test]
+fn resizing_a_custom_root_retires_the_field_without_touching_drafts() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.column {
+            ui.stack {
+              active = ctx.width >= 80 and 1 or 2,
+              ui.input { key = "field", on_submit = function(text) naive.notify(text) end },
+              ui.scroll { key = "log", text = "one\ntwo\nthree" },
+            }
+          }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    let before = app.saved_state();
+    let input = runtime.compose(&mut app, 100, 12)[0].id;
+    run(&mut runtime, &mut app, Command::EditField(input));
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SetField(input, "search".into()),
+    );
+    assert_eq!(app.mode(), Mode::Insert);
+    let log = runtime.compose(&mut app, 60, 12)[0].id;
+    assert_eq!(app.mode(), Mode::Normal);
+    assert_eq!(app.panel(), log);
+    assert!(app.panels.get(input).is_none());
+    run(&mut runtime, &mut app, Command::Activate(input, None));
+    assert!(app.notice().is_none());
+    run(
+        &mut runtime,
+        &mut app,
+        Command::ScrollPanel {
+            panel: log,
+            step: 1,
+            height: 2,
+        },
+    );
+    assert_eq!(app.panels.get(log).unwrap().offset, 1);
+    assert_eq!(before, app.saved_state());
 }

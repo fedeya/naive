@@ -1,6 +1,10 @@
 -- Run with: naive --config examples/board.lua
 local ui = naive.ui
-local original = ui.workspace
+local original = ui.root()
+local transcript = require("naive.components.transcript")
+local header = require("naive.components.header")
+local statusline = require("naive.components.statusline")
+local composer = require("naive.components.composer")
 local show_board = true
 
 naive.keymap.set("n", "<leader>b", function()
@@ -25,8 +29,8 @@ local function lane(name, items, active)
   }
 end
 
-ui.workspace = function(ctx)
-  if not show_board or ctx.width < 72 or ctx.height < 12 then
+ui.root(function(ctx)
+  if not ctx.active or not show_board or ctx.width < 72 or ctx.height < 14 then
     return original(ctx)
   end
   local attention, running, other = {}, {}, {}
@@ -40,13 +44,15 @@ ui.workspace = function(ctx)
     items[#items + 1] = s
   end
   return ui.column {
+    header(ctx),
     ui.row {
-      height = math.min(9, ctx.height // 2),
+      height = math.min(9, (ctx.height - 2) // 2),
       lane("Attention", attention, ctx.active),
       lane("Running", running, ctx.active),
       lane("Other", other, ctx.active),
     },
-    ctx.transcript,
-    ctx.prompt,
+    transcript(ctx),
+    composer(ctx),
+    statusline(ctx),
   }
-end
+end)

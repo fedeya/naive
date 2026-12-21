@@ -99,69 +99,81 @@ You can register a panel from `init.lua` or an action callback. The current text
 
 ## Initial primitives
 
-Use `naive.ui.row` and `naive.ui.column` to arrange surfaces. A leaf can be a native surface from the workspace context or a `naive.ui.list` that renders Lua items as text, lines, or styled spans. The same primitives power the bundled interface and the [session board](../examples/board.lua).
+Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Each constructor returns a Lua table. Set `width` or `height` in terminal cells. Flexible siblings share the remaining space along the layout axis.
+
+| Constructor | Behavior |
+|---|---|
+| `ui.row { left, right }` | Arrange views horizontally. |
+| `ui.column { top, bottom }` | Arrange views vertically. |
+| `ui.stack { active = 2, first, second }` | Return just the selected child. The index starts at one and defaults to one. |
+| `ui.text("One\nTwo", { height = 2 })` | Draw literal, borderless lines clipped to the available width. The second argument can be omitted. |
+| `ui.scroll { key = "log", text = log }` | Show text with independent scrolling by keyboard or wheel. |
+| `ui.input { key = "search", height = 1, initial = "", on_submit = search }` | Edit one line. Press `i` or click to edit. `Enter` calls `search(value)`. |
+| `ui.list { key = "results", ... }` | Render selectable items using the [list contract](#list-contract). |
+| `ui.span("Ready", "accent")` | Style part of a list row. |
+| `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
+
+Give every input, scroll view, and list a unique, stable string `key`. Plain text can omit the key. A view keeps its state while its key and kind stay in the tree. Removing it retires its panel ID. An input reads `initial` only when created. Its value stays local to that view and never enters the session draft or SQLite. Save the submitted value in Lua to restore it when reopening a view.
 
 ## Lua workspace
 
-The [default layout](../runtime/lua/naive/defaults/layout.lua) calls [`naive.ui.sidebar(ctx)`](../runtime/lua/naive/components/sidebar.lua) at widths of 72 columns or more. Set `naive.ui.sidebar = false` to hide it. To keep the standard appearance and show the newest sessions first, wrap the bundled function in `init.lua`.
+Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) before loading your `init.lua`. There are two ways to customize it.
+
+### Customize the defaults
+
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `composer`, and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
+
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. This example keeps its actions and styling while showing the newest sessions first.
 
 ```lua
-local sidebar = naive.ui.sidebar
-naive.ui.sidebar = function(ctx)
-  local view = sidebar(ctx)
-  table.sort(view.items, function(a, b) return a.id > b.id end)
-  view.width = 34
-  return view
-end
+local sidebar = require("naive.components.sidebar")
+
+require("naive.defaults").setup {
+  sidebar = function(ctx)
+    local view = sidebar(ctx)
+    table.sort(view.items, function(a, b) return a.id > b.id end)
+    view.width = 34
+    return view
+  end,
+}
 ```
 
-To replace the sidebar completely, return a list. This one displays a single line per session. The callback receives the original item, even if two sessions have the same title.
-
-```lua
-local ui = naive.ui
-ui.sidebar = function(ctx)
-  return ui.list {
-    key = "compact",
-    heading = "  Sessions",
-    active = ctx.active,
-    follow_active = true,
-    items = ctx.sessions,
-    render = function(session, state)
-      local mark = state.selected and "▸ " or "  "
-      return mark .. (session.title or session.preview or session.project)
-    end,
-    on_activate = function(session)
-      naive.sessions.focus(session.id)
-    end,
-  }
-end
-```
+Use `naive.keymap.hint(fn)` during rendering to show a function's configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The sidebar uses this with `require("naive.pickers").new_session`.
 
 ### Compose a layout
 
-Assign `naive.ui.workspace` to arrange the workspace body. The following layout puts the sidebar on the right. Each view may specify a `width` and `height` in terminal cells. Flexible siblings share the remaining space along the row or column. Keep the prompt and transcript in the layout exactly once. The prompt needs at least three rows. The header, status line, pickers, and full-screen terminals live outside this tree.
+Call `ui.root(render)` to install a renderer for the full workspace. Call `ui.root()` to get the current function so you can wrap or restore it. This layout puts sessions on the right and gives the conversation the entire height.
 
 ```lua
-local ui = naive.ui
-ui.workspace = function(ctx)
-  local main = ui.column { ctx.transcript, ctx.prompt }
-  if ctx.width < 72 then return main end
-  local sessions = ui.sidebar(ctx)
+local ui = require("naive.ui")
+local sidebar = require("naive.components.sidebar")
+local transcript = require("naive.components.transcript")
+local composer = require("naive.components.composer")
+
+ui.root(function(ctx)
+  local main = ui.column { transcript(ctx), composer(ctx) }
+  if not ctx.active or ctx.width < 72 then return main end
+  local sessions = sidebar(ctx)
   sessions.width = 29
   return ui.row { main, sessions }
-end
+end)
 ```
 
-The [session board example](../examples/board.lua) uses three lists in a row above the transcript. Run `cargo run --locked -- --config examples/board.lua` and open a session. At 72 columns by 14 rows or larger, `Space b` toggles the board. Sessions move between columns automatically as their status changes. The example uses the default layout in smaller terminals.
+A root can also return a single `ui.text("Hello")` with no session open. Include at least one focusable view. Native header and status line surfaces do not take focus. Each native surface can appear at most once. The native prompt needs at least five columns and three rows. Pickers and full-screen terminals have their own screens.
+
+Try the [session browser](../examples/browser.lua) with `cargo run --locked -- --config examples/browser.lua`. Press `Space b`, then `i`, type a project or title, and press `Enter` to filter. Press `Ctrl-j` and select a result with `Enter` to return to the workspace. The [session board](../examples/board.lua) reuses the native conversation beneath three Lua lists.
+
+When updating an older config, move sidebar overrides into `require("naive.defaults").setup { sidebar = ... }` and register custom layouts with `ui.root(render)`. Assignments to `ui.sidebar` and `ui.workspace` no longer affect the layout.
+
+### Render context
 
 | Context field | Value |
 |---|---|
-| `width`, `height` | Available body size in cells, excluding the header and status line |
-| `transcript`, `prompt` | Native surfaces for the open session |
-| `panels` | Text panel surfaces in registration order, with `title` and `id` |
-| `active` | Active session ID |
+| `width`, `height` | Full workspace size in terminal cells |
+| `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
+| `panels` | Registered text panel nodes in creation order, with `title` and `id` |
+| `active` | Active session ID or `nil` |
 | `sessions` | Array of session snapshots in creation order |
-| `new_session_hint` | Configured shortcut for creating a session, or an empty string |
 
 Each snapshot has a stable, one-based `id`, `active`, `project`, `cwd`, `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. Status values are `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.
 
@@ -171,7 +183,7 @@ Each snapshot has a stable, one-based `id`, `active`, `project`, `cwd`, `provide
 - Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
 - The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. The styles are `text`, `muted`, `accent`, `info`, and `warning`. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
 - Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `G` goes to the last item. Enter and a left click invoke the same callback. Global `[s` and `]s` still cycle through every session in creation order.
-- Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error shows a notice and leaves the native transcript and prompt usable. Start with `--clean` to bypass a broken user configuration.
+- Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.
 
 ## What plain lines leave out
 

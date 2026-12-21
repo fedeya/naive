@@ -17,20 +17,8 @@ pub struct Hits {
 }
 
 impl Hits {
-    pub fn recover_focus(&self, app: &App) -> Option<Command> {
-        let visible = |id| self.panels.iter().any(|(p, _)| *p == id);
-        if visible(app.panel()) || app.picker().is_some() {
-            return None;
-        }
-        let fallback = if visible(app.panels.transcript()) {
-            app.panels.transcript()
-        } else {
-            self.panels
-                .iter()
-                .find(|(id, _)| app.panels.get(*id).is_some())?
-                .0
-        };
-        Some(Command::FocusPanel(fallback))
+    pub fn visible(&self, id: PanelId) -> bool {
+        self.panels.iter().any(|(panel, _)| *panel == id)
     }
 
     fn panel_at(&self, point: Position) -> Option<PanelId> {
@@ -193,7 +181,11 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
         Binding::Previous => Some(Command::Focus(app.adjacent_session(-1)?)),
         Binding::Next => Some(Command::Focus(app.adjacent_session(1)?)),
         Binding::Alternate => Some(Command::Alternate),
-        Binding::Insert => Some(Command::Insert),
+        Binding::Insert if app.field_focused() => Some(Command::EditField(app.panel())),
+        Binding::Insert if app.current().is_none() || hits.visible(app.panels.prompt()) => {
+            Some(Command::Insert)
+        }
+        Binding::Insert => None,
         Binding::Quit => Some(Command::Quit),
         Binding::Interrupt => hits.interrupt.clone(),
         Binding::Decline => hits.decline.clone(),

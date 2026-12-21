@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use mlua::{Error, Function, Lua, Result, Table};
 
-use naive_client::{AgentEvent, App, Binding, Change, Command, ItemId, Msg, PanelId};
+use naive_client::{AgentEvent, App, Change, Command, ItemId, Msg, PanelId};
 use naive_ui::{Activity, Bounds, Node, Pane, View, Workspace};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -25,6 +25,7 @@ struct Source {
     id: PanelId,
     bounds: Bounds,
     list: Option<ListSpec>,
+    on_submit: Option<Function>,
 }
 
 impl Scene {
@@ -34,13 +35,19 @@ impl Scene {
                 change: Change::Delta { .. } | Change::Final { .. },
                 ..
             })
-            | Msg::Command(Command::Read { .. } | Command::ScrollPanel { .. })
+            | Msg::Command(
+                Command::Read { .. } | Command::ScrollPanel { .. } | Command::SetField(..),
+            )
             | Msg::StorageFailed => {}
             Msg::Command(Command::SelectItem(..) | Command::FocusPanel(_)) => {
                 self.rows_dirty = true
             }
             _ => self.size = None,
         }
+    }
+
+    pub fn input_handler(&self, id: PanelId) -> Option<Function> {
+        self.sources.iter().find(|s| s.id == id)?.on_submit.clone()
     }
 
     pub fn action(
@@ -65,14 +72,17 @@ impl Scene {
         }
         let ctx = context(lua, app, &self.projects, width, height)?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
-        let root: Table = ui.get::<Function>("workspace")?.call(ctx)?;
+        let render: Function = ui.get::<Function>("root")?.call(())?;
+        let root: Table = render.call(ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(root, &mut seen, 0)?;
         let layout = tree.layout(width, height).map_err(Error::external)?;
         let mut surfaces: HashMap<_, _> = app
             .panels
             .iter()
-            .filter(|(_, p)| p.list.is_none())
+            .filter(|(id, p)| {
+                p.key.is_none() && (*id != app.panels.prompt() || app.current().is_some())
+            })
             .map(|(id, _)| (id.get(), id))
             .collect();
         let mut sources = Vec::new();
@@ -84,7 +94,7 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
-            let (id, list) = match leaf {
+            let (id, list, on_submit) = match leaf {
                 Leaf::Surface(handle) => {
                     let id = surfaces
                         .remove(&handle)
@@ -94,7 +104,7 @@ impl Scene {
                             "The prompt needs at least five columns and three rows",
                         ));
                     }
-                    (id, None)
+                    (id, None, None)
                 }
                 Leaf::List(spec) => {
                     let id = app.panels.list(
@@ -103,26 +113,43 @@ impl Scene {
                         spec.active.clone(),
                         spec.follow_active,
                     );
-                    (id, Some(*spec))
+                    (id, Some(*spec), None)
                 }
+                Leaf::Text {
+                    key,
+                    title,
+                    text,
+                    scroll,
+                } => (app.panels.text(&key, title, &text, scroll), None, None),
+                Leaf::Input {
+                    key,
+                    title,
+                    initial,
+                    on_submit,
+                } => (
+                    app.panels.input(&key, title, initial),
+                    None,
+                    Some(on_submit),
+                ),
             };
-            sources.push(Source { id, bounds, list });
+            sources.push(Source {
+                id,
+                bounds,
+                list,
+                on_submit,
+            });
         }
-        if [app.panels.prompt(), app.panels.transcript()]
-            .iter()
-            .any(|p| surfaces.contains_key(&p.get()))
-        {
-            return Err(Error::runtime(
-                "Workspace must include the transcript and prompt",
-            ));
+        if !sources.iter().any(|s| app.panels.focusable(s.id)) {
+            return Err(Error::runtime("ui.root needs at least one focusable view"));
         }
         app.panels
-            .retain_lists(|id| sources.iter().any(|s| s.id == id));
+            .retain_views(|id| sources.iter().any(|s| s.id == id));
         self.sources = sources;
         Ok(())
     }
 
     fn render(&mut self, lua: &Lua, app: &mut App) -> Result<()> {
+        app.reconcile_focus(self.sources.iter().map(|s| s.id));
         self.panes.clear();
         for source in &self.sources {
             let id = source.id;
@@ -154,31 +181,34 @@ impl Workspace for Runtime {
             if let Err(error) = result {
                 // A broken plugin must leave a usable composer and a way to quit.
                 app.notify(format!("Lua · {error}"));
-                app.panels.retain_lists(|_| false);
+                app.panels.retain_views(|_| false);
                 scene.sources.clear();
-                let split = height.saturating_sub(3);
-                scene.panes = vec![
-                    Pane {
-                        id: app.panels.transcript(),
-                        bounds: Bounds {
-                            x: 0,
-                            y: 0,
-                            width,
-                            height: split,
-                        },
-                        list: None,
+                let pane = |id, y, height| Pane {
+                    id,
+                    bounds: Bounds {
+                        x: 0,
+                        y,
+                        width,
+                        height,
                     },
-                    Pane {
-                        id: app.panels.prompt(),
-                        bounds: Bounds {
-                            x: 0,
-                            y: split,
-                            width,
-                            height: height - split,
-                        },
-                        list: None,
-                    },
-                ];
+                    list: None,
+                };
+                let status = height.saturating_sub(1);
+                let prompt = if app.current().is_some() {
+                    status.saturating_sub(3)
+                } else {
+                    status
+                };
+                scene.panes = vec![pane(app.panels.transcript(), 0, prompt)];
+                if prompt < status {
+                    scene
+                        .panes
+                        .push(pane(app.panels.prompt(), prompt, status - prompt));
+                }
+                scene
+                    .panes
+                    .push(pane(app.panels.statusline(), status, height - status));
+                app.reconcile_focus(scene.panes.iter().map(|p| p.id));
             }
         }
         &scene.panes
@@ -189,10 +219,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let ctx = lua.create_table()?;
     ctx.set("width", width)?;
     ctx.set("height", height)?;
-    ctx.set(
-        "new_session_hint",
-        app.keymap.hint(Binding::NewSession).unwrap_or_default(),
-    )?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
     let sessions = lua.create_table()?;
@@ -218,19 +244,23 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         sessions.raw_push(item)?;
     }
     ctx.set("sessions", sessions)?;
-    let surface = |id: PanelId| -> Result<Table> {
+    let surfaces = lua.create_table()?;
+    surfaces.set("header", app.panels.header().get())?;
+    surfaces.set("statusline", app.panels.statusline().get())?;
+    surfaces.set("transcript", app.panels.transcript().get())?;
+    if active.is_some() {
+        surfaces.set("prompt", app.panels.prompt().get())?;
+    }
+    ctx.set("surfaces", surfaces)?;
+    let panels = lua.create_table()?;
+    for (id, p) in app
+        .panels
+        .iter()
+        .filter(|(_, p)| p.key.is_none() && p.lines.is_some())
+    {
         let node = lua.create_table()?;
         node.set("kind", "surface")?;
         node.set("id", id.get())?;
-        Ok(node)
-    };
-    let prompt = surface(app.panels.prompt())?;
-    prompt.set("height", 3)?;
-    ctx.set("prompt", prompt)?;
-    ctx.set("transcript", surface(app.panels.transcript())?)?;
-    let panels = lua.create_table()?;
-    for (id, p) in app.panels.iter().filter(|(_, p)| p.lines.is_some()) {
-        let node = surface(id)?;
         node.set("title", p.title.as_str())?;
         panels.raw_push(node)?;
     }
@@ -241,6 +271,18 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 enum Leaf {
     Surface(u64),
     List(Box<ListSpec>),
+    Text {
+        key: String,
+        title: String,
+        text: String,
+        scroll: bool,
+    },
+    Input {
+        key: String,
+        title: String,
+        initial: String,
+        on_submit: Function,
+    },
 }
 
 fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
@@ -262,12 +304,43 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
             }
         }
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
-        "list" => {
-            let list = ListSpec::parse(&node)?;
-            if !seen.insert(list.key.clone()) {
-                return Err(Error::runtime("Duplicate list key"));
+        "list" | "text" | "input" => {
+            let key = match node.get::<Option<String>>("key")? {
+                Some(key) if !key.is_empty() => key,
+                None if kind == "text" => format!("@text:{}", seen.len()),
+                _ => return Err(Error::runtime("Expected a nonempty view key")),
+            };
+            if !seen.insert(key.clone()) {
+                return Err(Error::runtime(format!("Duplicate view key: {key}")));
             }
-            View::Leaf(Leaf::List(Box::new(list)))
+            let title = node
+                .get::<Option<String>>("title")?
+                .unwrap_or_else(|| {
+                    if kind == "list" {
+                        key.clone()
+                    } else {
+                        String::new()
+                    }
+                })
+                .replace(char::is_control, " ");
+            View::Leaf(match kind.as_str() {
+                "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
+                "input" => Leaf::Input {
+                    key,
+                    title,
+                    initial: node
+                        .get::<Option<String>>("initial")?
+                        .unwrap_or_default()
+                        .replace(char::is_control, " "),
+                    on_submit: node.get("on_submit")?,
+                },
+                _ => Leaf::Text {
+                    key,
+                    title,
+                    text: node.get("text")?,
+                    scroll: node.get("scroll")?,
+                },
+            })
         }
         _ => return Err(Error::runtime(format!("Unknown workspace view: {kind}"))),
     };

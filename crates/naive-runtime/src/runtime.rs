@@ -21,32 +21,7 @@ pub struct Runtime {
 impl Runtime {
     pub fn load(lua: Lua) -> mlua::Result<Self> {
         let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
-        for (name, source) in [
-            (
-                "naive.ui.workspace",
-                include_str!("../../../runtime/lua/naive/ui/workspace.lua"),
-            ),
-            (
-                "naive.components.sidebar",
-                include_str!("../../../runtime/lua/naive/components/sidebar.lua"),
-            ),
-            (
-                "naive.defaults.layout",
-                include_str!("../../../runtime/lua/naive/defaults/layout.lua"),
-            ),
-            (
-                "naive.ui.select",
-                include_str!("../../../runtime/lua/naive/ui/select.lua"),
-            ),
-            (
-                "naive.pickers",
-                include_str!("../../../runtime/lua/naive/pickers.lua"),
-            ),
-            (
-                "naive.defaults.keymaps",
-                include_str!("../../../runtime/lua/naive/defaults/keymaps.lua"),
-            ),
-        ] {
+        for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
             preload.set(name, lua.load(source).set_name(name).into_function()?)?;
         }
         let api: Table = lua.globals().get("naive")?;
@@ -103,7 +78,7 @@ impl Runtime {
         )?;
         let pickers = lua.load("return require('naive.pickers')").eval()?;
         lua.load("require('naive.defaults.keymaps')").exec()?;
-        lua.load("require('naive.ui.workspace')").exec()?;
+        lua.load("require('naive.defaults').setup()").exec()?;
         Ok(Self {
             scene: Scene::default(),
             lua,
@@ -128,6 +103,26 @@ impl Runtime {
         Ok(Binding::Callback(id))
     }
 
+    // Resolve function identities only after remaps, deletions and leader expansion.
+    pub(crate) fn install_hints(&self, map: &naive_client::Keymap) -> mlua::Result<()> {
+        let hints = self.lua.create_table()?;
+        for (binding, hint) in map.hints() {
+            let function: Function = match binding {
+                Binding::NewSession => self.pickers.get("new_session")?,
+                Binding::Pick => self.pickers.get("projects")?,
+                Binding::Callback(id) => self.callbacks[id].clone(),
+                _ => continue,
+            };
+            hints.set(function, hint)?;
+        }
+        let api: Table = self.lua.globals().get("naive")?;
+        api.get::<Table>("keymap")?.set(
+            "hint",
+            self.lua
+                .create_function(move |_, action: Function| hints.get::<Option<String>>(action))?,
+        )
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.scene.invalidate(&msg);
         let previous = app.current().map(|s| s.id);
@@ -150,6 +145,12 @@ impl Runtime {
     fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
         match event {
             UiEvent::Activate(panel, key) => {
+                if key.is_none()
+                    && let Some(handler) = self.scene.input_handler(panel)
+                    && let Some(value) = app.panels.get(panel).and_then(|p| p.input.clone())
+                {
+                    return self.call(app, handler, value);
+                }
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };

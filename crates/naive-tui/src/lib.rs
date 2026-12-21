@@ -150,12 +150,11 @@ impl Tui {
             return Ok(());
         }
         self.restore.terminal_keys(false)?;
-        let editor = self.editors.visible(app);
         self.terminal.draw(|frame| {
             self.hits = view::render(
                 frame,
                 app,
-                editor,
+                &mut self.editors,
                 &mut self.transcripts,
                 self.appearance,
                 workspace,
@@ -166,11 +165,6 @@ impl Tui {
 
     /// None requests a redraw for a local change (resize or cursor movement).
     pub async fn next_command(&mut self, app: &App) -> io::Result<Option<Command>> {
-        if app.terminal().is_none()
-            && let Some(command) = self.hits.recover_focus(app)
-        {
-            return Ok(Some(command));
-        }
         loop {
             let Some(event) = self.events.next().await.transpose()? else {
                 return Ok(Some(Command::Quit));

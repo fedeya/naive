@@ -120,11 +120,19 @@ The [bundled pickers](runtime/lua/naive/pickers.lua) use the same [Lua selection
 
 ### Lua workspace
 
-The [sidebar](runtime/lua/naive/components/sidebar.lua) and [workspace layout](runtime/lua/naive/defaults/layout.lua) ship as Lua modules. Set `naive.ui.sidebar = false` in `init.lua` to hide the sidebar, or [supply a list or layout](docs/ui.md#lua-workspace) of your own.
+The [default layout](runtime/lua/naive/defaults/layout.lua) composes reusable [Lua components](runtime/lua/naive/components). To hide the sidebar, add this to `init.lua`.
 
-Try the [session board](examples/board.lua) without editing your configuration. Use a terminal at least 72 columns wide and 14 rows tall. Open a session, then press `Space b` to switch between the board and the bundled layout. The example uses your usual session database.
+```lua
+require("naive.defaults").setup { sidebar = false }
+```
+
+Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
+
+- The [session browser](examples/browser.lua) uses a search field and a list. Press `i`, type a query, and press `Enter` to filter. Use `Ctrl-j` to focus the results and `Enter` to open a session.
+- The [session board](examples/board.lua) groups sessions by activity above the transcript. It starts on the board at 72 columns by 14 rows or larger.
 
 ```sh
+cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
 ```
 
