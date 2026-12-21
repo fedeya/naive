@@ -368,7 +368,10 @@ fn workspace(
         }
     }
     if let Some(turn) = current.latest() {
+        let caps = app.capabilities(current.id);
+        let can_interrupt = caps.is_none_or(|c| c.interrupt);
         let request = turn.requests.first();
+        let decline = request.filter(|_| caps.is_none_or(|c| c.decline));
         let alert = match &turn.status {
             Status::Finished(Outcome::Failed(reason)) => Some(reason.as_str()),
             _ => request
@@ -382,7 +385,9 @@ fn workspace(
             } else {
                 0
             }),
-            Length(u16::from(turn.active())),
+            Length(u16::from(
+                turn.active() && (can_interrupt || decline.is_some()),
+            )),
         ])
         .areas(content);
         if let Some(scroll) =
@@ -423,11 +428,13 @@ fn workspace(
             let [left, _, right] =
                 Layout::horizontal([width(&decline_label), Fill(1), width(&stop_label)])
                     .areas(buttons.inner(Margin::new(1, 0)));
-            let stop = Command::Interrupt(turn.id);
-            hits.interrupt = Some(stop.clone());
-            hits.targets.push((right, stop));
-            frame.render_widget(stop_label.fg(MUTED), right);
-            if let Some(request) = request {
+            if can_interrupt {
+                let stop = Command::Interrupt(turn.id);
+                hits.interrupt = Some(stop.clone());
+                hits.targets.push((right, stop));
+                frame.render_widget(stop_label.fg(MUTED), right);
+            }
+            if let Some(request) = decline {
                 let decline = Command::Decline {
                     run: turn.id,
                     request: request.id.clone(),
@@ -469,7 +476,7 @@ fn workspace(
     let mut block = Block::bordered()
         .border_style(border)
         .title(Line::from(vec![
-            " Codex ".fg(border),
+            format!(" {} ", backend_label(app.backend(current.id))).fg(border),
             format!("· {status} ").fg(color),
         ]));
     if app.anchor(current.id).is_some() {
@@ -632,6 +639,17 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect) {
         }
     }
     frame.render_widget(line, area);
+}
+
+pub(super) fn backend_label(name: &str) -> String {
+    if name.is_empty() {
+        return "Agent".into();
+    }
+    let mut label = name.replace(char::is_control, " ");
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    label
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local 
 ## From Enter to a reply
 
 1. The [workspace](../crates/naive-core/src/turn.rs) snapshots the draft, its revision, and the resolved project directory. A session ID and an append-only turn index identify this submission even after focus moves.
-2. On the first submission or history read, the [adapter](../adapters/codex/src/lib.rs) spawns `codex app-server --stdio`, sends `initialize`, waits for the response, then sends `initialized`. Each new session's first prompt starts a persistent thread with the selected project's `cwd`. Follow-ups reuse its `threadId`. After restarting, Naive [loads the saved history and resumes the thread](persistence.md#restart-behavior).
-3. The [router](../adapters/codex/src/protocol.rs) associates each RPC response with the original submission. It buffers early notifications until `turn/start` returns the turn ID. Acknowledgment clears the draft only if its revision is unchanged. A new edit survives even if the user typed the original text again.
+2. On the first submission or history read, the [adapter](../runtime/lua/naive/backends/codex/init.lua) spawns `codex app-server --stdio`, sends `initialize`, waits for the response, then sends `initialized`. Each new session's first prompt starts a persistent thread with the selected project's `cwd`. Follow-ups reuse its `threadId`. After restarting, Naive [loads the saved history and resumes the thread](persistence.md#restart-behavior).
+3. The [router](../runtime/lua/naive/backends/codex/init.lua) associates each RPC response with the original submission. It buffers early notifications until `turn/start` returns the turn ID. Acknowledgment clears the draft only if its revision is unchanged. A new edit survives even if the user typed the original text again.
 4. The router checks thread and turn identity. Each `item/agentMessage/delta` appends to one item. The completed agent message replaces the partial text for that item. The final turn status comes from `turn/completed`.
 
 ## Reading while agents run
@@ -19,7 +19,7 @@ A hidden thread's text updates the workspace without redrawing the visible conve
 
 - **Interrupt.** Press `x` in normal mode or click the interrupt label. The command targets the turn shown on screen. During startup the adapter can cancel before sending the prompt, or wait for the turn ID to issue `turn/interrupt`. Other threads stay active.
 - **Review.** Thread creation requests a read-only sandbox, on-request approval policy, and a human reviewer. Press `n` in normal mode or click the decline label to reject the displayed request. Command, file, permission, and MCP elicitation requests use their own response formats. Unsupported requests receive an RPC error. Naive never sends an approval.
-- **Failure.** An unsuccessful turn preserves the draft or restores the submitted text if there have been no further edits. There is no automatic resend. A fatal connection error ends active turns and leaves the transcript and drafts visible. Restart Naive to open the saved workspace and reconnect on demand.
+- **Failure.** An unsuccessful turn preserves the draft or restores the submitted text if there have been no further edits. There is no automatic resend. A fatal connection error ends that provider’s active turns and leaves the transcript and drafts visible. Restart Naive to open the saved workspace and reconnect on demand.
 
 ## What we verified
 
@@ -27,12 +27,12 @@ With `codex-cli 0.177.3`, the live test ran two threads in separate temporary di
 
 In a terminal test with a simulated server, project A received 1,000 numbered deltas. The draft in B appeared while A was still running and remained intact after A finished. Returning to A showed the final number, 999. Separate simulations covered a command rejection and a disconnect during submission.
 
-The [recording](../adapters/codex/tests/fixtures/two-projects.jsonl) retains the order of 63 selected messages from the terminal run, including 50 text deltas. It contains synthetic answers and replacement IDs. It omits client prompts, directory paths, metadata, unrelated events, and the empty interrupt response. The [replay](../adapters/codex/src/protocol/tests.rs) supplies that acknowledgment and verifies routing, final text, interruption, and thread reuse without starting Codex.
+The [recording](../crates/naive-backend/tests/fixtures/two-projects.jsonl) retains the order of 63 selected messages from the terminal run, including 50 text deltas. It contains synthetic answers and replacement IDs. It omits client prompts, directory paths, metadata, unrelated events, and the empty interrupt response. The [replay](../crates/naive-backend/src/replay.rs) supplies that acknowledgment and verifies routing, final text, interruption, and thread reuse without starting Codex.
 
 Run the offline suite with `cargo test --locked --workspace`. The following opt-in test uses three real model turns and creates two persistent threads in your signed-in Codex profile. Run it from the repository root.
 
 ```sh
-cargo test --locked -p naive-codex --test live -- --ignored --nocapture
+cargo test --locked -p naive-backend --test live -- --ignored --nocapture
 ```
 
 The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws six times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency and the [long transcript workload](ui.md#tests-before-stabilizing-the-api) remains open.

@@ -176,8 +176,11 @@ impl Workspace {
         }
     }
 
-    pub fn disconnected(&mut self, reason: &str) {
+    pub fn disconnected(&mut self, provider: &str, default: &str, reason: &str) {
         for session in &mut self.sessions {
+            if session.provider_or(default) != provider {
+                continue;
+            }
             if session.history == History::Loading {
                 session.history = History::Failed(reason.into());
             }

@@ -1,0 +1,143 @@
+//! Backend modules run in their own Lua states. Only module names, paths and
+//! ordinary Rust messages cross the boundary with the configuration VM.
+mod protocol;
+mod title;
+mod transport;
+
+pub use transport::{Event, Host};
+
+use std::collections::HashMap;
+
+use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
+
+#[derive(Clone, Debug)]
+pub struct Provider {
+    pub name: String,
+    module: String,
+    path: String,
+}
+
+pub struct Registry {
+    pub default: String,
+    providers: HashMap<String, Provider>,
+}
+
+impl Registry {
+    pub fn install(lua: &Lua) -> Result<()> {
+        let api = lua.globals().get::<Table>("naive")?;
+        let backends = lua.create_table()?;
+        lua.set_app_data(HashMap::<String, String>::new());
+        backends.set(
+            "register",
+            lua.create_function(|lua, (name, module): (String, String)| {
+                if name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                    || module.trim().is_empty()
+                {
+                    return Err(mlua::Error::runtime(
+                        "Expected a backend ID and module name",
+                    ));
+                }
+                let mut registrations = lua
+                    .app_data_mut::<HashMap<String, String>>()
+                    .ok_or_else(|| mlua::Error::runtime("Register backends in init.lua"))?;
+                registrations.insert(name, module);
+                Ok(())
+            })?,
+        )?;
+        api.set("backends", backends)?;
+        lua.load(include_str!(
+            "../../../runtime/lua/naive/defaults/backends.lua"
+        ))
+        .set_name("naive.defaults.backends")
+        .exec()
+    }
+
+    pub fn finish(lua: &Lua) -> Result<Self> {
+        let default = lua
+            .globals()
+            .get::<Table>("naive")?
+            .get::<Table>("g")?
+            .get::<String>("backend")?;
+        let path = lua
+            .globals()
+            .get::<Table>("package")?
+            .get::<String>("path")?;
+        let providers = lua
+            .remove_app_data::<HashMap<String, String>>()
+            .ok_or_else(|| mlua::Error::runtime("Missing backend registry"))?
+            .into_iter()
+            .map(|(name, module)| {
+                (
+                    name.clone(),
+                    Provider {
+                        name,
+                        module,
+                        path: path.clone(),
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        if !providers.contains_key(&default) {
+            return Err(mlua::Error::runtime(format!(
+                "Unknown default backend · {default}"
+            )));
+        }
+        Ok(Self { default, providers })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Provider> {
+        self.providers.get(id)
+    }
+}
+
+impl Provider {
+    fn load(&self) -> Result<(Lua, Table)> {
+        let lua = Lua::new();
+        let package = lua.globals().get::<Table>("package")?;
+        package.set("path", self.path.clone())?;
+        let preload = package.get::<Table>("preload")?;
+        for (name, source) in [
+            (
+                "naive.backends.codex",
+                include_str!("../../../runtime/lua/naive/backends/codex/init.lua"),
+            ),
+            (
+                "naive.backends.codex.history",
+                include_str!("../../../runtime/lua/naive/backends/codex/history.lua"),
+            ),
+            (
+                "naive.backends.codex.title",
+                include_str!("../../../runtime/lua/naive/backends/codex/title.lua"),
+            ),
+        ] {
+            preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+        }
+        let api = lua.create_table()?;
+        let json = lua.create_table()?;
+        json.set("null", lua.null())?;
+        json.set(
+            "encode",
+            lua.create_function(|lua, value: Value| {
+                let value: serde_json::Value = lua.from_value(value)?;
+                Ok(value.to_string())
+            })?,
+        )?;
+        json.set(
+            "is_array",
+            lua.create_function(|lua, value: Value| {
+                Ok(value.as_table().and_then(|v| v.metatable()) == Some(lua.array_metatable()))
+            })?,
+        )?;
+        api.set("json", json)?;
+        api.set("version", env!("CARGO_PKG_VERSION"))?;
+        lua.globals().set("naive", api)?;
+        let module = lua
+            .globals()
+            .get::<mlua::Function>("require")?
+            .call::<Table>(self.module.clone())?;
+        Ok((lua, module))
+    }
+}

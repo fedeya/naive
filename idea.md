@@ -196,6 +196,7 @@ We can test this separation before building a desktop app. Running `aih` on the 
 - Start Naive once and switch projects from within it. The launch directory places no limits on which projects you can open.
 - Naive aims to replace Herdr and tmux for daily work. Switching projects keeps sessions active. Closing the TUI must allow you to reconnect to work in progress.
 - Naive [stores session metadata and conversation references in SQLite](./docs/persistence.md). Each provider owns its message history. The first adapter starts and resumes persistent Codex threads directly.
+- [Backend adapters](docs/backends.md) are Lua modules. Each active backend runs in a separate Lua state on a worker thread. Rust owns subprocesses, transport and typed workspace events. Codex uses the same module contract as user adapters.
 - Mobile access comes later, beyond the current roadmap.
 - Users choose how to sort and group the session list.
 - Naive handles handoffs between backends.
@@ -204,7 +205,7 @@ We can test this separation before building a desktop app. Running `aih` on the 
 
 **Proposed, pending validation**
 
-- Run Lua plugins in process. Run backend adapters as separate processes that speak a Naive protocol and can be written in any language.
+- Test the Lua adapter interface against a second agent. An adapter can launch a helper written in another language over stdio.
 - Try Taffy for pane layout and Ratatui for drawing the TUI. The Rust client handles list virtualization and specialized rendering. Lua composes views from the [initial primitives](./docs/ui.md#initial-primitives).
 - Keep commands separate from views. The first spike loads keybindings from Lua at startup. Validate the plugin API by building the sidebar with those same primitives.
 - Prefer a plugin language with an edit-and-reload cycle. WASM requires compilation and may be useful later for untrusted third-party plugins.

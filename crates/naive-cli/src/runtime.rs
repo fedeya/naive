@@ -1,4 +1,4 @@
-//! Lua stays on the UI thread. Workers exchange ordinary Rust values with the client.
+//! UI callbacks stay on the UI thread. Workers exchange ordinary Rust values with the client.
 use std::{collections::HashSet, path::PathBuf};
 
 use mlua::{Function, IntoLuaMulti, Lua, Table};

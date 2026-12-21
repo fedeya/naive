@@ -9,8 +9,8 @@ pub use state::{SavedSession, SavedState};
 
 use naive_core::Workspace;
 pub use naive_core::{
-    Action, AgentEvent, Change, ConversationRef, History, Outcome, Request, RunId, Session,
-    SessionId, Status, Turn,
+    Action, AgentEvent, Capabilities, Change, ConversationRef, History, Outcome, Request, RunId,
+    Session, SessionId, Status, Turn,
 };
 pub use picker::{Choice, Picker, project_name};
 use std::{collections::HashMap, path::PathBuf};
@@ -133,7 +133,8 @@ pub enum Msg {
     Resolved(u64, Result<PathBuf, String>),
     TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
-    Disconnected(String),
+    BackendCapabilities(String, Capabilities),
+    Disconnected(String, String),
     StorageFailed,
 }
 
@@ -160,7 +161,9 @@ pub struct App {
     opening: Option<(u64, OpenIntent)>,
     terminals: Vec<TerminalSpec>,
     terminal_visible: bool,
-    offline: Option<String>,
+    pub default_backend: String,
+    offline: HashMap<String, String>,
+    capabilities: HashMap<String, Capabilities>,
     storage_failed: bool,
     // A single view per session in the spike. A missing anchor follows output.
     anchors: HashMap<SessionId, Anchor>,
@@ -258,7 +261,7 @@ impl App {
                     ..
                 })
                 | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
-                | Msg::Disconnected(_)
+                | Msg::Disconnected(..)
         );
         let effect = match msg {
             Msg::Command(command) => self.dispatch(command),
@@ -345,9 +348,17 @@ impl App {
                 self.storage_failed = true;
                 Effect::None
             }
-            Msg::Disconnected(reason) => {
-                self.workspace.disconnected(&reason);
-                self.offline = Some(reason);
+            Msg::BackendCapabilities(provider, capabilities) => {
+                self.capabilities.insert(provider, capabilities);
+                Effect::None
+            }
+            Msg::Disconnected(provider, reason) => {
+                self.workspace
+                    .disconnected(&provider, &self.default_backend, &reason);
+                if self.active.is_some_and(|id| self.backend(id) == provider) {
+                    self.notice = Some(reason.clone());
+                }
+                self.offline.insert(provider, reason);
                 Effect::None
             }
             Msg::Discovered(..) | Msg::Resolved(..) => {
@@ -381,6 +392,16 @@ impl App {
 
     pub fn sessions(&self) -> &[Session] {
         self.workspace.sessions()
+    }
+
+    pub fn capabilities(&self, id: SessionId) -> Option<&Capabilities> {
+        self.capabilities.get(self.backend(id))
+    }
+
+    pub fn backend(&self, id: SessionId) -> &str {
+        self.workspace.get(id).map_or(&self.default_backend, |s| {
+            s.provider_or(&self.default_backend)
+        })
     }
 
     pub fn current(&self) -> Option<&Session> {
@@ -486,7 +507,10 @@ impl App {
         }
         self.mode = Mode::Normal;
         self.notice = None;
-        if let Some(error) = &self.offline {
+        if let Some(error) = self
+            .active
+            .and_then(|id| self.offline.get(self.backend(id)))
+        {
             self.notice = Some(error.clone());
             return Effect::None;
         }
@@ -591,7 +615,10 @@ impl App {
                 }
             }
             Command::Submit => {
-                if let Some(error) = &self.offline {
+                if let Some(error) = self
+                    .active
+                    .and_then(|id| self.offline.get(self.backend(id)))
+                {
                     self.notice = Some(error.clone());
                 } else if let Some(id) = self.active {
                     if let Some(action) = self.workspace.load_history(id) {
@@ -1044,10 +1071,37 @@ mod async_tests {
         let follow = send(&mut app, "follow up");
         assert!(!event(&mut app, a, Change::Finished(Outcome::Interrupted)));
         assert_eq!(app.current().unwrap().active_turn().unwrap().id, follow);
-        app.update(Msg::Disconnected("gone".into()));
+        app.update(Msg::Disconnected("test".into(), "gone".into()));
         assert_eq!(app.current().unwrap().draft, "follow up");
         assert_eq!(app.sessions()[1].draft, "later");
         assert!(app.sessions().iter().all(|s| s.active_turn().is_none()));
+    }
+
+    #[test]
+    fn disconnect_only_ends_turns_for_the_failed_provider() {
+        let mut app = App {
+            default_backend: "second".into(),
+            ..App::default()
+        };
+        app.open("/one".into());
+        let a = send(&mut app, "first");
+        event(
+            &mut app,
+            a,
+            Change::Started(ConversationRef {
+                provider: "first".into(),
+                native_id: "id".into(),
+            }),
+        );
+        app.open("/two".into());
+        let b = send(&mut app, "second");
+        app.update(Msg::Disconnected("first".into(), "gone".into()));
+        assert_eq!(app.sessions()[0].draft, "first");
+        assert!(app.sessions()[0].active_turn().is_none());
+        assert_eq!(app.current().unwrap().active_turn().unwrap().id, b);
+        assert_eq!(app.notice(), None);
+        event(&mut app, b, Change::Finished(Outcome::Completed));
+        send(&mut app, "still connected");
     }
 
     #[test]

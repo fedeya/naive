@@ -1,5 +1,42 @@
-use super::*;
-use naive_core::{Status, Workspace};
+//! Drive the bundled module through the same connection API as a live worker.
+use super::{Output, Protocol as Connection};
+use crate::Provider;
+use naive_core::{
+    Action, AgentEvent, Change, ConversationRef, Outcome, RunId, SessionId, Status, Workspace,
+};
+use serde_json::{Value, json};
+
+struct Protocol(Connection);
+
+impl Default for Protocol {
+    fn default() -> Self {
+        let mut conn = Connection::new(&Provider {
+            name: "codex".into(),
+            module: "naive.backends.codex".into(),
+            path: String::new(),
+        })
+        .unwrap();
+        assert!(!conn.ready());
+        assert!(
+            matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0)
+        );
+        let init = conn.receive(json!({"id":0, "result":{}})).unwrap();
+        assert!(
+            matches!(&init[..], [Output::Send(msg)] if msg["method"]=="initialized" && msg["params"] == json!({}))
+        );
+        assert!(conn.ready());
+        Self(conn)
+    }
+}
+
+impl Protocol {
+    fn command(&mut self, action: Action) -> Vec<Output> {
+        self.0.command(action).unwrap()
+    }
+    fn receive(&mut self, message: Value) -> Vec<Output> {
+        self.0.receive(message).unwrap()
+    }
+}
 
 fn submit(ws: &mut Workspace, session: SessionId, protocol: &mut Protocol) -> (RunId, Value) {
     ws.set_draft(session, "test".into()).unwrap();
@@ -28,7 +65,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
     let mut chunks = String::new();
     let mut interrupt_sent = false;
     let mut continued = false;
-    for line in include_str!("../../tests/fixtures/two-projects.jsonl").lines() {
+    for line in include_str!("../tests/fixtures/two-projects.jsonl").lines() {
         let msg: Value = serde_json::from_str(line).unwrap();
         for out in p.receive(msg) {
             match out {
@@ -82,7 +119,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
         ws.get(b).unwrap().latest().unwrap().status,
         Status::Finished(Outcome::Interrupted)
     );
-    assert!(p.active.is_empty() && p.pending.is_empty());
+    assert!(p.0.runs.is_empty());
 }
 
 fn starting() -> (Protocol, RunId) {
@@ -185,7 +222,7 @@ fn failed_start_does_not_acknowledge_or_retry() {
     assert!(
         matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Finished(Outcome::Failed(reason)),..})] if reason=="login required")
     );
-    assert!(p.active.is_empty() && p.pending.is_empty());
+    assert!(p.0.runs.is_empty());
 }
 
 fn restored() -> (Workspace, SessionId, Protocol) {
@@ -234,7 +271,7 @@ fn paged_history_is_read_before_resuming_and_sending() {
         Status::Finished(Outcome::Interrupted)
     );
     assert_eq!(saved.draft, "saved draft");
-    assert!(p.threads.is_empty());
+    assert!(p.0.runs.is_empty());
     let (run, resume) = submit(&mut ws, session, &mut p);
     assert_eq!(run.index, 2);
     assert_eq!(resume["method"], "thread/resume");
@@ -282,6 +319,29 @@ fn missing_or_mismatched_thread_never_starts_a_replacement_or_sends_the_prompt()
         let s = ws.get(session).unwrap();
         assert_eq!(s.draft, "saved draft");
         assert_eq!(s.conversation.as_ref().unwrap().native_id, "native");
-        assert!(p.threads.is_empty());
+        assert!(p.0.runs.is_empty());
     }
+}
+
+#[test]
+fn interrupt_before_acknowledgment_targets_only_the_original_turn() {
+    let mut ws = Workspace::default();
+    let id = ws.open("/a".into());
+    let mut p = Protocol::default();
+    let (run, _) = submit(&mut ws, id, &mut p);
+    assert!(p.command(Action::Interrupt(run)).is_empty());
+    let output = p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    assert!(matches!(
+        &output[..],
+        [Output::Event(AgentEvent::Turn {
+            change: Change::Finished(Outcome::Interrupted),
+            ..
+        })]
+    ));
+    let (mut p, run) = starting();
+    assert!(p.command(Action::Interrupt(run)).is_empty());
+    let output = p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    assert!(
+        matches!(&output[..], [Output::Event(AgentEvent::Turn {change: Change::Started(_), ..}), Output::Send(request)] if request["method"]=="turn/interrupt" && request["params"]["turnId"]=="current")
+    );
 }

@@ -1,0 +1,245 @@
+//! Each active provider has one worker and, optionally, a JSON-lines process.
+//! The UI never shares its Lua state or waits for a write to a child.
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    process::Stdio,
+    thread,
+    time::Duration,
+};
+
+use naive_core::{Action, AgentEvent, Capabilities, Change, Outcome};
+use serde_json::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{ChildStdin, ChildStdout, Command},
+    sync::{mpsc, oneshot},
+    time::{Instant, sleep_until, timeout},
+};
+
+use crate::{
+    Provider, Registry,
+    protocol::{Output, Protocol},
+};
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub enum Event {
+    Capabilities(String, Capabilities),
+    Agent(AgentEvent),
+    Disconnected(String, String),
+}
+
+pub struct Host {
+    pub registry: Registry,
+    workers: HashMap<String, mpsc::Sender<Action>>,
+    shutdown: Vec<oneshot::Receiver<()>>,
+    events: mpsc::Sender<Event>,
+}
+
+fn failure(action: Action, reason: String) -> Box<AgentEvent> {
+    Box::new(match action {
+        Action::LoadHistory {
+            session,
+            conversation,
+        } => AgentEvent::History {
+            session,
+            conversation,
+            result: Err(reason),
+        },
+        Action::Submit(s) => AgentEvent::Turn {
+            run: s.run,
+            change: Change::Finished(Outcome::Failed(reason)),
+        },
+        Action::Interrupt(run) | Action::Decline { run, .. } => AgentEvent::Turn {
+            run,
+            change: Change::Notice(reason),
+        },
+    })
+}
+
+impl Host {
+    pub fn new(registry: Registry) -> (Self, mpsc::Receiver<Event>) {
+        let (events, rx) = mpsc::channel(256);
+        (
+            Self {
+                registry,
+                workers: HashMap::new(),
+                shutdown: vec![],
+                events,
+            },
+            rx,
+        )
+    }
+
+    pub fn send(&mut self, name: &str, action: Action) -> Result<(), Box<AgentEvent>> {
+        let reference = match &action {
+            Action::LoadHistory { conversation, .. } => Some(conversation),
+            Action::Submit(submission) => submission.conversation.as_ref(),
+            _ => None,
+        };
+        if reference.is_some_and(|r| r.provider != name) {
+            return Err(failure(
+                action,
+                "Conversation belongs to another backend".into(),
+            ));
+        }
+        if !self.workers.contains_key(name) {
+            let Some(provider) = self.registry.get(name).cloned() else {
+                return Err(failure(action, format!("Backend unavailable · {name}")));
+            };
+            let (tx, rx) = mpsc::channel(32);
+            let (done, wait) = oneshot::channel();
+            let events = self.events.clone();
+            let worker = thread::Builder::new()
+                .name(format!("naive-{name}"))
+                .spawn(move || {
+                    let result = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .and_then(|rt| rt.block_on(run(&provider, rx, &events)));
+                    if let Err(error) = result {
+                        let reason = format!("{} · {error} · Restart Naive", provider.name);
+                        let _ = events.blocking_send(Event::Disconnected(provider.name, reason));
+                    }
+                    let _ = done.send(());
+                });
+            if let Err(e) = worker {
+                return Err(failure(action, e.to_string()));
+            }
+            self.workers.insert(name.to_owned(), tx);
+            self.shutdown.push(wait);
+        }
+        self.workers[name]
+            .try_send(action)
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(a) => {
+                    failure(a, format!("Backend queue full · {name}"))
+                }
+                mpsc::error::TrySendError::Closed(a) => {
+                    failure(a, format!("Backend disconnected · {name}"))
+                }
+            })
+    }
+
+    pub async fn shutdown(self) {
+        drop(self.workers);
+        for wait in self.shutdown {
+            let _ = wait.await;
+        }
+    }
+}
+
+fn lua_error(e: mlua::Error) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+struct Pipes {
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+async fn run(
+    provider: &Provider,
+    actions: mpsc::Receiver<Action>,
+    events: &mpsc::Sender<Event>,
+) -> io::Result<()> {
+    let mut protocol = Protocol::new(provider).map_err(lua_error)?;
+    if events
+        .send(Event::Capabilities(
+            provider.name.clone(),
+            protocol.capabilities,
+        ))
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
+    let Some(command) = protocol.command.take() else {
+        return communicate(protocol, None, actions, events).await;
+    };
+    let (program, args) = command
+        .split_first()
+        .ok_or_else(|| io::Error::other("Empty backend command"))?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("{program} · {e}")))?;
+    let pipes = Pipes {
+        stdin: child.stdin.take().expect("piped stdin"),
+        lines: BufReader::new(child.stdout.take().expect("piped stdout")).lines(),
+    };
+    // Dropping the UI must also cancel a blocked write to a stalled child.
+    let result = tokio::select! {
+        _ = events.closed() => Ok(()),
+        result = communicate(protocol, Some(pipes), actions, events) => result,
+    };
+    if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
+    result
+}
+
+async fn communicate(
+    mut protocol: Protocol,
+    mut pipes: Option<Pipes>,
+    mut actions: mpsc::Receiver<Action>,
+    events: &mpsc::Sender<Event>,
+) -> io::Result<()> {
+    let mut pending = BTreeMap::new();
+    let mut output = protocol.drain();
+    loop {
+        for item in output {
+            match item {
+                Output::Event(event) => {
+                    if events.send(Event::Agent(event)).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                Output::Send(message) => {
+                    let Some(pipes) = &mut pipes else {
+                        return Err(io::Error::other("RPC requires a backend command"));
+                    };
+                    if let (Some(id), Some(method)) =
+                        (message["id"].as_u64(), message["method"].as_str())
+                    {
+                        pending.insert(id, (Instant::now() + RPC_TIMEOUT, method.to_owned()));
+                    }
+                    let mut bytes = serde_json::to_vec(&message)?;
+                    bytes.push(b'\n');
+                    timeout(RPC_TIMEOUT, pipes.stdin.write_all(&bytes)).await??;
+                }
+            }
+        }
+        if !protocol.ready() && pending.is_empty() {
+            return Err(io::Error::other(
+                "Backend initialization did not signal ready",
+            ));
+        }
+        // Only RPC acknowledgments expire. A turn may wait for a user indefinitely.
+        let deadline = pending.first_key_value().map(|(_, (when, _))| *when);
+        output = tokio::select! {
+            _ = events.closed() => return Ok(()),
+            _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                let (_, (_,method)) = pending.pop_first().unwrap();
+                return Err(io::Error::new(io::ErrorKind::TimedOut,format!("Request timed out · {method}")));
+            }
+            action = actions.recv(), if protocol.ready() => match action {
+                Some(action) => protocol.command(action).map_err(lua_error)?,
+                None => return Ok(()),
+            },
+            line = async { pipes.as_mut().unwrap().lines.next_line().await }, if pipes.is_some() => {
+                let line = line?.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof,"Backend closed the connection"))?;
+                let msg: Value = serde_json::from_str(&line)?;
+                if msg.get("method").is_none() && let Some(id) = msg["id"].as_u64() {
+                    pending.remove(&id);
+                }
+                protocol.receive(msg).map_err(lua_error)?
+            }
+        };
+    }
+}

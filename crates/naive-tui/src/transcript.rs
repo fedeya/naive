@@ -50,7 +50,11 @@ impl Layout {
                     };
                     self.rows.push(Row {
                         anchor,
-                        text: if item == 0 { "You" } else { "Codex" }.into(),
+                        text: if item == 0 {
+                            "You".into()
+                        } else {
+                            crate::view::backend_label(session.provider_or("Agent"))
+                        },
                     });
                     wrap(&mut self.rows, anchor, text, width);
                 };

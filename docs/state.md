@@ -31,11 +31,11 @@ Local cursor movement ──► Frame scheduler
 
 The host accepts input while workers run. Each worker returns a result to the loop with enough information to identify its target. An update can start I/O, request a frame, do both, or do neither.
 
-The [Lua runtime](../crates/naive-cli/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps the original objects and selection callback in Lua. The client receives display rows when the query or data changes. Ratatui draws that snapshot without invoking Lua on every frame or streamed token.
+The [UI Lua runtime](../crates/naive-cli/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps the original objects and selection callback in Lua. The client receives display rows when the query or data changes. Ratatui draws that snapshot without invoking Lua on every frame or streamed token.
 
 ## What we have today
 
-The [client](../crates/naive-client/src/lib.rs) applies a `Msg` synchronously and returns an `Update`. The [CLI loop](../crates/naive-cli/src/main.rs) runs its effect, schedules a frame when needed, and keeps reading input during filesystem operations and agent turns. The [Codex adapter](../adapters/codex/src/protocol.rs) maps protocol identifiers to local turns. See [streaming and interruptions](render.md) for runtime behavior and test results.
+Each [Lua backend](backends.md) runs in its own worker with a separate Lua state. The [client](../crates/naive-client/src/lib.rs) applies a `Msg` synchronously and returns an `Update`. The [CLI loop](../crates/naive-cli/src/main.rs) runs its effect, schedules a frame when needed, and keeps reading input during filesystem operations and agent turns. The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) maps protocol identifiers to local turns. See [streaming and interruptions](render.md) for runtime behavior and test results.
 
 ## What other projects do
 

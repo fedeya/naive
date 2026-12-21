@@ -8,13 +8,13 @@ A modal terminal workspace for directing coding agents across projects.
 
 Run Codex in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
-Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own read-only Codex thread when you send the first prompt. Codex keeps the conversation history. Quitting Naive stops the local agent process.
+Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. By default, each session starts its own read-only Codex thread when you send the first prompt. Codex keeps the conversation history. Quitting Naive stops the local agent process.
 
 By default, the database is `~/.local/share/naive/naive.db` or `$XDG_DATA_HOME/naive/naive.db`. Drafts and [session titles](docs/persistence.md#session-titles) are stored in plain text. Set `NAIVE_DATA_DIR` to choose a different data directory.
 
 ## Try it
 
-With stable Rust and Cargo installed, run this command from the repository root. To send prompts, install the [Codex CLI](https://developers.openai.com/codex/cli/), make sure `codex` is on your `PATH`, and sign in with `codex login`. Opening the picker and editing a draft work without Codex.
+With stable Rust and Cargo installed, run this command from the repository root. To send prompts with the default backend, install the [Codex CLI](https://developers.openai.com/codex/cli/), make sure `codex` is on your `PATH`, and sign in with `codex login`. Opening the picker and editing a draft work without Codex.
 
 ```sh
 cargo run --locked
@@ -29,6 +29,10 @@ On macOS and Linux, set `NAIVE_PROJECTS` to a colon-separated list of search roo
 ```sh
 NAIVE_PROJECTS="$HOME/work:$HOME/personal" cargo run --locked
 ```
+
+## Lua backends
+
+Codex is the [default Lua adapter](runtime/lua/naive/backends/codex/init.lua). You can [add a backend](docs/backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
 
 ## Shell and Neovim
 
@@ -137,7 +141,7 @@ The monorepo uses a [Cargo workspace](Cargo.toml) with six crates and one execut
 | [naive-tui](crates/naive-tui/src/lib.rs) | Renders with Ratatui, hosts [interactive terminals](crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
 | [naive-cli](crates/naive-cli/src/main.rs) | Hosts the [Lua runtime](crates/naive-cli/src/runtime.rs), connects the client to the TUI, starts Tokio, handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
 | [naive-store](crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
-| [naive-codex](adapters/codex/src/lib.rs) | Starts one local App Server over stdio and routes replies to the original session, turn, and message. |
+| [naive-backend](crates/naive-backend/src/lib.rs) | Loads backend modules in separate Lua states and manages their processes, RPC and typed events. |
 
 When you edit a draft, the TUI tracks the cursor and sends the client a `SetDraft` command with the text and session ID. The core updates that session even if focus has moved. Another frontend can reuse the navigation and commands without loading Ratatui, Crossterm, or Tokio.
 
@@ -151,7 +155,7 @@ To test just the shared logic, run `cargo test --locked -p naive-core -p naive-c
 
 ### How the monorepo grows
 
-Session types live in the core. We'll extract `naive-model` when another component needs those types independently of workspace state. The first adapter and its protocol dependencies live in `adapters/codex/`.
+Session types live in the core. We'll extract `naive-model` when another component needs those types independently of workspace state. Bundled Lua adapters live in [the runtime](runtime/lua/naive/backends/).
 
 The [design notes](idea.md), [roadmap](roadmap.md), and [interactive mockup](docs/mockup.html) describe the experience we're exploring. [Application state and rendering](docs/state.md) explains how the client handles input while agents stream output. The [plugin UI design](docs/ui.md) shows how Lua plugins could compose anything from a line of text to an entire screen.
 

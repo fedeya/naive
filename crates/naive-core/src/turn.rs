@@ -38,6 +38,13 @@ pub struct Submission {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub history: bool,
+    pub interrupt: bool,
+    pub decline: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     LoadHistory {
@@ -164,7 +171,23 @@ impl Turn {
     }
 }
 
+impl Action {
+    pub fn session(&self) -> SessionId {
+        match self {
+            Self::LoadHistory { session, .. } => *session,
+            Self::Submit(s) => s.run.session,
+            Self::Interrupt(run) | Self::Decline { run, .. } => run.session,
+        }
+    }
+}
+
 impl Session {
+    pub fn provider_or<'a>(&'a self, default: &'a str) -> &'a str {
+        self.conversation
+            .as_ref()
+            .map_or(default, |r| r.provider.as_str())
+    }
+
     pub fn latest(&self) -> Option<&Turn> {
         self.turns.last()
     }

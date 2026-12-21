@@ -2,7 +2,7 @@
 
 The first spike tests a workflow across two projects. Start Naive from any directory, choose a project, send Codex a prompt, and switch to another project while it responds. When you return, pick up the same conversation.
 
-[idea.md](./idea.md) defines Naive's scope. The [prototype](./README.md) uses Rust, Ratatui, Crossterm, and Tokio. The [Lua runtime](./docs/ui.md#lua-pickers) runs normal-mode callbacks and the built-in project and new-session pickers.
+[idea.md](./idea.md) defines Naive's scope. The [prototype](./README.md) uses Rust, Ratatui, Crossterm, and Tokio. The [UI Lua runtime](./docs/ui.md#lua-pickers) runs normal-mode callbacks and the built-in project and new-session pickers.
 
 ## Ground rules for every phase
 
@@ -33,7 +33,7 @@ Build a TUI with a project picker, transcript, prompt, and turn status. Two sess
 1. **Send the first prompt from Naive.** Launch `naive` from `~`, open `~/pro/naive` by path, and ask “Which part of the mockup already works in a real terminal?” Read the streaming response and follow up with “How do I try it?” At this point you can use Naive to work on Naive.
 2. **Switch projects during a turn.** Open the picker with `<leader>p` and return with `<leader><leader>`. Run the [two-project test](./docs/projects.md#test-walkthrough). To reproduce the tricky case, delay the acknowledgment of A's prompt until after you've switched to B and started typing. A's acknowledgment must leave B's draft and any new text in A untouched.
 
-**Available now.** Follow the [two-project walkthrough](./README.md#first-walkthrough) to try streaming, interruption, and follow-up prompts. The [first adapter](./adapters/codex/src/lib.rs) uses one App Server and one persistent, read-only thread per session. Pending requests can be declined. [SQLite stores local session metadata](./docs/persistence.md). Quitting closes App Server and the next launch restores the workspace.
+**Available now.** Follow the [two-project walkthrough](./README.md#first-walkthrough) to try streaming, interruption, and follow-up prompts. The [first adapter](./runtime/lua/naive/backends/codex/init.lua) uses one App Server and one persistent, read-only thread per session. Pending requests can be declined. [SQLite stores local session metadata](./docs/persistence.md). Quitting closes App Server and the next launch restores the workspace.
 
 **Next step.** Try the [first grammar test](#first-grammar-test) with two real conversations. Measure sustained input latency on long transcripts before deciding whether to add reactive subscriptions.
 
@@ -98,13 +98,13 @@ Update `docs/grammar.md` with what changed during testing.
 Use a second agent to identify which operations and events the two integrations share.
 
 - Try Claude Code as the second direct agent integration.
-- Derive the first adapter protocol from the two integrations.
+- Refine the [Lua backend contract](docs/backends.md) against the two integrations.
 - Present a unified list that identifies the backend for each session.
 - Use the same grammar for both agents while respecting each one's capabilities.
 
 **Exit criteria.** Select a change in a Claude Code session, attach it to a Codex draft, and send it without adding agent-specific logic to the grammar.
 
-Document the protocol in `docs/adapter-protocol.md`.
+Update [the backend contract](docs/backends.md) with the results.
 
 ## Phase 5. Plugins
 

@@ -11,7 +11,7 @@ path = "src/main.rs"
 [dependencies]
 mlua.workspace = true
 naive-client.workspace = true
-naive-codex.workspace = true
+naive-backend.workspace = true
 naive-store.workspace = true
 naive-tui.workspace = true
 tokio.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "naive-codex"
+name = "naive-backend"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -9,3 +9,4 @@ naive-core.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
+mlua = { workspace = true, features = ["serde"] }

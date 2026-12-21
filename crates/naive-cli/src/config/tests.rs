@@ -446,3 +446,128 @@ fn open_folder_in_neovim_without_creating_an_agent_session() {
     assert!(app.saved_state().sessions.is_empty());
     assert!(app.picker().is_none());
 }
+
+#[test]
+fn invalid_default_backend_is_a_configuration_error() {
+    assert!(parse("naive.g.backend = 'missing'").is_err());
+    assert!(parse("naive.backends.register('bad name', 'example')").is_err());
+    assert_eq!(parse("").unwrap().backends.default, "codex");
+}
+
+#[tokio::test]
+async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_changes() {
+    use naive_backend::{Event, Host};
+    use naive_client::{Change, Outcome, Status};
+    use tokio::time::{Duration, timeout};
+
+    let dir = tempfile::tempdir().unwrap();
+    let init = dir.path().join("init.lua");
+    fs::create_dir(dir.path().join("lua")).unwrap();
+    fs::write(
+        &init,
+        r#"
+        ui_only = true
+        naive.backends.register("localtest", "example")
+        naive.g.backend = "localtest"
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("lua/example.lua"),
+        r#"
+        assert(ui_only == nil)
+        return {
+          capabilities = { history = true },
+          connect = function()
+            return {
+              submit = function(run, prompt, cwd, native_id)
+                assert(cwd == "/project" and native_id == nil)
+                run:started("saved")
+                run:final("reply", prompt:upper())
+                run:finish("completed")
+              end,
+              history = function(id, done)
+                assert(id == "saved")
+                done({{
+                  prompt = "original", status = "completed",
+                  messages = { { id = "id", text = "restored" } },
+                }})
+              end,
+            }
+          end,
+        }
+    "#,
+    )
+    .unwrap();
+
+    let config = load_file(&init).unwrap();
+    let mut app = App::default();
+    app.default_backend = config.backends.default.clone();
+    let (mut host, mut events) = Host::new(config.backends);
+    app.open("/project".into());
+    let session = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "original".into(),
+    });
+    let Effect::Agent(action) = app.dispatch(Command::Submit) else {
+        panic!()
+    };
+    host.send(app.backend(action.session()), action).unwrap();
+    async fn recv(events: &mut tokio::sync::mpsc::Receiver<Event>) -> Event {
+        timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    loop {
+        match recv(&mut events).await {
+            Event::Capabilities(name, caps) => {
+                assert!(caps.history && !caps.interrupt);
+                app.update(Msg::BackendCapabilities(name, caps));
+            }
+            Event::Agent(event) => {
+                let done = matches!(
+                    &event,
+                    naive_client::AgentEvent::Turn {
+                        change: Change::Finished(_),
+                        ..
+                    }
+                );
+                app.update(Msg::Agent(event));
+                if done {
+                    break;
+                }
+            }
+            Event::Disconnected(_, reason) => panic!("{reason}"),
+        }
+    }
+    let turn = app.current().unwrap().latest().unwrap();
+    assert_eq!(turn.status, Status::Finished(Outcome::Completed));
+    assert_eq!(turn.messages[0].text, "ORIGINAL");
+    drop(events);
+    host.shutdown().await;
+    fs::write(&init, "naive.backends.register('localtest', 'example')").unwrap();
+    let config = load_file(&init).unwrap();
+    let (mut restored, first) = App::restore(app.saved_state());
+    restored.default_backend = config.backends.default.clone();
+    assert_eq!(restored.default_backend, "codex");
+    assert_eq!(restored.backend(session), "localtest");
+    let (mut host, mut events) = Host::new(config.backends);
+    let Effect::Agent(action) = restored.dispatch(first) else {
+        panic!()
+    };
+    host.send(restored.backend(action.session()), action)
+        .unwrap();
+    assert!(matches!(recv(&mut events).await, Event::Capabilities(..)));
+    let Event::Agent(history) = recv(&mut events).await else {
+        panic!()
+    };
+    restored.update(Msg::Agent(history));
+    assert_eq!(
+        restored.current().unwrap().turns[0].messages[0].text,
+        "restored"
+    );
+    drop(events);
+    host.shutdown().await;
+}

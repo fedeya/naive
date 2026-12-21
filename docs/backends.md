@@ -1,0 +1,85 @@
+# Lua backends
+
+The [bundled Codex adapter](../runtime/lua/naive/backends/codex/init.lua) uses the same interface as a user module. This first version supports Lua handlers and a single optional subprocess per backend speaking newline-delimited JSON over stdio. The interface is experimental. HTTP, WebSocket and a provider picker are still future work.
+
+## Try a backend without an agent
+
+Create `~/.config/naive/lua/backends/echo.lua`. If you set `XDG_CONFIG_HOME`, use its `naive` directory instead.
+
+```lua
+return {
+  capabilities = { history = true },
+  connect = function()
+    return {
+      submit = function(run, text, cwd, native_id)
+        run:started(native_id or ("echo-" .. run.session))
+        run:final("reply", "Echo from " .. cwd .. "\n" .. text)
+        run:finish("completed")
+      end,
+
+      -- This example deliberately keeps no history across restarts.
+      history = function(native_id, done)
+        done({})
+      end,
+    }
+  end,
+}
+```
+
+Register the module in `init.lua` and restart Naive.
+
+```lua
+naive.backends.register("echo", "backends.echo")
+naive.g.backend = "echo"
+```
+
+Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default. Keep the registration while you still want to open Echo sessions.
+
+The first argument is a stable ID containing ASCII letters, digits, underscores or hyphens. The second is a Lua module name. Naive resolves it through `require` on the worker, so a configuration callback never crosses Lua states. Registrations run after the [defaults](../runtime/lua/naive/defaults/backends.lua). Reusing an ID replaces its implementation for **all** conversations under that ID. Use a distinct ID for incompatible services or accounts.
+
+Naive uses the configured default until a turn is acknowledged. SQLite then records the backend ID and its native conversation ID. An unavailable backend produces an error and leaves the draft intact. Changing the default never migrates a linked session.
+
+## Module contract
+
+Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed.
+
+| Module field | Meaning |
+|---|---|
+| `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
+| `capabilities` | Set `history`, `interrupt` or `decline` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
+| `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
+| `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state when the user enables titles. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
+
+| Handler | Responsibility |
+|---|---|
+| `initialize(ready)` | Optional handshake. Call `ready()` on success. The host queues actions until then. |
+| `submit(run, text, cwd, native_id)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. |
+| `history(native_id, done)` | Complete with `done(turns)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
+| `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
+| `decline(run, request_id)` | Reply to the original request and mark it resolved. |
+
+History is an ordered list of `{ prompt, messages, status, error }` records with named fields. Each message has an `id` and `text`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
+
+### Turn events
+
+Store the run handle with its corresponding remote turn. The host binds the handle to one local session and turn. `run.session` is a numeric local ID. Keep different sessions independent while responses interleave.
+
+- Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment can clear the original draft. A changed draft survives.
+- Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
+- Call `run:requested(request_id, description)` and `run:resolved(request_id)` for user requests. The current client supports explicit rejection only.
+- Use `run:notice(message)` for a nonfatal issue.
+- End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
+
+### RPC and lifetime
+
+The [dispatcher](../runtime/lua/naive/rpc.lua) pairs numeric request IDs with callbacks. `rpc:request(method, params, function(result, err) ... end)` schedules a request. `rpc:notify(method, params)` sends a notification. `rpc:on(method, function(params, id, method) ... end)` handles incoming traffic. The wildcard `"*"` handles unmatched methods. Use `rpc:reply(id, result)` or `rpc:reject(id, code, message)` to answer a request.
+
+Use `naive.json.null` for explicit JSON null, `naive.json.is_array(value)` to identify arrays in decoded input and `naive.json.encode(value)` for JSON text. Empty Lua tables encode as objects. The host supplies `naive.version`.
+
+The [Rust transport](../crates/naive-backend/src/transport.rs) owns the subprocess, bounded channels and 60-second RPC deadlines. Streaming turns have no overall deadline. A fatal Lua or transport error disconnects that provider and fails its outstanding turns and history reads. Other providers keep running. Restart Naive to reconnect. Prompts are never retried automatically.
+
+Modules run as trusted local code with the user's privileges. A separate Lua state provides independent execution and globals. It does not sandbox the module. Keep callbacks short and avoid blocking I/O because all sessions on that provider share a worker.
+
+## Verification
+
+Run `cargo test --locked -p naive-backend -p naive-cli -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-cli/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.

@@ -8,6 +8,7 @@ use naive_tui::Appearance;
 
 pub struct Config {
     pub runtime: Runtime,
+    pub backends: naive_backend::Registry,
     pub appearance: Appearance,
     pub keymap: Keymap,
     pub panels: Panels,
@@ -66,6 +67,7 @@ fn parse_config(source: &str, config_dir: Option<&Path>) -> mlua::Result<Config>
         .load(include_str!("keymap.lua"))
         .call(DEFAULT_LEADER.to_string())?;
     let mut runtime = Runtime::load(lua.clone())?;
+    naive_backend::Registry::install(&lua)?;
     lua.set_app_data(Panels::default());
     lua.load(source)
         .set_name("@init.lua")
@@ -115,6 +117,7 @@ fn parse_config(source: &str, config_dir: Option<&Path>) -> mlua::Result<Config>
         appearance.inactive_dim = dim;
     }
     Ok(Config {
+        backends: naive_backend::Registry::finish(&lua)?,
         runtime,
         appearance,
         keymap: map,

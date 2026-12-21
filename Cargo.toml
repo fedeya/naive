@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "adapters/codex"]
+members = ["crates/*"]
 exclude = ["spikes"]
 
 [workspace.package]
@@ -9,7 +9,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-naive-codex = { path = "adapters/codex" }
+naive-backend = { path = "crates/naive-backend" }
 naive-store = { path = "crates/naive-store" }
 naive-core = { path = "crates/naive-core" }
 naive-client = { path = "crates/naive-client" }
