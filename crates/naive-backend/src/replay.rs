@@ -191,10 +191,17 @@ fn approval_needs_an_explicit_decline_with_the_original_wire_id() {
         else {
             panic!()
         };
-        let decline = || Action::Decline {
-            run,
-            request: r.id.clone(),
+        assert_eq!(r.actions.len(), 1);
+        assert_eq!(r.actions[0].id, "decline");
+        let reply = |action: &str| {
+            Action::Respond(naive_core::Response {
+                run,
+                request: r.id.clone(),
+                action: action.into(),
+            })
         };
+        assert!(p.command(reply("accept")).is_empty());
+        let decline = || reply("decline");
         let out = p.command(decline());
         let [
             Output::Send(response),
@@ -343,5 +350,118 @@ fn interrupt_before_acknowledgment_targets_only_the_original_turn() {
     let output = p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
     assert!(
         matches!(&output[..], [Output::Event(AgentEvent::Turn {change: Change::Started(_), ..}), Output::Send(request)] if request["method"]=="turn/interrupt" && request["params"]["turnId"]=="current")
+    );
+}
+
+fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("example.lua"), source).unwrap();
+    let mut protocol = Protocol(
+        Connection::new(&Provider {
+            name: "example".into(),
+            module: "example".into(),
+            path: dir.path().join("?.lua").to_str().unwrap().into(),
+        })
+        .unwrap(),
+    );
+    let mut ws = Workspace::default();
+    let session = ws.open("/a".into());
+    ws.set_draft(session, "test".into()).unwrap();
+    let submission = ws.submit(session).unwrap();
+    let run = submission.run;
+    let output = protocol.command(Action::Submit(submission));
+    (protocol, run, output)
+}
+
+#[test]
+fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
+    let (mut protocol, run, output) = local_adapter(
+        r#"
+        return {
+          capabilities = { respond = true },
+          connect = function() return {
+            submit = function(run)
+              run:started("thread")
+              local a = { id = "a", label = "Choose A" }
+              local function offer(actions)
+                run:request { id = "one", kind = "choice", title = "Choose", actions = actions }
+              end
+              assert(not pcall(offer, {}))
+              assert(not pcall(offer, {a, a}))
+              assert(not pcall(offer, {a, [3] = { id = "b", label = "B" }}))
+              assert(not pcall(offer, {{ id = "b", label = " " }}))
+              assert(not pcall(offer, {{ id = 2, label = "B" }}))
+              offer({a})
+              run:resolved("one")
+              offer({a})
+            end,
+            respond = function() error("stale reply") end,
+          } end,
+        }
+    "#,
+    );
+    assert!(matches!(
+        &output[..],
+        [
+            _,
+            Output::Event(AgentEvent::Turn {
+                change: Change::Requested(_),
+                ..
+            }),
+            Output::Event(AgentEvent::Turn {
+                change: Change::Resolved(_),
+                ..
+            })
+        ]
+    ));
+    assert!(
+        protocol
+            .command(Action::Respond(naive_core::Response {
+                run,
+                request: "one".into(),
+                action: "a".into(),
+            }))
+            .is_empty()
+    );
+}
+
+#[test]
+fn older_decline_handlers_receive_only_the_original_request_id() {
+    let (mut protocol, run, output) = local_adapter(
+        r#"
+        return {
+          capabilities = { decline = true },
+          connect = function() return {
+            submit = function(run)
+              run:started("thread")
+              run:requested("old", "Review changes")
+            end,
+            decline = function(run, id)
+              assert(id == "old")
+              run:resolved(id)
+            end,
+          } end,
+        }
+    "#,
+    );
+    let [
+        _,
+        Output::Event(AgentEvent::Turn {
+            change: Change::Requested(request),
+            ..
+        }),
+    ] = &output[..]
+    else {
+        panic!()
+    };
+    assert_eq!(request.actions.len(), 1);
+    assert_eq!(request.actions[0].id, "decline");
+    let events = protocol.command(Action::Respond(naive_core::Response {
+        run,
+        request: request.id.clone(),
+        action: "decline".into(),
+    }));
+    assert!(
+        matches!(&events[..], [Output::Event(AgentEvent::Turn { change: Change::Resolved(id), .. })] if id == "old")
     );
 }

@@ -16,7 +16,6 @@ pub struct Hits {
     pub enter: Vec<(PanelId, Command)>,
     pub controls: Vec<(PanelId, char)>,
     pub interrupt: Option<Command>,
-    pub decline: Option<Command>,
 }
 
 impl Hits {
@@ -258,7 +257,6 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
         Binding::Insert => None,
         Binding::Quit => Some(Command::Quit),
         Binding::Interrupt => hits.interrupt.clone(),
-        Binding::Decline => hits.decline.clone(),
         Binding::Up => Some(hits.scroll(app.panel())?.up.clone()),
         Binding::Down => Some(hits.scroll(app.panel())?.down.clone()),
         Binding::Follow => Some(hits.scroll(app.panel())?.end.clone()),

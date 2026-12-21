@@ -5,6 +5,9 @@ naive.keymap.set("n", "<leader>o", pickers.open, { desc = "open" })
 naive.keymap.set("n", "<leader>t", pickers.shell, { desc = "shell" })
 naive.keymap.set("n", "<leader>e", pickers.editor, { desc = "nvim" })
 
+naive.keymap.set("n", "n", naive.requests.decline)
+naive.keymap.set("n", "<leader>r", pickers.requests)
+
 local windows = naive.windows
 local map = naive.keymap.set
 map("n", "<leader>wt", function()

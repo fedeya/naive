@@ -1,11 +1,11 @@
 //! UI callbacks stay on the UI thread. Workers exchange ordinary Rust values with the client.
 use std::{collections::HashSet, path::PathBuf};
 
-use crate::workspace::{Resource, Scene};
+use crate::workspace::{RequestTarget, Resource, Scene};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
     App, Binding, Choice, Command, Effect, InputBuffer, LiveTerminal, Msg, OpenIntent, Panels,
-    Picker, ResourceId, TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    Picker, ResourceId, Response, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 
 pub struct Runtime {
@@ -245,7 +245,7 @@ impl Runtime {
         }
         self.lua.set_app_data(app.terminals().to_vec());
         self.lua.set_app_data(std::mem::take(&mut app.panels));
-        let result = self.run.call((callback, args));
+        let result = self.run.call((callback, self.scene.requests.clone(), args));
         self.lua.remove_app_data::<PathBuf>();
         self.lua.remove_app_data::<Vec<LiveTerminal>>();
         app.panels = self.lua.remove_app_data::<Panels>().unwrap();
@@ -269,7 +269,29 @@ impl Runtime {
         let notice = pending.get::<Option<String>>("notice")?;
         let focus = pending.get::<Option<usize>>("focus")?;
         let draft = pending.get::<Option<Table>>("draft")?;
-        let effect = if let Some(spec) = pending.get::<Option<Table>>("window")? {
+        let window = pending.get::<Option<Table>>("window")?;
+        let effect = if let Some(spec) = pending.get::<Option<Table>>("response")? {
+            if window.is_some()
+                || draft.is_some()
+                || focus.is_some()
+                || open.is_some()
+                || picker.is_some()
+                || discover.is_some()
+            {
+                return Err(mlua::Error::runtime(
+                    "A request response must run on its own",
+                ));
+            }
+            let handle = spec.get::<mlua::AnyUserData>("handle")?;
+            let target = handle.borrow::<RequestTarget>()?;
+            let response = Response {
+                run: target.run,
+                request: target.id.clone(),
+                action: spec.get("action")?,
+            };
+            app.close_picker();
+            app.dispatch(Command::Respond(response))
+        } else if let Some(spec) = window {
             if draft.is_some()
                 || focus.is_some()
                 || open.is_some()

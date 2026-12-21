@@ -1,0 +1,222 @@
+use super::*;
+use naive_client::{Action, AgentEvent, Change, ItemId};
+use naive_ui::Workspace;
+
+#[tokio::test]
+async fn a_lua_backend_and_the_default_picker_exchange_an_arbitrary_action() {
+    use naive_backend::{Event, Host};
+    use naive_client::Status;
+    use tokio::time::{Duration, timeout};
+
+    let config = load_file(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/requests.lua"),
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = config.backends.default.clone();
+    let (mut host, mut events) = Host::new(config.backends);
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "TEST".into(),
+        },
+    );
+    let Effect::Agent(submit) = run(&mut rt, &mut app, Command::Submit) else {
+        panic!()
+    };
+    host.send("choices", submit).unwrap();
+    let mut replied = false;
+    loop {
+        match timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Event::Capabilities(name, caps) => {
+                assert!(caps.respond);
+                rt.update(&mut app, Msg::BackendCapabilities(name, caps));
+            }
+            Event::Agent(event) => {
+                rt.update(&mut app, Msg::Agent(event));
+                let turn = app.current().unwrap().latest().unwrap();
+                if !turn.active() {
+                    assert!(replied);
+                    assert_eq!(
+                        turn.status,
+                        Status::Finished(naive_client::Outcome::Completed)
+                    );
+                    assert_eq!(turn.messages[0].text, "test");
+                    assert!(turn.requests.is_empty());
+                    break;
+                }
+                if turn.requests.is_empty() || replied {
+                    continue;
+                }
+                assert_eq!(turn.requests[0].kind, "choice");
+                let panes = rt.compose(&mut app, 110, 20);
+                assert!(panes.iter().filter_map(|p| p.list.as_ref()).any(|list| {
+                    list.heading
+                        .as_deref()
+                        .is_some_and(|s| s.contains("Format the prompt"))
+                        && list.rows.len() == 2
+                }));
+                assert_eq!(
+                    run(&mut rt, &mut app, window_key(&config.keymap, "n")),
+                    Effect::None
+                );
+                run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+                assert_eq!(app.picker().unwrap().rows.len(), 2);
+                run(&mut rt, &mut app, Command::Filter("lower".into()));
+                let Effect::Agent(action @ Action::Respond(_)) =
+                    run(&mut rt, &mut app, Command::Confirm)
+                else {
+                    panic!()
+                };
+                assert!(app.picker().is_none());
+                assert!(app.current().unwrap().active_turn().unwrap().requests[0].responding);
+                host.send("choices", action).unwrap();
+                replied = true;
+            }
+            Event::Disconnected(_, reason) => panic!("{reason}"),
+        }
+    }
+    drop(events);
+    host.shutdown().await;
+}
+
+fn pending_request(id: &str) -> Change {
+    Change::Requested(naive_client::Request {
+        id: id.into(),
+        kind: "review".into(),
+        title: "Review".into(),
+        description: "Inspect changes".into(),
+        responding: false,
+        actions: vec![naive_client::RequestAction {
+            id: "inspect".into(),
+            label: "Inspect".into(),
+        }],
+    })
+}
+
+#[test]
+fn a_stale_choice_never_targets_another_request_or_another_run() {
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    let start = |rt: &mut Runtime, app: &mut App| {
+        run(
+            rt,
+            app,
+            Command::SetDraft {
+                session,
+                text: "test".into(),
+            },
+        );
+        let Effect::Agent(Action::Submit(s)) = run(rt, app, Command::Submit) else {
+            panic!()
+        };
+        s.run
+    };
+    let first = start(&mut rt, &mut app);
+    let emit = |rt: &mut Runtime, app: &mut App, run, change| {
+        rt.update(app, Msg::Agent(AgentEvent::Turn { run, change }));
+    };
+    for id in ["a", "b"] {
+        emit(&mut rt, &mut app, first, pending_request(id));
+    }
+    rt.compose(&mut app, 100, 24);
+    run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+    assert_eq!(app.picker().unwrap().rows.len(), 2);
+    emit(&mut rt, &mut app, first, Change::Resolved("a".into()));
+    assert_eq!(run(&mut rt, &mut app, Command::Confirm), Effect::None);
+    assert!(!app.current().unwrap().active_turn().unwrap().requests[0].responding);
+    rt.compose(&mut app, 100, 24);
+    run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+    emit(
+        &mut rt,
+        &mut app,
+        first,
+        Change::Finished(naive_client::Outcome::Completed),
+    );
+    let second = start(&mut rt, &mut app);
+    emit(&mut rt, &mut app, second, pending_request("b"));
+    assert_eq!(run(&mut rt, &mut app, Command::Confirm), Effect::None);
+    assert!(!app.current().unwrap().active_turn().unwrap().requests[0].responding);
+}
+
+#[test]
+fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
+    let config = parse(
+        r#"
+      require("naive.defaults").setup({
+        requests = function(ctx)
+          local item = ctx.session.requests[1]
+          if not item then return end
+          item.id = "other"
+          return naive.ui.list {
+            key = "review", title = "Review", height = 1,
+            items = item.actions,
+            render = function(action) return "Custom " .. action.label end,
+            on_activate = function(action) naive.requests.respond(item, action.id) end,
+          }
+        end,
+      })
+      naive.keymap.set("n", "r", function()
+        naive.requests.respond(naive.requests.list()[1], "inspect")
+        error("discard me")
+      end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "test".into(),
+        },
+    );
+    let Effect::Agent(Action::Submit(s)) = run(&mut rt, &mut app, Command::Submit) else {
+        panic!()
+    };
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: s.run,
+            change: pending_request("original"),
+        }),
+    );
+    let pane = rt
+        .compose(&mut app, 100, 24)
+        .iter()
+        .find(|p| app.panels.get(p.id).unwrap().title == "Review")
+        .unwrap();
+    assert_eq!(
+        pane.list.as_ref().unwrap().rows[0].lines[0][0].text,
+        "Custom Inspect"
+    );
+    let click = Command::Activate(pane.id, Some(ItemId::Text("inspect".into())));
+    assert_eq!(
+        run(&mut rt, &mut app, window_key(&config.keymap, "r")),
+        Effect::None
+    );
+    assert!(app.notice().unwrap().contains("discard me"));
+    let Effect::Agent(Action::Respond(response)) = run(&mut rt, &mut app, click.clone()) else {
+        panic!()
+    };
+    assert_eq!(response.run, s.run);
+    assert_eq!(response.request, "original");
+    assert_eq!(response.action, "inspect");
+    assert_eq!(run(&mut rt, &mut app, click), Effect::None);
+}

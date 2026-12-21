@@ -15,7 +15,7 @@ pub use windows::{Bounds, ViewState, WindowAction};
 use naive_core::Workspace;
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, History, Outcome, Request,
-    ResourceId, RunId, Session, SessionId, Status, Turn,
+    RequestAction, ResourceId, Response, RunId, Session, SessionId, Status, Turn,
 };
 pub use picker::{Choice, Picker, project_name};
 use std::{collections::HashMap, path::PathBuf};
@@ -86,10 +86,7 @@ pub enum Command {
     Submit,
     SubmitDraft(SessionId),
     Interrupt(RunId),
-    Decline {
-        run: RunId,
-        request: String,
-    },
+    Respond(Response),
     Window(WindowAction),
     Read {
         window: WindowId,
@@ -725,13 +722,16 @@ impl App {
                     return Effect::Agent(Action::Interrupt(run));
                 }
             }
-            Command::Decline { run, request } => {
-                if let Some(turn) = self.current().and_then(Session::active_turn)
-                    && turn.id == run
-                    && turn.requests.iter().any(|r| r.id == request)
+            Command::Respond(response) => {
+                if self.active == Some(response.run.session)
+                    && self
+                        .capabilities(response.run.session)
+                        .is_none_or(|caps| caps.respond)
+                    && let Some(action) = self.workspace.respond(response)
                 {
-                    return Effect::Agent(Action::Decline { run, request });
+                    return Effect::Agent(action);
                 }
+                self.notify("Request or action is no longer available".into());
             }
             Command::Window(action) => {
                 if let Err(reason) = self.window_action(action) {
@@ -1119,32 +1119,55 @@ mod async_tests {
                 a,
                 Change::Requested(Request {
                     id: "r".into(),
-                    description: "allow?".into()
+                    kind: "question".into(),
+                    title: "Choose".into(),
+                    description: "Pick one".into(),
+                    actions: vec![RequestAction {
+                        id: "later".into(),
+                        label: "Later".into()
+                    }],
+                    responding: false,
                 })
             ));
         }
         assert_eq!(app.current().unwrap().draft, "later");
-        assert_eq!(
-            app.dispatch(Command::Decline {
-                run: a,
-                request: "r".into()
-            }),
-            Effect::None
-        );
+        let response = Response {
+            run: a,
+            request: "r".into(),
+            action: "later".into(),
+        };
+        let reply = || Command::Respond(response.clone());
+        assert_eq!(app.dispatch(reply()), Effect::None);
         app.dispatch(Command::Alternate);
         let turn = app.current().unwrap().active_turn().unwrap();
         assert_eq!(turn.messages[0].text, "abc");
         assert_eq!(turn.requests.len(), 1);
         assert_eq!(
-            app.dispatch(Command::Decline {
-                run: a,
-                request: "r".into()
-            }),
-            Effect::Agent(Action::Decline {
-                run: a,
-                request: "r".into()
-            })
+            app.dispatch(Command::Respond(Response {
+                action: "unknown".into(),
+                ..response.clone()
+            })),
+            Effect::None
         );
+        assert_eq!(
+            app.dispatch(reply()),
+            Effect::Agent(Action::Respond(response.clone()))
+        );
+        assert_eq!(app.dispatch(reply()), Effect::None);
+        event(
+            &mut app,
+            a,
+            Change::ResponseFailed {
+                request: "r".into(),
+                reason: "Queue full".into(),
+            },
+        );
+        assert_eq!(
+            app.dispatch(reply()),
+            Effect::Agent(Action::Respond(response.clone()))
+        );
+        event(&mut app, a, Change::Resolved("r".into()));
+        assert_eq!(app.dispatch(reply()), Effect::None);
         assert_eq!(app.current().unwrap().draft, "first");
         event(&mut app, a, Change::Finished(Outcome::Completed));
         let follow = send(&mut app, "follow up");

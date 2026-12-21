@@ -42,7 +42,7 @@ pub struct Submission {
 pub struct Capabilities {
     pub history: bool,
     pub interrupt: bool,
-    pub decline: bool,
+    pub respond: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,10 +53,7 @@ pub enum Action {
     },
     Submit(Submission),
     Interrupt(RunId),
-    Decline {
-        run: RunId,
-        request: String,
-    },
+    Respond(Response),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,6 +76,7 @@ pub enum Change {
     Final { item: String, text: String },
     Requested(Request),
     Resolved(String),
+    ResponseFailed { request: String, reason: String },
     Notice(String),
     Finished(Outcome),
 }
@@ -86,7 +84,24 @@ pub enum Change {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
     pub id: String,
+    pub kind: String,
+    pub title: String,
     pub description: String,
+    pub actions: Vec<RequestAction>,
+    pub responding: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RequestAction {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub run: RunId,
+    pub request: String,
+    pub action: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -176,7 +191,7 @@ impl Action {
         match self {
             Self::LoadHistory { session, .. } => *session,
             Self::Submit(s) => s.run.session,
-            Self::Interrupt(run) | Self::Decline { run, .. } => run.session,
+            Self::Interrupt(run) | Self::Respond(Response { run, .. }) => run.session,
         }
     }
 }
@@ -248,6 +263,17 @@ impl Session {
                 }
             }
             Change::Resolved(id) => turn.requests.retain(|r| r.id != id),
+            Change::ResponseFailed { request, reason } => {
+                let Some(item) = turn
+                    .requests
+                    .iter_mut()
+                    .find(|r| r.id == request && r.responding)
+                else {
+                    return false;
+                };
+                item.responding = false;
+                turn.notice = Some(reason);
+            }
             Change::Notice(message) => turn.notice = Some(message),
             Change::Finished(outcome) => {
                 // Authentication or connection errors can also arrive after acknowledgment.

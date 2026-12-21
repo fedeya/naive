@@ -173,6 +173,31 @@ end)
 
 Lua controls the placement and lifetime of this standalone view. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
 
+### Interactive requests
+
+The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once below all conversation splits. Click an action or focus the list and press `Enter`. In normal mode, `<leader>r` searches actions across all pending requests in the active session. Set `requests = false` in the defaults to hide the list and keep the picker.
+
+Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
+
+```lua
+local requests = require("naive.components.requests")
+require("naive.defaults").setup {
+  requests = function(ctx)
+    local item = ctx.session and ctx.session.requests[1]
+    if not item or item.kind ~= "choice" or item.responding then return requests(ctx) end
+    return naive.ui.list {
+      key = ("choice/%d/%d/%s"):format(ctx.session.id, item.turn, item.id),
+      title = "Choice", heading = item.title, height = 3,
+      items = item.actions,
+      render = function(action) return action.label end,
+      on_activate = function(action) naive.requests.respond(item, action.id) end,
+    }
+  end,
+}
+```
+
+A keybinding or picker callback can read the last displayed snapshot with `naive.requests.list()`. Send one response per callback. A callback error discards the response. A stale selection cannot answer a different request, even when another turn reuses the ID.
+
 ### Draft inputs
 
 The [bundled composer](../runtime/lua/naive/components/composer.lua) uses a single-line `ui.input` bound to the active session. For a minimal composer, put the following in `init.lua`.
@@ -210,7 +235,7 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 
 ### Customize the defaults
 
-Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `composer`, and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `requests`, `composer`, and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
 
 The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. This example keeps its actions and styling while showing the newest sessions first.
 
@@ -263,7 +288,7 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
 | `active` | Active session ID or `nil` |
-| `session` | Active session snapshot with a `conversation` resource handle, or `nil` without a session |
+| `session` | Active session snapshot with a `conversation` resource handle and a `requests` array, or `nil` without a session |
 | `draft` | Active session draft handle or `nil` |
 | `following` | Whether the last focused conversation window follows new output, or `nil` without a session |
 | `sessions` | Array of session snapshots in creation order |

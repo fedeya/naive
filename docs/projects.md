@@ -17,8 +17,8 @@ The two editing modes are normal and insert. The project picker temporarily take
 | Normal mode | Default action | Result |
 |---|---|---|
 | `Ctrl-h` | `panels.left` | Focus Sessions from the transcript or prompt when the sidebar is visible. |
-| `Ctrl-j` | `panels.down` | Focus the prompt below the transcript. Press `i` or `Enter` to edit. |
-| `Ctrl-k` | `panels.up` | Return to the transcript above the prompt. |
+| `Ctrl-j` | `panels.down` | Move down through any pending actions to the prompt. |
+| `Ctrl-k` | `panels.up` | Move up toward the transcript. |
 | `Ctrl-l` | `panels.right` | Leave Sessions and return to the current transcript. |
 | `<leader>o` | `pickers.open` | Resume a live terminal or choose a directory for Neovim. |
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
@@ -31,7 +31,8 @@ The two editing modes are normal and insert. The project picker temporarily take
 | `k` / `j` | `transcript.up` / `transcript.down` | Scroll the transcript or move the cursor in Sessions. |
 | `G` | `transcript.follow` | Follow new output. |
 | `x` | `turn.interrupt` | Interrupt the active turn. |
-| `n` | `request.decline` | Decline the displayed request. |
+| `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
+| `n` | `naive.requests.decline` | Decline the first request if it offers that action. |
 | `q` | `quit` | Save and exit. |
 
 `<leader>` defaults to Space. A partial mapping produces no command or visual change. `Esc` or an unmatched key clears it. In a prompt or filter, printable keys enter text.

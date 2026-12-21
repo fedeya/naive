@@ -18,7 +18,7 @@ A hidden thread's text updates the workspace without redrawing the visible conve
 ## Control and recovery
 
 - **Interrupt.** Press `x` in normal mode or click the interrupt label. The command targets the turn shown on screen. During startup the adapter can cancel before sending the prompt, or wait for the turn ID to issue `turn/interrupt`. Other threads stay active.
-- **Review.** Thread creation requests a read-only sandbox, on-request approval policy, and a human reviewer. Press `n` in normal mode or click the decline label to reject the displayed request. Command, file, permission, and MCP elicitation requests use their own response formats. Unsupported requests receive an RPC error. Naive never sends an approval.
+- **Review.** Thread creation requests a read-only sandbox, on-request approval policy, and a human reviewer. Press `n` in normal mode or click **Decline** in the [Lua request list](ui.md#interactive-requests) to reject the first request. Command, file, permission, and MCP elicitation requests use their own response formats. Unsupported requests receive an RPC error. The bundled Codex adapter only offers rejection.
 - **Failure.** An unsuccessful turn preserves the draft or restores the submitted text if there have been no further edits. There is no automatic resend. A fatal connection error ends that provider’s active turns and leaves the transcript and drafts visible. Restart Naive to open the saved workspace and reconnect on demand.
 
 ## What we verified

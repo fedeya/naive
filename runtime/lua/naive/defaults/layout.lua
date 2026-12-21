@@ -5,7 +5,7 @@ return function(ctx, components)
   local status = components.statusline and components.statusline(ctx)
   local height = ctx.height - (header and header.height or 0) - (status and status.height or 0)
   local columns, main = {}, {}
-  for _, component in ipairs({ components.transcript, components.composer }) do
+  for _, component in ipairs({ components.transcript, components.requests, components.composer }) do
     if component then main[#main + 1] = component(ctx) end
   end
   if components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then

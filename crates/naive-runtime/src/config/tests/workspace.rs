@@ -478,15 +478,6 @@ fn draft_callbacks_are_explicit_and_fail_without_mutating_the_session() {
     }
 }
 
-fn window_key(map: &Keymap, keys: &str) -> Command {
-    let mut pending = PendingKeys::default();
-    let binding = keys.chars().find_map(|ch| pending.push(map, ch));
-    let Some(Binding::Callback(id)) = binding else {
-        panic!("unbound {keys}")
-    };
-    Command::Callback(id)
-}
-
 #[test]
 fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     let config = parse("naive.g.mapleader = ','").unwrap();

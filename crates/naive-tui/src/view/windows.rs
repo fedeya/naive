@@ -283,3 +283,84 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     assert_eq!(screen.app.mode(), Mode::Terminal);
     assert_eq!(screen.app.panel(), terminal);
 }
+
+#[test]
+fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
+    use naive_client::{Request, RequestAction};
+    for input in ["key", "click", "enter"] {
+        let mut screen = Screen::new();
+        let run = screen.start("Review");
+        screen.keys(" wv");
+        let request = Request {
+            id: "check".into(),
+            kind: "review".into(),
+            title: "Review".into(),
+            description: "Inspect changes".into(),
+            actions: vec![
+                RequestAction {
+                    id: "inspect".into(),
+                    label: "Inspect".into(),
+                },
+                RequestAction {
+                    id: "decline".into(),
+                    label: "Decline".into(),
+                },
+            ],
+            responding: false,
+        };
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn {
+                run,
+                change: Change::Requested(request),
+            }),
+        );
+        let (hits, lines) = screen.render(120);
+        let text = lines.join("");
+        assert_eq!(text.matches("Review · Inspect changes").count(), 1);
+        assert_eq!(text.matches("n Decline").count(), 1);
+        let &(id, area) = hits
+            .panels
+            .iter()
+            .find(|(id, _)| screen.app.panels.get(*id).unwrap().title == "Requests")
+            .unwrap();
+        let (event, expected) = match input {
+            "key" => (Event::Key(KeyEvent::from(KeyCode::Char('n'))), "decline"),
+            "click" => (
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                    column: area.x + 1,
+                    row: area.y + 1,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                "inspect",
+            ),
+            _ => {
+                screen
+                    .runtime
+                    .update(&mut screen.app, Msg::Command(Command::FocusPanel(id)));
+                (Event::Key(KeyEvent::from(KeyCode::Enter)), "inspect")
+            }
+        };
+        let cmd = input::command(&screen.app, &hits, &mut PendingKeys::default(), &event).unwrap();
+        let Effect::Agent(Action::Respond(reply)) = screen
+            .runtime
+            .update(&mut screen.app, Msg::Command(cmd))
+            .effect
+        else {
+            panic!()
+        };
+        assert_eq!(reply.run, run);
+        assert_eq!(reply.request, "check");
+        assert_eq!(reply.action, expected);
+        assert!(screen.render(120).1.join("").contains("Responding"));
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn {
+                run,
+                change: Change::Resolved("check".into()),
+            }),
+        );
+        assert!(!screen.render(120).1.join("").contains("Inspect changes"));
+    }
+}

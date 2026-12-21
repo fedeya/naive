@@ -1,5 +1,5 @@
 -- Stage a callback's requests until it returns successfully.
-local pending
+local pending, displayed
 local function request(key, value)
   assert(pending, "call this function from an action callback")
   assert(not pending[key], "duplicate request: " .. key)
@@ -42,6 +42,26 @@ for _, action in ipairs({ "close", "swap", "zoom", "previous_turn", "next_turn",
   naive.windows[action] = function() request("window", { action = action }) end
 end
 
+naive.requests = {}
+function naive.requests.list()
+  assert(pending, "call this function from an action callback")
+  return displayed or {}
+end
+
+function naive.requests.respond(item, action)
+  assert(type(item) == "table" and item.handle, "expected a request")
+  assert(type(action) == "string", "expected an action ID")
+  request("response", { handle = item.handle, action = action })
+end
+
+function naive.requests.decline()
+  local item = naive.requests.list()[1]
+  if not item or item.responding then return end
+  for _, action in ipairs(item.actions) do
+    if action.id == "decline" then return naive.requests.respond(item, action.id) end
+  end
+end
+
 naive.sessions = {}
 local function session_id(id)
   assert(math.type(id) == "integer" and id > 0, "expected a positive session ID")
@@ -68,11 +88,11 @@ function naive.notify(message)
   request("notice", tostring(message))
 end
 
-return function(callback, ...)
-  pending = {}
+return function(callback, requests, ...)
+  pending, displayed = {}, requests
   local ok, err = pcall(callback, ...)
   local result = pending
-  pending = nil
+  pending, displayed = nil, nil
   if not ok then error(err, 0) end
   return result
 end

@@ -141,6 +141,27 @@ impl Workspace {
         self.sessions.get_mut(id.0)?.submit()
     }
 
+    /// Reserve a single reply until the provider resolves it or dispatch fails.
+    pub fn respond(&mut self, response: Response) -> Option<Action> {
+        let turn = self
+            .sessions
+            .get_mut(response.run.session.0)?
+            .turns
+            .last_mut()?;
+        if turn.id != response.run || !turn.active() {
+            return None;
+        }
+        let request = turn
+            .requests
+            .iter_mut()
+            .find(|r| r.id == response.request)?;
+        if request.responding || !request.actions.iter().any(|a| a.id == response.action) {
+            return None;
+        }
+        request.responding = true;
+        Some(Action::Respond(response))
+    }
+
     pub fn load_history(&mut self, id: SessionId) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
         if !matches!(session.history, History::Unloaded | History::Failed(_)) {

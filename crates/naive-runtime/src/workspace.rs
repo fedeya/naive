@@ -5,6 +5,7 @@ use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData};
 
 use naive_client::{
     AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, PanelId, ResourceId,
+    RunId, Session,
 };
 use naive_ui::{Activity, Bounds, InputView, Node, Pane, View, Workspace};
 use unicode_segmentation::UnicodeSegmentation;
@@ -18,6 +19,47 @@ use list::ListSpec;
 
 pub(super) struct Resource(pub ResourceId);
 
+/// Keep the reply destination independent of mutable Lua presentation fields.
+pub(super) struct RequestTarget {
+    pub run: RunId,
+    pub id: String,
+}
+
+impl UserData for RequestTarget {}
+
+fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
+    let items = lua.create_table()?;
+    let Some(turn) = session.active_turn() else {
+        return Ok(items);
+    };
+    for request in &turn.requests {
+        let item = lua.create_table()?;
+        item.set(
+            "handle",
+            RequestTarget {
+                run: turn.id,
+                id: request.id.clone(),
+            },
+        )?;
+        item.set("id", request.id.as_str())?;
+        item.set("turn", turn.id.index + 1)?;
+        item.set("kind", request.kind.as_str())?;
+        item.set("title", request.title.as_str())?;
+        item.set("description", request.description.as_str())?;
+        item.set("responding", request.responding)?;
+        let actions = lua.create_table()?;
+        for action in &request.actions {
+            let choice = lua.create_table()?;
+            choice.set("id", action.id.as_str())?;
+            choice.set("label", action.label.as_str())?;
+            actions.raw_push(choice)?;
+        }
+        item.set("actions", actions)?;
+        items.raw_push(item)?;
+    }
+    Ok(items)
+}
+
 impl UserData for Resource {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(mlua::MetaMethod::Eq, |_, this, other: AnyUserData| {
@@ -30,6 +72,7 @@ impl UserData for Resource {
 pub(crate) struct Scene {
     size: Option<(u16, u16)>,
     terminal_revision: u64,
+    pub(super) requests: Option<Table>,
     sources: Vec<Source>,
     panes: Vec<Pane>,
     rows_dirty: bool,
@@ -98,6 +141,12 @@ impl Scene {
                 .collect();
         }
         let ctx = context(lua, app, &self.projects, width, height)?;
+        // Action callbacks see the last displayed targets even when an event
+        // has arrived between a draw and a key press.
+        self.requests = ctx
+            .get::<Option<Table>>("session")?
+            .map(|session| session.get("requests"))
+            .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
         let render: Function = ui.get::<Function>("root")?.call(())?;
         let root: Table = render.call(ctx)?;
@@ -278,6 +327,7 @@ impl Workspace for Runtime {
                 app.notify(format!("Lua · {error}"));
                 app.panels.retain_views(|_| false);
                 scene.sources.clear();
+                scene.requests = None;
                 let pane = |id, y, height| Pane {
                     id,
                     bounds: Bounds {
@@ -337,6 +387,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         item.set("active", Some(s.id) == active)?;
         if Some(s.id) == active {
             item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
+            item.set("requests", request_list(lua, s)?)?;
             ctx.set("session", item.clone())?;
         }
         item.set("title", s.title.as_deref())?;

@@ -51,7 +51,14 @@ fn failure(action: Action, reason: String) -> Box<AgentEvent> {
             run: s.run,
             change: Change::Finished(Outcome::Failed(reason)),
         },
-        Action::Interrupt(run) | Action::Decline { run, .. } => AgentEvent::Turn {
+        Action::Respond(response) => AgentEvent::Turn {
+            run: response.run,
+            change: Change::ResponseFailed {
+                request: response.request,
+                reason,
+            },
+        },
+        Action::Interrupt(run) => AgentEvent::Turn {
             run,
             change: Change::Notice(reason),
         },

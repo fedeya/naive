@@ -46,7 +46,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | Module field | Meaning |
 |---|---|
 | `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
-| `capabilities` | Set `history`, `interrupt` or `decline` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
+| `capabilities` | Set `history`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
 | `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
 | `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state when the user enables titles. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
 
@@ -56,7 +56,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `submit(run, text, cwd, native_id)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. |
 | `history(native_id, done)` | Complete with `done(turns)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
-| `decline(run, request_id)` | Reply to the original request and mark it resolved. |
+| `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
 
 History is an ordered list of `{ prompt, messages, status, error }` records with named fields. Each message has an `id` and `text`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 
@@ -66,9 +66,32 @@ Store the run handle with its corresponding remote turn. The host binds the hand
 
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment can clear the original draft. A changed draft survives.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
-- Call `run:requested(request_id, description)` and `run:resolved(request_id)` for user requests. The current client supports explicit rejection only.
+- Use [interactive requests](#interactive-requests) to offer a choice during a turn.
 - Use `run:notice(message)` for a nonfatal issue.
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
+
+### Interactive requests
+
+Set `capabilities.respond = true` and return a `respond` handler from `connect`. The backend defines the choices. A separate [Lua component](ui.md#interactive-requests) displays them. The [local example](../examples/lua/choices.lua) asks how to format a reply.
+
+```lua
+run:request {
+  id = "format",
+  kind = "choice",
+  title = "Format the prompt",
+  description = "Choose the case for the reply",
+  actions = {
+    { id = "upper", label = "Uppercase" },
+    { id = "lower", label = "Lowercase" },
+  },
+}
+```
+
+Use nonempty strings for IDs, kind, title and labels. The description is optional. Supply at least one action with a unique ID within the request. Request IDs belong to one run. Repeating an ID in that run has no effect, even after resolution.
+
+Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
+
+The bundled Codex adapter keeps its read-only sandbox and offers only `decline`. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 
 ### RPC and lifetime
 

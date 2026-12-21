@@ -81,4 +81,25 @@ function M.open()
   end)
 end
 
+function M.requests()
+  local choices = {}
+  for _, item in ipairs(naive.requests.list()) do
+    if not item.responding then
+      for _, action in ipairs(item.actions) do
+        choices[#choices + 1] = { request = item, action = action }
+      end
+    end
+  end
+  if #choices == 0 then return naive.notify("No pending requests") end
+  naive.ui.select(choices, {
+    header = "Pending requests", prompt = "Choose a response", action = "respond",
+    format_item = function(choice)
+      local item = choice.request
+      return choice.action.label .. " · " .. item.title, item.description
+    end,
+  }, function(choice)
+    if choice then naive.requests.respond(choice.request, choice.action.id) end
+  end)
+end
+
 return M

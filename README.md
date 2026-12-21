@@ -80,7 +80,7 @@ Switching views preserves unsaved edits and running processes. **Quitting Naive 
 
 `Space` is the default `<leader>`. Pressing it alone leaves the screen unchanged. The picker takes keyboard focus while it is open. `Esc` dismisses it and restores focus. Spaces are literal in both the filter and the prompt.
 
-Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the focused panel. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` focuses the prompt and `i` or `Enter` starts editing. `Ctrl-k` returns to the transcript and keeps the draft and cursor position.
+Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the focused panel. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
 | Normal mode | Action |
 |---|---|
@@ -92,9 +92,12 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `k` / `j` | Move the session cursor in the sidebar or scroll the transcript. The mouse wheel works over the transcript while editing too. |
 | `G` or `End` | Follow new output again. |
 | `x` | Interrupt the current turn. |
-| `n` | Decline the displayed request. Naive offers no approval action in this spike. |
+| `<leader>r` | Search the available responses to pending requests in the current session. |
+| `n` | Decline the first request if it offers that action. The bundled Codex backend only offers **Decline**. |
 
 One turn can run per session. You can prepare the next draft while a turn runs. Press `Enter` again after it finishes to submit that draft. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
+
+Try [interactive requests](docs/backends.md#interactive-requests) locally with `NAIVE_DATA_DIR="$(mktemp -d)" cargo run --locked -- --config examples/requests.lua`. Choose a project, send some text, then click **Lowercase** or press `Esc`, `Space r`, type `lower` and press `Enter`. The [example backend](examples/lua/choices.lua) formats the reply without starting Codex.
 
 ### Conversation splits
 

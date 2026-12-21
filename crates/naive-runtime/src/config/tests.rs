@@ -572,4 +572,14 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
     host.shutdown().await;
 }
 
+fn window_key(map: &Keymap, keys: &str) -> Command {
+    let mut pending = PendingKeys::default();
+    let binding = keys.chars().find_map(|ch| pending.push(map, ch));
+    let Some(Binding::Callback(id)) = binding else {
+        panic!("unbound {keys}")
+    };
+    Command::Callback(id)
+}
+
+mod requests;
 mod workspace;

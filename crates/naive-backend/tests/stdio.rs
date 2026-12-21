@@ -49,7 +49,7 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
                 Event::Disconnected(_, reason) => panic!("{reason}"),
                 Event::Capabilities(name, caps) => {
                     assert_eq!(name, "localtest");
-                    assert!(caps.interrupt && caps.decline && caps.history);
+                    assert!(caps.interrupt && caps.respond && caps.history);
                 }
             }
         }

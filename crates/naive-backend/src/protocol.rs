@@ -8,7 +8,7 @@ use mlua::{
 };
 use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, Outcome, Request,
-    RunId,
+    RequestAction, RunId,
 };
 use serde_json::Value;
 
@@ -45,9 +45,42 @@ struct Run {
     id: RunId,
     provider: String,
     expected: Option<String>,
+    respond: bool,
+    legacy_decline: bool,
+    // Empty entries reserve answered IDs until the end of the run.
+    requests: HashMap<String, Vec<String>>,
+}
+
+fn required(table: &Table, field: &str) -> Result<String> {
+    let mlua::Value::String(value) = table.get(field)? else {
+        return Err(mlua::Error::runtime(format!(
+            "Expected a string request field · {field}"
+        )));
+    };
+    let value = value.to_str()?.to_owned();
+    if value.trim().is_empty() {
+        return Err(mlua::Error::runtime(format!(
+            "Empty request field · {field}"
+        )));
+    }
+    Ok(value)
 }
 
 impl Run {
+    fn request(&mut self, lua: &Lua, request: Request) -> Result<()> {
+        if !self.respond {
+            return Err(mlua::Error::runtime("Requests need a response handler"));
+        }
+        if self.requests.contains_key(&request.id) {
+            return Ok(());
+        }
+        self.requests.insert(
+            request.id.clone(),
+            request.actions.iter().map(|a| a.id.clone()).collect(),
+        );
+        self.emit(lua, Change::Requested(request))
+    }
+
     fn emit(&self, lua: &Lua, change: Change) -> Result<()> {
         push(
             lua,
@@ -89,11 +122,66 @@ impl UserData for Run {
         methods.add_method("notice", |lua, run, message| {
             run.emit(lua, Change::Notice(message))
         });
-        methods.add_method("requested", |lua, run, (id, description)| {
-            run.emit(lua, Change::Requested(Request { id, description }))
+        methods.add_method_mut("request", |lua, run, spec: Table| {
+            if run.legacy_decline {
+                return Err(mlua::Error::runtime("run:request needs a respond handler"));
+            }
+            let mut actions = Vec::<RequestAction>::new();
+            let offered = spec.get::<Table>("actions")?;
+            for entry in offered.clone().sequence_values::<Table>() {
+                let entry = entry?;
+                let id = required(&entry, "id")?;
+                if actions.iter().any(|a| a.id == id) {
+                    return Err(mlua::Error::runtime("Duplicate request action"));
+                }
+                actions.push(RequestAction {
+                    id,
+                    label: required(&entry, "label")?,
+                });
+            }
+            if offered.pairs::<mlua::Value, mlua::Value>().count() != actions.len() {
+                return Err(mlua::Error::runtime("Expected an array of request actions"));
+            }
+            if actions.is_empty() {
+                return Err(mlua::Error::runtime("A request needs at least one action"));
+            }
+            run.request(
+                lua,
+                Request {
+                    id: required(&spec, "id")?,
+                    kind: required(&spec, "kind")?,
+                    title: required(&spec, "title")?,
+                    description: spec
+                        .get::<Option<String>>("description")?
+                        .unwrap_or_default(),
+                    actions,
+                    responding: false,
+                },
+            )
         });
-        methods.add_method("resolved", |lua, run, id| {
-            run.emit(lua, Change::Resolved(id))
+        // Keep older adapters working at the Lua boundary.
+        methods.add_method_mut("requested", |lua, run, (id, description)| {
+            run.request(
+                lua,
+                Request {
+                    id,
+                    kind: "approval".into(),
+                    title: "Approval".into(),
+                    description,
+                    actions: vec![RequestAction {
+                        id: "decline".into(),
+                        label: "Decline".into(),
+                    }],
+                    responding: false,
+                },
+            )
+        });
+        methods.add_method_mut("resolved", |lua, run, id: String| {
+            if let Some(actions) = run.requests.get_mut(&id) {
+                actions.clear();
+                run.emit(lua, Change::Resolved(id))?;
+            }
+            Ok(())
         });
         methods.add_method("finish", |lua, run, (status, error)| {
             run.emit(lua, Change::Finished(outcome(status, error)?))
@@ -131,6 +219,7 @@ pub(crate) struct Protocol {
     runs: HashMap<RunId, AnyUserData>,
     pub command: Option<Vec<String>>,
     pub capabilities: Capabilities,
+    legacy_decline: bool,
 }
 
 impl Protocol {
@@ -165,10 +254,12 @@ impl Protocol {
             }
             Ok(enabled)
         };
+        let respond = check("respond")?;
+        let legacy_decline = check("decline")? && !respond;
         let capabilities = Capabilities {
             history: check("history")?,
             interrupt: check("interrupt")?,
-            decline: check("decline")?,
+            respond: respond || legacy_decline,
         };
         if let Some(initialize) = api.get::<Option<Function>>("initialize")? {
             let ready = lua.create_function(|lua, ()| {
@@ -187,6 +278,7 @@ impl Protocol {
             runs: HashMap::new(),
             command,
             capabilities,
+            legacy_decline,
         })
     }
 
@@ -221,6 +313,9 @@ impl Protocol {
                     id: s.run,
                     provider: self.provider.clone(),
                     expected: native_id.clone(),
+                    requests: HashMap::new(),
+                    respond: self.capabilities.respond,
+                    legacy_decline: self.legacy_decline,
                 })?;
                 let Some(cwd) = s.directory.to_str() else {
                     return Ok(vec![Output::Event(AgentEvent::Turn {
@@ -263,24 +358,44 @@ impl Protocol {
                     done.call::<()>((mlua::Value::Nil, "Backend does not support history"))?;
                 }
             }
-            Action::Interrupt(run) | Action::Decline { run, .. } => {
+            Action::Respond(response) => {
+                let Some(handle) = self.runs.get(&response.run) else {
+                    return Ok(vec![]);
+                };
+                // The provider can resolve a request while the response is queued.
+                {
+                    let mut run = handle.borrow_mut::<Run>()?;
+                    let Some(actions) = run.requests.get_mut(&response.request) else {
+                        return Ok(vec![]);
+                    };
+                    if !actions.contains(&response.action) {
+                        return Ok(vec![]);
+                    }
+                    actions.clear();
+                }
+                if self.legacy_decline {
+                    self.api
+                        .get::<Function>("decline")?
+                        .call::<()>((handle.clone(), response.request))?;
+                } else {
+                    self.api.get::<Function>("respond")?.call::<()>((
+                        handle.clone(),
+                        response.request,
+                        response.action,
+                    ))?;
+                }
+            }
+            Action::Interrupt(run) => {
                 let Some(handle) = self.runs.get(&run) else {
                     return Ok(vec![]);
                 };
-                let (name, request) = match action {
-                    Action::Decline { request, .. } => ("decline", Some(request)),
-                    _ => ("interrupt", None),
-                };
-                if let Some(f) = self.api.get::<Option<Function>>(name)? {
-                    f.call::<()>((handle.clone(), request))?;
+                if let Some(f) = self.api.get::<Option<Function>>("interrupt")? {
+                    f.call::<()>(handle.clone())?;
                 } else {
-                    push(
+                    handle.borrow::<Run>()?.emit(
                         &self.lua,
-                        Output::Event(AgentEvent::Turn {
-                            run,
-                            change: Change::Notice(format!("Unsupported operation · {name}")),
-                        }),
-                    );
+                        Change::Notice("Unsupported operation · interrupt".into()),
+                    )?;
                 }
             }
         }

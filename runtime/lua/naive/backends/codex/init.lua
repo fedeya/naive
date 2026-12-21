@@ -1,7 +1,7 @@
 local history = require("naive.backends.codex.history")
 local backend = {
   command = { "codex", "app-server", "--stdio" },
-  capabilities = { history = true, interrupt = true, decline = true },
+  capabilities = { history = true, interrupt = true, respond = true },
   title = require("naive.backends.codex.title"),
 }
 
@@ -73,8 +73,15 @@ function backend.connect(rpc)
         return run:notice("Unsupported request · " .. method)
       end
       local key = naive.json.encode(id)
+      if a.requests[key] then return end
       a.requests[key] = { id = id, method = method }
-      run:requested(key, label)
+      run:request({
+        id = key,
+        kind = "approval",
+        title = "Approval",
+        description = label,
+        actions = { { id = "decline", label = "Decline" } },
+      })
     elseif method == "item/agentMessage/delta" then
       if type(p.itemId) == "string" and type(p.delta) == "string" then run:delta(p.itemId, p.delta) end
     elseif method == "item/completed" and type(p.item) == "table" and p.item.type == "agentMessage" then
@@ -107,7 +114,8 @@ function backend.connect(rpc)
     end
   end
 
-  function api.decline(run, key)
+  function api.respond(run, key, action)
+    if action ~= "decline" then return end
     local a = active[threads[run.session]]
     local request = a and a.run == run and a.requests[key]
     if not request then return end

@@ -369,13 +369,9 @@ fn transcript(
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
         let can_interrupt = caps.is_none_or(|c| c.interrupt);
-        let request = turn.requests.first();
-        let decline = request.filter(|_| caps.is_none_or(|c| c.decline));
         let alert = match &turn.status {
             Status::Finished(Outcome::Failed(reason)) => Some(reason.as_str()),
-            _ => request
-                .map(|r| r.description.as_str())
-                .or(turn.notice.as_deref()),
+            _ => turn.notice.as_deref(),
         };
         let [history, message_area, buttons] = Layout::vertical([
             Fill(1),
@@ -384,9 +380,7 @@ fn transcript(
             } else {
                 0
             }),
-            Length(u16::from(
-                turn.active() && (can_interrupt || decline.is_some()),
-            )),
+            Length(u16::from(turn.active() && can_interrupt)),
         ])
         .areas(content);
         if let Some(scroll) =
@@ -407,43 +401,26 @@ fn transcript(
                 message_area,
             );
         }
-        if turn.active() {
-            let button = |action, label: &str| match app.keymap.hint(action) {
+        if turn.active() && can_interrupt {
+            let label = if buttons.width < 40 {
+                "stop"
+            } else {
+                "interrupt"
+            };
+            let label = match app.keymap.hint(Binding::Interrupt) {
                 Some(keys) if app.mode() == Mode::Normal => format!("{keys} {label}"),
                 Some(keys) => format!("Esc {keys} {label}"),
                 None => label.to_owned(),
             };
-            let narrow = buttons.width < 40;
-            let stop_label = button(
-                Binding::Interrupt,
-                if narrow { "stop" } else { "interrupt" },
-            );
-            let decline_label = button(Binding::Decline, if narrow { "deny" } else { "decline" });
-            let width = |label: &str| {
-                Length(
-                    Line::from(label)
-                        .width()
-                        .min(usize::from(buttons.width / 2)) as u16,
-                )
-            };
-            let [left, _, right] =
-                Layout::horizontal([width(&decline_label), Fill(1), width(&stop_label)])
-                    .areas(buttons.inner(Margin::new(1, 0)));
-            if can_interrupt {
-                let stop = Command::Interrupt(turn.id);
-                hits.interrupt = Some(stop.clone());
-                hits.targets.push((right, stop));
-                frame.render_widget(stop_label.fg(MUTED), right);
-            }
-            if let Some(request) = decline {
-                let decline = Command::Decline {
-                    run: turn.id,
-                    request: request.id.clone(),
-                };
-                hits.decline = Some(decline.clone());
-                hits.targets.push((left, decline));
-                frame.render_widget(decline_label.fg(AMBER).bold(), left);
-            }
+            let width = Line::from(label.as_str())
+                .width()
+                .min(usize::from(buttons.width)) as u16;
+            let [_, right] = Layout::horizontal([Fill(1), Length(width)])
+                .areas(buttons.inner(Margin::new(1, 0)));
+            let stop = Command::Interrupt(turn.id);
+            hits.interrupt = Some(stop.clone());
+            hits.targets.push((right, stop));
+            frame.render_widget(label.fg(MUTED), right);
         }
     } else {
         match &current.history {
