@@ -1,8 +1,6 @@
 //! Local host. Compose the modal client with a terminal and execute its I/O requests.
 mod cli;
-mod config;
 mod projects;
-mod runtime;
 mod storage;
 
 use std::{
@@ -12,6 +10,7 @@ use std::{
 
 use naive_backend::{Event as BackendEvent, Host};
 use naive_client::{App, Command, Effect, Msg};
+use naive_runtime::{Runtime, config};
 use naive_tui::Tui;
 use tokio::{
     sync::mpsc,
@@ -102,7 +101,7 @@ impl Frames {
 async fn event_loop(
     tui: &mut Tui,
     app: &mut App,
-    (mut runtime, first): (runtime::Runtime, Command),
+    (mut runtime, first): (Runtime, Command),
     saves: storage::Saves,
     host: &mut Host,
     mut events: mpsc::Receiver<BackendEvent>,
@@ -174,7 +173,7 @@ async fn event_loop(
         msg = loop {
             // Check every iteration, including when the stream is always ready.
             if frames.take_due(Instant::now()) {
-                tui.draw(app)?;
+                tui.draw(app, &mut runtime)?;
             }
             tokio::select! {
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}

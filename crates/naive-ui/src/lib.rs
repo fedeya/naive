@@ -1,0 +1,85 @@
+//! Frontend-independent workspace layout and visible list rows.
+use naive_client::{App, ItemId, PanelId};
+
+mod activity;
+mod layout;
+pub use activity::Activity;
+pub use layout::{Bounds, Node, View};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Appearance {
+    /// Blend inactive foregrounds toward the outline color, from 0 to 1.
+    pub inactive_dim: f32,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { inactive_dim: 0.4 }
+    }
+}
+
+/// The renderer asks for one snapshot at the actual viewport size.
+pub trait Workspace {
+    fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane];
+}
+
+pub struct Pane {
+    pub id: PanelId,
+    pub bounds: Bounds,
+    pub list: Option<List>,
+}
+
+pub struct List {
+    pub heading: Option<String>,
+    pub button: Option<String>,
+    pub row_height: u16,
+    pub rows: Vec<Row>,
+    pub navigation: Option<Navigation>,
+}
+
+pub struct Row {
+    pub key: ItemId,
+    pub lines: Vec<Vec<Span>>,
+    pub active: bool,
+}
+
+pub struct Span {
+    pub text: String,
+    pub style: String,
+}
+
+/// These are keys in the displayed order, never indices into application data.
+pub struct Navigation {
+    pub selected: ItemId,
+    pub up: ItemId,
+    pub down: ItemId,
+    pub last: ItemId,
+}
+
+impl Navigation {
+    pub fn window(
+        keys: &[ItemId],
+        selected: Option<&ItemId>,
+        capacity: usize,
+    ) -> Option<(Self, std::ops::Range<usize>)> {
+        if capacity == 0 || keys.is_empty() {
+            return None;
+        }
+        let index = selected
+            .and_then(|key| keys.iter().position(|k| k == key))
+            .unwrap_or(0);
+        let last = keys.len() - 1;
+        let start = index
+            .saturating_sub(capacity / 2)
+            .min(keys.len().saturating_sub(capacity));
+        Some((
+            Self {
+                selected: keys[index].clone(),
+                up: keys[index.saturating_sub(1)].clone(),
+                down: keys[(index + 1).min(last)].clone(),
+                last: keys[last].clone(),
+            },
+            start..(start + capacity).min(keys.len()),
+        ))
+    }
+}

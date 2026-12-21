@@ -571,3 +571,5 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
     drop(events);
     host.shutdown().await;
 }
+
+mod workspace;

@@ -1,0 +1,9 @@
+[package]
+name = "naive-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+naive-client.workspace = true
+taffy.workspace = true

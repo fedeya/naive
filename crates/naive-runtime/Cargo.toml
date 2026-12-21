@@ -1,0 +1,16 @@
+[package]
+name = "naive-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mlua.workspace = true
+naive-backend.workspace = true
+naive-client.workspace = true
+naive-ui.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

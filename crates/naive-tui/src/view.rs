@@ -1,3 +1,4 @@
+use naive_ui::{Activity, Pane, Workspace};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -10,36 +11,32 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 use tui_input::Input;
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Appearance,
     input::{Hits, Scroll},
     transcript::Transcripts,
 };
-use naive_client::{
-    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Picker, Session, Status,
-};
+use naive_client::{App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Picker, Status};
 
-const AMBER: Color = Color::Rgb(255, 196, 118);
+pub(crate) const AMBER: Color = Color::Rgb(255, 196, 118);
 const BG: Color = Color::Rgb(18, 19, 25);
-const PANEL: Color = Color::Rgb(28, 30, 39);
-const LINE: Color = Color::Rgb(63, 67, 82);
+pub(crate) const PANEL: Color = Color::Rgb(28, 30, 39);
+pub(crate) const LINE: Color = Color::Rgb(63, 67, 82);
 pub(crate) const TEXT: Color = Color::Rgb(226, 227, 236);
-const MUTED: Color = Color::Rgb(151, 155, 177);
+pub(crate) const MUTED: Color = Color::Rgb(151, 155, 177);
 pub(crate) const MINT: Color = Color::Rgb(107, 229, 187);
 pub(crate) const LILAC: Color = Color::Rgb(193, 163, 255);
-const SKY: Color = Color::Rgb(133, 198, 255);
-const SELECTED: Color = Color::Rgb(32, 55, 54);
-const SIDEBAR_MIN_WIDTH: u16 = 72;
-const TEXT_COLUMN_WIDTH: u16 = 26;
+pub(crate) const SKY: Color = Color::Rgb(133, 198, 255);
+pub(crate) const SELECTED: Color = Color::Rgb(32, 55, 54);
 
 pub fn render(
     frame: &mut Frame,
-    app: &App,
+    app: &mut App,
     editor: &Input,
     transcripts: &mut Transcripts,
     appearance: Appearance,
+    layout: &mut impl Workspace,
 ) -> Hits {
     let mut hits = Hits::default();
     let area = frame.area();
@@ -70,8 +67,9 @@ pub fn render(
 
     if let Some(picker) = app.picker() {
         selection(frame, picker, editor, body, &mut hits);
-    } else if let Some(current) = app.current() {
-        workspace(frame, app, current, editor, body, &mut hits, transcripts);
+    } else if app.current().is_some() {
+        let panes = layout.compose(app, body.width, body.height);
+        workspace(frame, app, panes, editor, body, &mut hits, transcripts);
         dim_inactive(
             frame.buffer_mut(),
             &hits.panels,
@@ -201,97 +199,6 @@ fn selection(frame: &mut Frame, picker: &Picker, editor: &Input, body: Rect, hit
     }
 }
 
-// Bound work per frame even when the first prompt is a large paste.
-fn session_preview(session: &Session, limit: usize) -> String {
-    let text = match session.title.as_deref() {
-        Some(title) => title,
-        None if session.conversation.is_some() => "Saved session",
-        None => session
-            .active_turn()
-            .map_or(&session.draft, |turn| &turn.prompt),
-    };
-    let preview: String = text
-        .graphemes(true)
-        .take(limit)
-        .take_while(|s| !s.contains(['\r', '\n']))
-        .collect();
-    let preview = preview.trim();
-    if preview.is_empty() {
-        "New session".into()
-    } else {
-        preview.replace(char::is_control, " ")
-    }
-}
-
-fn sidebar(frame: &mut Frame, app: &App, current: &Session, rail: Rect, hits: &mut Hits) {
-    hits.panels.push((app.panels.sessions(), rail));
-    let focused = app.panel() == app.panels.sessions();
-    frame.render_widget(Block::new().bg(PANEL), rail);
-    let [header, button, list] = Layout::vertical([Length(1), Length(1), Fill(1)]).areas(rail);
-    frame.render_widget(
-        format!("  Sessions  {}", app.sessions().len())
-            .fg(if focused { MINT } else { TEXT })
-            .bold(),
-        header,
-    );
-    let new = shortcut(app, Binding::NewSession);
-    frame.render_widget(format!("  + New session  {new}").fg(SKY), button);
-    hits.targets.push((button, Command::NewSession));
-
-    // Browsing sessions moves the cursor independently of the open conversation.
-    let cursor = app.session_cursor().unwrap_or(current.id);
-    hits.enter
-        .push((app.panels.sessions(), Command::Focus(cursor)));
-    hits.scrolls.push((
-        app.panels.sessions(),
-        Scroll {
-            area: list,
-            up: Command::MoveSessionCursor(-1),
-            down: Command::MoveSessionCursor(1),
-            wheel_up: Command::MoveSessionCursor(-1),
-            wheel_down: Command::MoveSessionCursor(1),
-            end: Command::MoveSessionCursor(isize::MAX),
-        },
-    ));
-    let capacity = usize::from(list.height / 2);
-    let start = cursor
-        .index()
-        .saturating_sub(capacity / 2)
-        .min(app.sessions().len().saturating_sub(capacity));
-    for (i, session) in app.sessions().iter().skip(start).take(capacity).enumerate() {
-        let row = Rect::new(list.x, list.y + i as u16 * 2, list.width, 2);
-        let [title, details] = Layout::vertical([Length(1), Length(1)]).areas(row);
-        let (icon, _, color) = activity(session);
-        let active = current.id == session.id;
-        let selected = focused && cursor == session.id;
-        let bg = if selected {
-            LINE
-        } else if active {
-            SELECTED
-        } else {
-            PANEL
-        };
-        let preview = session_preview(session, usize::from(title.width));
-        let line = Line::from(vec![
-            if selected {
-                "▸ "
-            } else if active {
-                "› "
-            } else {
-                "  "
-            }
-            .fg(MINT),
-            format!("{icon} ").fg(color),
-            preview.fg(if active { MINT } else { TEXT }),
-        ])
-        .bg(bg);
-        frame.render_widget(line, title);
-        let detail = format!("    #{}  {}", session.id.index() + 1, app.label(session));
-        frame.render_widget(Line::from(detail).fg(MUTED).bg(bg), details);
-        hits.targets.push((row, Command::Focus(session.id)));
-    }
-}
-
 fn text_panel(
     frame: &mut Frame,
     id: PanelId,
@@ -330,39 +237,33 @@ fn text_panel(
 fn workspace(
     frame: &mut Frame,
     app: &App,
-    current: &naive_client::Session,
+    panes: &[Pane],
     editor: &Input,
     body: Rect,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
-    let mut main = body;
-    if body.width >= SIDEBAR_MIN_WIDTH {
-        let [rail, right] = Layout::horizontal([Length(29), Fill(1)]).areas(body);
-        main = right;
-        sidebar(frame, app, current, rail, hits);
-    }
-    // Keep at least 43 columns for the conversation and three rows per text panel.
-    let extra: Vec<_> = app
-        .panels
-        .iter()
-        .filter(|(_, p)| p.lines.is_some())
-        .take(usize::from(main.height / 3))
-        .collect();
-    let mut side = None;
-    if body.width >= SIDEBAR_MIN_WIDTH + TEXT_COLUMN_WIDTH && !extra.is_empty() {
-        let [left, right] = Layout::horizontal([Fill(1), Length(TEXT_COLUMN_WIDTH)]).areas(main);
-        main = left;
-        side = Some(right);
-    }
-    let [content, prompt] = Layout::vertical([Fill(1), Length(3)]).areas(main);
-    hits.panels.push((app.panels.transcript(), content));
-    hits.panels.push((app.panels.prompt(), prompt));
-    hits.enter.push((app.panels.prompt(), Command::Insert));
-    if let Some(side) = side {
-        let areas = Layout::vertical(vec![Fill(1); extra.len()]).split(side);
-        for ((id, panel), &area) in extra.into_iter().zip(areas.iter()) {
-            hits.panels.push((id, area));
+    let current = app.current().expect("workspace has a session");
+    let mut content = Rect::default();
+    let mut prompt = Rect::default();
+    for pane in panes {
+        let id = pane.id;
+        let bounds = pane.bounds;
+        let area = Rect::new(
+            body.x + bounds.x,
+            body.y + bounds.y,
+            bounds.width,
+            bounds.height,
+        );
+        hits.panels.push((id, area));
+        if id == app.panels.transcript() {
+            content = area;
+        } else if id == app.panels.prompt() {
+            prompt = area;
+            hits.enter.push((id, Command::Insert));
+        } else if let Some(list) = &pane.list {
+            crate::list::draw(frame, id, list, id == app.panel(), area, hits);
+        } else if let Some(panel) = app.panels.get(id) {
             let scroll = text_panel(frame, id, panel, app.panel(), area);
             hits.scrolls.push((id, scroll));
         }
@@ -472,7 +373,14 @@ fn workspace(
     } else {
         MUTED
     };
-    let (_, status, color) = activity(current);
+    let activity = Activity::of(current);
+    let color = match activity {
+        Activity::Error | Activity::NeedsInput => AMBER,
+        Activity::Loading | Activity::Sending | Activity::Working => SKY,
+        Activity::Done => MINT,
+        Activity::Saved | Activity::New | Activity::Interrupted => MUTED,
+    };
+    let status = activity.name().replace('_', " ");
     let mut block = Block::bordered()
         .border_style(border)
         .title(Line::from(vec![
@@ -491,27 +399,6 @@ fn workspace(
     frame.render_widget(block, prompt);
     field(frame, editor, input, "Write a message…", editing);
     hits.targets.push((prompt, Command::Insert));
-}
-
-fn activity(session: &Session) -> (&'static str, &'static str, Color) {
-    let Some(turn) = session.latest() else {
-        return match session.history {
-            History::Unloaded => ("·", "saved", MUTED),
-            History::Loading => ("◌", "loading", SKY),
-            History::Ready => ("·", "new", MUTED),
-            History::Failed(_) => ("!", "error", AMBER),
-        };
-    };
-    if !turn.requests.is_empty() {
-        return ("!", "needs input", AMBER);
-    }
-    match turn.status {
-        Status::Sending => ("◌", "sending", SKY),
-        Status::Running => ("●", "working", SKY),
-        Status::Finished(Outcome::Completed) => ("✓", "done", MINT),
-        Status::Finished(Outcome::Interrupted) => ("■", "interrupted", MUTED),
-        Status::Finished(Outcome::Failed(_)) => ("!", "error", AMBER),
-    }
 }
 
 fn welcome(frame: &mut Frame, area: Rect) {
@@ -561,7 +448,11 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect) {
         ]
     } else if app.mode() == Mode::Insert {
         vec!["Enter send".into(), "Esc normal".into()]
-    } else if app.panel() == app.panels.sessions() {
+    } else if app
+        .panels
+        .get(app.panel())
+        .is_some_and(|p| p.list.is_some())
+    {
         vec!["↑↓ select".into(), "Enter open".into(), "Esc back".into()]
     } else if app.panel() == app.panels.prompt() {
         vec!["Enter edit".into(), "Esc back".into()]
@@ -659,6 +550,30 @@ mod tests {
     use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{Terminal, backend::TestBackend};
 
+    use naive_runtime::{Runtime, config::Source};
+
+    fn bundled() -> Runtime {
+        Source::Bundled.load().unwrap().runtime
+    }
+
+    fn draw(
+        frame: &mut Frame,
+        app: &mut App,
+        appearance: Appearance,
+        runtime: &mut Runtime,
+    ) -> Hits {
+        let mut editors = Editors::default();
+        let input = editors.visible(app);
+        render(
+            frame,
+            app,
+            input,
+            &mut Transcripts::default(),
+            appearance,
+            runtime,
+        )
+    }
+
     fn show_picker(app: &mut App, count: usize) {
         let mut picker = Picker::default();
         picker.prompt = "Choose project".into();
@@ -672,18 +587,16 @@ mod tests {
         app.show_picker(picker, false);
     }
 
-    fn panel_hits(app: &App, width: u16) -> Hits {
+    fn panel_hits(app: &mut App, width: u16) -> Hits {
+        frame_hits(app, width, &mut bundled())
+    }
+
+    fn frame_hits(app: &mut App, width: u16, runtime: &mut Runtime) -> Hits {
         let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
         let mut hits = Hits::default();
         terminal
             .draw(|frame| {
-                hits = render(
-                    frame,
-                    app,
-                    Editors::default().visible(app),
-                    &mut Transcripts::default(),
-                    Appearance::default(),
-                );
+                hits = draw(frame, app, Appearance::default(), runtime);
             })
             .unwrap();
         hits
@@ -708,13 +621,7 @@ mod tests {
             let mut hits = Hits::default();
             terminal
                 .draw(|frame| {
-                    hits = render(
-                        frame,
-                        &app,
-                        Editors::default().visible(&app),
-                        &mut Transcripts::default(),
-                        appearance,
-                    );
+                    hits = draw(frame, &mut app, appearance, &mut bundled());
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer();
@@ -744,7 +651,7 @@ mod tests {
         let app = App::default();
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
         let panels = [
-            (app.panels.sessions(), Rect::new(0, 0, 1, 1)),
+            (app.panels.prompt(), Rect::new(0, 0, 1, 1)),
             (app.panels.transcript(), Rect::new(1, 0, 1, 1)),
         ];
         buffer[(0, 0)]
@@ -764,7 +671,7 @@ mod tests {
         let text = "a\nb\nc\nd\ne\nf\ng\nh\ni";
         let first = app.panels.add_text("Notes", text);
         let second = app.panels.add_text("Notes", text);
-        let hits = panel_hits(&app, 110);
+        let hits = panel_hits(&mut app, 110);
         press(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), first);
         press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
@@ -798,10 +705,10 @@ mod tests {
         assert_eq!(app.panel(), first);
         assert_eq!(app.panels.get(first).unwrap().offset, 4);
         assert_eq!(app.panels.get(second).unwrap().offset, 0);
-        let narrow = panel_hits(&app, 80);
+        let narrow = panel_hits(&mut app, 80);
         app.dispatch(narrow.recover_focus(&app).unwrap());
         assert_eq!(app.panel(), app.panels.transcript());
-        let wide = panel_hits(&app, 110);
+        let wide = panel_hits(&mut app, 110);
         press(&mut app, &wide, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), first);
         assert_eq!(app.panels.get(first).unwrap().offset, 4);
@@ -820,7 +727,7 @@ mod tests {
             session: second,
             text: "draft".into(),
         });
-        let hits = panel_hits(&app, 100);
+        let hits = panel_hits(&mut app, 100);
         press(&mut app, &hits, Char('k'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
@@ -834,24 +741,150 @@ mod tests {
         press(&mut app, &hits, Enter, KeyModifiers::NONE);
         assert_eq!(app.mode(), Mode::Insert);
         press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
+        let sessions = app.panel();
         assert_eq!(
-            (app.panel(), app.mode()),
-            (app.panels.sessions(), Mode::Normal)
+            app.panels
+                .get(sessions)
+                .unwrap()
+                .list
+                .as_ref()
+                .map(|l| l.key.as_str()),
+            Some("sessions")
         );
+        assert_eq!(app.mode(), Mode::Normal);
         press(&mut app, &hits, Char('k'), KeyModifiers::NONE);
-        assert_eq!(app.session_cursor(), Some(first));
+        assert_eq!(
+            app.panels
+                .get(sessions)
+                .unwrap()
+                .list
+                .as_ref()
+                .unwrap()
+                .cursor
+                .as_ref(),
+            Some(&naive_client::ItemId::Integer(1))
+        );
         assert_eq!(app.current().unwrap().id, second);
         press(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.current().unwrap().draft, "draft");
+        let hits = panel_hits(&mut app, 100);
         press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
-        assert_eq!(app.session_cursor(), Some(second));
+        assert_eq!(
+            app.panels
+                .get(sessions)
+                .unwrap()
+                .list
+                .as_ref()
+                .unwrap()
+                .cursor
+                .as_ref(),
+            Some(&naive_client::ItemId::Integer(2))
+        );
         press(&mut app, &hits, Char('k'), KeyModifiers::NONE);
-        let hits = panel_hits(&app, 100);
-        press(&mut app, &hits, Enter, KeyModifiers::NONE);
+        let mut runtime = bundled();
+        let hits = frame_hits(&mut app, 100, &mut runtime);
+        let event = Event::Key(crossterm::event::KeyEvent::new(Enter, KeyModifiers::NONE));
+        let cmd = input::command(&app, &hits, &mut Default::default(), &event).unwrap();
+        assert!(
+            runtime
+                .update(&mut app, naive_client::Msg::Command(cmd))
+                .persist
+        );
         assert_eq!(app.current().unwrap().id, first);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.saved_state().previous, Some(second.index()));
+    }
+
+    #[test]
+    fn reordered_identical_rows_follow_the_selected_id_and_click_the_displayed_item() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use naive_client::Msg;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        std::fs::write(
+            &file,
+            r#"
+            local ui = naive.ui
+            ui.sidebar = function(ctx)
+              if ctx.width >= 100 then
+                ctx.sessions[1], ctx.sessions[2] = ctx.sessions[2], ctx.sessions[1]
+              end
+              return ui.list {
+                key = "review", items = ctx.sessions,
+                row_height = 2, render = function() return { "Review", "API" } end,
+                on_activate = function(item) naive.sessions.focus(item.id) end,
+              }
+            end
+        "#,
+        )
+        .unwrap();
+        let mut runtime = Source::Explicit(file).load().unwrap().runtime;
+        let mut app = App::default();
+        app.open("/a".into());
+        let first = app.current().unwrap().id;
+        app.open("/b".into());
+        let second = app.current().unwrap().id;
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let send = |runtime: &mut Runtime, app: &mut App, hits: &Hits, event| {
+            let command = input::command(app, hits, &mut Default::default(), &event).unwrap();
+            runtime.update(app, Msg::Command(command))
+        };
+        let original = frame_hits(&mut app, 100, &mut runtime);
+        let panel = original.panels[0].0;
+        runtime.update(&mut app, Msg::Command(Command::FocusPanel(panel)));
+        // The first visible row is session B. Move down to A, then swap them.
+        send(&mut runtime, &mut app, &original, key(KeyCode::Char('j')));
+        let swapped = frame_hits(&mut app, 90, &mut runtime);
+        assert_eq!(app.panel(), panel);
+        assert_eq!(app.current().unwrap().id, second);
+        assert!(send(&mut runtime, &mut app, &swapped, key(KeyCode::Enter)).persist);
+        assert_eq!(app.current().unwrap().id, first);
+        let updated = frame_hits(&mut app, 90, &mut runtime);
+        let click = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 1,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(send(&mut runtime, &mut app, &updated, click).persist);
+        assert_eq!(app.current().unwrap().id, second);
+    }
+
+    #[test]
+    fn scrolling_a_list_from_the_prompt_preserves_focus_and_clicks_the_visible_row() {
+        use naive_client::Msg;
+        let mut app = App::default();
+        for i in 0..20 {
+            app.open(format!("/project-{i}").into());
+        }
+        app.dispatch(Command::Insert);
+        let mut runtime = bundled();
+        let mut hits = frame_hits(&mut app, 100, &mut runtime);
+        let mouse = |app: &mut App, runtime: &mut Runtime, hits: &Hits, kind| {
+            let event = Event::Mouse(MouseEvent {
+                kind,
+                column: 2,
+                row: 3,
+                modifiers: KeyModifiers::NONE,
+            });
+            let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
+            runtime.update(app, Msg::Command(cmd));
+        };
+        for _ in 0..6 {
+            mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
+            hits = frame_hits(&mut app, 100, &mut runtime);
+        }
+        assert_eq!(app.panel(), app.panels.prompt());
+        assert_eq!(app.mode(), Mode::Insert);
+        mouse(
+            &mut app,
+            &mut runtime,
+            &hits,
+            MouseEventKind::Down(MouseButton::Left),
+        );
+        assert_eq!(app.current().unwrap().id.index(), 10);
     }
 
     #[test]
@@ -860,7 +893,7 @@ mod tests {
         let mut app = App::default();
         app.open("/a".into());
         app.dispatch(Command::Insert);
-        let hits = panel_hits(&app, SIDEBAR_MIN_WIDTH - 1);
+        let hits = panel_hits(&mut app, 71);
         for ch in ['h', 'j', 'l'] {
             press(&mut app, &hits, Char(ch), KeyModifiers::CONTROL);
             assert_eq!(
@@ -869,7 +902,7 @@ mod tests {
             );
         }
         show_picker(&mut app, 2);
-        let hits = panel_hits(&app, 100);
+        let hits = panel_hits(&mut app, 100);
         for (ch, selected) in [('j', 1), ('h', 1), ('l', 1), ('k', 0)] {
             press(&mut app, &hits, Char(ch), KeyModifiers::CONTROL);
             assert_eq!(app.picker().unwrap().selected, selected);
@@ -892,9 +925,22 @@ mod tests {
             provider: "codex".into(),
             native_id: "thread".into(),
         });
-        let (app, _) = App::restore(state);
+        let (mut app, _) = App::restore(state);
         assert_eq!(app.sessions()[0].history, History::Unloaded);
-        assert_eq!(session_preview(&app.sessions()[0], 29), "Review the API");
+        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, &mut app, Appearance::default(), &mut bundled());
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Review the API"));
     }
 
     #[test]
@@ -904,17 +950,11 @@ mod tests {
         app.keymap.set(",c", Some("sessions.new")).unwrap();
         app.open("/app".into());
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
-        let mut screen = |app: &App| {
+        let mut screen = |app: &mut App| {
             let mut hits = Hits::default();
             terminal
                 .draw(|frame| {
-                    hits = render(
-                        frame,
-                        app,
-                        Editors::default().visible(app),
-                        &mut Transcripts::default(),
-                        Appearance::default(),
-                    );
+                    hits = draw(frame, app, Appearance::default(), &mut bundled());
                 })
                 .unwrap();
             let text: String = terminal
@@ -926,16 +966,16 @@ mod tests {
                 .collect();
             (text, hits)
         };
-        let (body, hits) = screen(&app);
+        let (body, hits) = screen(&mut app);
         assert!(body.contains("Sessions  1"));
         assert!(body.contains("+ New session  ,c"));
         assert!(
             hits.targets
                 .iter()
-                .any(|(_, cmd)| *cmd == Command::NewSession)
+                .any(|(_, cmd)| matches!(cmd, Command::Activate(_, None)))
         );
         show_picker(&mut app, 1);
-        let (dialog, _) = screen(&app);
+        let (dialog, _) = screen(&mut app);
         assert!(dialog.contains("NORMAL"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
@@ -950,15 +990,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(70, 15)).unwrap();
         let mut hits = Hits::default();
         terminal
-            .draw(|frame| {
-                hits = render(
-                    frame,
-                    &app,
-                    Editors::default().visible(&app),
-                    &mut Transcripts::default(),
-                    Appearance::default(),
-                )
-            })
+            .draw(|frame| hits = draw(frame, &mut app, Appearance::default(), &mut bundled()))
             .unwrap();
         let (row, _) = hits.targets.last().unwrap();
         let click = Event::Mouse(MouseEvent {
@@ -994,13 +1026,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
                 .draw(|frame| {
-                    render(
-                        frame,
-                        &app,
-                        Editors::default().visible(&app),
-                        &mut Transcripts::default(),
-                        Appearance::default(),
-                    );
+                    draw(frame, &mut app, Appearance::default(), &mut bundled());
                 })
                 .unwrap();
             if width >= 24 {

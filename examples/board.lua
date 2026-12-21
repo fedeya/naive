@@ -1,0 +1,52 @@
+-- Run with: naive --config examples/board.lua
+local ui = naive.ui
+local original = ui.workspace
+local show_board = true
+
+naive.keymap.set("n", "<leader>b", function()
+  show_board = not show_board
+end, { desc = "toggle board" })
+
+local function lane(name, items, active)
+  return ui.list {
+    key = name,
+    heading = ("  %s  %d"):format(name, #items),
+    items = items,
+    active = active,
+    row_height = 2,
+    render = function(s, state)
+      local mark = state.selected and "▸ " or s.active and "› " or "  "
+      return {
+        mark .. (s.title or s.preview or "New session"),
+        { ui.span("  " .. s.project .. " · " .. s.status, "muted") },
+      }
+    end,
+    on_activate = function(s) naive.sessions.focus(s.id) end,
+  }
+end
+
+ui.workspace = function(ctx)
+  if not show_board or ctx.width < 72 or ctx.height < 12 then
+    return original(ctx)
+  end
+  local attention, running, other = {}, {}, {}
+  for _, s in ipairs(ctx.sessions) do
+    local items = other
+    if s.status == "needs_input" or s.status == "error" then
+      items = attention
+    elseif s.status == "working" or s.status == "sending" then
+      items = running
+    end
+    items[#items + 1] = s
+  end
+  return ui.column {
+    ui.row {
+      height = math.min(9, ctx.height // 2),
+      lane("Attention", attention, ctx.active),
+      lane("Running", running, ctx.active),
+      lane("Other", other, ctx.active),
+    },
+    ctx.transcript,
+    ctx.prompt,
+  }
+end

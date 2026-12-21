@@ -10,10 +10,25 @@ impl PanelId {
     }
 }
 
+/// Lua distinguishes the number 1 from the string "1".
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ItemId {
+    Integer(i64),
+    Text(String),
+}
+
 pub struct Panel {
     pub title: String,
     pub lines: Option<Vec<String>>,
     pub offset: usize,
+    pub list: Option<ListState>,
+}
+
+pub struct ListState {
+    pub key: String,
+    pub cursor: Option<ItemId>,
+    active: Option<ItemId>,
+    follow_active: bool,
 }
 
 #[derive(Default)]
@@ -33,17 +48,17 @@ impl Registry {
                 title,
                 lines,
                 offset: 0,
+                list: None,
             },
         );
         id
     }
 }
 
-/// The stock layout keeps handles to its three surfaces. Additional instances
+/// The client keeps handles to its two editing surfaces. Additional instances
 /// share the same registry, regardless of their title or renderer.
 pub struct Panels {
     registry: Registry,
-    sessions: PanelId,
     transcript: PanelId,
     prompt: PanelId,
     focused: PanelId,
@@ -52,12 +67,10 @@ pub struct Panels {
 impl Default for Panels {
     fn default() -> Self {
         let mut registry = Registry::default();
-        let sessions = registry.insert("Sessions".into(), None);
         let transcript = registry.insert("Transcript".into(), None);
         let prompt = registry.insert("Prompt".into(), None);
         Self {
             registry,
-            sessions,
             transcript,
             prompt,
             focused: transcript,
@@ -68,10 +81,6 @@ impl Default for Panels {
 impl Panels {
     pub fn transcript(&self) -> PanelId {
         self.transcript
-    }
-
-    pub fn sessions(&self) -> PanelId {
-        self.sessions
     }
 
     pub fn prompt(&self) -> PanelId {
@@ -94,6 +103,53 @@ impl Panels {
         self.registry.insert(title.into(), None)
     }
 
+    pub fn list(
+        &mut self,
+        key: &str,
+        title: String,
+        active: Option<ItemId>,
+        follow_active: bool,
+    ) -> PanelId {
+        let existing = self
+            .iter()
+            .find(|(_, p)| p.list.as_ref().is_some_and(|l| l.key == key))
+            .map(|(id, _)| id);
+        let id = existing.unwrap_or_else(|| self.register(String::new()));
+        let panel = self.registry.entries.get_mut(&id).unwrap();
+        panel.title = title;
+        let cursor = panel
+            .list
+            .take()
+            .filter(|old| !follow_active || old.active == active)
+            .and_then(|old| old.cursor);
+        panel.list = Some(ListState {
+            key: key.into(),
+            cursor,
+            active,
+            follow_active,
+        });
+        id
+    }
+
+    pub fn retain_lists(&mut self, keep: impl Fn(PanelId) -> bool) {
+        let removed: Vec<_> = self
+            .iter()
+            .filter(|(id, p)| p.list.is_some() && !keep(*id))
+            .map(|(id, _)| id)
+            .collect();
+        for id in removed {
+            self.remove(id);
+        }
+    }
+
+    pub fn select(&mut self, id: PanelId, key: Option<ItemId>) {
+        if let Some(panel) = self.registry.entries.get_mut(&id)
+            && let Some(list) = &mut panel.list
+        {
+            list.cursor = key;
+        }
+    }
+
     pub fn add_text(&mut self, title: impl Into<String>, text: impl AsRef<str>) -> PanelId {
         let lines = text
             .as_ref()
@@ -104,7 +160,7 @@ impl Panels {
     }
 
     pub fn remove(&mut self, id: PanelId) -> bool {
-        if [self.sessions, self.transcript, self.prompt].contains(&id) {
+        if [self.transcript, self.prompt].contains(&id) {
             return false;
         }
         if self.registry.entries.remove(&id).is_none() {
@@ -119,6 +175,15 @@ impl Panels {
     pub(crate) fn focus(&mut self, id: PanelId) -> bool {
         if id == self.focused || self.get(id).is_none() {
             return false;
+        }
+        if let Some(list) = self
+            .registry
+            .entries
+            .get_mut(&self.focused)
+            .and_then(|p| p.list.as_mut())
+            && list.follow_active
+        {
+            list.cursor = list.active.clone();
         }
         self.focused = id;
         true

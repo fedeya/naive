@@ -85,7 +85,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `<leader>n` | Choose a project and start a new session in insert mode. You can also click **+ New session**. |
 | `<leader>p` | Open a project and return to its session. Clicking the header also opens this picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
-| `[s` / `]s` | Move to the previous or next session in sidebar order. |
+| `[s` / `]s` | Move to the previous or next session in creation order. |
 | `i` | Edit the single-line prompt. `Enter` sends it and `Esc` returns to normal mode. |
 | `k` / `j` | Move the session cursor in the sidebar or scroll the transcript. The mouse wheel works over the transcript while editing too. |
 | `G` or `End` | Follow new output again. |
@@ -118,6 +118,16 @@ end)
 
 The [bundled pickers](runtime/lua/naive/pickers.lua) use the same [Lua selection API](docs/ui.md#lua-pickers). See [the mapping rules](docs/projects.md#modal-navigation) for more options.
 
+### Lua workspace
+
+The [sidebar](runtime/lua/naive/components/sidebar.lua) and [workspace layout](runtime/lua/naive/defaults/layout.lua) ship as Lua modules. Set `naive.ui.sidebar = false` in `init.lua` to hide the sidebar, or [supply a list or layout](docs/ui.md#lua-workspace) of your own.
+
+Try the [session board](examples/board.lua) without editing your configuration. Use a terminal at least 72 columns wide and 14 rows tall. Open a session, then press `Space b` to switch between the board and the bundled layout. The example uses your usual session database.
+
+```sh
+cargo run --locked -- --config examples/board.lua
+```
+
 ### Panel focus
 
 The focused panel keeps its full colors. Naive dims the other panels, including [Lua panels](docs/ui.md#text-panels-available-today). Errors and requests for input stay bright.
@@ -148,14 +158,16 @@ This runs one additional [Codex request](docs/persistence.md#session-titles) per
 
 ## Development
 
-The monorepo uses a [Cargo workspace](Cargo.toml) with six crates and one executable, `naive`. Run development commands from the repository root.
+The monorepo uses a [Cargo workspace](Cargo.toml) with eight crates and one executable, `naive`. Run development commands from the repository root.
 
 | Crate | Responsibility |
 | --- | --- |
 | [naive-core](crates/naive-core/src/lib.rs) | Tracks session identity, working directories, draft revisions, turns, messages, and pending requests. Uses only the standard library. |
 | [naive-client](crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, the picker, and commands. Depends only on `naive-core`. |
+| [naive-runtime](crates/naive-runtime/src/lib.rs) | Loads Lua 5.4 configuration and bundled modules, runs callbacks and composes workspace views. |
+| [naive-ui](crates/naive-ui/src/lib.rs) | Computes pane geometry with Taffy and defines list navigation and visible content for frontends. |
 | [naive-tui](crates/naive-tui/src/lib.rs) | Renders with Ratatui, hosts [interactive terminals](crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
-| [naive-cli](crates/naive-cli/src/main.rs) | Hosts the [Lua runtime](crates/naive-cli/src/runtime.rs), connects the client to the TUI, starts Tokio, handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
+| [naive-cli](crates/naive-cli/src/main.rs) | Connects the client to the TUI, starts Tokio, handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
 | [naive-store](crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
 | [naive-backend](crates/naive-backend/src/lib.rs) | Loads backend modules in separate Lua states and manages their processes, RPC and typed events. |
 

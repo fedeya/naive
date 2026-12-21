@@ -4,7 +4,7 @@ mod panels;
 mod picker;
 mod state;
 pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
-pub use panels::{Panel, PanelId, Panels};
+pub use panels::{ItemId, ListState, Panel, PanelId, Panels};
 pub use state::{SavedSession, SavedState};
 
 use naive_core::Workspace;
@@ -58,7 +58,8 @@ pub enum Command {
         step: isize,
         height: usize,
     },
-    MoveSessionCursor(isize),
+    SelectItem(PanelId, ItemId),
+    Activate(PanelId, Option<ItemId>),
     Alternate,
     Insert,
     Filter(String),
@@ -87,6 +88,7 @@ pub struct TitleTarget {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    Activate(PanelId, Option<ItemId>),
     Projects,
     NewSession,
     Callback(usize),
@@ -150,7 +152,6 @@ pub struct App {
     pub title_model: Option<String>,
     mode: Mode,
     pub panels: Panels,
-    session_cursor: Option<SessionId>,
     picker: Option<Picker>,
     last_focused: HashMap<PathBuf, SessionId>,
     notice: Option<String>,
@@ -200,16 +201,11 @@ impl App {
         self.panels.focused()
     }
 
-    pub fn session_cursor(&self) -> Option<SessionId> {
-        self.session_cursor.or(self.active)
-    }
-
     fn focus_panel(&mut self, panel: PanelId) {
         if !self.panels.focus(panel) {
             return;
         }
         self.mode = Mode::Normal;
-        self.session_cursor = None;
     }
 
     pub fn picker(&self) -> Option<&Picker> {
@@ -541,17 +537,10 @@ impl App {
                 step,
                 height,
             } => self.panels.scroll(panel, step, height),
-            Command::MoveSessionCursor(step) => {
-                if self.panel() == self.panels.sessions()
-                    && let Some(cursor) = self.session_cursor()
-                {
-                    let index = cursor
-                        .index()
-                        .saturating_add_signed(step)
-                        .min(self.sessions().len() - 1);
-                    self.session_cursor = Some(self.sessions()[index].id);
-                }
+            Command::SelectItem(panel, key) => {
+                self.panels.select(panel, Some(key));
             }
+            Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),
             Command::DismissPicker => {
                 let visible = self.picker.is_some();
                 self.close_picker();

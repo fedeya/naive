@@ -1,0 +1,52 @@
+//! Shared session state for the composer and plugin views.
+use naive_client::{History, Outcome, Session, Status};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Saved,
+    Loading,
+    New,
+    Error,
+    NeedsInput,
+    Sending,
+    Working,
+    Done,
+    Interrupted,
+}
+
+impl Activity {
+    pub fn of(s: &Session) -> Self {
+        let Some(turn) = s.latest() else {
+            return match s.history {
+                History::Unloaded => Self::Saved,
+                History::Loading => Self::Loading,
+                History::Ready => Self::New,
+                History::Failed(_) => Self::Error,
+            };
+        };
+        if !turn.requests.is_empty() {
+            return Self::NeedsInput;
+        }
+        match turn.status {
+            Status::Sending => Self::Sending,
+            Status::Running => Self::Working,
+            Status::Finished(Outcome::Completed) => Self::Done,
+            Status::Finished(Outcome::Interrupted) => Self::Interrupted,
+            Status::Finished(Outcome::Failed(_)) => Self::Error,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Saved => "saved",
+            Self::Loading => "loading",
+            Self::New => "new",
+            Self::Error => "error",
+            Self::NeedsInput => "needs_input",
+            Self::Sending => "sending",
+            Self::Working => "working",
+            Self::Done => "done",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}

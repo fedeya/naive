@@ -1,7 +1,7 @@
 -- Stage a callback's requests until it returns successfully.
 local pending
 local function request(key, value)
-  assert(pending, "call this function from a keymap or picker callback")
+  assert(pending, "call this function from an action callback")
   assert(not pending[key], "duplicate request: " .. key)
   pending[key] = value
 end
@@ -28,6 +28,10 @@ function naive.terminals.open(opts)
 end
 
 naive.sessions = {}
+function naive.sessions.focus(id)
+  assert(math.type(id) == "integer" and id > 0, "expected a positive session ID")
+  request("focus", id)
+end
 function naive.sessions.create(opts)
   request("open", { path = opts.cwd, create = true })
 end

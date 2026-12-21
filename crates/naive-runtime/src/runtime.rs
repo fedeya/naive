@@ -1,6 +1,7 @@
 //! UI callbacks stay on the UI thread. Workers exchange ordinary Rust values with the client.
 use std::{collections::HashSet, path::PathBuf};
 
+use crate::workspace::Scene;
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
     App, Binding, Choice, Effect, Msg, OpenIntent, Panels, Picker, TerminalSpec, UiEvent, Update,
@@ -8,7 +9,8 @@ use naive_client::{
 };
 
 pub struct Runtime {
-    lua: Lua,
+    pub(crate) lua: Lua,
+    pub(crate) scene: Scene,
     run: Function,
     pickers: Table,
     callbacks: Vec<Function>,
@@ -20,6 +22,18 @@ impl Runtime {
     pub fn load(lua: Lua) -> mlua::Result<Self> {
         let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
         for (name, source) in [
+            (
+                "naive.ui.workspace",
+                include_str!("../../../runtime/lua/naive/ui/workspace.lua"),
+            ),
+            (
+                "naive.components.sidebar",
+                include_str!("../../../runtime/lua/naive/components/sidebar.lua"),
+            ),
+            (
+                "naive.defaults.layout",
+                include_str!("../../../runtime/lua/naive/defaults/layout.lua"),
+            ),
             (
                 "naive.ui.select",
                 include_str!("../../../runtime/lua/naive/ui/select.lua"),
@@ -89,7 +103,9 @@ impl Runtime {
         )?;
         let pickers = lua.load("return require('naive.pickers')").eval()?;
         lua.load("require('naive.defaults.keymaps')").exec()?;
+        lua.load("require('naive.ui.workspace')").exec()?;
         Ok(Self {
+            scene: Scene::default(),
             lua,
             run,
             pickers,
@@ -113,6 +129,8 @@ impl Runtime {
     }
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
+        self.scene.invalidate(&msg);
+        let previous = app.current().map(|s| s.id);
         let mut update = app.update(msg);
         while let Effect::Ui(event) = update.effect {
             update.effect = self.handle(app, event).unwrap_or_else(|err| {
@@ -125,11 +143,18 @@ impl Runtime {
             self.picker = None;
             self.discovery = None;
         }
+        update.persist |= previous != app.current().map(|s| s.id);
         update
     }
 
     fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
         match event {
+            UiEvent::Activate(panel, key) => {
+                let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
+                    return Ok(Effect::None);
+                };
+                self.call(app, callback, item)
+            }
             UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
             UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
             UiEvent::Callback(id) => {
@@ -195,7 +220,18 @@ impl Runtime {
         let discover = pending.get::<Option<Function>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
         let notice = pending.get::<Option<String>>("notice")?;
-        let effect = if let Some(open) = open {
+        let effect = if let Some(id) = pending.get::<Option<usize>>("focus")? {
+            if open.is_some() || picker.is_some() || discover.is_some() {
+                return Err(mlua::Error::runtime(
+                    "Cannot focus a session and open another view together",
+                ));
+            }
+            let session = id
+                .checked_sub(1)
+                .and_then(|i| app.sessions().get(i))
+                .ok_or_else(|| mlua::Error::runtime("Unknown session"))?;
+            app.dispatch(naive_client::Command::Focus(session.id))
+        } else if let Some(open) = open {
             if picker.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
                     "Cannot open a directory and a picker together",

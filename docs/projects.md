@@ -8,7 +8,7 @@ On first launch, choose a project for a new session. Confirming a directory open
 
 The picker lists open projects first, then directories under the configured search roots. You can also enter a path directly. Naive resolves the path before opening it. Several sessions in a directory share one picker entry. Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
-The sidebar shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once Codex accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. You can [enable short English titles](../README.md#optional-ai-session-titles) in Lua. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+The [default Lua sidebar](ui.md#lua-workspace) shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once Codex accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. You can [enable short English titles](../README.md#optional-ai-session-titles) in Lua. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
 ## Modal navigation
 
@@ -26,7 +26,7 @@ The two editing modes are normal and insert. The project picker temporarily take
 | `<leader>n` | `pickers.new_session` | Choose a project, create a fresh session there, and focus its prompt. |
 | `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
 | `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
-| `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in sidebar order. |
+| `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in creation order. |
 | `i` | `prompt.insert` | Edit the current prompt. |
 | `k` / `j` | `transcript.up` / `transcript.down` | Scroll the transcript or move the cursor in Sessions. |
 | `G` | `transcript.follow` | Follow new output. |
@@ -44,7 +44,7 @@ Panel shortcuts work while editing. Moving away from the prompt returns to norma
 
 ### Lua configuration
 
-The [startup loader](../crates/naive-cli/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. `Ctrl-c`, `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
+The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. `Ctrl-c`, `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
 
 ```lua
 naive.g.mapleader = ","

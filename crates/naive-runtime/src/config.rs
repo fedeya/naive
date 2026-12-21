@@ -7,7 +7,7 @@ use std::{
 
 use mlua::{Function, Lua, Table, Value, chunk::ChunkMode};
 use naive_client::{DEFAULT_LEADER, Keymap, Panels};
-use naive_tui::Appearance;
+use naive_ui::Appearance;
 
 pub struct Config {
     pub runtime: Runtime,

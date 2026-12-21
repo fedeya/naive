@@ -31,11 +31,13 @@ Local cursor movement ──► Frame scheduler
 
 The host accepts input while workers run. Each worker returns a result to the loop with enough information to identify its target. An update can start I/O, request a frame, do both, or do neither.
 
-The [UI Lua runtime](../crates/naive-cli/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps the original objects and selection callback in Lua. The client receives display rows when the query or data changes. Ratatui draws that snapshot without invoking Lua on every frame or streamed token.
+The [UI Lua runtime](../crates/naive-runtime/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps the original objects and selection callback in Lua. The client receives display rows when the query or data changes. Ratatui draws that snapshot without invoking Lua on every frame or streamed token.
 
 ## What we have today
 
 Each [Lua backend](backends.md) runs in its own worker with a separate Lua state. The [client](../crates/naive-client/src/lib.rs) applies a `Msg` synchronously and returns an `Update`. The [CLI loop](../crates/naive-cli/src/main.rs) runs its effect, schedules a frame when needed, and keeps reading input during filesystem operations and agent turns. The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) maps protocol identifiers to local turns. See [streaming and interruptions](render.md) for runtime behavior and test results.
+
+The [workspace runtime](../crates/naive-runtime/src/workspace.rs) invokes `naive.ui.workspace(ctx)` for the available body size. [Taffy](../crates/naive-ui/src/layout.rs) allocates rectangles for native surfaces and Lua lists. The runtime retains the Lua items and callbacks until the next composition. A cursor movement refreshes visible rows without rerunning the layout. Agent text deltas and final text reuse the existing workspace snapshot. The transcript updates separately.
 
 ## What other projects do
 
@@ -114,14 +116,14 @@ The proposed [Lua UI](ui.md) will read a consistent view of the model. Plugin ac
 
 **When should we draw?** Start with a dirty flag and a frame deadline in the host. The first redraw request sets the deadline. Later requests can bring it forward or share the frame. Preserve the order of each session's events, including text deltas and approval requests. Bound each batch so input and due frames get a turn even when the event queue never empties. Sleep when idle.
 
-Each [Ratatui draw](https://ratatui.rs/concepts/rendering/) paints the full visible viewport into a buffer. Ratatui sends changed cells to the terminal. The [transcript](../crates/naive-tui/src/transcript.rs) caches wrapped rows for finished turns at the current width. When the active turn changes, it rewraps that turn. Markdown parsing and Lua rendering come later. Refresh click targets even when the characters on screen stay identical.
+Each [Ratatui draw](https://ratatui.rs/concepts/rendering/) paints the full visible viewport into a buffer. Ratatui sends changed cells to the terminal. The [transcript](../crates/naive-tui/src/transcript.rs) caches wrapped rows for finished turns at the current width. When the active turn changes, it rewraps that turn. Markdown parsing and custom transcript renderers remain future work. Refresh click targets even when the characters on screen stay identical.
 
 ## What to validate
 
-The [client tests](../crates/naive-client/src/lib.rs) and [Lua integration tests](../crates/naive-cli/src/config/tests.rs) cover scan and path-resolution messages. If Enter arrives before discovery finishes, remember the pending choice for that query. Esc must still close the picker immediately. Deliver the old result after opening a new picker and verify that it cannot steal focus or open a project. Exercise this sequence without a terminal or a real filesystem.
+The [client tests](../crates/naive-client/src/lib.rs) and [Lua integration tests](../crates/naive-runtime/src/config/tests.rs) cover scan and path-resolution messages. If Enter arrives before discovery finishes, remember the pending choice for that query. Esc must still close the picker immediately. Deliver the old result after opening a new picker and verify that it cannot steal focus or open a project. Exercise this sequence without a terminal or a real filesystem.
 
 Then replay the two-session submission with delayed acknowledgments, interleaved deltas, and an approval request. Keep the stream running while typing in B. With a simulated clock, verify that B's edit appears on a frame before A finishes, A's text is complete, and its approval appears exactly once. Check the final drafts, focus, and emitted effects.
 
-Use the [long transcript test](ui.md#tests-before-stabilizing-the-api) to compare drawing after every event with scheduling frames. Replay the same input and measure time from keypress to displayed edit, frame count, and items laid out. Once Lua is available, count calls into Lua separately.
+Use the [long transcript test](ui.md#tests-before-stabilizing-the-api) to compare drawing after every event with scheduling frames. Replay the same input and measure time from keypress to displayed edit, frame count, and items laid out. Count calls into Lua separately.
 
 Start with ordinary Rust queries and explicit redraw requests. Revisit reactive subscriptions if measurements show that plugins repeatedly rebuild unchanged views, or if tracking dependencies by hand causes stale views. A useful test is to compare a sidebar that displays session status with one that also displays the latest line of output. Only the second needs fresh text while a session keeps streaming.

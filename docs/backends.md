@@ -82,4 +82,4 @@ Modules run as trusted local code with the user's privileges. A separate Lua sta
 
 ## Verification
 
-Run `cargo test --locked -p naive-backend -p naive-cli -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-cli/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.
+Run `cargo test --locked -p naive-backend -p naive-cli -p naive-runtime -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-runtime/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.

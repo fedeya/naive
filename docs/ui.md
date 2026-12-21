@@ -1,6 +1,6 @@
 # Plugin interfaces
 
-**Design decision.** A plugin can display content by returning text. To make that content interactive, the plugin can compose views that preserve the identity of the objects they display. The built-in interface will use the same primitives available to every plugin.
+The bundled sidebar and workspace layout use the same Lua 5.4 APIs available to plugins. The API is experimental.
 
 ## Lua pickers
 
@@ -95,75 +95,83 @@ The TUI uses the same panel rectangles for navigation and [focus dimming](../REA
 
 The [registry](../crates/naive-client/src/panels.rs) allocates a `PanelId` for each instance, including Sessions, Transcript, and Prompt. An ID lasts for the instance's lifetime in this client. Titles may repeat. Removing a panel retires its ID, so a late focus command cannot select its replacement. IDs are local to the running client and stay out of SQLite.
 
-You can register a panel from `init.lua` or an action callback. The current text surface displays literal lines clipped to the available width. The remaining examples describe the proposed plugin API, including live render callbacks and custom layouts.
-
-## What a plugin returns
-
-A function can return a string, several lines of text, or a composition of views. The client treats a string as literal text and handles measurement, clipping, and wrapping to fit the available width.
-
-A view that shows the current project can be this simple.
-
-```lua
-return function(ctx)
-  return ctx.project.name
-end
-```
-
-To display several lines, return a list of strings.
-
-```lua
-return function(ctx)
-  return {
-    ctx.project.name,
-    "",
-    "Sessions: " .. #ctx.sessions,
-  }
-end
-```
-
-For an interactive sidebar, pass the session objects themselves to the list. The function that renders each row can still return a string.
-
-```lua
-return function(ctx)
-  return ui.list {
-    key = "sessions",
-    items = ctx.sessions,
-    render = function(s)
-      return (s.running and "● " or "  ") .. s.title
-    end,
-    on_activate = function(s)
-      ctx.sessions:focus(s.id)
-    end,
-  }
-end
-```
-
-The list uses each session's ID as its key within that view. Plugins that supply their own data can specify how to derive a key. The list handles focus, scrolling, visual selection, and motions such as `j`, `k`, `gg`, and `G`. If a title wraps across three lines, `j` still moves to the next session. Pressing Enter and clicking the same session invoke the same action. Operators receive references to the selected objects. Plugins can override the keymaps.
+You can register a panel from `init.lua` or an action callback. The current text surface displays literal lines clipped to the available width.
 
 ## Initial primitives
 
-| Primitive | What it represents | Example |
-|---|---|---|
-| `string` or list of strings | Literal text or lines of a document | A project summary |
-| `span` | A text fragment with styling or a reference | A filename you can click to open |
-| `row` and `column` | Horizontal and vertical arrangements of views | The sidebar next to a conversation |
-| `list` | A navigable collection with stable item identities and range-based rendering | Sessions, turns, or cards on a Kanban board |
-| `surface` | A region that hosts a specialized Rust component | A prompt editor, terminal, or graphics viewer |
+Use `naive.ui.row` and `naive.ui.column` to arrange surfaces. A leaf can be a native surface from the workspace context or a `naive.ui.list` that renders Lua items as text, lines, or styled spans. The same primitives power the bundled interface and the [session board](../examples/board.lua).
 
-A plugin can replace the entire screen by combining functions that return any of these primitives. In this example, the plugin defines `sidebar`, `conversation`, `prompt`, and `statusline`.
+## Lua workspace
+
+The [default layout](../runtime/lua/naive/defaults/layout.lua) calls [`naive.ui.sidebar(ctx)`](../runtime/lua/naive/components/sidebar.lua) at widths of 72 columns or more. Set `naive.ui.sidebar = false` to hide it. To keep the standard appearance and show the newest sessions first, wrap the bundled function in `init.lua`.
 
 ```lua
-return function(ctx)
-  return ui.row {
-    sidebar(ctx),
-    ui.column {
-      conversation(ctx),
-      prompt(ctx),
-      statusline(ctx),
-    },
+local sidebar = naive.ui.sidebar
+naive.ui.sidebar = function(ctx)
+  local view = sidebar(ctx)
+  table.sort(view.items, function(a, b) return a.id > b.id end)
+  view.width = 34
+  return view
+end
+```
+
+To replace the sidebar completely, return a list. This one displays a single line per session. The callback receives the original item, even if two sessions have the same title.
+
+```lua
+local ui = naive.ui
+ui.sidebar = function(ctx)
+  return ui.list {
+    key = "compact",
+    heading = "  Sessions",
+    active = ctx.active,
+    follow_active = true,
+    items = ctx.sessions,
+    render = function(session, state)
+      local mark = state.selected and "▸ " or "  "
+      return mark .. (session.title or session.preview or session.project)
+    end,
+    on_activate = function(session)
+      naive.sessions.focus(session.id)
+    end,
   }
 end
 ```
+
+### Compose a layout
+
+Assign `naive.ui.workspace` to arrange the workspace body. The following layout puts the sidebar on the right. Each view may specify a `width` and `height` in terminal cells. Flexible siblings share the remaining space along the row or column. Keep the prompt and transcript in the layout exactly once. The prompt needs at least three rows. The header, status line, pickers, and full-screen terminals live outside this tree.
+
+```lua
+local ui = naive.ui
+ui.workspace = function(ctx)
+  local main = ui.column { ctx.transcript, ctx.prompt }
+  if ctx.width < 72 then return main end
+  local sessions = ui.sidebar(ctx)
+  sessions.width = 29
+  return ui.row { main, sessions }
+end
+```
+
+The [session board example](../examples/board.lua) uses three lists in a row above the transcript. Run `cargo run --locked -- --config examples/board.lua` and open a session. At 72 columns by 14 rows or larger, `Space b` toggles the board. Sessions move between columns automatically as their status changes. The example uses the default layout in smaller terminals.
+
+| Context field | Value |
+|---|---|
+| `width`, `height` | Available body size in cells, excluding the header and status line |
+| `transcript`, `prompt` | Native surfaces for the open session |
+| `panels` | Text panel surfaces in registration order, with `title` and `id` |
+| `active` | Active session ID |
+| `sessions` | Array of session snapshots in creation order |
+| `new_session_hint` | Configured shortcut for creating a session, or an empty string |
+
+Each snapshot has a stable, one-based `id`, `active`, `project`, `cwd`, `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. Status values are `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.
+
+### List contract
+
+- Each `ui.list` needs a unique string `key`, an array of `items`, a `render(item, state)` function, and an `on_activate(item)` function. Item IDs must be unique integers or nonempty strings within the list. Different lists can contain the same items. Removing a list retires its panel ID.
+- Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
+- The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. The styles are `text`, `muted`, `accent`, `info`, and `warning`. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
+- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `G` goes to the last item. Enter and a left click invoke the same callback. Global `[s` and `]s` still cycle through every session in creation order.
+- Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error shows a notice and leaves the native transcript and prompt usable. Start with `--clean` to bypass a broken user configuration.
 
 ## What plain lines leave out
 
@@ -182,10 +190,10 @@ A text buffer works well for logs and documents. Copying text preserves the orig
 ## Responsibilities
 
 - **Lua** composes views, chooses data, sets the order, and registers actions. A Kanban board can be a row of lists with one key per column. A single card may span several lines.
-- **The Rust client** tracks focus and selection by identity, interprets commands, and requests data as needed. For a long collection, it requests the visible items and any others needed to maintain scroll position. When a token arrives, it updates the affected item without running Lua over the full history again.
-- **The TUI** measures text, calculates regions, translates mouse events, and draws with Ratatui. We plan to try Taffy for allocating space between panes. Plugins that use the shared primitives leave coordinates to the client and can reuse their composition in a [future desktop client](../idea.md#terminal-and-desktop).
+- **The Rust client** tracks focus and selection by identity. The runtime builds session snapshots for layout changes, then calls Lua row renderers only for visible items. A streamed text delta reuses this snapshot. Layout rebuilds still copy metadata for all sessions.
+- **The TUI** measures text, translates mouse events, and draws with Ratatui. [Taffy](../crates/naive-ui/src/layout.rs) allocates space between panes. Plugins that use the shared primitives leave coordinates to the client and can reuse their composition in a [future desktop client](../idea.md#terminal-and-desktop).
 
-The [current sidebar](../crates/naive-tui/src/view.rs) already associates each row with `Focus(session.id)`. To test the API, first extract that behavior into a reusable list. A Lua plugin should be able to change the text and order of the sessions.
+The [list renderer](../crates/naive-tui/src/list.rs) binds each visible region to a panel ID and item ID. The [runtime tests](../crates/naive-runtime/src/config/tests/workspace.rs) exercise independent cursors, invalid layouts, the example board, and streamed updates. Variable-height lists, custom transcript renderers, and draggable cards remain future work.
 
 ## Tests before stabilizing the API
 

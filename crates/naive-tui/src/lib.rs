@@ -1,6 +1,7 @@
 //! Ratatui frontend. Terminal events and cursor state stay inside this crate.
 mod editor;
 mod input;
+mod list;
 mod terminal;
 mod transcript;
 pub use terminal::TerminalOutput;
@@ -28,17 +29,7 @@ use ratatui::DefaultTerminal;
 use editor::{Edit, Editors};
 use input::Hits;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Appearance {
-    /// Blend inactive foregrounds toward the outline color, from 0 to 1.
-    pub inactive_dim: f32,
-}
-
-impl Default for Appearance {
-    fn default() -> Self {
-        Self { inactive_dim: 0.4 }
-    }
-}
+pub use naive_ui::Appearance;
 
 #[derive(Default)]
 struct RestoreTerminal {
@@ -146,7 +137,11 @@ impl Tui {
         active
     }
 
-    pub fn draw(&mut self, app: &App) -> io::Result<()> {
+    pub fn draw(
+        &mut self,
+        app: &mut App,
+        workspace: &mut impl naive_ui::Workspace,
+    ) -> io::Result<()> {
         if let Some(spec) = app.terminal()
             && let Some(child) = self.children.get_mut(spec)
         {
@@ -157,7 +152,14 @@ impl Tui {
         self.restore.terminal_keys(false)?;
         let editor = self.editors.visible(app);
         self.terminal.draw(|frame| {
-            self.hits = view::render(frame, app, editor, &mut self.transcripts, self.appearance);
+            self.hits = view::render(
+                frame,
+                app,
+                editor,
+                &mut self.transcripts,
+                self.appearance,
+                workspace,
+            );
         })?;
         Ok(())
     }
