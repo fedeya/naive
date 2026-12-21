@@ -1,0 +1,63 @@
+{"id": 2, "result": {"thread": {"id": "thread0"}}}
+{"id": 1, "result": {"thread": {"id": "thread1"}}}
+{"id": 3, "result": {"turn": {"id": "turn2"}}}
+{"method": "turn/started", "params": {"threadId": "thread0", "turn": {"id": "turn2", "status": "inProgress"}}}
+{"method": "turn/started", "params": {"threadId": "thread1", "turn": {"id": "turn3", "status": "inProgress"}}}
+{"id": 4, "result": {"turn": {"id": "turn3"}}}
+{"method": "turn/completed", "params": {"threadId": "thread0", "turn": {"id": "turn2", "status": "interrupted"}}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "1"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "2"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "3"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "4"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "5"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "6"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "7"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "8"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "9"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "10"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "11"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "12"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "13"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "14"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "15"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "16"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "17"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "18"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "19"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "20"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "21"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "22"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "23"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "24"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "\n"}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn3", "itemId": "item4", "delta": "25"}}
+{"method": "item/completed", "params": {"threadId": "thread1", "turnId": "turn3", "item": {"type": "agentMessage", "id": "item4", "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25"}}}
+{"method": "turn/completed", "params": {"threadId": "thread1", "turn": {"id": "turn3", "status": "completed"}}}
+{"id": 6, "result": {"turn": {"id": "turn5"}}}
+{"method": "turn/started", "params": {"threadId": "thread1", "turn": {"id": "turn5", "status": "inProgress"}}}
+{"method": "item/agentMessage/delta", "params": {"threadId": "thread1", "turnId": "turn5", "itemId": "item6", "delta": "25"}}
+{"method": "item/completed", "params": {"threadId": "thread1", "turnId": "turn5", "item": {"type": "agentMessage", "id": "item6", "text": "25"}}}
+{"method": "turn/completed", "params": {"threadId": "thread1", "turn": {"id": "turn5", "status": "completed"}}}

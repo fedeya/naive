@@ -1,0 +1,1081 @@
+//! Modal client state shared by frontends. Commands are independent of input devices.
+mod keymap;
+mod panels;
+mod picker;
+mod state;
+pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
+pub use panels::{Panel, PanelId, Panels};
+pub use state::{SavedSession, SavedState};
+
+use naive_core::Workspace;
+pub use naive_core::{
+    Action, AgentEvent, Change, ConversationRef, History, Outcome, Request, RunId, Session,
+    SessionId, Status, Turn,
+};
+pub use picker::{Choice, Picker, project_name};
+use std::{collections::HashMap, path::PathBuf};
+
+/// A position in an append-only turn. Item zero is the prompt. Offset zero
+/// marks the heading, followed by one-based byte offsets in the item's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Anchor {
+    pub turn: usize,
+    pub item: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Normal,
+    Insert,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    ToggleTerminal,
+    Quit,
+    Normal,
+    Pick,
+    NewSession,
+    DismissPicker,
+    Move(isize),
+    Confirm,
+    Choose(usize),
+    Callback(usize),
+    Focus(SessionId),
+    FocusPanel(PanelId),
+    ScrollPanel {
+        panel: PanelId,
+        step: isize,
+        height: usize,
+    },
+    MoveSessionCursor(isize),
+    Alternate,
+    Insert,
+    Filter(String),
+    SetDraft {
+        session: SessionId,
+        text: String,
+    },
+    Submit,
+    Interrupt(RunId),
+    Decline {
+        run: RunId,
+        request: String,
+    },
+    Read {
+        session: SessionId,
+        anchor: Option<Anchor>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TitleTarget {
+    pub session: SessionId,
+    pub conversation: ConversationRef,
+    pub seed: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum UiEvent {
+    Projects,
+    NewSession,
+    Callback(usize),
+    Filter,
+    Choose(Option<usize>),
+    Discovered(Vec<PathBuf>),
+}
+
+/// A live, client-local terminal. Its process never enters the saved agent workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TerminalSpec {
+    pub cwd: PathBuf,
+    /// Empty launches the user's interactive shell.
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenIntent {
+    Resume,
+    Create,
+    Terminal(Vec<String>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    Ui(UiEvent),
+    None,
+    Quit,
+    Discover(u64),
+    Open(u64, PathBuf),
+    Terminal(TerminalSpec),
+    GenerateTitle {
+        target: TitleTarget,
+        model: String,
+        project: String,
+        prompt: String,
+    },
+    Agent(Action),
+}
+
+pub enum Msg {
+    Command(Command),
+    Discovered(u64, Vec<PathBuf>),
+    Resolved(u64, Result<PathBuf, String>),
+    TitleGenerated(TitleTarget, Option<String>),
+    Agent(AgentEvent),
+    Disconnected(String),
+    StorageFailed,
+}
+
+pub struct Update {
+    pub effect: Effect,
+    pub redraw: bool,
+    pub persist: bool,
+}
+
+#[derive(Default)]
+pub struct App {
+    pub keymap: Keymap,
+    pub title_model: Option<String>,
+    mode: Mode,
+    pub panels: Panels,
+    session_cursor: Option<SessionId>,
+    picker: Option<Picker>,
+    last_focused: HashMap<PathBuf, SessionId>,
+    notice: Option<String>,
+    workspace: Workspace,
+    active: Option<SessionId>,
+    previous: Option<SessionId>,
+    serial: u64,
+    opening: Option<(u64, OpenIntent)>,
+    terminals: Vec<TerminalSpec>,
+    terminal_visible: bool,
+    offline: Option<String>,
+    storage_failed: bool,
+    // A single view per session in the spike. A missing anchor follows output.
+    anchors: HashMap<SessionId, Anchor>,
+}
+
+impl App {
+    pub fn terminals(&self) -> &[TerminalSpec] {
+        &self.terminals
+    }
+
+    pub fn terminal(&self) -> Option<&TerminalSpec> {
+        self.terminals.first().filter(|_| self.terminal_visible)
+    }
+
+    pub fn show_terminal(&mut self, spec: TerminalSpec) {
+        self.close_picker();
+        self.terminals.retain(|t| t != &spec);
+        self.terminals.insert(0, spec);
+        self.terminal_visible = true;
+    }
+
+    pub fn terminal_exited(&mut self, spec: &TerminalSpec) {
+        if self.terminal() == Some(spec) {
+            self.terminal_visible = false;
+        }
+        self.terminals.retain(|t| t != spec);
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn panel(&self) -> PanelId {
+        self.panels.focused()
+    }
+
+    pub fn session_cursor(&self) -> Option<SessionId> {
+        self.session_cursor.or(self.active)
+    }
+
+    fn focus_panel(&mut self, panel: PanelId) {
+        if !self.panels.focus(panel) {
+            return;
+        }
+        self.mode = Mode::Normal;
+        self.session_cursor = None;
+    }
+
+    pub fn picker(&self) -> Option<&Picker> {
+        self.picker.as_ref()
+    }
+
+    pub fn anchor(&self, session: SessionId) -> Option<Anchor> {
+        self.anchors.get(&session).copied()
+    }
+
+    pub fn storage_failed(&self) -> bool {
+        self.storage_failed
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        if self.storage_failed {
+            return Some("SQLite error · changes won't be saved");
+        }
+        self.notice.as_deref()
+    }
+
+    pub fn update(&mut self, msg: Msg) -> Update {
+        let ignore = match &msg {
+            Msg::Command(Command::FocusPanel(to)) => {
+                *to == self.panel() || self.panels.get(*to).is_none()
+            }
+            Msg::Command(Command::ScrollPanel { panel, .. }) => self.panels.get(*panel).is_none(),
+            _ => false,
+        };
+        if ignore {
+            return Update {
+                effect: Effect::None,
+                redraw: false,
+                persist: false,
+            };
+        }
+        let mut redraw = true;
+        // Streaming chunks and cursor motion never trigger a database write.
+        let persist = matches!(
+            &msg,
+            Msg::Command(
+                Command::SetDraft { .. }
+                    | Command::Read { .. }
+                    | Command::Focus(_)
+                    | Command::Alternate
+            ) | Msg::Resolved(_, Ok(_))
+                | Msg::Agent(AgentEvent::Turn {
+                    change: Change::Started(_) | Change::Finished(Outcome::Failed(_)),
+                    ..
+                })
+                | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
+                | Msg::Disconnected(_)
+        );
+        let effect = match msg {
+            Msg::Command(command) => self.dispatch(command),
+            Msg::Discovered(id, paths) if self.picker().and_then(|p| p.scan) == Some(id) => {
+                self.picker.as_mut().unwrap().scan = None;
+                Effect::Ui(UiEvent::Discovered(paths))
+            }
+            Msg::Resolved(id, result)
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|(pending, _)| *pending == id) =>
+            {
+                let (_, intent) = self.opening.take().unwrap();
+                match (result, intent) {
+                    (Ok(cwd), OpenIntent::Terminal(argv)) => {
+                        return Update {
+                            effect: Effect::Terminal(TerminalSpec { cwd, argv }),
+                            persist: false,
+                            redraw: true,
+                        };
+                    }
+                    (Ok(path), OpenIntent::Create) => {
+                        let session = self.workspace.create(path);
+                        let effect = self.focus(session);
+                        self.focus_panel(self.panels.prompt());
+                        self.mode = Mode::Insert;
+                        effect
+                    }
+                    (Ok(path), OpenIntent::Resume) => self.open(path),
+                    (Err(reason), _) => {
+                        self.notice = Some(format!("Could not open directory · {reason}"));
+                        Effect::None
+                    }
+                }
+            }
+            Msg::TitleGenerated(target, suggestion) => {
+                let changed = suggestion.is_some_and(|title| {
+                    self.workspace.replace_title(
+                        target.session,
+                        &target.conversation,
+                        &target.seed,
+                        title,
+                    )
+                });
+                return Update {
+                    effect: Effect::None,
+                    redraw: changed,
+                    persist: changed,
+                };
+            }
+            Msg::Agent(event) => {
+                let (session, content) = match &event {
+                    AgentEvent::Turn { run, change } => (
+                        run.session,
+                        matches!(change, Change::Delta { .. } | Change::Final { .. }),
+                    ),
+                    AgentEvent::History { session, .. } => (*session, false),
+                };
+                let visible = self.active == Some(session)
+                    && self.picker.is_none()
+                    && self.terminal().is_none();
+                let initial = self.title_model.is_some()
+                    && matches!(
+                        &event,
+                        AgentEvent::Turn {
+                            change: Change::Started(_),
+                            ..
+                        }
+                    )
+                    && self
+                        .workspace
+                        .get(session)
+                        .is_some_and(|s| s.conversation.is_none() && s.title.is_none());
+                let applied = self.workspace.apply(event);
+                redraw = applied && (visible || !content);
+                if initial && applied {
+                    self.title_request(session).unwrap_or(Effect::None)
+                } else {
+                    Effect::None
+                }
+            }
+            Msg::StorageFailed => {
+                self.storage_failed = true;
+                Effect::None
+            }
+            Msg::Disconnected(reason) => {
+                self.workspace.disconnected(&reason);
+                self.offline = Some(reason);
+                Effect::None
+            }
+            Msg::Discovered(..) | Msg::Resolved(..) => {
+                return Update {
+                    effect: Effect::None,
+                    redraw: false,
+                    persist: false,
+                };
+            }
+        };
+        Update {
+            effect,
+            redraw,
+            persist,
+        }
+    }
+
+    fn title_request(&self, id: SessionId) -> Option<Effect> {
+        let session = self.workspace.get(id)?;
+        Some(Effect::GenerateTitle {
+            target: TitleTarget {
+                session: id,
+                conversation: session.conversation.clone()?,
+                seed: session.title.clone()?,
+            },
+            model: self.title_model.clone()?,
+            project: project_name(&session.directory).into_owned(),
+            prompt: session.active_turn()?.prompt.chars().take(8_000).collect(),
+        })
+    }
+
+    pub fn sessions(&self) -> &[Session] {
+        self.workspace.sessions()
+    }
+
+    pub fn current(&self) -> Option<&Session> {
+        self.workspace.get(self.active?)
+    }
+
+    pub fn adjacent_session(&self, step: isize) -> Option<SessionId> {
+        let index = self.active?.index();
+        let sessions = self.sessions();
+        let offset = step.rem_euclid(sessions.len() as isize) as usize;
+        Some(sessions[(index + offset) % sessions.len()].id)
+    }
+
+    /// Use the shortest distinct suffix, e.g. "client/app" and "server/app".
+    pub fn label<'a>(&self, session: &'a Session) -> std::borrow::Cow<'a, str> {
+        let path = &session.directory;
+        for base in path.ancestors().skip(1) {
+            if let Ok(suffix) = path.strip_prefix(base)
+                && !self
+                    .sessions()
+                    .iter()
+                    .any(|other| other.directory != *path && other.directory.ends_with(suffix))
+            {
+                return suffix.to_string_lossy();
+            }
+        }
+        path.to_string_lossy()
+    }
+
+    pub fn close_picker(&mut self) {
+        self.opening = None;
+        self.picker = None;
+    }
+
+    pub fn show_picker(&mut self, mut picker: Picker, discover: bool) -> Effect {
+        self.opening = None;
+        if discover {
+            self.serial += 1;
+            picker.scan = Some(self.serial);
+        }
+        self.picker = Some(picker);
+        if discover {
+            Effect::Discover(self.serial)
+        } else {
+            Effect::None
+        }
+    }
+
+    pub fn set_rows(&mut self, rows: Vec<Choice>) -> Effect {
+        let Some(picker) = &mut self.picker else {
+            return Effect::None;
+        };
+        picker.rows = rows;
+        picker.selected = 0;
+        if !picker.searching() && std::mem::take(&mut picker.confirm_on_discovery) {
+            return self.dispatch(Command::Confirm);
+        }
+        Effect::None
+    }
+
+    pub fn resolve(&mut self, path: PathBuf, intent: OpenIntent) -> Effect {
+        // A running shell may have changed directories or lost its original path.
+        if let OpenIntent::Terminal(argv) = &intent
+            && let Some(live) = self
+                .terminals
+                .iter()
+                .find(|t| t.cwd == path && &t.argv == argv)
+        {
+            return Effect::Terminal(live.clone());
+        }
+        self.serial += 1;
+        self.opening = Some((self.serial, intent));
+        if let Some(picker) = &mut self.picker {
+            picker.scan = None;
+            picker.confirm_on_discovery = false;
+        }
+        Effect::Open(self.serial, path)
+    }
+
+    pub fn notify(&mut self, message: String) {
+        self.notice = Some(message);
+    }
+
+    /// Only resolved directories enter the workspace. Never change the process cwd.
+    pub fn open(&mut self, directory: PathBuf) -> Effect {
+        let id = self
+            .last_focused
+            .get(&directory)
+            .copied()
+            .unwrap_or_else(|| self.workspace.open(directory));
+        self.focus(id)
+    }
+
+    fn focus(&mut self, id: SessionId) -> Effect {
+        let Some(session) = self.workspace.get(id) else {
+            return Effect::None;
+        };
+        self.last_focused.insert(session.directory.clone(), id);
+        self.close_picker();
+        self.focus_panel(self.panels.transcript());
+        if self.active != Some(id) {
+            self.previous = self.active.replace(id);
+        }
+        self.mode = Mode::Normal;
+        self.notice = None;
+        if let Some(error) = &self.offline {
+            self.notice = Some(error.clone());
+            return Effect::None;
+        }
+        self.workspace
+            .load_history(id)
+            .map_or(Effect::None, Effect::Agent)
+    }
+
+    pub fn dispatch(&mut self, command: Command) -> Effect {
+        self.notice = None;
+        match command {
+            Command::ToggleTerminal => {
+                if self.terminals.is_empty() {
+                    self.notify("No running terminal".into());
+                } else {
+                    self.close_picker();
+                    self.terminal_visible = !self.terminal_visible;
+                }
+            }
+            Command::Quit => return Effect::Quit,
+            Command::Normal => {
+                self.mode = Mode::Normal;
+                self.focus_panel(self.panels.transcript());
+            }
+            Command::FocusPanel(panel) => self.focus_panel(panel),
+            Command::ScrollPanel {
+                panel,
+                step,
+                height,
+            } => self.panels.scroll(panel, step, height),
+            Command::MoveSessionCursor(step) => {
+                if self.panel() == self.panels.sessions()
+                    && let Some(cursor) = self.session_cursor()
+                {
+                    let index = cursor
+                        .index()
+                        .saturating_add_signed(step)
+                        .min(self.sessions().len() - 1);
+                    self.session_cursor = Some(self.sessions()[index].id);
+                }
+            }
+            Command::DismissPicker => {
+                let visible = self.picker.is_some();
+                self.close_picker();
+                if visible {
+                    return Effect::Ui(UiEvent::Choose(None));
+                }
+            }
+            Command::Pick => return Effect::Ui(UiEvent::Projects),
+            Command::NewSession => return Effect::Ui(UiEvent::NewSession),
+            Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
+            Command::Move(by) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.confirm_on_discovery = false;
+                    self.opening = None;
+                    picker.selected = picker
+                        .selected
+                        .saturating_add_signed(by)
+                        .min(picker.rows.len().saturating_sub(1));
+                }
+            }
+            Command::Confirm => {
+                if let Some(picker) = &mut self.picker {
+                    if picker.selected < picker.rows.len() {
+                        let selected = picker.selected;
+                        return self.dispatch(Command::Choose(selected));
+                    }
+                    picker.confirm_on_discovery = picker.searching();
+                }
+            }
+            Command::Choose(index) => {
+                if self.opening.is_none() && self.picker().is_some_and(|p| index < p.rows.len()) {
+                    return Effect::Ui(UiEvent::Choose(Some(index)));
+                }
+            }
+            Command::Focus(id) => return self.focus(id),
+            Command::Alternate => {
+                self.mode = Mode::Normal;
+                if let Some(id) = self.previous {
+                    return self.focus(id);
+                } else {
+                    self.notice = Some("No previous session".into());
+                }
+            }
+            Command::Insert if self.active.is_some() => {
+                self.focus_panel(self.panels.prompt());
+                self.mode = Mode::Insert;
+            }
+            Command::Insert => return self.dispatch(Command::NewSession),
+            Command::Filter(query) => {
+                if let Some(picker) = &mut self.picker {
+                    self.opening = None;
+                    picker.confirm_on_discovery = false;
+                    picker.query = query;
+                    picker.selected = 0;
+                    return Effect::Ui(UiEvent::Filter);
+                }
+            }
+            Command::SetDraft { session, text } => {
+                if self.workspace.set_draft(session, text).is_none() {
+                    self.notice = Some("Unknown session".into());
+                }
+            }
+            Command::Submit => {
+                if let Some(error) = &self.offline {
+                    self.notice = Some(error.clone());
+                } else if let Some(id) = self.active {
+                    if let Some(action) = self.workspace.load_history(id) {
+                        self.notice = Some("Retrying history load · draft preserved".into());
+                        return Effect::Agent(action);
+                    }
+                    if self
+                        .current()
+                        .is_some_and(|s| s.history == History::Loading)
+                    {
+                        self.notice = Some("Loading history · send again when ready".into());
+                        return Effect::None;
+                    }
+                    if let Some(submission) = self.workspace.submit(id) {
+                        return Effect::Agent(Action::Submit(submission));
+                    }
+                    if self.current().and_then(Session::active_turn).is_some() {
+                        self.notice = Some("Turn in progress · draft preserved".into());
+                    }
+                }
+            }
+            Command::Interrupt(run) => {
+                if self
+                    .current()
+                    .and_then(Session::active_turn)
+                    .is_some_and(|t| t.id == run)
+                {
+                    return Effect::Agent(Action::Interrupt(run));
+                }
+            }
+            Command::Decline { run, request } => {
+                if let Some(turn) = self.current().and_then(Session::active_turn)
+                    && turn.id == run
+                    && turn.requests.iter().any(|r| r.id == request)
+                {
+                    return Effect::Agent(Action::Decline { run, request });
+                }
+            }
+            Command::Read { session, anchor } => {
+                if let Some(position) = anchor {
+                    self.anchors.insert(session, position);
+                } else {
+                    self.anchors.remove(&session);
+                }
+            }
+        }
+        Effect::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_focus_keeps_each_draft_and_reuses_the_original_session() {
+        let mut app = App::default();
+        for path in ["/a/app", "/b/app"] {
+            app.open(path.into());
+            app.dispatch(Command::Insert);
+            app.dispatch(Command::SetDraft {
+                session: app.current().unwrap().id,
+                text: format!("draft for {path}"),
+            });
+            app.dispatch(Command::Normal);
+        }
+        app.dispatch(Command::Alternate);
+        assert_eq!(app.current().unwrap().draft, "draft for /a/app");
+        assert_eq!(app.label(app.current().unwrap()), "a/app");
+        app.open("/a/app".into());
+        assert_eq!(app.sessions().len(), 2);
+        app.dispatch(Command::Alternate);
+        assert_eq!(app.current().unwrap().draft, "draft for /b/app");
+    }
+
+    #[test]
+    fn a_draft_update_targets_its_session_even_after_a_switch() {
+        let mut app = App::default();
+        app.open("/first".into());
+        let first = app.current().unwrap().id;
+        app.open("/second".into());
+        app.dispatch(Command::SetDraft {
+            session: first,
+            text: "from first".into(),
+        });
+        assert!(app.current().unwrap().draft.is_empty());
+        app.dispatch(Command::Alternate);
+        assert_eq!(app.current().unwrap().draft, "from first");
+    }
+
+    #[test]
+    fn cancelling_the_picker_preserves_navigation_history() {
+        let mut app = App::default();
+        app.open("/a".into());
+        app.open("/b".into());
+        app.show_picker(Picker::default(), true);
+        app.resolve("~/pro/other".into(), OpenIntent::Resume);
+        app.dispatch(Command::DismissPicker);
+        app.dispatch(Command::Alternate);
+        assert_eq!(app.current().unwrap().directory, PathBuf::from("/a"));
+    }
+}
+
+#[cfg(test)]
+mod async_tests {
+    use super::*;
+    use naive_core::Request;
+
+    fn edit(app: &mut App, text: &str) {
+        app.dispatch(Command::SetDraft {
+            session: app.current().unwrap().id,
+            text: text.into(),
+        });
+    }
+
+    fn send(app: &mut App, text: &str) -> RunId {
+        edit(app, text);
+        let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+            panic!()
+        };
+        assert_eq!(submission.text, text);
+        submission.run
+    }
+
+    fn event(app: &mut App, run: RunId, change: Change) -> bool {
+        app.update(Msg::Agent(AgentEvent::Turn { run, change }))
+            .redraw
+    }
+
+    #[test]
+    fn generate_once_for_the_original_session_even_if_focus_or_draft_changes() {
+        let mut app = App {
+            title_model: Some("small".into()),
+            ..App::default()
+        };
+        app.open("/src/app".into());
+        let run = send(&mut app, "Keep the title after restart");
+        edit(&mut app, "next draft");
+        app.open("/other".into());
+        let started = |run| {
+            Msg::Agent(AgentEvent::Turn {
+                run,
+                change: Change::Started(ConversationRef {
+                    provider: "codex".into(),
+                    native_id: "one".into(),
+                }),
+            })
+        };
+        let update = app.update(started(run));
+        assert!(update.persist);
+        let Effect::GenerateTitle {
+            target,
+            model,
+            project,
+            prompt,
+        } = update.effect
+        else {
+            panic!("missing title request");
+        };
+        assert_eq!(model, "small");
+        assert_eq!(project, "app");
+        assert_eq!(prompt, "Keep the title after restart");
+        assert_eq!(app.update(started(run)).effect, Effect::None);
+        event(&mut app, run, Change::Finished(Outcome::Completed));
+        let update = app.update(Msg::TitleGenerated(
+            target,
+            Some("Persistent session titles".into()),
+        ));
+        assert!(update.redraw && update.persist);
+        assert_eq!(
+            app.saved_state().sessions[0].title.as_deref(),
+            Some("Persistent session titles")
+        );
+        assert_eq!(app.sessions()[0].draft, "next draft");
+        assert_eq!(app.current().unwrap().title, None);
+        app.dispatch(Command::Alternate);
+        let followup = send(&mut app, "Another question");
+        assert_eq!(app.update(started(followup)).effect, Effect::None);
+    }
+
+    #[test]
+    fn failed_or_stale_suggestions_leave_the_current_title_alone() {
+        let mut app = App {
+            title_model: Some("small".into()),
+            ..App::default()
+        };
+        app.open("/app".into());
+        let run = send(&mut app, "Original");
+        let conversation = ConversationRef {
+            provider: "codex".into(),
+            native_id: "one".into(),
+        };
+        let update = app.update(Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Started(conversation.clone()),
+        }));
+        let Effect::GenerateTitle { target, .. } = update.effect else {
+            panic!()
+        };
+        let failure = app.update(Msg::TitleGenerated(target, None));
+        assert!(!failure.redraw && !failure.persist);
+        assert_eq!(app.current().unwrap().title.as_deref(), Some("Original"));
+        let Effect::GenerateTitle { target, .. } = app.title_request(run.session).unwrap() else {
+            panic!()
+        };
+        assert!(app.workspace.replace_title(
+            run.session,
+            &conversation,
+            "Original",
+            "Manual".into()
+        ));
+        let stale = app.update(Msg::TitleGenerated(target, Some("Too late".into())));
+        assert!(!stale.redraw && !stale.persist);
+        assert_eq!(app.current().unwrap().title.as_deref(), Some("Manual"));
+    }
+
+    #[test]
+    fn title_comes_from_the_accepted_prompt_even_after_the_draft_changes() {
+        let mut app = App::default();
+        app.open("/app".into());
+        let run = send(&mut app, "  Review\tthe API  \nDetailed instructions");
+        edit(&mut app, "my next draft");
+        assert_eq!(app.current().unwrap().title, None);
+        let conversation = ConversationRef {
+            provider: "codex".into(),
+            native_id: "thread".into(),
+        };
+        let update = app.update(Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Started(conversation.clone()),
+        }));
+        assert!(update.persist);
+        assert_eq!(update.effect, Effect::None);
+        let saved = app.saved_state();
+        assert_eq!(saved.sessions[0].title.as_deref(), Some("Review the API"));
+        assert_eq!(saved.sessions[0].draft, "my next draft");
+        event(&mut app, run, Change::Finished(Outcome::Completed));
+        let next = send(&mut app, "Something else");
+        event(&mut app, next, Change::Started(conversation));
+        assert_eq!(
+            app.current().unwrap().title.as_deref(),
+            Some("Review the API")
+        );
+    }
+
+    #[test]
+    fn history_fills_missing_titles_once_and_keeps_saved_titles() {
+        let mut app = App::default();
+        app.open("/app".into());
+        let mut state = app.saved_state();
+        let conversation = ConversationRef {
+            provider: "codex".into(),
+            native_id: "legacy".into(),
+        };
+        state.sessions[0].conversation = Some(conversation.clone());
+        let expected = "🍊".repeat(80);
+        for prompt in ["🍊".repeat(120), "Different history".into()] {
+            let (mut app, first) = App::restore(state);
+            app.dispatch(first);
+            let update = app.update(Msg::Agent(AgentEvent::History {
+                session: app.current().unwrap().id,
+                conversation: conversation.clone(),
+                result: Ok(vec![naive_core::HistoricalTurn {
+                    prompt,
+                    messages: vec![],
+                    outcome: Outcome::Completed,
+                }]),
+            }));
+            assert!(update.persist);
+            state = app.saved_state();
+            assert_eq!(state.sessions[0].title.as_deref(), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
+    fn pending_enter_belongs_to_one_picker_and_one_query() {
+        let mut app = App::default();
+        assert_eq!(
+            app.show_picker(Picker::default(), true),
+            Effect::Discover(1)
+        );
+        assert_eq!(app.dispatch(Command::Confirm), Effect::None);
+        app.dispatch(Command::DismissPicker);
+        app.show_picker(Picker::default(), true);
+        app.dispatch(Command::Confirm);
+        assert!(!app.update(Msg::Discovered(1, vec!["/old".into()])).redraw);
+        let paths = vec!["/new".into()];
+        assert_eq!(
+            app.update(Msg::Discovered(2, paths.clone())).effect,
+            Effect::Ui(UiEvent::Discovered(paths))
+        );
+        assert_eq!(
+            app.set_rows(vec![Choice::default()]),
+            Effect::Ui(UiEvent::Choose(Some(0)))
+        );
+        assert_eq!(
+            app.resolve("/new".into(), OpenIntent::Resume),
+            Effect::Open(3, "/new".into())
+        );
+        app.dispatch(Command::Filter("x".into()));
+        assert!(!app.update(Msg::Resolved(3, Ok("/new".into()))).redraw);
+        assert!(app.current().is_none());
+        assert_eq!(app.mode(), Mode::Normal);
+        assert!(app.picker().is_some());
+    }
+
+    #[test]
+    fn new_session_in_the_same_project_has_its_own_draft_and_thread() {
+        let mut app = App::default();
+        app.open("/work/app".into());
+        let first = send(&mut app, "review");
+        event(
+            &mut app,
+            first,
+            Change::Started(ConversationRef {
+                provider: "codex".into(),
+                native_id: "first".into(),
+            }),
+        );
+        edit(&mut app, "follow up");
+        app.show_picker(Picker::default(), true);
+        assert_eq!(app.mode(), Mode::Normal);
+        assert_eq!(
+            app.resolve("/work/app".into(), OpenIntent::Create),
+            Effect::Open(2, "/work/app".into())
+        );
+        let created = app.update(Msg::Resolved(2, Ok("/work/app".into())));
+        assert!(created.persist);
+        assert_eq!(created.effect, Effect::None);
+        assert!(app.picker().is_none());
+        assert_eq!(app.mode(), Mode::Insert);
+        let second = app.current().unwrap();
+        assert!(second.draft.is_empty());
+        assert!(second.conversation.is_none());
+        assert_eq!(app.label(second), "app");
+        assert_eq!(app.adjacent_session(1), Some(first.session));
+        assert_eq!(app.adjacent_session(-1), Some(first.session));
+        let second = send(&mut app, "test");
+        assert_ne!(first.session, second.session);
+        app.dispatch(Command::Alternate);
+        assert_eq!(app.current().unwrap().draft, "follow up");
+        assert_eq!(app.current().unwrap().active_turn().unwrap().id, first);
+        app.open("/elsewhere".into());
+        app.open("/work/app".into());
+        assert_eq!(app.current().unwrap().id, first.session);
+        assert_eq!(app.sessions().len(), 3);
+    }
+
+    #[test]
+    fn dismissing_a_new_session_picker_preserves_prompt_focus_and_ignores_late_results() {
+        let mut app = App::default();
+        app.open("/a".into());
+        app.dispatch(Command::Insert);
+        edit(&mut app, "unfinished");
+        app.show_picker(Picker::default(), true);
+        assert_eq!(
+            app.resolve("/a".into(), OpenIntent::Create),
+            Effect::Open(2, "/a".into())
+        );
+        app.dispatch(Command::DismissPicker);
+        assert!(!app.update(Msg::Resolved(2, Ok("/a".into()))).redraw);
+        assert!(!app.update(Msg::Discovered(1, vec![])).redraw);
+        assert!(app.picker().is_none());
+        assert_eq!(app.sessions().len(), 1);
+        assert_eq!(app.mode(), Mode::Insert);
+        assert_eq!(app.current().unwrap().draft, "unfinished");
+    }
+
+    #[test]
+    fn switching_preserves_new_edits_and_routes_hidden_items_and_requests() {
+        let mut app = App::default();
+        app.open("/a".into());
+        let a = send(&mut app, "first");
+        assert_eq!(app.dispatch(Command::Submit), Effect::None);
+        edit(&mut app, "changed");
+        edit(&mut app, "first");
+        app.open("/b".into());
+        let b = send(&mut app, "second");
+        event(
+            &mut app,
+            b,
+            Change::Started(ConversationRef {
+                provider: "test".into(),
+                native_id: "thread".into(),
+            }),
+        );
+        assert_eq!(app.current().unwrap().draft, "");
+        edit(&mut app, "later");
+        event(
+            &mut app,
+            a,
+            Change::Started(ConversationRef {
+                provider: "test".into(),
+                native_id: "thread".into(),
+            }),
+        );
+        for text in ["a", "b"] {
+            assert!(!event(
+                &mut app,
+                a,
+                Change::Delta {
+                    item: "1".into(),
+                    text: text.into()
+                }
+            ));
+        }
+        assert_eq!(app.sessions()[0].latest().unwrap().messages[0].text, "ab");
+        event(
+            &mut app,
+            a,
+            Change::Final {
+                item: "1".into(),
+                text: "abc".into(),
+            },
+        );
+        for _ in 0..2 {
+            assert!(event(
+                &mut app,
+                a,
+                Change::Requested(Request {
+                    id: "r".into(),
+                    description: "allow?".into()
+                })
+            ));
+        }
+        assert_eq!(app.current().unwrap().draft, "later");
+        assert_eq!(
+            app.dispatch(Command::Decline {
+                run: a,
+                request: "r".into()
+            }),
+            Effect::None
+        );
+        app.dispatch(Command::Alternate);
+        let turn = app.current().unwrap().active_turn().unwrap();
+        assert_eq!(turn.messages[0].text, "abc");
+        assert_eq!(turn.requests.len(), 1);
+        assert_eq!(
+            app.dispatch(Command::Decline {
+                run: a,
+                request: "r".into()
+            }),
+            Effect::Agent(Action::Decline {
+                run: a,
+                request: "r".into()
+            })
+        );
+        assert_eq!(app.current().unwrap().draft, "first");
+        event(&mut app, a, Change::Finished(Outcome::Completed));
+        let follow = send(&mut app, "follow up");
+        assert!(!event(&mut app, a, Change::Finished(Outcome::Interrupted)));
+        assert_eq!(app.current().unwrap().active_turn().unwrap().id, follow);
+        app.update(Msg::Disconnected("gone".into()));
+        assert_eq!(app.current().unwrap().draft, "follow up");
+        assert_eq!(app.sessions()[1].draft, "later");
+        assert!(app.sessions().iter().all(|s| s.active_turn().is_none()));
+    }
+
+    #[test]
+    fn late_failure_restores_only_an_untouched_draft() {
+        let mut app = App::default();
+        app.open("/a".into());
+        for edited in [false, true] {
+            let run = send(&mut app, "prompt");
+            event(
+                &mut app,
+                run,
+                Change::Started(ConversationRef {
+                    provider: "test".into(),
+                    native_id: "thread".into(),
+                }),
+            );
+            if edited {
+                edit(&mut app, "new");
+            }
+            event(
+                &mut app,
+                run,
+                Change::Finished(Outcome::Failed("authentication".into())),
+            );
+            assert_eq!(
+                app.current().unwrap().draft,
+                if edited { "new" } else { "prompt" }
+            );
+        }
+    }
+}

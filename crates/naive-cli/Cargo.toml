@@ -1,0 +1,20 @@
+[package]
+name = "naive-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "naive"
+path = "src/main.rs"
+
+[dependencies]
+mlua.workspace = true
+naive-client.workspace = true
+naive-codex.workspace = true
+naive-store.workspace = true
+naive-tui.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

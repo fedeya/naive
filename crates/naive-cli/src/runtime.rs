@@ -1,0 +1,301 @@
+//! Lua stays on the UI thread. Workers exchange ordinary Rust values with the client.
+use std::{collections::HashSet, path::PathBuf};
+
+use mlua::{Function, IntoLuaMulti, Lua, Table};
+use naive_client::{
+    App, Binding, Choice, Effect, Msg, OpenIntent, Panels, Picker, TerminalSpec, UiEvent, Update,
+    project_name,
+};
+
+pub struct Runtime {
+    lua: Lua,
+    run: Function,
+    pickers: Table,
+    callbacks: Vec<Function>,
+    picker: Option<Table>,
+    discovery: Option<Function>,
+}
+
+impl Runtime {
+    pub fn load(lua: Lua) -> mlua::Result<Self> {
+        let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
+        for (name, source) in [
+            (
+                "naive.ui.select",
+                include_str!("../../../runtime/lua/naive/ui/select.lua"),
+            ),
+            (
+                "naive.pickers",
+                include_str!("../../../runtime/lua/naive/pickers.lua"),
+            ),
+            (
+                "naive.defaults.keymaps",
+                include_str!("../../../runtime/lua/naive/defaults/keymaps.lua"),
+            ),
+        ] {
+            preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+        }
+        let api: Table = lua.globals().get("naive")?;
+        let strings = lua.create_table()?;
+        strings.set(
+            "lower",
+            lua.create_function(|_, text: String| Ok(text.to_lowercase()))?,
+        )?;
+        api.set("str", strings)?;
+        let ui = lua.create_table()?;
+        ui.set(
+            "panel",
+            lua.create_function(|lua, spec: Table| {
+                let title = spec.get::<String>("title")?;
+                if title.trim().is_empty() || title.chars().any(char::is_control) {
+                    return Err(mlua::Error::runtime(
+                        "Panel titles must be nonempty single lines",
+                    ));
+                }
+                let text = spec.get::<String>("text")?;
+                let mut panels = lua
+                    .app_data_mut::<Panels>()
+                    .ok_or_else(|| mlua::Error::runtime("Panel registration unavailable"))?;
+                Ok(panels.add_text(title, text).get())
+            })?,
+        )?;
+        api.set("ui", ui)?;
+        let terminals = lua.create_table()?;
+        terminals.set(
+            "list",
+            lua.create_function(|lua, ()| {
+                let items = lua.create_table()?;
+                if let Some(live) = lua.app_data_ref::<Vec<TerminalSpec>>() {
+                    for spec in live.iter() {
+                        let item = lua.create_table()?;
+                        item.set("cwd", spec.cwd.as_path())?;
+                        item.set("command", spec.argv.clone())?;
+                        items.raw_push(item)?;
+                    }
+                }
+                Ok(items)
+            })?,
+        )?;
+        api.set("terminals", terminals)?;
+        let run = lua
+            .load(include_str!("runtime.lua"))
+            .set_name("naive.runtime")
+            .eval()?;
+        api.get::<Table>("projects")?.set(
+            "current",
+            lua.create_function(|lua, ()| {
+                Ok(lua.app_data_ref::<PathBuf>().map(|path| path.clone()))
+            })?,
+        )?;
+        let pickers = lua.load("return require('naive.pickers')").eval()?;
+        lua.load("require('naive.defaults.keymaps')").exec()?;
+        Ok(Self {
+            lua,
+            run,
+            pickers,
+            callbacks: vec![],
+            picker: None,
+            discovery: None,
+        })
+    }
+
+    pub fn binding(&mut self, function: Function) -> mlua::Result<Binding> {
+        // Preserve hints and the shared mouse/startup actions for the stock functions.
+        if function == self.pickers.get::<Function>("projects")? {
+            return Ok(Binding::Pick);
+        }
+        if function == self.pickers.get::<Function>("new_session")? {
+            return Ok(Binding::NewSession);
+        }
+        let id = self.callbacks.len();
+        self.callbacks.push(function);
+        Ok(Binding::Callback(id))
+    }
+
+    pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
+        let mut update = app.update(msg);
+        while let Effect::Ui(event) = update.effect {
+            update.effect = self.handle(app, event).unwrap_or_else(|err| {
+                app.close_picker();
+                app.notify(format!("Lua · {err}"));
+                Effect::None
+            });
+        }
+        if app.picker().is_none() {
+            self.picker = None;
+            self.discovery = None;
+        }
+        update
+    }
+
+    fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
+        match event {
+            UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
+            UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
+            UiEvent::Callback(id) => {
+                let callback = self
+                    .callbacks
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| mlua::Error::runtime("Unknown callback"))?;
+                self.call(app, callback, ())
+            }
+            UiEvent::Filter => self.refresh(app),
+            UiEvent::Choose(index) => {
+                let Some(spec) = &self.picker else {
+                    return Ok(Effect::None);
+                };
+                self.call(app, spec.get("choose")?, index.map(|i| i + 1))
+            }
+            UiEvent::Discovered(paths) => {
+                let Some(done) = self.discovery.take() else {
+                    return Ok(Effect::None);
+                };
+                let items = self.project_items(app, paths)?;
+                let pending = self.invoke(app, done, items)?;
+                if pending.is_empty() && self.picker.is_some() {
+                    return self.refresh(app);
+                }
+                self.apply(app, pending)
+            }
+        }
+    }
+
+    // Lend the registry only to action callbacks. Building rows is read-only.
+    fn invoke(
+        &self,
+        app: &mut App,
+        callback: Function,
+        args: impl IntoLuaMulti,
+    ) -> mlua::Result<Table> {
+        if let Some(current) = app.current() {
+            self.lua.set_app_data(current.directory.clone());
+        }
+        self.lua.set_app_data(app.terminals().to_vec());
+        self.lua.set_app_data(std::mem::take(&mut app.panels));
+        let result = self.run.call((callback, args));
+        self.lua.remove_app_data::<PathBuf>();
+        self.lua.remove_app_data::<Vec<TerminalSpec>>();
+        app.panels = self.lua.remove_app_data::<Panels>().unwrap();
+        result
+    }
+
+    fn call(
+        &mut self,
+        app: &mut App,
+        callback: Function,
+        args: impl IntoLuaMulti,
+    ) -> mlua::Result<Effect> {
+        let pending = self.invoke(app, callback, args)?;
+        self.apply(app, pending)
+    }
+
+    fn apply(&mut self, app: &mut App, pending: Table) -> mlua::Result<Effect> {
+        let picker = pending.get::<Option<Table>>("picker")?;
+        let discover = pending.get::<Option<Function>>("discover")?;
+        let open = pending.get::<Option<Table>>("open")?;
+        let notice = pending.get::<Option<String>>("notice")?;
+        let effect = if let Some(open) = open {
+            if picker.is_some() || discover.is_some() {
+                return Err(mlua::Error::runtime(
+                    "Cannot open a directory and a picker together",
+                ));
+            }
+            let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
+                if argv.iter().any(|s| s.contains('\0'))
+                    || argv.first().is_some_and(String::is_empty)
+                {
+                    return Err(mlua::Error::runtime("Invalid terminal command"));
+                }
+                OpenIntent::Terminal(argv)
+            } else if open.get::<bool>("create")? {
+                OpenIntent::Create
+            } else {
+                OpenIntent::Resume
+            };
+            self.discovery = None;
+            app.resolve(open.get("path")?, intent)
+        } else if picker.is_some() || discover.is_some() {
+            let spec = match &picker {
+                Some(table) => table.clone(),
+                None => self.lua.create_table()?,
+            };
+            let mut view = Picker::default();
+            view.prompt = text(&spec, "prompt", "Select")?;
+            view.header = text(&spec, "header", &view.prompt)?;
+            view.action = text(&spec, "action", "select")?;
+            view.placeholder = text(&spec, "placeholder", "Filter…")?;
+            view.empty = text(&spec, "empty", "No matches.")?;
+            if self.picker.is_none()
+                && let Some(loading) = app.picker()
+            {
+                view.inherit_query(loading);
+            }
+            self.picker = picker;
+            self.discovery = discover;
+            let effect = app.show_picker(view, self.discovery.is_some());
+            let selection = self.refresh(app)?;
+            if effect == Effect::None {
+                selection
+            } else {
+                effect
+            }
+        } else {
+            app.close_picker();
+            Effect::None
+        };
+        if let Some(notice) = notice {
+            app.notify(notice);
+        }
+        Ok(effect)
+    }
+
+    fn refresh(&self, app: &mut App) -> mlua::Result<Effect> {
+        let (Some(spec), Some(view)) = (&self.picker, app.picker()) else {
+            return Ok(Effect::None);
+        };
+        let rows: Table = spec.get::<Function>("rows")?.call(view.query.as_str())?;
+        let choices = rows
+            .sequence_values::<Table>()
+            .map(|row| {
+                let row = row?;
+                Ok(Choice {
+                    label: row.get::<String>("label")?.replace(char::is_control, " "),
+                    detail: text(&row, "detail", "")?,
+                    marked: row.get("marked")?,
+                })
+            })
+            .collect::<mlua::Result<_>>()?;
+        Ok(app.set_rows(choices))
+    }
+
+    fn project_items(&self, app: &App, mut paths: Vec<PathBuf>) -> mlua::Result<Table> {
+        paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
+        let open = app
+            .sessions()
+            .iter()
+            .map(|session| (&session.directory, true));
+        let mut seen = HashSet::new();
+        let items = self.lua.create_table()?;
+        for (path, active) in open.chain(paths.iter().map(|p| (p, false))) {
+            if !seen.insert(path) {
+                continue;
+            }
+            let item = self.lua.create_table()?;
+            item.set("name", project_name(path).as_ref())?;
+            item.set("path", path.as_path())?;
+            item.set("open", active)?;
+            items.raw_push(item)?;
+        }
+        Ok(items)
+    }
+}
+
+fn text(table: &Table, key: &str, default: &str) -> mlua::Result<String> {
+    Ok(table
+        .get::<Option<mlua::LuaString>>(key)?
+        .map(|s| s.to_string_lossy())
+        .as_deref()
+        .unwrap_or(default)
+        .replace(char::is_control, " "))
+}

@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "adapters/codex"]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+naive-codex = { path = "adapters/codex" }
+naive-store = { path = "crates/naive-store" }
+naive-core = { path = "crates/naive-core" }
+naive-client = { path = "crates/naive-client" }
+naive-tui = { path = "crates/naive-tui" }
+
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+mlua = { version = "0.12", features = ["lua54", "vendored"] }
+portable-pty = "0.9"
+ghostty-vt = "=0.9.0"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "fallible_uint"] }
+serde_json = "1"
+tempfile = "3"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+tui-input = { version = "0.15", default-features = false, features = ["crossterm"] }

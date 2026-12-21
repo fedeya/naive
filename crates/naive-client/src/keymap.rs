@@ -1,0 +1,206 @@
+//! Character sequences and single Ctrl chords. Only complete mappings resolve to actions.
+//! The frontend supplies the targets from its last presented frame.
+use crate::Direction;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    Pick,
+    NewSession,
+    Previous,
+    Next,
+    Alternate,
+    Insert,
+    Quit,
+    Interrupt,
+    Decline,
+    Up,
+    Down,
+    Follow,
+    Panel(Direction),
+    Callback(usize),
+}
+
+const DEFAULTS: &[(&str, &str, Binding)] = &[
+    ("i", "prompt.insert", Binding::Insert),
+    ("q", "quit", Binding::Quit),
+    ("x", "turn.interrupt", Binding::Interrupt),
+    ("n", "request.decline", Binding::Decline),
+    ("k", "transcript.up", Binding::Up),
+    ("j", "transcript.down", Binding::Down),
+    ("G", "transcript.follow", Binding::Follow),
+    ("<C-h>", "panels.left", Binding::Panel(Direction::Left)),
+    ("<C-j>", "panels.down", Binding::Panel(Direction::Down)),
+    ("<C-k>", "panels.up", Binding::Panel(Direction::Up)),
+    ("<C-l>", "panels.right", Binding::Panel(Direction::Right)),
+    ("[s", "sessions.previous", Binding::Previous),
+    ("]s", "sessions.next", Binding::Next),
+    ("<leader><leader>", "sessions.alternate", Binding::Alternate),
+];
+
+pub const DEFAULT_LEADER: char = ' ';
+
+#[derive(PartialEq)]
+enum Keys {
+    Text(String),
+    Ctrl(char),
+}
+
+impl Keys {
+    fn conflicts(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => a.starts_with(b) || b.starts_with(a),
+            _ => self == other,
+        }
+    }
+}
+
+struct Mapping {
+    keys: Keys,
+    hint: String,
+    action: Binding,
+    description: Option<String>,
+}
+
+pub struct Keymap {
+    leader: char,
+    bindings: Vec<Mapping>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self::new(DEFAULT_LEADER)
+    }
+}
+
+impl Keymap {
+    pub fn new(leader: char) -> Self {
+        let mut map = Self {
+            leader,
+            bindings: Vec::new(),
+        };
+        for &(keys, _, action) in DEFAULTS {
+            map.bind(keys, action);
+        }
+        map
+    }
+
+    fn expand(&self, keys: &str) -> String {
+        keys.replace("<leader>", &self.leader.to_string())
+    }
+
+    fn keys(&self, keys: &str) -> Keys {
+        if let [b'<', b'C' | b'c', b'-', letter, b'>'] = keys.as_bytes()
+            && letter.is_ascii_alphabetic()
+        {
+            return Keys::Ctrl(letter.to_ascii_lowercase() as char);
+        }
+        Keys::Text(self.expand(keys))
+    }
+
+    fn bind(&mut self, keys: &str, action: Binding) {
+        let label = keys.replace(' ', "<space>");
+        let keys = self.keys(keys);
+        let hint = match &keys {
+            Keys::Ctrl(ch) => format!("Ctrl-{ch}"),
+            Keys::Text(_) if self.leader.is_whitespace() => label,
+            Keys::Text(_) => self.expand(&label),
+        };
+        // The last mapping wins, including conflicts between a single key
+        // and a longer mapping. No delay to disambiguate a complete command.
+        self.bindings.retain(|m| !m.keys.conflicts(&keys));
+        self.bindings.push(Mapping {
+            keys,
+            hint,
+            action,
+            description: None,
+        });
+    }
+
+    pub fn set(&mut self, keys: &str, command: Option<&str>) -> Result<(), String> {
+        let action = match command {
+            Some("projects.pick") => Some(Binding::Pick),
+            Some("sessions.new") => Some(Binding::NewSession),
+            Some(name) => Some(
+                DEFAULTS
+                    .iter()
+                    .find(|(_, cmd, _)| *cmd == name)
+                    .ok_or_else(|| format!("Unknown command · {name}"))?
+                    .2,
+            ),
+            None => None,
+        };
+        self.set_binding(keys, action)
+    }
+
+    pub fn set_binding(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
+        if keys.is_empty() || keys.chars().any(char::is_control) {
+            return Err("Key sequences must contain printable characters".into());
+        }
+        if matches!(self.keys(keys), Keys::Ctrl('c' | 'i' | 'm')) {
+            return Err("Ctrl-c, Tab and Enter are reserved".into());
+        }
+        if let Some(action) = action {
+            self.bind(keys, action);
+        } else {
+            let expanded = self.keys(keys);
+            self.bindings.retain(|m| m.keys != expanded);
+        }
+        Ok(())
+    }
+
+    pub fn describe(&mut self, keys: &str, description: String) {
+        let keys = self.keys(keys);
+        if let Some(mapping) = self.bindings.iter_mut().find(|m| m.keys == keys) {
+            mapping.description = Some(description.replace(char::is_control, " "));
+        }
+    }
+
+    pub fn descriptions(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.bindings
+            .iter()
+            .filter_map(|m| Some((m.hint.as_str(), m.description.as_deref()?)))
+    }
+
+    pub fn control(&self, ch: char) -> Option<Binding> {
+        self.bindings
+            .iter()
+            .find(|m| m.keys == Keys::Ctrl(ch))
+            .map(|m| m.action)
+    }
+
+    pub fn hint(&self, action: Binding) -> Option<&str> {
+        self.bindings
+            .iter()
+            .rev()
+            .find(|m| m.action == action)
+            .map(|m| m.hint.as_str())
+    }
+}
+
+/// Private to one input stream. A partial sequence produces no command or redraw.
+#[derive(Default)]
+pub struct PendingKeys(String);
+
+impl PendingKeys {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn push(&mut self, keymap: &Keymap, ch: char) -> Option<Binding> {
+        self.0.push(ch);
+        for mapping in &keymap.bindings {
+            let Keys::Text(keys) = &mapping.keys else {
+                continue;
+            };
+            if *keys == self.0 {
+                self.clear();
+                return Some(mapping.action);
+            }
+            if keys.starts_with(&self.0) {
+                return None;
+            }
+        }
+        self.clear();
+        None
+    }
+}

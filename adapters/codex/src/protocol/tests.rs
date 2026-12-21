@@ -1,0 +1,287 @@
+use super::*;
+use naive_core::{Status, Workspace};
+
+fn submit(ws: &mut Workspace, session: SessionId, protocol: &mut Protocol) -> (RunId, Value) {
+    ws.set_draft(session, "test".into()).unwrap();
+    let prompt = ws.submit(session).unwrap();
+    let run = prompt.run;
+    let output = protocol.command(Action::Submit(prompt));
+    let [Output::Send(request)] = output.as_slice() else {
+        panic!("missing RPC")
+    };
+    (run, request.clone())
+}
+
+#[test]
+fn replay_interleaved_projects_interrupt_and_followup() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let a = ws.open("/a".into());
+    let b = ws.open("/b".into());
+    let (_, first) = submit(&mut ws, a, &mut p);
+    let (other, second) = submit(&mut ws, b, &mut p);
+    assert_eq!(first["params"]["cwd"], "/a");
+    assert_eq!(second["params"]["cwd"], "/b");
+    assert_eq!(first["params"]["sandbox"], "read-only");
+    assert_eq!(first["params"]["approvalsReviewer"], "user");
+    assert_eq!(first["params"]["ephemeral"], false);
+    let mut chunks = String::new();
+    let mut interrupt_sent = false;
+    let mut continued = false;
+    for line in include_str!("../../tests/fixtures/two-projects.jsonl").lines() {
+        let msg: Value = serde_json::from_str(line).unwrap();
+        for out in p.receive(msg) {
+            match out {
+                Output::Send(req) => assert_eq!(req["method"], "turn/start"),
+                Output::Event(ev) => {
+                    if let AgentEvent::Turn {
+                        run,
+                        change: Change::Delta { text, .. },
+                    } = &ev
+                        && run.session == a
+                        && run.index == 0
+                    {
+                        chunks.push_str(text);
+                    }
+                    assert!(ws.apply(ev));
+                }
+            }
+        }
+        if !interrupt_sent
+            && ws
+                .sessions()
+                .iter()
+                .all(|s| s.latest().unwrap().status == Status::Running)
+        {
+            let stop = p.command(Action::Interrupt(other));
+            let [Output::Send(stop)] = &stop[..] else {
+                panic!()
+            };
+            assert_eq!(
+                stop,
+                &json!({"id":5,"method":"turn/interrupt","params":{"threadId":"thread0","turnId":"turn2"}})
+            );
+            // The recording omits empty acknowledgment bodies.
+            p.receive(json!({"id":5,"result":{}}));
+            interrupt_sent = true;
+        }
+        if !continued && ws.get(a).unwrap().active_turn().is_none() {
+            let (_, followup) = submit(&mut ws, a, &mut p);
+            assert_eq!(followup["method"], "turn/start");
+            assert_eq!(followup["params"]["threadId"], "thread1");
+            continued = true;
+        }
+    }
+    assert!(continued && interrupt_sent);
+    let turns = &ws.get(a).unwrap().turns;
+    assert_eq!(turns[0].messages.len(), 1);
+    assert_eq!(turns[0].messages[0].text, chunks);
+    assert_eq!(turns[1].messages[0].text, "25");
+    assert_eq!(turns[1].status, Status::Finished(Outcome::Completed));
+    assert_eq!(
+        ws.get(b).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Interrupted)
+    );
+    assert!(p.active.is_empty() && p.pending.is_empty());
+}
+
+fn starting() -> (Protocol, RunId) {
+    let mut p = Protocol::default();
+    let mut ws = Workspace::default();
+    let id = ws.open("/a".into());
+    let (run, _) = submit(&mut ws, id, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    (p, run)
+}
+
+#[test]
+fn early_events_wait_for_the_matching_turn_and_final_text_replaces_deltas() {
+    let (mut p, run) = starting();
+    for turn in ["stale", "current"] {
+        assert!(
+            p.receive(json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"a","turnId":turn,"itemId":"i","delta":"partial"
+            }}))
+            .is_empty()
+        );
+    }
+    let output = p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    assert!(
+        matches!(&output[..],[Output::Event(AgentEvent::Turn{change:Change::Started(_),..}),Output::Event(AgentEvent::Turn{run:id,change:Change::Delta{..}})] if *id==run)
+    );
+    let out = p.receive(json!({"method":"item/completed","params":{
+        "threadId":"a","turnId":"current","item":{"type":"agentMessage","id":"i","text":"final"}
+    }}));
+    assert!(
+        matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Final{text,..},..})] if text=="final")
+    );
+}
+
+#[test]
+fn approval_needs_an_explicit_decline_with_the_original_wire_id() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    for (method, id, expected) in [
+        (
+            "item/commandExecution/requestApproval",
+            json!(7),
+            json!({"decision":"decline"}),
+        ),
+        (
+            "item/fileChange/requestApproval",
+            json!("7"),
+            json!({"decision":"decline"}),
+        ),
+        (
+            "item/permissions/requestApproval",
+            json!(8),
+            json!({"permissions":{},"scope":"turn"}),
+        ),
+        (
+            "mcpServer/elicitation/request",
+            json!("mcp"),
+            json!({"action":"decline","_meta":null,"content":null}),
+        ),
+    ] {
+        let output = p
+            .receive(json!({"id":id,"method":method,"params":{"threadId":"a","turnId":"current"}}));
+        let [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Requested(r),
+                ..
+            }),
+        ] = &output[..]
+        else {
+            panic!()
+        };
+        let decline = || Action::Decline {
+            run,
+            request: r.id.clone(),
+        };
+        let out = p.command(decline());
+        let [
+            Output::Send(response),
+            Output::Event(AgentEvent::Turn {
+                change: Change::Resolved(_),
+                ..
+            }),
+        ] = &out[..]
+        else {
+            panic!()
+        };
+        assert_eq!(response, &json!({"id":id,"result":expected}));
+        assert!(p.command(decline()).is_empty());
+    }
+    let unknown=p.receive(json!({"id":9,"method":"item/tool/requestUserInput","params":{"threadId":"a","turnId":"current"}}));
+    assert!(
+        matches!(&unknown[..],[Output::Send(reply),Output::Event(AgentEvent::Turn{change:Change::Notice(_),..})] if reply.get("error").is_some())
+    );
+}
+
+#[test]
+fn failed_start_does_not_acknowledge_or_retry() {
+    let (mut p, _) = starting();
+    let out = p.receive(json!({"id":2,"error":{"message":"login required"}}));
+    assert!(
+        matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Finished(Outcome::Failed(reason)),..})] if reason=="login required")
+    );
+    assert!(p.active.is_empty() && p.pending.is_empty());
+}
+
+fn restored() -> (Workspace, SessionId, Protocol) {
+    let mut ws = Workspace::default();
+    let session = ws.restore(
+        "/app".into(),
+        "saved draft".into(),
+        Some(ConversationRef {
+            provider: "codex".into(),
+            native_id: "native".into(),
+        }),
+        None,
+    );
+    let mut p = Protocol::default();
+    let output = p.command(ws.load_history(session).unwrap());
+    assert!(
+        matches!(&output[..],[Output::Send(r)] if r["method"]=="thread/turns/list" && r["params"]["threadId"]=="native" && r["params"]["sortDirection"]=="asc")
+    );
+    (ws, session, p)
+}
+
+#[test]
+fn paged_history_is_read_before_resuming_and_sending() {
+    let (mut ws, session, mut p) = restored();
+    let first = p.receive(
+        json!({"id":1,"result":{"data":[{"status":"completed","items":[
+        {"type":"userMessage","content":[{"type":"text","text":"hello"}]},
+        {"type":"agentMessage","id":"msg","text":"world"}
+    ]}],"nextCursor":"cursor"}}),
+    );
+    assert!(
+        matches!(&first[..],[Output::Send(r)] if r["params"]["cursor"]=="cursor" && r["method"]=="thread/turns/list")
+    );
+    assert!(ws.submit(session).is_none());
+    let mut page =
+        p.receive(json!({"id":2,"result":{"data":[{"status":"inProgress","items":[]}]}}));
+    let Output::Event(ev) = page.pop().unwrap() else {
+        panic!()
+    };
+    assert!(ws.apply(ev));
+    let saved = ws.get(session).unwrap();
+    assert_eq!(saved.turns[0].prompt, "hello");
+    assert_eq!(saved.turns[0].messages[0].text, "world");
+    assert_eq!(
+        saved.turns[1].status,
+        Status::Finished(Outcome::Interrupted)
+    );
+    assert_eq!(saved.draft, "saved draft");
+    assert!(p.threads.is_empty());
+    let (run, resume) = submit(&mut ws, session, &mut p);
+    assert_eq!(run.index, 2);
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], "native");
+    assert_eq!(resume["params"]["sandbox"], "read-only");
+    assert_eq!(resume["params"]["approvalsReviewer"], "user");
+    assert_eq!(resume["params"]["cwd"], "/app");
+    assert_eq!(resume["params"]["excludeTurns"], true);
+    let turn = p.receive(json!({"id":3,"result":{"thread":{"id":"native"}}}));
+    assert!(
+        matches!(&turn[..],[Output::Send(r)] if r["method"]=="turn/start" && r["params"]["threadId"]=="native")
+    );
+}
+
+#[test]
+fn missing_or_mismatched_thread_never_starts_a_replacement_or_sends_the_prompt() {
+    let (mut ws, session, mut p) = restored();
+    let mut out = p.receive(json!({"id":1,"error":{"message":"missing"}}));
+    let Output::Event(ev) = out.pop().unwrap() else {
+        panic!()
+    };
+    assert!(ws.apply(ev));
+    assert_eq!(ws.get(session).unwrap().draft, "saved draft");
+    assert!(ws.submit(session).is_none());
+    p.command(ws.load_history(session).unwrap());
+    let mut out = p.receive(json!({"id":2,"result":{"data":[]}}));
+    let Output::Event(ev) = out.pop().unwrap() else {
+        panic!()
+    };
+    ws.apply(ev);
+    for reply in [
+        json!({"id":3,"error":{"message":"missing"}}),
+        json!({"id":4,"result":{"thread":{"id":"other"}}}),
+    ] {
+        let action = Action::Submit(ws.submit(session).unwrap());
+        assert!(
+            matches!(&p.command(action)[..],[Output::Send(req)] if req["method"]=="thread/resume")
+        );
+        let out = p.receive(reply);
+        assert_eq!(out.len(), 1);
+        let Output::Event(ev) = out.into_iter().next().unwrap() else {
+            panic!()
+        };
+        assert!(ws.apply(ev));
+        let s = ws.get(session).unwrap();
+        assert_eq!(s.draft, "saved draft");
+        assert_eq!(s.conversation.as_ref().unwrap().native_id, "native");
+        assert!(p.threads.is_empty());
+    }
+}

@@ -1,0 +1,6 @@
+local pickers = require("naive.pickers")
+naive.keymap.set("n", "<leader>p", pickers.projects)
+naive.keymap.set("n", "<leader>n", pickers.new_session)
+naive.keymap.set("n", "<leader>o", pickers.open, { desc = "open" })
+naive.keymap.set("n", "<leader>t", pickers.shell, { desc = "shell" })
+naive.keymap.set("n", "<leader>e", pickers.editor, { desc = "nvim" })

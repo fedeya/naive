@@ -1,0 +1,184 @@
+use ghostty_vt::{
+    RenderState, Terminal,
+    error::Result,
+    render::{CellIterator, RowIterator},
+    screen::{CellContentTag, CellWide},
+    style::{StyleColor, Underline},
+};
+use naive_client::TerminalSpec;
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Stylize},
+    text::Line,
+};
+
+fn color(value: StyleColor) -> Color {
+    match value {
+        StyleColor::None => Color::Reset,
+        StyleColor::Palette(index) => Color::Indexed(index.0),
+        StyleColor::Rgb(rgb) => Color::Rgb(rgb.r, rgb.g, rgb.b),
+    }
+}
+
+pub(super) struct Renderer {
+    state: RenderState,
+    rows: RowIterator,
+    cells: CellIterator,
+    symbol: String,
+}
+
+impl Renderer {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            state: RenderState::new()?,
+            rows: RowIterator::new()?,
+            cells: CellIterator::new()?,
+            symbol: String::new(),
+        })
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, term: &Terminal) -> Result<()> {
+        let area = frame.area();
+        let height = area.height.saturating_sub(1);
+        if height == 0 || area.width == 0 {
+            return Ok(());
+        }
+        // Ratatui starts with an empty back buffer even when Ghostty has no
+        // dirty rows (for example, when returning to a hidden editor).
+        let snapshot = self.state.update(term)?;
+        let mut rows = self.rows.update(&snapshot)?;
+        let buffer = frame.buffer_mut();
+        for y in 0..height {
+            let Some(row) = rows.next() else { break };
+            let mut cells = self.cells.update(row)?;
+            for x in 0..area.width {
+                let Some(cell) = cells.next() else { break };
+                let raw = cell.raw_cell()?;
+                let target = &mut buffer[(area.x + x, area.y + y)];
+                // An erased cell can carry a background without a style.
+                match raw.content_tag()? {
+                    CellContentTag::BgColorPalette => {
+                        target.bg = Color::Indexed(raw.bg_color_palette()?.0);
+                        continue;
+                    }
+                    CellContentTag::BgColorRgb => {
+                        let rgb = raw.bg_color_rgb()?;
+                        target.bg = Color::Rgb(rgb.r, rgb.g, rgb.b);
+                        continue;
+                    }
+                    _ => {}
+                }
+                if raw.has_text()? {
+                    match raw.wide()? {
+                        CellWide::SpacerHead | CellWide::SpacerTail => continue,
+                        CellWide::Wide if x + 1 == area.width => continue,
+                        _ => {}
+                    }
+                    self.symbol.clear();
+                    cell.graphemes_utf8(&mut self.symbol)?;
+                    target.set_symbol(&self.symbol);
+                }
+                if cell.has_styling()? {
+                    let style = cell.style()?;
+                    target.fg = color(style.fg_color);
+                    target.bg = color(style.bg_color);
+                    target.modifier.set(Modifier::BOLD, style.bold);
+                    target.modifier.set(Modifier::DIM, style.faint);
+                    target.modifier.set(Modifier::ITALIC, style.italic);
+                    target
+                        .modifier
+                        .set(Modifier::UNDERLINED, style.underline != Underline::None);
+                    target.modifier.set(Modifier::REVERSED, style.inverse);
+                    target.modifier.set(Modifier::HIDDEN, style.invisible);
+                    target
+                        .modifier
+                        .set(Modifier::CROSSED_OUT, style.strikethrough);
+                    target.modifier.set(Modifier::SLOW_BLINK, style.blink);
+                }
+            }
+        }
+        if term.is_viewport_active()?
+            && snapshot.cursor_visible()?
+            && let Some(cursor) = snapshot.cursor_viewport()?
+            && cursor.y < height
+            && cursor.x < area.width
+        {
+            frame.set_cursor_position((area.x + cursor.x, area.y + cursor.y));
+        }
+        snapshot.clean()
+    }
+}
+
+pub(super) fn bar(frame: &mut Frame, spec: &TerminalSpec, warning: Option<&str>) {
+    let area = frame.area();
+    if area.is_empty() {
+        return;
+    }
+    let height = area.height - 1;
+    let bar = Rect::new(area.x, area.y + height, area.width, 1);
+    let program = spec.argv.first().map_or("shell", String::as_str);
+    let detail = match warning {
+        Some(text) => text.to_owned(),
+        None => format!("{}   {}", program, spec.cwd.display()),
+    }
+    .replace(char::is_control, " ");
+    let line = Line::from(vec![
+        " F12  Naive ".fg(super::super::view::MINT).bold(),
+        "  Ctrl-\\ Ctrl-n   ".fg(super::super::view::LILAC),
+        detail.fg(super::super::view::TEXT),
+    ])
+    .bg(Color::Rgb(28, 30, 39));
+    frame.render_widget(line, bar);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn paints_graphemes_color_and_erase_background_on_repeated_draws() {
+        let mut term = Terminal::new(Default::default()).unwrap();
+        let mut renderer = Renderer::new().unwrap();
+        let mut tui = ratatui::Terminal::new(TestBackend::new(80, 25)).unwrap();
+        term.vt_write(b"\x1b[1;3;4;9;38;5;135;48;2;1;2;3m");
+        for chunk in "界e\u{301}!".as_bytes().chunks(2) {
+            term.vt_write(chunk);
+        }
+        term.vt_write(b"\x1b[0;42m\x1b[K");
+        for _ in 0..2 {
+            tui.draw(|frame| renderer.draw(frame, &term).unwrap())
+                .unwrap();
+            let buf = tui.backend().buffer();
+            assert_eq!(buf[(0, 0)].symbol(), "界");
+            let c = &buf[(2, 0)];
+            assert_eq!(c.symbol(), "e\u{301}");
+            assert_eq!(c.fg, Color::Indexed(135));
+            assert_eq!(c.bg, Color::Rgb(1, 2, 3));
+            assert!(c.modifier.contains(
+                Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED | Modifier::CROSSED_OUT
+            ));
+            assert_eq!(buf[(3, 0)].symbol(), "!");
+            assert_eq!(buf[(4, 0)].bg, Color::Indexed(2));
+            tui.backend_mut().assert_cursor_position((4, 0));
+        }
+    }
+
+    #[test]
+    fn resize_and_screen_switch_restore_content_without_overwriting_bar() {
+        let mut term = Terminal::new(Default::default()).unwrap();
+        let mut renderer = Renderer::new().unwrap();
+        let mut tui = ratatui::Terminal::new(TestBackend::new(12, 4)).unwrap();
+        term.vt_write(b"shell");
+        term.resize(12, 3, 0, 0).unwrap();
+        for (sequence, expected) in [("\x1b[?1049h\x1b[Heditor", "e"), ("\x1b[?1049l", "s")] {
+            term.vt_write(sequence.as_bytes());
+            tui.draw(|frame| renderer.draw(frame, &term).unwrap())
+                .unwrap();
+            let buf = tui.backend().buffer();
+            assert_eq!(buf[(0, 0)].symbol(), expected);
+            assert_eq!(buf[(0, 3)].symbol(), " ");
+        }
+    }
+}

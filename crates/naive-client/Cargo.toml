@@ -1,0 +1,8 @@
+[package]
+name = "naive-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+naive-core.workspace = true

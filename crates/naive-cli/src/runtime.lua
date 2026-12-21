@@ -1,0 +1,46 @@
+-- Stage a callback's requests until it returns successfully.
+local pending
+local function request(key, value)
+  assert(pending, "call this function from a keymap or picker callback")
+  assert(not pending[key], "duplicate request: " .. key)
+  pending[key] = value
+end
+
+naive.ui.select = require("naive.ui.select")
+function naive.ui.picker(spec)
+  assert(type(spec.rows) == "function" and type(spec.choose) == "function")
+  request("picker", spec)
+end
+
+naive.projects = {}
+function naive.projects.list(done)
+  assert(type(done) == "function", "expected a callback")
+  request("discover", done)
+end
+function naive.projects.open(path)
+  request("open", { path = path })
+end
+
+function naive.terminals.open(opts)
+  opts = opts or {}
+  local path = opts.cwd or naive.projects.current() or "."
+  request("open", { path = path, argv = opts.command or {} })
+end
+
+naive.sessions = {}
+function naive.sessions.create(opts)
+  request("open", { path = opts.cwd, create = true })
+end
+
+function naive.notify(message)
+  request("notice", tostring(message))
+end
+
+return function(callback, ...)
+  pending = {}
+  local ok, err = pcall(callback, ...)
+  local result = pending
+  pending = nil
+  if not ok then error(err, 0) end
+  return result
+end

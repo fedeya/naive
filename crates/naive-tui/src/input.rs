@@ -1,0 +1,313 @@
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
+
+use naive_client::{App, Binding, Command, Direction, Mode, PanelId, PendingKeys};
+
+/// The renderer records clickable regions for the frame actually on screen.
+#[derive(Default)]
+pub struct Hits {
+    pub panels: Vec<(PanelId, Rect)>,
+    pub targets: Vec<(Rect, Command)>,
+    pub scrolls: Vec<(PanelId, Scroll)>,
+    pub enter: Vec<(PanelId, Command)>,
+    pub interrupt: Option<Command>,
+    pub decline: Option<Command>,
+}
+
+impl Hits {
+    pub fn recover_focus(&self, app: &App) -> Option<Command> {
+        let visible = |id| self.panels.iter().any(|(p, _)| *p == id);
+        if visible(app.panel()) || app.picker().is_some() {
+            return None;
+        }
+        let fallback = if visible(app.panels.transcript()) {
+            app.panels.transcript()
+        } else {
+            self.panels
+                .iter()
+                .find(|(id, _)| app.panels.get(*id).is_some())?
+                .0
+        };
+        Some(Command::FocusPanel(fallback))
+    }
+
+    fn panel_at(&self, point: Position) -> Option<PanelId> {
+        self.panels
+            .iter()
+            .find(|(_, area)| area.contains(point))
+            .map(|(id, _)| *id)
+    }
+
+    fn scroll(&self, panel: PanelId) -> Option<&Scroll> {
+        self.scrolls
+            .iter()
+            .find(|(id, _)| *id == panel)
+            .map(|(_, scroll)| scroll)
+    }
+
+    // A shared edge makes two visible panels neighbors. Render order breaks
+    // ties, so moving right from the sidebar prefers the transcript.
+    fn neighbor(&self, current: PanelId, direction: Direction) -> Option<PanelId> {
+        let (_, from) = self.panels.iter().find(|(p, _)| *p == current)?;
+        self.panels.iter().find_map(|(panel, to)| {
+            let overlap_x = from.left() < to.right() && from.right() > to.left();
+            let overlap_y = from.top() < to.bottom() && from.bottom() > to.top();
+            let adjacent = match direction {
+                Direction::Left => overlap_y && to.right() == from.left(),
+                Direction::Right => overlap_y && to.left() == from.right(),
+                Direction::Up => overlap_x && to.bottom() == from.top(),
+                Direction::Down => overlap_x && to.top() == from.bottom(),
+            };
+            adjacent.then_some(*panel)
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Scroll {
+    pub area: Rect,
+    pub up: Command,
+    pub down: Command,
+    pub wheel_up: Command,
+    pub wheel_down: Command,
+    pub end: Command,
+}
+
+pub fn command(
+    app: &App,
+    hits: &Hits,
+    pending: &mut PendingKeys,
+    event: &Event,
+) -> Option<Command> {
+    if app.mode() != Mode::Normal
+        || app.picker().is_some()
+        || matches!(event, Event::FocusLost | Event::Paste(_))
+        || matches!(event, Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved))
+    {
+        pending.clear();
+    }
+    match event {
+        Event::Key(key) if key.kind != KeyEventKind::Release => {
+            key_command(app, hits, pending, *key)
+        }
+        Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => hits
+                .targets
+                .iter()
+                .find(|(rect, _)| rect.contains(Position::new(mouse.column, mouse.row)))
+                .map(|(_, command)| command.clone())
+                .or_else(|| {
+                    let point = Position::new(mouse.column, mouse.row);
+                    hits.panel_at(point).map(Command::FocusPanel)
+                }),
+            MouseEventKind::ScrollUp if app.picker().is_some() => Some(Command::Move(-1)),
+            MouseEventKind::ScrollDown if app.picker().is_some() => Some(Command::Move(1)),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let point = Position::new(mouse.column, mouse.row);
+                let scroll = hits.scroll(hits.panel_at(point)?)?;
+                scroll.area.contains(point).then(|| {
+                    if mouse.kind == MouseEventKind::ScrollUp {
+                        scroll.wheel_up.clone()
+                    } else {
+                        scroll.wheel_down.clone()
+                    }
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn key_command(
+    app: &App,
+    hits: &Hits,
+    pending: &mut PendingKeys,
+    key: KeyEvent,
+) -> Option<Command> {
+    use KeyCode::*;
+    if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return Some(Command::Quit);
+    }
+    if let Char(ch) = key.code
+        && key.modifiers == KeyModifiers::CONTROL
+        && let Some(action) = app.keymap.control(ch)
+    {
+        pending.clear();
+        if matches!(action, Binding::Panel(_))
+            || (app.mode() == Mode::Normal && app.picker().is_none())
+        {
+            return binding_command(app, hits, action);
+        }
+    }
+    if app.picker().is_some() {
+        return match key.code {
+            Esc => Some(Command::DismissPicker),
+            Up => Some(Command::Move(-1)),
+            Down => Some(Command::Move(1)),
+            Enter => Some(Command::Confirm),
+            _ => None,
+        };
+    }
+    if app.mode() == Mode::Normal
+        && let Char(ch) = key.code
+        && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+    {
+        return binding_command(app, hits, pending.push(&app.keymap, ch)?);
+    }
+    pending.clear();
+    if key.code == Esc {
+        return Some(Command::Normal);
+    }
+    match (app.mode(), key.code) {
+        (Mode::Insert, Enter) => Some(Command::Submit),
+        (Mode::Insert, _) => None,
+        _ if !key.modifiers.is_empty() => None,
+        (Mode::Normal, Enter) => hits
+            .enter
+            .iter()
+            .find(|(panel, _)| *panel == app.panel())
+            .map(|(_, cmd)| cmd.clone()),
+        (Mode::Normal, Up) => binding_command(app, hits, Binding::Up),
+        (Mode::Normal, Down) => binding_command(app, hits, Binding::Down),
+        (Mode::Normal, End) => binding_command(app, hits, Binding::Follow),
+        _ => None,
+    }
+}
+
+fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
+    match action {
+        Binding::Panel(Direction::Down) if app.picker().is_some() => Some(Command::Move(1)),
+        Binding::Panel(Direction::Up) if app.picker().is_some() => Some(Command::Move(-1)),
+        Binding::Panel(direction) => {
+            // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
+            // otherwise reach the line editor and delete draft text.
+            let to = hits.neighbor(app.panel(), direction).unwrap_or(app.panel());
+            Some(Command::FocusPanel(to))
+        }
+        Binding::Callback(id) => Some(Command::Callback(id)),
+        Binding::Pick => Some(Command::Pick),
+        Binding::NewSession => Some(Command::NewSession),
+        Binding::Previous => Some(Command::Focus(app.adjacent_session(-1)?)),
+        Binding::Next => Some(Command::Focus(app.adjacent_session(1)?)),
+        Binding::Alternate => Some(Command::Alternate),
+        Binding::Insert => Some(Command::Insert),
+        Binding::Quit => Some(Command::Quit),
+        Binding::Interrupt => hits.interrupt.clone(),
+        Binding::Decline => hits.decline.clone(),
+        Binding::Up => Some(hits.scroll(app.panel())?.up.clone()),
+        Binding::Down => Some(hits.scroll(app.panel())?.down.clone()),
+        Binding::Follow => Some(hits.scroll(app.panel())?.end.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{Edit, Editors};
+
+    fn press(app: &App, pending: &mut PendingKeys, key: KeyCode) -> Option<Command> {
+        command(
+            app,
+            &Hits::default(),
+            pending,
+            &Event::Key(KeyEvent::new(key, KeyModifiers::NONE)),
+        )
+    }
+
+    #[test]
+    fn navigation_follows_rearranged_instances_and_ignores_closed_handles() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let left = app.panels.register("Same");
+        let right = app.panels.register("Same");
+        let mut hits = Hits::default();
+        hits.panels.push((left, Rect::new(0, 0, 15, 10)));
+        hits.panels.push((right, Rect::new(15, 0, 15, 10)));
+        app.dispatch(Command::FocusPanel(left));
+        assert_eq!(hits.neighbor(app.panel(), Direction::Right), Some(right));
+        hits.panels[0].1 = Rect::new(15, 10, 15, 10);
+        assert_eq!(hits.neighbor(app.panel(), Direction::Up), Some(right));
+        assert_eq!(hits.neighbor(app.panel(), Direction::Right), None);
+        assert!(app.panels.remove(left));
+        assert_eq!(app.panel(), app.panels.transcript());
+        let replacement = app.panels.register("Same");
+        assert_ne!(left, replacement);
+        let late = app.update(naive_client::Msg::Command(Command::FocusPanel(left)));
+        assert!(!late.redraw && !late.persist);
+        assert_eq!(app.panel(), app.panels.transcript());
+    }
+
+    #[test]
+    fn prefix_alone_does_not_dispatch_or_change_mode() {
+        let mut app = App::default();
+        app.keymap.set("<leader>p", Some("projects.pick")).unwrap();
+        app.keymap.set("<leader>n", Some("sessions.new")).unwrap();
+        let mut pending = PendingKeys::default();
+        for (next, expected) in [
+            ('p', Some(Command::Pick)),
+            ('n', Some(Command::NewSession)),
+            (' ', Some(Command::Alternate)),
+            ('q', None),
+        ] {
+            assert_eq!(press(&app, &mut pending, KeyCode::Char(' ')), None);
+            assert_eq!(app.mode(), Mode::Normal);
+            assert_eq!(press(&app, &mut pending, KeyCode::Char(next)), expected);
+        }
+        assert_eq!(
+            press(&app, &mut pending, KeyCode::Char('i')),
+            Some(Command::Insert)
+        );
+    }
+
+    #[test]
+    fn escape_and_click_clear_an_incomplete_mapping() {
+        let mut app = App::default();
+        app.keymap.set("<leader>p", Some("projects.pick")).unwrap();
+        app.keymap.set("<leader>n", Some("sessions.new")).unwrap();
+        let mut pending = PendingKeys::default();
+        press(&app, &mut pending, KeyCode::Char(' '));
+        press(&app, &mut pending, KeyCode::Esc);
+        assert_eq!(press(&app, &mut pending, KeyCode::Char('p')), None);
+        press(&app, &mut pending, KeyCode::Char(' '));
+        let click = Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        command(&app, &Hits::default(), &mut pending, &click);
+        assert_eq!(press(&app, &mut pending, KeyCode::Char('p')), None);
+    }
+
+    #[test]
+    fn leader_is_text_while_editing() {
+        for leader in [' ', ','] {
+            for mode in [Mode::Insert, Mode::Normal] {
+                let mut app = App::default();
+                app.keymap = naive_client::Keymap::new(leader);
+                app.open("/app".into());
+                if mode == Mode::Insert {
+                    app.dispatch(Command::Insert);
+                } else {
+                    app.show_picker(naive_client::Picker::default(), false);
+                }
+                let mut editors = Editors::default();
+                let mut pending = PendingKeys::default();
+                let text = "hello p ,p,, q";
+                for ch in text.chars() {
+                    let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+                    let event = Event::Key(key);
+                    assert_eq!(command(&app, &Hits::default(), &mut pending, &event), None);
+                    if let Some(Edit::Changed(cmd)) = editors.edit(&app, &event) {
+                        app.dispatch(cmd);
+                    }
+                }
+                assert_eq!(editors.visible(&app).value(), text);
+                assert_eq!(app.mode(), mode);
+            }
+        }
+    }
+}
