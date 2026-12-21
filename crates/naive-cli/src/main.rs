@@ -53,8 +53,8 @@ async fn workspace(source: config::Source) -> io::Result<()> {
 
     let config = source.load()?;
     let dir = naive_store::data_dir()?;
-    let local = naive_store::Store::open(&dir)
-        .and_then(storage::open)
+    let local = storage::open(&dir)
+        .await
         .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", dir.display())))?;
     let storage::LocalWorkspace {
         mut app,

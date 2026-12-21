@@ -1,13 +1,10 @@
 //! Coalesce metadata snapshots while typing. There is at most one write in
 //! flight and one newer snapshot waiting, regardless of stream length.
-use std::{io, sync::Arc, time::Duration};
+use std::{io, path::Path, sync::Arc, time::Duration};
 
 use naive_client::{App, Command, SavedState};
 use naive_store::Store;
-use tokio::{
-    sync::watch,
-    task::{self, JoinHandle},
-};
+use tokio::{sync::watch, task::JoinHandle};
 
 pub type Saves = watch::Sender<Arc<SavedState>>;
 
@@ -18,8 +15,9 @@ pub struct LocalWorkspace {
     pub writer: JoinHandle<io::Result<()>>,
 }
 
-pub fn open(store: Store) -> io::Result<LocalWorkspace> {
-    let (app, first) = App::restore(store.load().map_err(io::Error::other)?);
+pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
+    let mut store = Store::open(dir).await?;
+    let (app, first) = App::restore(store.load().await.map_err(io::Error::other)?);
     let state = Arc::new(app.saved_state());
     let (saves, rx) = watch::channel(state.clone());
     let writer = tokio::spawn(write(store, state, rx));
@@ -43,11 +41,11 @@ async fn write(
         if previous == latest {
             continue;
         }
-        (store, previous) = task::spawn_blocking(move || {
-            store.save(&previous, &latest).map_err(io::Error::other)?;
-            Ok::<_, io::Error>((store, latest))
-        })
-        .await??;
+        store
+            .save(&previous, &latest)
+            .await
+            .map_err(io::Error::other)?;
+        previous = latest;
     }
     Ok(())
 }
@@ -64,7 +62,7 @@ mod tests {
             saves,
             writer,
             ..
-        } = open(Store::open(dir.path()).unwrap()).unwrap();
+        } = open(dir.path()).await.unwrap();
         app.open("/work".into());
         let session = app.current().unwrap().id;
         for text in ["a", "ab", "abc"] {
@@ -76,7 +74,7 @@ mod tests {
         }
         drop(saves);
         writer.await.unwrap().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        assert_eq!(store.load().unwrap(), app.saved_state());
+        let mut store = Store::open(dir.path()).await.unwrap();
+        assert_eq!(store.load().await.unwrap(), app.saved_state());
     }
 }

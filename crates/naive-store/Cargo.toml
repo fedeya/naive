@@ -6,7 +6,8 @@ publish.workspace = true
 
 [dependencies]
 naive-client.workspace = true
-rusqlite.workspace = true
+sqlx.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio.workspace = true
