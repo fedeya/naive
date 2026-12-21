@@ -157,10 +157,30 @@ impl Keymap {
         }
     }
 
-    pub fn descriptions(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.bindings
-            .iter()
-            .filter_map(|m| Some((m.hint.as_str(), m.description.as_deref()?)))
+    /// Matches after leader expansion, conflicts and deletions. The caller
+    /// decides how to group the remaining keystrokes for presentation.
+    pub fn continuations<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+        self.bindings.iter().filter_map(move |m| {
+            let Keys::Text(keys) = &m.keys else {
+                return None;
+            };
+            let rest = keys.strip_prefix(prefix)?;
+            if rest.is_empty() {
+                return None;
+            }
+            let desc = m.description.as_deref().or_else(|| match m.action {
+                Binding::Pick => Some("projects.pick"),
+                Binding::NewSession => Some("sessions.new"),
+                action => DEFAULTS
+                    .iter()
+                    .find(|entry| entry.2 == action)
+                    .map(|entry| entry.1),
+            });
+            Some((rest, desc))
+        })
     }
 
     pub fn control(&self, ch: char) -> Option<Binding> {
@@ -189,11 +209,15 @@ impl Keymap {
     }
 }
 
-/// Private to one input stream. A partial sequence produces no command or redraw.
+/// Private to one input stream. A partial sequence produces no command.
 #[derive(Default)]
 pub struct PendingKeys(String);
 
 impl PendingKeys {
+    pub fn prefix(&self) -> &str {
+        &self.0
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }

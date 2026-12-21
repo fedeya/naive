@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet};
 use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData};
 
 use naive_client::{
-    AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, PanelId, ResourceId,
-    RunId, Session,
+    AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, PanelId, Picker,
+    ResourceId, RunId, Session,
 };
-use naive_ui::{Activity, Bounds, InputView, Node, Pane, View, Workspace};
+use naive_ui::{Activity, Bounds, InputView, Node, Overlay, Pane, Span, View, Workspace};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Runtime;
@@ -90,6 +90,7 @@ struct Source {
 impl Scene {
     pub fn invalidate(&mut self, app: &App, msg: &Msg) {
         match msg {
+            Msg::Command(Command::Move(_) | Command::Filter(_)) if app.picker().is_some() => {}
             Msg::Command(Command::Read {
                 window,
                 session,
@@ -304,7 +305,84 @@ impl Scene {
     }
 }
 
+fn key_preview(
+    lua: &Lua,
+    app: &App,
+    prefix: &str,
+    width: u16,
+    height: u16,
+) -> Result<Option<Overlay>> {
+    let ui = lua.globals().get::<Table>("naive")?.get::<Table>("ui")?;
+    let Some(render) = ui.get::<Option<Function>>("key_preview")? else {
+        return Ok(None);
+    };
+    let matches = lua.create_table()?;
+    for (keys, desc) in app.keymap.continuations(prefix) {
+        let entry = lua.create_table()?;
+        entry.set("keys", keys)?;
+        entry.set("desc", desc)?;
+        matches.raw_push(entry)?;
+    }
+    let ctx = lua.create_table()?;
+    ctx.set("prefix", prefix)?;
+    ctx.set("matches", matches)?;
+    ctx.set("width", width)?;
+    ctx.set("height", height)?;
+    let Some(view) = render.call::<Option<Table>>(ctx)? else {
+        return Ok(None);
+    };
+    let lines = list::lines(view.get("lines")?, height)?;
+    Ok((!lines.is_empty()).then_some(Overlay {
+        title: view
+            .get::<Option<String>>("title")?
+            .unwrap_or_default()
+            .replace(char::is_control, " "),
+        lines,
+    }))
+}
+
 impl Workspace for Runtime {
+    fn picker_bounds(
+        &self,
+        picker: &Picker,
+        width: u16,
+        height: u16,
+    ) -> std::result::Result<Bounds, String> {
+        let layout = || -> Result<Bounds> {
+            let ui = self
+                .lua
+                .globals()
+                .get::<Table>("naive")?
+                .get::<Table>("ui")?;
+            let ctx = self.lua.create_table()?;
+            ctx.set("width", width)?;
+            ctx.set("height", height)?;
+            ctx.set("count", picker.rows.len())?;
+            ctx.set("header", picker.header.as_str())?;
+            ctx.set("prompt", picker.prompt.as_str())?;
+            let spec = ui.get::<Function>("picker_layout")?.call::<Table>(ctx)?;
+            Ok(Bounds {
+                x: spec.get("x")?,
+                y: spec.get("y")?,
+                width: spec.get("width")?,
+                height: spec.get("height")?,
+            })
+        };
+        layout().map_err(|error| format!("Lua · {error}"))
+    }
+
+    fn key_preview(&self, app: &App, prefix: &str, width: u16, height: u16) -> Option<Overlay> {
+        key_preview(&self.lua, app, prefix, width, height).unwrap_or_else(|error| {
+            Some(Overlay {
+                title: "Lua".into(),
+                lines: vec![vec![Span {
+                    text: error.to_string().replace(char::is_control, " "),
+                    style: "warning".into(),
+                }]],
+            })
+        })
+    }
+
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
         let size = Some((width, height));
         let scene = &mut self.scene;

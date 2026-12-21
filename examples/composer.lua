@@ -2,9 +2,11 @@
 local ui = require("naive.ui")
 
 require("naive.defaults").setup {
+  ---@param ctx Naive.Context
+  ---@return Naive.Node?
   composer = function(ctx)
     local id = ctx.active
-    if not id then return nil end
+    if not id or not ctx.session then return nil end
     return ui.input {
       key = "review",
       buffer = ctx.draft,
@@ -19,7 +21,7 @@ require("naive.defaults").setup {
           naive.sessions.set_draft(id, "Review: " .. text)
         end,
       },
-      submit_label = "send",
+      ---@param text string
       on_submit = function(text)
         if text:match("%S") then naive.sessions.submit(id) end
       end,

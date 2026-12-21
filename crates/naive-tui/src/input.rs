@@ -10,6 +10,8 @@ use naive_client::{
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
 pub struct Hits {
+    pub overlay: Option<Rect>,
+    pub dialog: Option<Rect>,
     pub panels: Vec<(PanelId, Rect)>,
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
@@ -19,6 +21,11 @@ pub struct Hits {
 }
 
 impl Hits {
+    pub fn over_overlay(&self, event: &Event) -> bool {
+        matches!(event, Event::Mouse(mouse) if self.overlay.is_some_and(|area|
+            area.contains(Position::new(mouse.column, mouse.row))))
+    }
+
     pub fn visible(&self, id: PanelId) -> bool {
         self.panels.iter().any(|(panel, _)| *panel == id)
     }
@@ -134,6 +141,13 @@ pub fn command(
             key_command(app, hits, pending, *key)
         }
         Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left)
+                if hits
+                    .dialog
+                    .is_some_and(|area| !area.contains(Position::new(mouse.column, mouse.row))) =>
+            {
+                Some(Command::DismissPicker)
+            }
             MouseEventKind::Down(MouseButton::Left) => hits
                 .targets
                 .iter()
@@ -170,6 +184,7 @@ fn key_command(
 ) -> Option<Command> {
     use KeyCode::*;
     if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        pending.clear();
         return Some(Command::Quit);
     }
     if let Char(ch) = key.code
@@ -205,6 +220,10 @@ fn key_command(
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
     {
         return binding_command(app, hits, pending.push(&app.keymap, ch)?);
+    }
+    if key.code == Esc && !pending.prefix().is_empty() {
+        pending.clear();
+        return None;
     }
     pending.clear();
     if key.code == Esc {
@@ -329,7 +348,7 @@ mod tests {
         app.keymap.set("<leader>n", Some("sessions.new")).unwrap();
         let mut pending = PendingKeys::default();
         press(&app, &mut pending, KeyCode::Char(' '));
-        press(&app, &mut pending, KeyCode::Esc);
+        assert_eq!(press(&app, &mut pending, KeyCode::Esc), None);
         assert_eq!(press(&app, &mut pending, KeyCode::Char('p')), None);
         press(&app, &mut pending, KeyCode::Char(' '));
         let click = Event::Mouse(crossterm::event::MouseEvent {
@@ -365,7 +384,11 @@ mod tests {
                         app.dispatch(cmd);
                     }
                 }
-                assert_eq!(editors.visible(&app).value(), text);
+                let field = match app.picker() {
+                    Some(picker) => editors.query(picker),
+                    None => editors.draft(&app).unwrap(),
+                };
+                assert_eq!(field.value(), text);
                 assert_eq!(app.mode(), mode);
             }
         }

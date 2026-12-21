@@ -52,12 +52,10 @@ impl App {
         if let Some(fullscreen) = self.terminal() {
             return fullscreen == spec;
         }
-        self.picker().is_none()
-            && self
-                .windows
-                .visible
-                .iter()
-                .any(|&id| self.window_terminal(id) == Some(spec))
+        self.windows
+            .visible
+            .iter()
+            .any(|&id| self.window_terminal(id) == Some(spec))
     }
 
     pub(crate) fn enter_terminal(&mut self, id: WindowId) {

@@ -6,11 +6,19 @@ vim.env.NAIVE_SOCKET = nil
 local backend = require("smart-splits-backend-naive")
 assert(not backend.detect())
 
+---@type string[][]
 local calls = {}
 local status = 0
+---@param argv string[]
 vim.system = function(argv)
   calls[#calls + 1] = argv
-  return { wait = function() return { code = status } end }
+  return {
+    ---@param timeout integer
+    wait = function(_, timeout)
+      assert(timeout > 0)
+      return { code = status }
+    end,
+  }
 end
 vim.env.NAIVE_BIN = vim.v.progpath
 vim.env.NAIVE_SOCKET = "/unused"
@@ -18,6 +26,7 @@ vim.env.NAIVE_TERMINAL_ID = "42"
 dofile(root .. "/example.lua")
 assert(backend.detect())
 
+---@param keys string
 local function press(keys)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
 end

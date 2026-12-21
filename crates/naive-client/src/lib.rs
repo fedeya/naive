@@ -361,9 +361,7 @@ impl App {
                     ),
                     AgentEvent::History { session, .. } => (*session, false),
                 };
-                let visible = self.active == Some(session)
-                    && self.picker.is_none()
-                    && self.terminal().is_none();
+                let visible = self.active == Some(session) && self.terminal().is_none();
                 let initial = self.title_model.is_some()
                     && matches!(
                         &event,

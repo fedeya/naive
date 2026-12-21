@@ -1,11 +1,18 @@
 -- Keep the original objects in Lua. Only display rows cross into the renderer.
+---@generic T
+---@param items T[]|fun(done: fun(items: T[]))
+---@param opts Naive.SelectOptions<T>?
+---@param on_choice fun(item: T?)
 return function(items, opts, on_choice)
   opts = opts or {}
   local source, visible = {}, {}
   local format = opts.format_item or tostring
+  ---@param query string
+  ---@return Naive.Choice[]
   local function rows(query)
     local candidates = opts.filter and opts.filter(source, query) or source
     local needle = naive.str.lower(query)
+    ---@type Naive.Choice[]
     local result = {}
     visible = {}
     for _, item in ipairs(candidates) do
@@ -31,6 +38,7 @@ return function(items, opts, on_choice)
     action = opts.action,
     empty = opts.empty,
     rows = rows,
+    ---@param index? integer
     choose = function(index)
       on_choice(visible[index])
     end,

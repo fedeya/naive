@@ -1,0 +1,89 @@
+local ui = require("naive.ui")
+local width = naive.str.width
+
+-- The resolver supplies suffixes. Present only the next key at each level.
+---@type table<string, string>
+local labels = {
+  ["prompt.insert"] = "Edit prompt",
+  ["quit"] = "Quit",
+  ["turn.interrupt"] = "Interrupt turn",
+  ["transcript.up"] = "Move up",
+  ["transcript.down"] = "Move down",
+  ["transcript.follow"] = "Follow output",
+  ["panels.left"] = "Focus left",
+  ["panels.right"] = "Focus right",
+  ["panels.up"] = "Focus up",
+  ["panels.down"] = "Focus down",
+  ["sessions.alternate"] = "Last session",
+  ["sessions.previous"] = "Previous session",
+  ["sessions.next"] = "Next session",
+  ["sessions.new"] = "New session",
+  ["projects.pick"] = "Switch project",
+}
+
+---@param keys string
+---@return string
+local function display(keys)
+  local parts = {}
+  for _, code in utf8.codes(keys) do
+    parts[#parts + 1] = code == 32 and "Space" or utf8.char(code)
+  end
+  return table.concat(parts, " ")
+end
+
+---@param ctx Naive.KeyContext
+---@return Naive.Overlay?
+return function(ctx)
+  ---@type table<string, string>
+  local groups = {}
+  for keys, name in pairs(naive.g.which_key_groups or {}) do
+    local expanded = keys:gsub("<leader>", function() return naive.g.mapleader end)
+    groups[expanded] = name
+  end
+  ---@type table<string, boolean>, {key: string, name: string, label: string, group: boolean}[]
+  local seen, entries = {}, {}
+  local key_width, label_width = 0, 0
+  for _, match in ipairs(ctx.matches) do
+    local key = utf8.char(utf8.codepoint(match.keys))
+    if not seen[key] then
+      seen[key] = true
+      local group = key ~= match.keys
+      local label = labels[match.desc] or match.desc or "Lua callback"
+      if group then label = "+ " .. (groups[ctx.prefix .. key] or "More") end
+      local name = display(key)
+      key_width = math.max(key_width, width(name))
+      label_width = math.max(label_width, width(label))
+      entries[#entries + 1] = { key = key, name = name, label = label, group = group }
+    end
+  end
+  if #entries == 0 then return end
+  table.sort(entries, function(a, b) return a.key < b.key end)
+
+  local title = display(ctx.prefix)
+  if groups[ctx.prefix] then title = title .. " · " .. groups[ctx.prefix] end
+  ---@type Naive.Span[][]
+  local lines = {}
+  local column = key_width + 2 + label_width + 3
+  local columns = math.min(math.ceil(#entries / ctx.height), math.max(1, (ctx.width + 3) // column))
+  local rows = math.min(ctx.height, math.ceil(#entries / columns))
+  local limit = rows * columns
+  for i, entry in ipairs(entries) do
+    local row = (i - 1) % rows + 1
+    local line = lines[row] or {}
+    lines[row] = line
+    if i > rows then
+      local previous = entries[i - rows]
+      line[#line + 1] = ui.span(string.rep(" ", label_width - width(previous.label) + 3))
+    end
+    if i == limit and #entries > limit then
+      -- On very small screens keep the remaining keys discoverable.
+      local names = {}
+      for j = i, #entries do names[#names + 1] = entries[j].name end
+      line[#line + 1] = ui.span("… " .. table.concat(names, " "), "info")
+      break
+    end
+    line[#line + 1] = ui.span(entry.name .. string.rep(" ", key_width - width(entry.name) + 2), "accent")
+    line[#line + 1] = ui.span(entry.label, entry.group and "info" or "text")
+  end
+  return { title = title, lines = lines }
+end

@@ -9,7 +9,9 @@ splits.setup({
   move = { at_edge = "stop" },
 })
 
-for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
+---@type table<string, Naive.SplitDirection>
+local directions = { h = "left", j = "down", k = "up", l = "right" }
+for key, direction in pairs(directions) do
   vim.keymap.set("n", "<C-" .. key .. ">", splits["move_cursor_" .. direction], {
     desc = "Focus window " .. direction,
   })

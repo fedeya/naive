@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use crossterm::event::Event;
-use naive_client::{App, Command, InputBuffer, Mode, PanelId, SessionId};
+use naive_client::{App, Command, InputBuffer, Mode, PanelId, Picker, SessionId};
 use tui_input::{Input, backend::crossterm::to_input_request};
 
 #[derive(Default)]
@@ -12,20 +12,25 @@ pub struct Editors {
     fields: HashMap<PanelId, Input>,
 }
 
+// A command can change text independently of the editor's local cursor.
+fn sync<'a>(input: &'a mut Input, text: &str) -> &'a mut Input {
+    if input.value() != text {
+        *input = Input::from(text);
+    }
+    input
+}
+
 impl Editors {
-    pub fn visible(&mut self, app: &App) -> &mut Input {
-        let (input, text) = if let Some(picker) = app.picker() {
-            (&mut self.query, &picker.query)
-        } else if let Some(session) = app.current() {
-            (self.drafts.entry(session.id).or_default(), &session.draft)
-        } else {
-            return &mut self.query;
-        };
-        // An update can also come from another command, independent of this editor.
-        if input.value() != text {
-            *input = Input::from(text.as_str());
-        }
-        input
+    pub fn query(&mut self, picker: &Picker) -> &mut Input {
+        sync(&mut self.query, &picker.query)
+    }
+
+    pub fn draft(&mut self, app: &App) -> Option<&mut Input> {
+        let session = app.current()?;
+        Some(sync(
+            self.drafts.entry(session.id).or_default(),
+            &session.draft,
+        ))
     }
 
     pub fn prune(&mut self, app: &App) {
@@ -33,17 +38,13 @@ impl Editors {
     }
 
     pub fn field(&mut self, id: PanelId, text: &str) -> &mut Input {
-        let field = self.fields.entry(id).or_default();
-        if field.value() != text {
-            *field = Input::from(text);
-        }
-        field
+        sync(self.fields.entry(id).or_default(), text)
     }
 
     pub fn input(&mut self, app: &App, id: PanelId) -> Option<&mut Input> {
         match app.panels.get(id)?.input.as_ref()? {
             InputBuffer::Local(value) => Some(self.field(id, value)),
-            InputBuffer::Draft(bound) if app.current()?.id == *bound => Some(self.visible(app)),
+            InputBuffer::Draft(bound) if app.current()?.id == *bound => self.draft(app),
             InputBuffer::Draft(_) => None,
         }
     }
@@ -52,10 +53,12 @@ impl Editors {
         if app.picker().is_none() && app.mode() != Mode::Insert {
             return None;
         }
-        let input = if app.picker().is_none() && app.field_focused() {
+        let input = if let Some(picker) = app.picker() {
+            self.query(picker)
+        } else if app.field_focused() {
             self.input(app, app.panel())?
         } else {
-            self.visible(app)
+            self.draft(app)?
         };
         if let Event::Paste(text) = event {
             paste(input, text);
@@ -123,10 +126,32 @@ mod tests {
         let left = Event::Key(KeyEvent::from(KeyCode::Left));
         assert!(matches!(editors.edit(&app, &left), Some(Edit::Cursor)));
         app.open("/b".into());
-        assert_eq!(editors.visible(&app).value(), "");
+        assert_eq!(editors.draft(&app).unwrap().value(), "");
         app.dispatch(Command::Alternate);
-        let restored = editors.visible(&app);
+        let restored = editors.draft(&app).unwrap();
         assert_eq!(restored.value(), "ñ 🍊");
         assert_eq!(restored.cursor(), 2);
+    }
+
+    #[test]
+    fn editing_the_picker_preserves_the_draft_cursor() {
+        let mut app = App::default();
+        app.open("/a".into());
+        app.dispatch(Command::Insert);
+        let mut editors = Editors::default();
+        let Some(Edit::Changed(cmd)) = editors.edit(&app, &Event::Paste("abc".into())) else {
+            panic!()
+        };
+        app.dispatch(cmd);
+        editors.edit(&app, &Event::Key(KeyEvent::from(KeyCode::Left)));
+        app.show_picker(Picker::default(), false);
+        let Some(Edit::Changed(cmd)) = editors.edit(&app, &Event::Paste("filter".into())) else {
+            panic!()
+        };
+        app.dispatch(cmd);
+        assert_eq!(editors.query(app.picker().unwrap()).value(), "filter");
+        assert_eq!(editors.draft(&app).unwrap().value(), "abc");
+        app.dispatch(Command::DismissPicker);
+        assert_eq!(editors.draft(&app).unwrap().cursor(), 2);
     }
 }

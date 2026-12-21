@@ -11,13 +11,16 @@ use std::{
     collections::HashMap,
     io::{self, stdout},
 };
-use tokio::sync::mpsc;
+use tokio::{
+    sync::mpsc,
+    time::{Instant, sleep_until},
+};
 
 use crossterm::{
     cursor::Show,
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, EventStream, KeyCode, KeyEventKind, KeyboardEnhancementFlags,
+        Event, EventStream, KeyCode, KeyEventKind, KeyboardEnhancementFlags, MouseEventKind,
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
@@ -74,6 +77,7 @@ pub struct Tui {
     hits: Hits,
     children: HashMap<TerminalSpec, terminal::Terminal>,
     pending: PendingKeys,
+    preview_at: Option<Instant>,
     editors: Editors,
     transcripts: transcript::Transcripts,
     restore: RestoreTerminal,
@@ -91,6 +95,7 @@ impl Tui {
             hits: Hits::default(),
             children: HashMap::new(),
             pending: PendingKeys::default(),
+            preview_at: None,
             editors: Editors::default(),
             transcripts: transcript::Transcripts::default(),
             restore,
@@ -135,7 +140,7 @@ impl Tui {
                 }
             }
         }
-        self.pending.clear();
+        self.cancel_prefix();
     }
 
     pub fn terminal_output(&mut self, app: &mut App, output: TerminalOutput) -> bool {
@@ -155,11 +160,20 @@ impl Tui {
         active
     }
 
+    fn cancel_prefix(&mut self) {
+        self.pending.clear();
+        self.preview_at = None;
+    }
+
     pub fn draw(
         &mut self,
         app: &mut App,
         workspace: &mut impl naive_ui::Workspace,
     ) -> io::Result<()> {
+        if app.mode() != Mode::Normal || app.picker().is_some() || app.terminal().is_some() {
+            self.cancel_prefix();
+            self.hits.overlay = None;
+        }
         if let Some(spec) = app.terminal()
             && let Some(child) = self.children.get_mut(spec)
         {
@@ -184,6 +198,9 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
+            if self.preview_at.is_none() && !self.pending.prefix().is_empty() {
+                self.hits.overlay = view::key_preview(frame, app, workspace, self.pending.prefix());
+            }
         })?;
         let captured = app.mode() == Mode::Terminal && app.picker().is_none();
         self.restore.terminal_keys(captured)?;
@@ -206,7 +223,24 @@ impl Tui {
     /// None requests a redraw for a local change (resize or cursor movement).
     pub async fn next_command(&mut self, app: &App) -> io::Result<Option<Command>> {
         loop {
-            let Some(mut event) = self.events.next().await.transpose()? else {
+            // Keep the deadline across iterations of the host's select loop.
+            // Streaming messages must neither postpone nor reveal a preview.
+            if self.hits.overlay.is_some() && self.pending.prefix().is_empty() {
+                return Ok(None);
+            }
+            let event = if let Some(deadline) = self.preview_at {
+                tokio::select! {
+                    biased;
+                    event = self.events.next() => event,
+                    _ = sleep_until(deadline) => {
+                        self.preview_at = None;
+                        return Ok(None);
+                    }
+                }
+            } else {
+                self.events.next().await
+            };
+            let Some(mut event) = event.transpose()? else {
                 return Ok(Some(Command::Quit));
             };
             if matches!(event, Event::Resize(..)) {
@@ -216,11 +250,19 @@ impl Tui {
                 && matches!(&event, Event::Key(key) if key.code == KeyCode::F(12)
                 && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
             {
-                self.pending.clear();
+                self.cancel_prefix();
                 for child in self.children.values_mut() {
                     child.reset_prefix();
                 }
                 return Ok(Some(Command::ToggleTerminal));
+            }
+            // Dismiss a preview without activating a hidden control or PTY.
+            if self.hits.over_overlay(&event) {
+                if !matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
+                    self.cancel_prefix();
+                    return Ok(None);
+                }
+                continue;
             }
             let target = if let Some(spec) = app.terminal() {
                 Some((spec, Command::ToggleTerminal))
@@ -231,7 +273,7 @@ impl Tui {
                     .map(|spec| (spec, Command::Normal))
             };
             if let Some((spec, leave)) = target {
-                self.pending.clear();
+                self.cancel_prefix();
                 let Some(child) = self.children.get_mut(spec) else {
                     return Ok(Some(leave));
                 };
@@ -241,8 +283,16 @@ impl Tui {
                     _ => continue,
                 }
             }
-            if let Some(cmd) = input::command(app, &self.hits, &mut self.pending, &event) {
-                return Ok(Some(cmd));
+            let previous = self.pending.prefix().len();
+            let cmd = input::command(app, &self.hits, &mut self.pending, &event);
+            let current = self.pending.prefix().len();
+            if current == 0 {
+                self.preview_at = None;
+            } else if previous == 0 && !self.appearance.key_preview_delay.is_zero() {
+                self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
+            }
+            if cmd.is_some() || (current != 0 && current != previous && self.preview_at.is_none()) {
+                return Ok(cmd);
             }
             match self.editors.edit(app, &event) {
                 Some(Edit::Changed(cmd)) => return Ok(Some(cmd)),

@@ -1,6 +1,10 @@
+local worker = naive --[[@as Naive.Worker]]
 -- Reading saved messages must not acquire a live writer on a restored thread.
+---@param turn Naive.CodexTurn
+---@return Naive.HistoricalTurn?
 local function decode(turn)
-  if not naive.json.is_array(turn.items) then return nil end
+  if not worker.json.is_array(turn.items) then return nil end
+  ---@type string[], {id: string, text: string}[]
   local prompts, messages = {}, {}
   for _, item in ipairs(turn.items) do
     if item.type == "userMessage" and type(item.content) == "table" then
@@ -19,15 +23,20 @@ local function decode(turn)
   }
 end
 
+---@param rpc Naive.Rpc
+---@param thread string
+---@param done Naive.HistoryDone
 return function(rpc, thread, done)
+  ---@type Naive.HistoricalTurn[], table<string, boolean>
   local turns, seen = {}, {}
+  ---@param cursor? string
   local function page(cursor)
     rpc:request("thread/turns/list", {
       threadId = thread, sortDirection = "asc", itemsView = "full",
-      limit = 50, cursor = cursor or naive.json.null,
+      limit = 50, cursor = cursor or worker.json.null,
     }, function(result, err)
       if err then return done(nil, err.message) end
-      if type(result) ~= "table" or not naive.json.is_array(result.data) then
+      if type(result) ~= "table" or not worker.json.is_array(result.data) then
         return done(nil, "Invalid history response")
       end
       for _, turn in ipairs(result.data) do

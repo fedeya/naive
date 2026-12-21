@@ -3,7 +3,10 @@ local ui = require("naive.ui")
 local workspace = ui.root()
 local query = ""
 
+---@param ctx Naive.Context
+---@return Naive.Node
 local function browser(ctx)
+  ---@type Naive.Session[]
   local matches = {}
   for _, s in ipairs(ctx.sessions) do
     local text = s.project .. " " .. (s.title or s.preview or "")
@@ -20,10 +23,14 @@ local function browser(ctx)
     ui.list {
       key = "results", heading = ("  Matches  %d"):format(#matches),
       items = matches, active = ctx.active,
+      ---@param s Naive.Session
+      ---@param state Naive.RowState
+      ---@return string
       render = function(s, state)
         local mark = state.selected and "▸ " or "  "
         return mark .. s.project .. "  " .. (s.title or s.preview or "New session")
       end,
+      ---@param s Naive.Session
       on_activate = function(s)
         naive.sessions.focus(s.id)
         ui.root(workspace)

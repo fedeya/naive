@@ -1,6 +1,8 @@
 use super::*;
 use crate::input;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys, WindowAction};
 use naive_runtime::{Runtime, config::Source};
 use ratatui::{Terminal, backend::TestBackend};
@@ -195,7 +197,6 @@ fn turn_cursor_and_selection_stay_with_the_window() {
 
 #[test]
 fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
-    use crossterm::event::MouseButton;
     use naive_client::{TerminalSpec, TerminalSplit};
     let mut screen = Screen::new();
     let run = screen.start("Read this");
@@ -328,7 +329,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
             "key" => (Event::Key(KeyEvent::from(KeyCode::Char('n'))), "decline"),
             "click" => (
                 Event::Mouse(MouseEvent {
-                    kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                    kind: MouseEventKind::Down(MouseButton::Left),
                     column: area.x + 1,
                     row: area.y + 1,
                     modifiers: KeyModifiers::NONE,
@@ -363,4 +364,63 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
         );
         assert!(!screen.render(120).1.join("").contains("Inspect changes"));
     }
+}
+
+#[test]
+fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
+    let mut screen = Screen::new();
+    let run = screen.start("Test the dialog");
+    screen.keys(" wv");
+    let (base, _) = screen.render(190);
+    let focused = screen.app.panel();
+    let saved = screen.app.saved_state();
+    let mut picker = Picker::default();
+    picker.prompt = "Choose project".into();
+    picker.query = "needle".into();
+    screen.app.show_picker(picker, false);
+    let update = screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "answer".into(),
+                text: "Visible stream".into(),
+            },
+        }),
+    );
+    assert!(update.redraw);
+    let (hits, lines) = screen.render(190);
+    let dialog = hits.dialog.unwrap();
+    assert!(dialog.x > 0 && dialog.y > 0 && dialog.right() < 190 && dialog.bottom() < 18);
+    assert!(lines[0].contains("/project"));
+    assert_eq!(lines[1].matches("Transcript · live").count(), 2);
+    let text = lines.join("\n");
+    assert!(text.contains("Visible stream"), "{text}");
+    assert_eq!(text.matches("needle").count(), 1);
+    assert!(text.contains("Test the dialog"));
+    assert!(hits.panels.is_empty() && hits.interrupt.is_none());
+    // The query and borders are inert. Clicking the sidebar dismisses without focusing it.
+    let click = |column, row| {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert_eq!(
+        input::command(
+            &screen.app,
+            &hits,
+            &mut PendingKeys::default(),
+            &click(dialog.x + 3, dialog.y + 1)
+        ),
+        None
+    );
+    screen.event(&hits, click(2, 2));
+    assert!(screen.app.picker().is_none());
+    assert_eq!(screen.app.panel(), focused);
+    assert_eq!(screen.app.saved_state(), saved);
+    let (after, _) = screen.render(190);
+    assert_eq!(base.panels, after.panels);
 }

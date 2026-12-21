@@ -2,6 +2,53 @@
 
 The bundled sidebar and workspace layout use the same Lua 5.4 APIs available to plugins. The API is experimental.
 
+## Editor support
+
+Open the repository root with LuaLS to load [the workspace settings](../.luarc.json). The [host API](../runtime/types/naive.lua), [UI types](../runtime/types/ui.lua) and [backend contracts](../runtime/types/backend.lua) live outside the bundled runtime. They provide editor hints and diagnostics without adding modules at startup.
+
+For a separate configuration directory, put a `.luarc.json` beside `init.lua`. Replace `/path/to/naive` with your checkout.
+
+```json
+{
+  "runtime.version": "Lua 5.4",
+  "workspace.library": [
+    "/path/to/naive/runtime/types",
+    "/path/to/naive/runtime/lua"
+  ]
+}
+```
+
+The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Context` for render callbacks and `Naive.RowState` for list renderers. A [backend](backends.md) runs in a separate Lua state. Its global only exposes JSON helpers and the version. The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) uses `local worker = naive --[[@as Naive.Worker]]` for that view. Annotate a backend table with `---@type Naive.Backend` and its submission handle with `---@param run Naive.Run`.
+
+Run `lua-language-server --check=. --checklevel=Hint` from the repository root to check the Lua files. Rust still validates plugin input at runtime.
+
+## Key preview
+
+Pause after a partial normal-mode mapping to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
+
+The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels only appear for matching sequences.
+
+```lua
+naive.g.which_key_delay = 200 -- milliseconds, defaults to 300. Use 0 for immediate feedback.
+naive.g.which_key_groups["<leader>g"] = "Go to"
+local map = naive.keymap.set
+map("n", "<leader>gp", require("naive.pickers").projects, { desc = "Project" })
+map("n", "<leader>gr", require("naive.pickers").requests, { desc = "Request" })
+```
+
+Use `require("naive.defaults").setup { which_key = false }` to turn off the preview. Supply a function to replace it or wrap the default. The following config hides previews for single-choice prefixes.
+
+```lua
+local preview = require("naive.components.which_key")
+require("naive.defaults").setup {
+  which_key = function(ctx)
+    if #ctx.matches > 1 then return preview(ctx) end
+  end,
+}
+```
+
+The renderer receives the literal typed `ctx.prefix`, the available content size in cells (`ctx.width`, `ctx.height`), and `ctx.matches`. Each match has the remaining `keys` and an optional `desc`. Return `nil` to hide the preview or `{ title = "Actions", lines = { "First line", { naive.ui.span("Second line", "accent") } } }`. Use `naive.str.width(text)` to align text by terminal cells. The preview also works with a custom `ui.root`.
+
 ## Lua pickers
 
 The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](../README.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project header and the **New session** button.
@@ -29,6 +76,21 @@ end
 ```
 
 This filter limits selection to discovered directories. The bundled project filter also accepts a typed path outside the list.
+
+### Floating picker layout
+
+Pickers keep the workspace visible and updating. The [default layout](../runtime/lua/naive/ui/init.lua) keeps the filter in place as results narrow. While the picker is open, clicks and scrolling cannot reach a covered panel. Press `Esc` or click outside to cancel.
+
+Override `naive.ui.picker_layout(ctx)` to place the dialog. The context contains the viewport `width` and `height`, the filtered result `count`, `header` and `prompt`. Return zero-based `x`, `y`, `width` and `height` in cells, including borders. The TUI reserves a one-cell margin and a minimum size of 20 by 5. This example moves all pickers near the top of the screen.
+
+```lua
+local layout = naive.ui.picker_layout
+naive.ui.picker_layout = function(ctx)
+  local bounds = layout(ctx)
+  bounds.y = 2
+  return bounds
+end
+```
 
 ### Selection API
 
@@ -67,7 +129,7 @@ return function()
 end
 ```
 
-The host calls `rows(query)` when the query or source changes. Each row has a required `label` and optional `detail` and `marked`. `choose(index)` receives a one-based visible row index or `nil` on cancellation. Both APIs accept `header`, `prompt`, `action`, `placeholder` and `empty` for display text. The TUI owns the list geometry, filter field, scrolling, keyboard and mouse handling.
+The host calls `rows(query)` when the query or source changes. Each row has a required `label` and optional `detail` and `marked`. `choose(index)` receives a one-based visible row index or `nil` on cancellation. Both APIs accept `header`, `prompt`, `action`, `placeholder` and `empty` for display text. Lua positions the dialog. The TUI owns the filter field, scrolling, keyboard and mouse handling.
 
 Register normal-mode mappings during startup. Callbacks run on the UI thread, so keep them short. The runtime retains closures until shutdown and releases the active selector when it closes. A callback error appears in the status line. Restart Naive to reload your config.
 
@@ -212,7 +274,6 @@ require("naive.defaults").setup {
       buffer = ctx.draft,
       height = 1,
       placeholder = "Ask the agent…",
-      submit_label = "send",
       on_submit = function(text)
         if text:match("%S") then naive.sessions.submit(id) end
       end,
@@ -225,7 +286,7 @@ require("naive.defaults").setup {
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The single-line editor converts newlines and control characters to spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
 - `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
-- `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. A bordered input requires at least five columns and three rows. `submit_label` sets the status line's Enter hint.
+- `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. A bordered input requires at least five columns and three rows.
 
 The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix without sending. See [sessions, resources and views](resources.md) for the ownership model.
 
@@ -273,7 +334,7 @@ ui.root(function(ctx)
 end)
 ```
 
-A root can also return a single `ui.text("Hello")` with no session open. Include at least one focusable view. Native header and status line surfaces do not take focus. Each native surface can appear at most once. The native prompt needs at least five columns and three rows. Pickers and full-screen terminals have their own screens.
+A root can also return a single `ui.text("Hello")` with no session open. Include at least one focusable view. Native header and status line surfaces do not take focus. Each native surface can appear at most once. The native prompt needs at least five columns and three rows. Pickers float above the root. Full-screen terminals have their own screen.
 
 Try the [session browser](../examples/browser.lua) with `cargo run --locked -- --config examples/browser.lua`. Press `Space b`, then `i`, type a project or title, and press `Enter` to filter. Press `Ctrl-j` and select a result with `Enter` to return to the workspace. The [session board](../examples/board.lua) reuses the transcript and composer components beneath three Lua lists.
 

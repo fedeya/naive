@@ -10,17 +10,36 @@ pub use layout::{Bounds, Node, View};
 pub struct Appearance {
     /// Blend inactive foregrounds toward the outline color, from 0 to 1.
     pub inactive_dim: f32,
+    pub key_preview_delay: std::time::Duration,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { inactive_dim: 0.4 }
+        Self {
+            inactive_dim: 0.4,
+            key_preview_delay: std::time::Duration::from_millis(300),
+        }
     }
 }
 
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane];
+
+    fn picker_bounds(
+        &self,
+        picker: &naive_client::Picker,
+        width: u16,
+        height: u16,
+    ) -> Result<Bounds, String>;
+
+    /// A transient, non-focusable view above the workspace.
+    fn key_preview(&self, app: &App, prefix: &str, width: u16, height: u16) -> Option<Overlay>;
+}
+
+pub struct Overlay {
+    pub title: String,
+    pub lines: Vec<Vec<Span>>,
 }
 
 pub struct Pane {
@@ -37,7 +56,6 @@ pub struct InputView {
     pub label: String,
     pub badge: Option<Span>,
     pub hint: String,
-    pub submit_label: String,
     pub controls: Vec<char>,
 }
 

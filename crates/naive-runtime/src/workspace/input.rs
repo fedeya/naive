@@ -69,7 +69,6 @@ impl InputSpec {
                 label: text(node, "label", "")?,
                 badge,
                 hint: text(node, "hint", "")?,
-                submit_label: text(node, "submit_label", "submit")?,
             },
             key,
             title,

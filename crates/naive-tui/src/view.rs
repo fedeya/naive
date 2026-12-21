@@ -48,27 +48,51 @@ pub fn render(
         return hits;
     }
 
-    if let Some(picker) = app.picker() {
-        let [header, body, status] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(area);
-        header_line(frame, app, header);
-        selection(frame, picker, editors.visible(app), body, &mut hits);
-        status_line(frame, app, status, &hits, "");
-    } else {
-        let panes = layout.compose(app, area.width, area.height);
-        editors.prune(app);
-        workspace(frame, app, panes, editors, area, &mut hits, transcripts);
-        for &(id, area) in &hits.panels {
-            if let Some(spec) = app.window_terminal(id)
-                && let Some(child) = children.get_mut(spec)
-            {
-                let presentation = if app.panel() == id && app.mode() == Mode::Terminal {
+    let panes = layout.compose(app, area.width, area.height);
+    editors.prune(app);
+    workspace(frame, app, panes, editors, area, &mut hits, transcripts);
+    for &(id, area) in &hits.panels {
+        if let Some(spec) = app.window_terminal(id)
+            && let Some(child) = children.get_mut(spec)
+        {
+            let presentation =
+                if app.panel() == id && app.mode() == Mode::Terminal && app.picker().is_none() {
                     crate::terminal::Presentation::Captured
                 } else {
                     crate::terminal::Presentation::Normal
                 };
-                child.draw(frame, area, spec, presentation);
-            }
+            child.draw(frame, area, spec, presentation);
         }
+    }
+    if let Some(picker) = app.picker() {
+        dim_background(frame.buffer_mut(), area, appearance.inactive_dim);
+        let dialog = match layout.picker_bounds(picker, area.width, area.height) {
+            Ok(bounds) => {
+                // Leave a margin and space for the filter, divider and at least one row.
+                let width = bounds.width.clamp(20, area.width - 2);
+                let height = bounds.height.clamp(5, area.height - 2);
+                Rect::new(
+                    area.x + bounds.x.clamp(1, area.width - width - 1),
+                    area.y + bounds.y.clamp(1, area.height - height - 1),
+                    width,
+                    height,
+                )
+            }
+            Err(error) => {
+                frame.render_widget(
+                    Line::from(error.replace(char::is_control, " ")).fg(AMBER),
+                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
+                );
+                area.inner(Margin::new(1, 1)).centered(Max(68), Max(12))
+            }
+        };
+        // Only the dialog contributes input targets while it is visible.
+        hits = Hits {
+            dialog: Some(dialog),
+            ..Hits::default()
+        };
+        selection(frame, picker, editors.query(picker), dialog, &mut hits);
+    } else {
         dim_inactive(
             frame.buffer_mut(),
             &hits.panels,
@@ -79,15 +103,63 @@ pub fn render(
     hits
 }
 
+/// Paint above the finished frame without adding a focus target or resizing a PTY.
+pub(super) fn key_preview(
+    frame: &mut Frame,
+    app: &App,
+    workspace: &impl Workspace,
+    prefix: &str,
+) -> Option<Rect> {
+    let area = frame.area();
+    if area.width < 24 || area.height < 7 {
+        return None;
+    }
+    let view = workspace.key_preview(app, prefix, area.width - 4, area.height - 4)?;
+    let rows: Vec<_> = view
+        .lines
+        .iter()
+        .map(|row| {
+            Line::from_iter(
+                row.iter()
+                    .map(|span| span.text.as_str().fg(span_color(&span.style))),
+            )
+        })
+        .collect();
+    let title = Line::from(format!(" {} ", view.title)).fg(SKY).bold();
+    let width = rows
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or(0)
+        .max(title.width())
+        .saturating_add(4)
+        .min(area.width.into()) as u16;
+    let height = (rows.len() + 2).min(usize::from(area.height - 1)) as u16;
+    let rect = Rect::new(
+        area.right() - width,
+        area.bottom() - height - 1,
+        width,
+        height,
+    );
+    let block = Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(LINE)
+        .bg(PANEL)
+        .title(title);
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(Paragraph::new(rows), rect.inner(Margin::new(2, 1)));
+    Some(rect)
+}
+
 fn header_line(frame: &mut Frame, app: &App, header: Rect) {
-    let heading = match (app.picker(), app.current()) {
-        (Some(p), _) => p.header.as_str().into(),
-        (_, Some(session)) => session.directory.to_string_lossy(),
-        _ => "Home".into(),
+    let heading = match app.current() {
+        Some(session) => session.directory.to_string_lossy(),
+        None => "Home".into(),
     };
-    let badge = match (app.picker(), app.current()) {
-        (None, Some(session)) => format!("  #{}  ", session.id.index() + 1),
-        _ => "   /   ".to_owned(),
+    let badge = match app.current() {
+        Some(session) => format!("  #{}  ", session.id.index() + 1),
+        None => "   /   ".to_owned(),
     };
     let [brand, title] =
         Layout::horizontal([Length(7 + badge.len() as u16), Fill(1)]).areas(header);
@@ -105,6 +177,22 @@ fn blend(color: Color, target: Color, amount: f32) -> Color {
     };
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
     Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb))
+}
+
+fn dim_background(buffer: &mut Buffer, area: Rect, amount: f32) {
+    if amount == 0.0 {
+        return;
+    }
+    for pos in area.positions() {
+        let cell = &mut buffer[pos];
+        if matches!(cell.fg, Color::Rgb(..)) {
+            cell.fg = blend(cell.fg, BG, amount);
+        } else {
+            // Embedded programs may use the terminal palette instead of RGB.
+            cell.modifier.insert(ratatui::style::Modifier::DIM);
+        }
+        cell.bg = blend(cell.bg, Color::Rgb(0, 0, 0), amount * 0.75);
+    }
 }
 
 fn dim_inactive(buffer: &mut Buffer, panels: &[(PanelId, Rect)], focus: PanelId, amount: f32) {
@@ -146,24 +234,43 @@ fn path_line(frame: &mut Frame, line: Line, area: Rect) {
     }
 }
 
-fn selection(frame: &mut Frame, picker: &Picker, editor: &Input, body: Rect, hits: &mut Hits) {
-    let heading = format!(" {} ", picker.prompt);
-    let area = body.centered(Max(78), Max(17));
+fn selection(frame: &mut Frame, picker: &Picker, editor: &Input, area: Rect, hits: &mut Hits) {
     let count = picker.rows.len();
-    let title = if count == 0 {
+    let counter = if count == 0 {
         String::new()
     } else {
         format!(" {} / {count} ", picker.selected + 1)
     };
-    let block = Block::bordered()
+    let mut heading = Line::from(format!(" {} ", picker.prompt)).fg(SKY).bold();
+    let header = Line::from(format!(" {} · ", picker.header));
+    let available = usize::from(area.width - 2);
+    let counter = Line::from(counter).right_aligned().fg(MUTED);
+    if !picker.header.is_empty()
+        && picker.header != picker.prompt
+        && header.width() + heading.width() + counter.width() < available
+    {
+        heading = header.fg(SKY).bold();
+        heading.push_span(format!("{} ", picker.prompt).fg(TEXT).not_bold());
+    }
+    let mut block = Block::bordered()
         .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(LINE)
-        .title(heading.fg(SKY).bold())
-        .title(Line::from(title).right_aligned().fg(MUTED));
+        .fg(TEXT)
+        .bg(PANEL)
+        .border_style(SKY)
+        .title_bottom(
+            Line::from(format!(" Enter {} ", picker.action))
+                .right_aligned()
+                .fg(MUTED),
+        );
+    if heading.width() + counter.width() < available {
+        block = block.title(counter);
+    }
+    block = block.title(heading);
     let content = block.inner(area);
+    frame.render_widget(ratatui::widgets::Clear, area);
     frame.render_widget(block, area);
-    let [query, rows] = Layout::vertical([Length(1), Fill(1)]).areas(content);
-    frame.render_widget(Block::new().bg(PANEL), query);
+    let [query, divider, rows] = Layout::vertical([Length(1), Length(1), Fill(1)]).areas(content);
+    frame.render_widget("─".repeat(divider.width.into()).fg(LINE), divider);
     frame.render_widget(" › ".fg(SKY), query);
     field(
         frame,
@@ -188,7 +295,7 @@ fn selection(frame: &mut Frame, picker: &Picker, editor: &Input, body: Rect, hit
         let active = i == picker.selected;
 
         let color = if active { MINT } else { TEXT };
-        let bg = if active { SELECTED } else { BG };
+        let bg = if active { SELECTED } else { PANEL };
         let mark = if active {
             " › "
         } else if item.marked {
@@ -196,7 +303,7 @@ fn selection(frame: &mut Frame, picker: &Picker, editor: &Input, body: Rect, hit
         } else {
             "   "
         };
-        let label_width = if item.detail.is_empty() {
+        let label_width = if item.detail.is_empty() || row.width < 32 {
             row.width
         } else {
             (row.width / 3).clamp(14, 28)
@@ -263,7 +370,6 @@ fn workspace(
 ) {
     let mut status = None;
     let mut conversations = Vec::new();
-    let mut submit_label = "send";
     for pane in panes {
         let id = pane.id;
         let bounds = pane.bounds;
@@ -296,7 +402,9 @@ fn workspace(
                 placeholder: "Write a message…".into(),
                 ..Default::default()
             };
-            input_view(frame, app, id, area, editors.visible(app), &view);
+            if let Some(draft) = editors.draft(app) {
+                input_view(frame, app, id, area, draft, &view);
+            }
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
         } else if let Some(list) = &pane.list {
@@ -309,9 +417,6 @@ fn workspace(
                 input_view(frame, app, id, area, input, view);
                 hits.controls
                     .extend(view.controls.iter().map(|&ch| (id, ch)));
-                if app.panel() == id {
-                    submit_label = &view.submit_label;
-                }
                 hits.targets.push((area, Command::EditField(id)));
                 hits.enter.push((id, Command::EditField(id)));
             } else {
@@ -353,7 +458,7 @@ fn workspace(
     }
     transcripts.finish_frame();
     if let Some(status) = status {
-        status_line(frame, app, status, hits, submit_label);
+        status_line(frame, app, status);
     }
 }
 
@@ -462,7 +567,7 @@ fn input_view(
     view: &InputView,
 ) {
     let focused = app.panel() == id;
-    let editing = focused && app.mode() == Mode::Insert;
+    let editing = focused && app.mode() == Mode::Insert && app.picker().is_none();
     let inner = if view.border {
         let border = if editing {
             LILAC
@@ -523,66 +628,11 @@ fn field(frame: &mut Frame, input: &Input, area: Rect, hint: &str, focused: bool
     }
 }
 
-// A shortcut is a property of an action. Pending input never changes the UI.
-fn shortcut(app: &App, binding: Binding) -> &str {
-    app.keymap.hint(binding).unwrap_or_default()
-}
-
-fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits, submit_label: &str) {
+fn status_line(frame: &mut Frame, app: &App, area: Rect) {
     let (mode, color) = match app.mode() {
         Mode::Normal => (" NORMAL ", MINT),
         Mode::Insert => (" INSERT ", LILAC),
         Mode::Terminal => (" TERMINAL ", SKY),
-    };
-    let hints = if let Some(picker) = app.picker() {
-        let action = &picker.action;
-        vec![
-            format!("Enter {action}"),
-            "Esc back".into(),
-            "↑↓ select".into(),
-            "Ctrl-C quit".into(),
-        ]
-    } else if app.mode() == Mode::Terminal {
-        vec!["Ctrl-\\ Ctrl-n normal".into()]
-    } else if app.window_terminal(app.panel()).is_some() {
-        vec!["Enter to type".into(), "Esc back".into()]
-    } else if app.mode() == Mode::Insert {
-        vec![format!("Enter {submit_label}"), "Esc normal".into()]
-    } else if app
-        .panels
-        .get(app.panel())
-        .is_some_and(|p| p.list.is_some())
-    {
-        vec!["↑↓ select".into(), "Enter open".into(), "Esc back".into()]
-    } else if app.panel() == app.panels.prompt() || app.field_focused() {
-        vec!["Enter edit".into(), "Esc back".into()]
-    } else if app.panels.get(app.panel()).is_some_and(|p| p.scrollable) {
-        vec!["↑↓ scroll".into(), "Esc back".into()]
-    } else {
-        let mut hints = vec![];
-        let mut add = |action, label| {
-            let keys = shortcut(app, action);
-            if !keys.is_empty() {
-                hints.push(format!("{keys} {label}"));
-            }
-        };
-        if hits.visible(app.panels.prompt()) {
-            add(Binding::Insert, "write");
-        }
-        add(Binding::NewSession, "new");
-        add(Binding::Pick, "projects");
-        if app.sessions().len() > 1 {
-            add(Binding::Previous, "prev");
-            add(Binding::Next, "next");
-        }
-        add(Binding::Quit, "quit");
-        let extra = app
-            .keymap
-            .descriptions()
-            .map(|(key, desc)| format!("{key} {desc}"));
-        let at = usize::from(app.current().is_some()).min(hints.len());
-        hints.splice(at..at, extra);
-        hints
     };
     let pending = app
         .sessions()
@@ -593,7 +643,7 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits, submit_lab
         })
         .count();
     let alert = if pending > 0 {
-        format!(" {pending} awaiting input ·")
+        format!("  {pending} awaiting input")
     } else {
         String::new()
     };
@@ -603,27 +653,15 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits, submit_lab
         "  ".into(),
     ])
     .bg(PANEL);
-    if app.picker().is_none()
-        && app.current().is_some()
-        && area.width >= 46
-        && app.notice().is_none()
-    {
+    if app.current().is_some() && app.notice().is_none() {
         let panel = app.panels.get(app.panel()).expect("registered focus");
         line.push_span(panel.title.as_str().fg(color).bold());
         line.push_span("   ");
     }
     if let Some(notice) = app.notice() {
         line.push_span(notice.replace(char::is_control, " ").fg(TEXT));
-    } else {
-        if !app.terminals().is_empty() && app.picker().is_none() {
-            line.push_span(format!("F12 terminals ({})   ", app.terminals().len()).fg(SKY));
-        }
-        for hint in hints {
-            if line.width() + Line::from(hint.as_str()).width() <= usize::from(area.width) {
-                line.push_span(hint.fg(TEXT));
-                line.push_span("   ");
-            }
-        }
+    } else if !app.terminals().is_empty() {
+        line.push_span(format!("Terminals · {}", app.terminals().len()).fg(SKY));
     }
     frame.render_widget(line, area);
 }
@@ -737,7 +775,13 @@ mod tests {
         assert_ne!(dimmed.1, BG);
         assert_eq!(draw(second, Appearance::default()), (dimmed, active));
         assert_eq!(
-            draw(first, Appearance { inactive_dim: 0.0 }),
+            draw(
+                first,
+                Appearance {
+                    inactive_dim: 0.0,
+                    ..Default::default()
+                }
+            ),
             (active, active)
         );
     }
@@ -1154,7 +1198,55 @@ mod tests {
     }
 
     #[test]
-    fn new_session_shortcut_and_picker_hints_follow_focus_without_a_new_mode() {
+    fn key_preview_floats_above_a_quiet_status_line_without_reflowing_panels() {
+        let mut config = Source::Bundled.load().unwrap();
+        let mut app = App::default();
+        app.keymap = config.keymap;
+        app.open("/a".into());
+        for (width, height) in [(110, 24), (54, 10), (24, 7)] {
+            let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut screen = |prefix: &str| {
+                let mut hits = Hits::default();
+                term.draw(|frame| {
+                    hits = draw(frame, &mut app, Appearance::default(), &mut config.runtime);
+                    if !prefix.is_empty() {
+                        hits.overlay = key_preview(frame, &app, &config.runtime, prefix);
+                    }
+                })
+                .unwrap();
+                let text: String = term
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect();
+                let status: String = text
+                    .chars()
+                    .skip(usize::from(width) * usize::from(height - 1))
+                    .collect();
+                assert_eq!(status.trim(), "NORMAL   Transcript");
+                (hits, text)
+            };
+            let (base, _) = screen("");
+            let (preview, text) = screen(" ");
+            assert_eq!(preview.panels, base.panels);
+            assert_eq!(preview.overlay.unwrap().bottom(), height - 1);
+            if width >= 54 {
+                assert!(text.contains("+ Windows") && text.contains("Switch project"));
+            } else {
+                assert!(text.contains("… n o p r t w"));
+            }
+            let (nested, text) = screen(" w");
+            assert_eq!(nested.panels, base.panels);
+            assert!(text.contains("Windows") && !text.contains("Switch project"));
+            let (after, _) = screen("");
+            assert_eq!(after.panels, base.panels);
+        }
+    }
+
+    #[test]
+    fn local_shortcuts_stay_in_the_sidebar_and_picker() {
         let mut app = App::default();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("init.lua");
@@ -1196,10 +1288,39 @@ mod tests {
         );
         show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app);
-        assert!(dialog.contains("NORMAL"));
+        assert!(dialog.trim_end().ends_with("NORMAL   Transcript"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
         assert!(!dialog.contains("PICKER"));
+    }
+
+    #[test]
+    fn picker_keeps_its_query_position_and_fits_small_viewports() {
+        let mut app = App::default();
+        let mut runtime = bundled();
+        for (width, height) in [(24, 7), (60, 13), (130, 34)] {
+            let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut previous = None;
+            for count in [40, 2, 0] {
+                show_picker(&mut app, count);
+                let mut hits = Hits::default();
+                term.draw(|frame| {
+                    hits = draw(frame, &mut app, Appearance::default(), &mut runtime)
+                })
+                .unwrap();
+                let area = hits.dialog.unwrap();
+                assert!(
+                    area.x >= 1 && area.right() < width && area.y >= 1 && area.bottom() < height
+                );
+                assert_eq!(hits.targets.len(), count.min(usize::from(area.height - 4)));
+                let cursor = term.get_cursor_position().unwrap();
+                assert!(area.contains(cursor));
+                if let Some(previous) = previous {
+                    assert_eq!(cursor, previous);
+                }
+                previous = Some(cursor);
+            }
+        }
     }
 
     #[test]

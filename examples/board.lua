@@ -11,6 +11,10 @@ naive.keymap.set("n", "<leader>b", function()
   show_board = not show_board
 end, { desc = "toggle board" })
 
+---@param name string
+---@param items Naive.Session[]
+---@param active Naive.SessionId
+---@return Naive.Node
 local function lane(name, items, active)
   return ui.list {
     key = name,
@@ -18,6 +22,9 @@ local function lane(name, items, active)
     items = items,
     active = active,
     row_height = 2,
+    ---@param s Naive.Session
+    ---@param state Naive.RowState
+    ---@return Naive.Line[]
     render = function(s, state)
       local mark = state.selected and "▸ " or s.active and "› " or "  "
       return {
@@ -25,6 +32,7 @@ local function lane(name, items, active)
         { ui.span("  " .. s.project .. " · " .. s.status, "muted") },
       }
     end,
+    ---@param s Naive.Session
     on_activate = function(s) naive.sessions.focus(s.id) end,
   }
 end
@@ -33,6 +41,7 @@ ui.root(function(ctx)
   if not ctx.active or not show_board or ctx.width < 72 or ctx.height < 14 then
     return original(ctx)
   end
+  ---@type Naive.Session[], Naive.Session[], Naive.Session[]
   local attention, running, other = {}, {}, {}
   for _, s in ipairs(ctx.sessions) do
     local items = other

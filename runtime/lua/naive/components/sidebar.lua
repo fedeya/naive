@@ -1,6 +1,7 @@
 local ui = require("naive.ui")
 local pickers = require("naive.pickers")
 
+---@type table<Naive.Status, { [1]: string, [2]: Naive.Style }>
 local activity = {
   saved = { "·", "muted" },
   loading = { "◌", "info" },
@@ -13,6 +14,9 @@ local activity = {
   interrupted = { "■", "muted" },
 }
 
+---@param session Naive.Session
+---@param state Naive.RowState
+---@return Naive.Line[]
 local function render(session, state)
   local icon = activity[session.status]
   local title = session.title or (session.saved and "Saved session")
@@ -27,6 +31,8 @@ local function render(session, state)
   }
 end
 
+---@param ctx Naive.Context
+---@return Naive.Node
 return function(ctx)
   return ui.list {
     key = "sessions",
@@ -39,6 +45,7 @@ return function(ctx)
     follow_active = true,
     row_height = 2,
     render = render,
+    ---@param session Naive.Session
     on_activate = function(session)
       naive.sessions.focus(session.id)
     end,

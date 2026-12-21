@@ -30,6 +30,12 @@ impl Runtime {
             "lower",
             lua.create_function(|_, text: String| Ok(text.to_lowercase()))?,
         )?;
+        strings.set(
+            "width",
+            lua.create_function(|_, text: String| {
+                Ok(unicode_width::UnicodeWidthStr::width(text.as_str()))
+            })?,
+        )?;
         api.set("str", strings)?;
         let ui = lua.create_table()?;
         ui.set(
@@ -58,6 +64,10 @@ impl Runtime {
             })?,
         )?;
         api.set("terminals", terminals)?;
+        // The host and runtime.lua populate the same namespaces before init.lua runs.
+        for namespace in ["projects", "windows", "requests", "sessions"] {
+            api.set(namespace, lua.create_table()?)?;
+        }
         let run = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")

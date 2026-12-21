@@ -120,7 +120,7 @@ impl ListSpec {
     }
 }
 
-fn lines(value: Value, height: u16) -> Result<Vec<Vec<Span>>> {
+pub(super) fn lines(value: Value, height: u16) -> Result<Vec<Vec<Span>>> {
     let plain = |text: mlua::LuaString| {
         vec![Span {
             text: clean(text.to_string_lossy()),
@@ -147,8 +147,6 @@ fn lines(value: Value, height: u16) -> Result<Vec<Vec<Span>>> {
                 _ => Err(Error::runtime("Expected text or a line of spans")),
             })
             .collect(),
-        _ => Err(Error::runtime(
-            "List render must return text or an array of lines",
-        )),
+        _ => Err(Error::runtime("Expected text or an array of lines")),
     }
 }

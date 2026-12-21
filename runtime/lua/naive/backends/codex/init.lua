@@ -1,10 +1,43 @@
-local history = require("naive.backends.codex.history")
-local backend = {
-  command = { "codex", "app-server", "--stdio" },
-  capabilities = { history = true, interrupt = true, respond = true },
-  title = require("naive.backends.codex.title"),
-}
+---@class Naive.CodexItem
+---@field type string
+---@field id string
+---@field text? string
+---@field content? {text?: string}[]
 
+---@class Naive.CodexTurn
+---@field id string
+---@field items Naive.CodexItem[]
+---@field status string
+---@field error? Naive.RpcError
+
+---@class Naive.CodexEvent
+---@field threadId? string
+---@field turnId? string
+---@field turn? Naive.CodexTurn
+---@field requestId? Naive.RpcId
+---@field item? Naive.CodexItem
+---@field itemId? string
+---@field delta? string
+---@field command? string
+---@field serverName? string
+---@field reason? string
+---@field message? string
+---@field error? Naive.RpcError
+
+---@class Naive.CodexOpening
+---@field run Naive.Run
+---@field cancelled? boolean
+
+---@class Naive.CodexTurnState: Naive.CodexOpening
+---@field turn? string
+---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
+---@field requests table<string, {id: Naive.RpcId, method: string}>
+
+local worker = naive --[[@as Naive.Worker]]
+local history = require("naive.backends.codex.history")
+---@param method string
+---@param params Naive.CodexEvent
+---@return string?
 local function description(method, params)
   local labels = {
     ["item/commandExecution/requestApproval"] = type(params.command) == "string" and params.command or "Run command",
@@ -18,17 +51,24 @@ local function description(method, params)
   return type(reason) == "string" and label .. " · " .. reason or label
 end
 
+---@param err Naive.RpcError?
+---@param fallback string
+---@return string
 local function error_message(err, fallback)
   return type(err) == "table" and type(err.message) == "string" and err.message or fallback
 end
 
-function backend.connect(rpc)
+---@param rpc Naive.Rpc
+---@return Naive.Handlers
+local function connect(rpc)
+  ---@type table<integer, string>, table<string, integer>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
   local threads, owners, pending, active = {}, {}, {}, {}
   local api = {}
 
+  ---@param ready fun()
   function api.initialize(ready)
     rpc:request("initialize", {
-      clientInfo = { name = "naive", title = "Naive", version = naive.version },
+      clientInfo = { name = "naive", title = "Naive", version = worker.version },
     }, function(result, err)
       if err or not result then error(error_message(err, "Failed to start Codex")) end
       rpc:notify("initialized", {})
@@ -36,15 +76,21 @@ function backend.connect(rpc)
     end)
   end
 
+  ---@param thread string
+  ---@param done Naive.HistoryDone
   function api.history(thread, done)
     history(rpc, thread, done)
   end
 
+  ---@param p Naive.CodexEvent
+  ---@param id Naive.RpcId?
+  ---@param method string
   local function notification(p, id, method)
     local function unsupported()
       if id ~= nil then rpc:reject(id, -32601, "Request unsupported by Naive") end
     end
     local thread = type(p) == "table" and p.threadId
+    if not thread then return unsupported() end
     local a = active[thread]
     if not a then return unsupported() end
     if not a.turn then
@@ -54,7 +100,7 @@ function backend.connect(rpc)
     end
     local run = a.run
     if method == "serverRequest/resolved" then
-      local key = naive.json.encode(p.requestId)
+      local key = worker.json.encode(p.requestId)
       if a.requests[key] then
         a.requests[key] = nil
         run:resolved(key)
@@ -72,7 +118,7 @@ function backend.connect(rpc)
         unsupported()
         return run:notice("Unsupported request · " .. method)
       end
-      local key = naive.json.encode(id)
+      local key = worker.json.encode(id)
       if a.requests[key] then return end
       a.requests[key] = { id = id, method = method }
       run:request({
@@ -99,6 +145,7 @@ function backend.connect(rpc)
   end
   rpc:on("*", notification)
 
+  ---@param run Naive.Run
   function api.interrupt(run)
     local thread = threads[run.session]
     local a = active[thread]
@@ -114,6 +161,9 @@ function backend.connect(rpc)
     end
   end
 
+  ---@param run Naive.Run
+  ---@param key string
+  ---@param action string
   function api.respond(run, key, action)
     if action ~= "decline" then return end
     local a = active[threads[run.session]]
@@ -124,13 +174,17 @@ function backend.connect(rpc)
     if request.method == "item/permissions/requestApproval" then
       result = { permissions = {}, scope = "turn" }
     elseif request.method == "mcpServer/elicitation/request" then
-      result = { action = "decline", content = naive.json.null, _meta = naive.json.null }
+      result = { action = "decline", content = worker.json.null, _meta = worker.json.null }
     end
     rpc:reply(request.id, result)
     run:resolved(key)
   end
 
+  ---@param run Naive.Run
+  ---@param thread string
+  ---@param text string
   local function start_turn(run, thread, text)
+    ---@type Naive.CodexTurnState
     local a = { run = run, early = {}, requests = {} }
     active[thread] = a
     rpc:request("turn/start", {
@@ -149,6 +203,10 @@ function backend.connect(rpc)
     end)
   end
 
+  ---@param run Naive.Run
+  ---@param text string
+  ---@param cwd string
+  ---@param native_id? string
   function api.submit(run, text, cwd, native_id)
     local session = run.session
     if threads[session] then return start_turn(run, threads[session], text) end
@@ -160,13 +218,15 @@ function backend.connect(rpc)
     else
       params.ephemeral = false
     end
+    ---@type Naive.CodexOpening
     local opening = { run = run }
     pending[session] = opening
     rpc:request(native_id and "thread/resume" or "thread/start", params, function(result, err)
       pending[session] = nil
-      local thread = type(result) == "table" and result.thread
+      ---@type {id: string, ephemeral?: boolean}?
+      local thread = type(result) == "table" and result.thread or nil
       local id = type(thread) == "table" and thread.id
-      if type(id) ~= "string" then
+      if not thread or type(id) ~= "string" then
         return run:finish("failed", error_message(err, "Codex did not return a thread ID"))
       end
       if id == "" or thread.ephemeral == true or (native_id and id ~= native_id)
@@ -180,5 +240,13 @@ function backend.connect(rpc)
   end
   return api
 end
+
+---@type Naive.Backend
+local backend = {
+  connect = connect,
+  command = { "codex", "app-server", "--stdio" },
+  capabilities = { history = true, interrupt = true, respond = true },
+  title = require("naive.backends.codex.title"),
+}
 
 return backend

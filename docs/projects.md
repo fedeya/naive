@@ -12,7 +12,7 @@ The [default Lua sidebar](ui.md#lua-workspace) shows one entry per session in cr
 
 ## Modal navigation
 
-The two editing modes are normal and insert. The project picker temporarily takes focus and preserves the current mode. Type to filter, use the arrow keys or mouse wheel to move, then press `Enter` or click a result. `Esc` dismisses the picker without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
+The two editing modes are normal and insert. The project picker floats over the dimmed workspace and preserves the current mode. Agent output and visible terminals keep updating. Type to filter, use the arrow keys or mouse wheel to move, then press `Enter` or click a result. Press `Esc` or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
 
 | Normal mode | Default action | Result |
 |---|---|---|
@@ -35,7 +35,7 @@ The two editing modes are normal and insert. The project picker temporarily take
 | `n` | `naive.requests.decline` | Decline the first request if it offers that action. |
 | `q` | `quit` | Save and exit. |
 
-`<leader>` defaults to Space. A partial mapping produces no command or visual change. `Esc` or an unmatched key clears it. In a prompt or filter, printable keys enter text.
+`<leader>` defaults to Space. A partial mapping opens a [key preview](ui.md#key-preview) after a short pause. `Esc` or an unmatched key clears it without executing a command or changing focus. In a prompt or filter, printable keys enter text.
 
 ### Panel focus
 

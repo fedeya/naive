@@ -127,6 +127,9 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         ));
     }
     let mut appearance = Appearance::default();
+    if let Some(delay) = settings.get::<Option<u32>>("which_key_delay")? {
+        appearance.key_preview_delay = std::time::Duration::from_millis(delay.into());
+    }
     if let Some(dim) = settings.get::<Option<f32>>("inactive_dim")? {
         if !(0.0..=1.0).contains(&dim) {
             return Err(mlua::Error::runtime(

@@ -78,7 +78,9 @@ Switching views preserves unsaved edits and running processes. **Quitting Naive 
 
 ## Controls
 
-`Space` is the default `<leader>`. Pressing it alone leaves the screen unchanged. The picker takes keyboard focus while it is open. `Esc` dismisses it and restores focus. Spaces are literal in both the filter and the prompt.
+`Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
+
+Pickers float over the live workspace. Press `Esc` or click outside the dialog to dismiss it and return to the same panel. Spaces are literal in both the filter and the prompt.
 
 Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the focused panel. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
@@ -121,6 +123,8 @@ Each session remembers its splits during this run. On restart, SQLite restores o
 
 ### Lua keybindings
 
+The [LuaLS setup](docs/ui.md#editor-support) provides completions for the host API, bundled modules and backend handlers. The repository includes its own [LuaLS configuration](.luarc.json).
+
 Naive reads `~/.config/naive/init.lua` at startup, or `$XDG_CONFIG_HOME/naive/init.lua` when set. This example changes the leader to a comma, keeps `,n` for new sessions and `,,` for switching back, and moves the project picker to `,f`.
 
 ```lua
@@ -138,7 +142,7 @@ naive.keymap.set("n", "<leader>p", function()
   }, function(path)
     if path then naive.projects.open(path) end
   end)
-end)
+end, { desc = "Favorites" })
 ```
 
 The [bundled pickers](runtime/lua/naive/pickers.lua) use the same [Lua selection API](docs/ui.md#lua-pickers). See [the mapping rules](docs/projects.md#modal-navigation) for more options.

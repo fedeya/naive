@@ -1,5 +1,9 @@
+---@class Naive.Pickers
 local M = {}
 
+---@param items Naive.Project[]
+---@param query string
+---@return Naive.Project[]
 local function directory_filter(items, query)
   if query:match("^[~.]") or query:find("/", 1, true) then
     local name = query:match("([^/]+)/?$") or query
@@ -14,6 +18,9 @@ local function directory_filter(items, query)
   return matches
 end
 
+---@param source fun(done: fun(items: Naive.Project[]))
+---@param opts Naive.SelectOptions<Naive.Project>
+---@param choose fun(item: Naive.Project)
 local function directories(source, opts, choose)
   opts.placeholder = "Name or path…"
   opts.empty = "No matches. Try ~/ or an absolute path."
@@ -44,6 +51,7 @@ function M.shell()
   naive.terminals.open()
 end
 
+---@param cwd? string
 function M.editor(cwd)
   naive.terminals.open({ cwd = cwd, command = { "nvim", "." } })
 end
@@ -51,7 +59,9 @@ end
 function M.open()
   local live = naive.terminals.list()
   directories(function(done)
+    ---@param projects Naive.Project[]
     naive.projects.list(function(projects)
+      ---@type Naive.Project[], table<string, boolean>
       local entries, editors = {}, {}
       for _, term in ipairs(live) do
         local program = term.command[1] or "shell"
@@ -82,6 +92,7 @@ function M.open()
 end
 
 function M.requests()
+  ---@type {request: Naive.Request, action: Naive.RequestAction}[]
   local choices = {}
   for _, item in ipairs(naive.requests.list()) do
     if not item.responding then

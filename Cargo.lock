@@ -1441,6 +1441,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

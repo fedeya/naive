@@ -31,7 +31,7 @@ Local cursor movement ──► Frame scheduler
 
 The host accepts input while workers run. Each worker returns a result to the loop with enough information to identify its target. An update can start I/O, request a frame, do both, or do neither.
 
-The [UI Lua runtime](../crates/naive-runtime/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps the original objects and selection callback in Lua. The client receives display rows when the query or data changes. Ratatui draws that snapshot without invoking Lua on every frame or streamed token.
+The [UI Lua runtime](../crates/naive-runtime/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps the original objects and selection callback in Lua. The client receives display rows when the query or data changes. The [Lua picker layout](ui.md#floating-picker-layout) positions the dialog over the live workspace. Ratatui reuses the filtered rows while the background streams.
 
 ## What we have today
 

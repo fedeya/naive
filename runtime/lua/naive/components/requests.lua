@@ -2,6 +2,8 @@ local ui = require("naive.ui")
 local pickers = require("naive.pickers")
 
 -- One action list per session, shared by all of its transcript splits.
+---@param ctx Naive.Context
+---@return Naive.Node?
 return function(ctx)
   local requests = ctx.session and ctx.session.requests
   if not requests or #requests == 0 then return end
@@ -23,12 +25,16 @@ return function(ctx)
     heading = height > 1 and (prefix .. title) or nil,
     height = height,
     items = item.actions,
+    ---@param action Naive.RequestAction
+    ---@param state Naive.RowState
+    ---@return Naive.Line[]
     render = function(action, state)
       local key = action.id == "decline" and naive.keymap.hint(naive.requests.decline)
       local label = (state.selected and "▸ " or "  ") .. (key and (key .. " ") or "") .. action.label
       if height == 1 then label = label .. " · " .. title end
       return { { ui.span(label, "warning") } }
     end,
+    ---@param action Naive.RequestAction
     on_activate = function(action) naive.requests.respond(item, action.id) end,
   }
 end

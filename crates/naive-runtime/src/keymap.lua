@@ -1,22 +1,41 @@
 -- Record edits in order. Rust expands <leader> once init.lua returns.
+---@alias Naive.KeyEdit { [1]: string, [2]: Naive.Mapping?, [3]: string? }
+---@type {mapleader: string}, Naive.KeyEdit[]?
 local settings, edits = { mapleader = ... }, {}
+---@type table<function, string>?
+local labels = {}
+---@param mode "n"
+---@param keys string
+---@param command? Naive.Mapping
+---@param opts? {desc?: string}
 local function map(mode, keys, command, opts)
-    assert(edits, "set keymaps in init.lua")
+    assert(edits and labels, "set keymaps in init.lua")
     assert(mode == "n", "expected normal mode ('n')")
     assert(type(keys) == "string", "expected a key sequence")
     if command == "request.decline" then command = naive.requests.decline end
-    table.insert(edits, { keys, command, opts and opts.desc })
+    local desc = opts and opts.desc
+    if type(command) == "function" then
+        if desc then labels[command] = desc end
+        desc = desc or labels[command]
+    end
+    table.insert(edits, { keys, command, desc })
 end
 naive = { g = settings, keymap = {
+    ---@param mode "n"
+    ---@param keys string
+    ---@param command Naive.Mapping
+    ---@param opts? {desc?: string}
     set = function(mode, keys, command, opts)
         assert(type(command) == "function" or type(command) == "string",
                "expected a function or command name")
         map(mode, keys, command, opts)
     end,
+    ---@param mode "n"
+    ---@param keys string
     del = function(mode, keys) map(mode, keys, nil) end,
 } }
 return settings, function()
     local result = edits
-    edits = nil
+    edits, labels = nil, nil
     return result
 end

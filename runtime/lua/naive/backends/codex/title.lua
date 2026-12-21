@@ -1,6 +1,11 @@
+local worker = naive --[[@as Naive.Worker]]
 -- The host runs this job in a fresh, private directory outside the project.
+---@param model string
+---@param project string
+---@param prompt string
+---@return Naive.TitleJob
 return function(model, project, prompt)
-  local input = naive.json.encode({ project = project, first_message = prompt })
+  local input = worker.json.encode({ project = project, first_message = prompt })
   return {
     command = {
       "codex", "exec", "--ephemeral", "--thread-source", "thread_title",
@@ -10,7 +15,7 @@ return function(model, project, prompt)
       "-c", 'model_reasoning_effort="low"', "--model", model,
       "--output-schema", "schema.json", "--output-last-message", "result.json", "-",
     },
-    files = { ["schema.json"] = naive.json.encode({
+    files = { ["schema.json"] = worker.json.encode({
       type = "object", properties = { title = { type = "string" } },
       required = { "title" }, additionalProperties = false,
     }) },

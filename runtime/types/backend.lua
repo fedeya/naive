@@ -1,0 +1,79 @@
+---@meta
+
+---@alias Naive.Outcome "completed"|"interrupted"|"failed"
+---@alias Naive.RpcId integer|string
+---@alias Naive.RpcCallback fun(result: table?, err: Naive.RpcError?)
+---@alias Naive.RpcHandler fun(params: table, id: Naive.RpcId?, method: string)
+---@alias Naive.HistoryDone fun(turns: Naive.HistoricalTurn[]?, reason?: string)
+
+---@class Naive.Json
+---@field null lightuserdata
+---@field is_array fun(value: unknown): boolean
+---@field encode fun(value: unknown): string
+
+---@class Naive.RpcError
+---@field code integer
+---@field message string
+---@field data? unknown
+
+---@class Naive.RpcMessage
+---@field id? Naive.RpcId
+---@field method? string
+---@field params? table
+---@field result? table
+---@field error? Naive.RpcError
+
+---@class Naive.Rpc
+---@field request fun(self: Naive.Rpc, method: string, params: table, callback: Naive.RpcCallback)
+---@field notify fun(self: Naive.Rpc, method: string, params: table)
+---@field reply fun(self: Naive.Rpc, id: Naive.RpcId, result: table)
+---@field reject fun(self: Naive.Rpc, id: Naive.RpcId, code: integer, message: string)
+---@field on fun(self: Naive.Rpc, method: string, callback: Naive.RpcHandler)
+
+---@class Naive.RequestAction
+---@field id string
+---@field label string
+
+---@class Naive.RequestSpec
+---@field id string Unique for this run.
+---@field kind string
+---@field title string
+---@field description? string
+---@field actions Naive.RequestAction[]
+
+---@class Naive.Run
+---@field session integer Zero-based worker session index.
+---@field started fun(self: Naive.Run, native_id: string)
+---@field delta fun(self: Naive.Run, item: string, text: string)
+---@field final fun(self: Naive.Run, item: string, text: string)
+---@field notice fun(self: Naive.Run, message: string)
+---@field request fun(self: Naive.Run, spec: Naive.RequestSpec)
+---@field requested fun(self: Naive.Run, id: string, description: string) Legacy decline-only adapter.
+---@field resolved fun(self: Naive.Run, id: string)
+---@field finish fun(self: Naive.Run, status: Naive.Outcome, reason?: string)
+
+---@class Naive.HistoricalTurn
+---@field prompt string
+---@field messages {id: string, text: string}[]
+---@field status Naive.Outcome
+---@field error? string
+
+---@class Naive.Handlers
+---@field initialize? fun(ready: fun())
+---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id?: string)
+---@field history? fun(native_id: string, done: Naive.HistoryDone)
+---@field interrupt? fun(run: Naive.Run)
+---@field respond? fun(run: Naive.Run, request_id: string, action_id: string)
+---@field decline? fun(run: Naive.Run, request_id: string)
+
+---@class Naive.TitleJob
+---@field command string[]
+---@field files? table<string, string>
+---@field stdin string
+---@field output string
+
+---@class Naive.Backend
+---@field command? string[]
+---@field capabilities? {history?: boolean, interrupt?: boolean, respond?: boolean, decline?: boolean}
+---@field connect fun(rpc: Naive.Rpc): Naive.Handlers
+---@field title? fun(model: string, project: string, prompt: string): Naive.TitleJob
