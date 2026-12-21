@@ -1,0 +1,132 @@
+# Terminal tools in Naive
+
+Naive runs full-screen interactive programs inside the TUI. Each has its own pseudoterminal (PTY), screen, cursor and a scrollback budget of roughly 2,000 lines or 10 MB. Ghostty prunes whole pages, so these are estimates. The [terminal host](../crates/naive-tui/src/terminal/mod.rs) keeps reading output while the process is hidden. Agent events continue to arrive while you edit.
+
+## First test: return to a running editor
+
+1. Leave a draft in the composer and press `Esc`. You can also start without an agent by pressing `Esc` at the first project picker.
+2. Press `<leader>o`, enter `~/.config`, and press `Enter`. Naive starts `nvim .` there, without creating an agent thread.
+3. Make an unsaved edit and press `F12`. Check your original draft and reading position. Use `<leader>t` to open a shell in the project. Run a command and return with `Ctrl-\` followed by `Ctrl-n`.
+4. Press `<leader>o` and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.
+
+`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use Naive's launch directory when there is no active agent session. A running terminal is identified by its resolved launch directory and exact command arguments. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
+
+The program receives `Esc`, `Ctrl-c`, the leader and panel keys. Naive reserves `F12` and the two-key return sequence. Click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history. The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
+
+Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive with any terminals running requires a second quit within three seconds. **Save files before quitting.** SQLite holds agent workspace data only. Terminal processes and buffers last for this Naive run.
+
+## How the terminal works today
+
+- **Process.** The [terminal host](../crates/naive-tui/src/terminal/mod.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. Each process has one libghostty-vt instance on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
+- **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, leaving the last row for Naive. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
+- **Input.** While a terminal is visible, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
+- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. Only the outer TUI writes to stdout.
+
+The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
+
+## Lua shortcuts available today
+
+Add these functions to `init.lua` to jump to your config or run another interactive program. The optional `desc` supplies a normal-mode hint when space permits.
+
+```lua
+naive.keymap.set("n", "<leader>c", function()
+  naive.terminals.open({ cwd = "~/.config", command = { "nvim", "." } })
+end, { desc = "config" })
+
+naive.keymap.set("n", "<leader>g", function()
+  naive.terminals.open({ command = { "lazygit" } })
+end, { desc = "git" })
+```
+
+Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd` and `command`, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
+
+## Planned split-pane workflow
+
+The remaining sections describe the [phase 2 design](../roadmap.md#phase-2-directing-agents).
+
+You're working with Codex in a worktree. Open Lazygit in a pane on the right and run tests below. While Codex responds, zoom in on Lazygit, review a change, and restore the previous layout. Select the output from a failing test and attach it to your draft. Codex receives that excerpt only when you send the prompt.
+
+The same workflow should work with a tool Naive has never seen. The integration needs to know how to launch it, which directory to use, and what to do with the result.
+
+## What stays alive
+
+| Component | State it retains | Example |
+|---|---|---|
+| Project | Identity, root path, and associated sessions | The API project |
+| Work session | Identity, directory, resources, and optional agent | Investigating a CI failure or running a local server |
+| Resource | Its own identity and state throughout its lifetime | A Codex conversation, a test run, a terminal running Lazygit |
+| View | The resource on display, selection, and reading position | The last 50 lines of test output |
+| Pane | The position and size of the view in this client | A bottom split, side pane, floating window, or full screen |
+
+Users and plugins can move any view. Hiding a terminal keeps its process alive. Moving it adjusts the dimensions the program sees. Terminating the process is a separate action.
+
+In phase 2, the local daemon owns the PTYs and terminal emulator state. It keeps reading output and responding to application queries even when no TUI is connected. When you run `naive` again, the client restores the screen and layout, applies the new dimensions, and continues receiving updates. Keeping a process alive requires both the machine and the daemon to stay running.
+
+Each process gets its working directory at launch. [Switching projects or sessions](./projects.md) never moves an open shell to another worktree. Each terminal has its own current directory.
+
+## Three ways to integrate a tool
+
+| What the program needs | How it connects | What Naive gets |
+|---|---|---|
+| A conversation protocol, as in Codex | An adapter that exchanges messages and events | Turns, items, requests, and actions with identities |
+| A command invocation such as `cargo test` | A process with separate stdout and stderr | Navigable output, exit status, and cancellation |
+| Control of a terminal, as in `nvim`, `lazygit`, or a shell | A pseudoterminal (PTY) and terminal emulator | An interactive screen, keyboard and mouse input, and scrollback |
+
+A program can expose multiple interfaces. A plugin can run `git status --porcelain` to build its own list or open Lazygit for direct interaction. Even a short-lived command can use a PTY if it requires a terminal.
+
+For a one-off tool, Naive can hand over the entire terminal and restore the layout when the program exits. An embedded terminal hosted in the client can survive project switches. To survive client disconnections, the terminal needs a longer-lived host such as the daemon.
+
+## Plugin API
+
+This Lua sketch lets a plugin choose what to run and where to display it. The user can move the view without changing the command.
+
+```lua
+local session = naive.sessions.current()
+
+local tests = naive.jobs.start({ "cargo", "test" }, { cwd = session.cwd })
+naive.ui.open(tests, { split = "below" })
+
+local git = naive.terminals.start({ "lazygit" }, { cwd = session.cwd })
+local view = naive.ui.open(git, { split = "right" })
+view:move({ floating = true })
+```
+
+Both launch functions take the executable and its arguments as separate entries. Pipes and expansion require an explicit shell. Naive limits how much command output it stores and treats it as data. An attached selection preserves the chosen text, command, and source directory even as more output arrives. A plugin can add an object to the grammar, such as “the last failing test.”
+
+## Embedded terminals
+
+A [PTY](https://man7.org/linux/man-pages/man7/pty.7.html) connects the program to Naive. The emulator interprets the program's bytes and tracks its screen, cursor, modes, and scrollback. Naive's compositor places the result in a pane alongside the other views. Only one component writes to the outer terminal.
+
+- **Focus.** In terminal mode, the program receives keystrokes, including `Esc`, and the mouse events it requests, with coordinates relative to its pane. A configurable key sequence returns control to Naive. Try `Ctrl-\` followed by `Ctrl-n`, following [Neovim's terminal mode](https://neovim.io/doc/user/terminal/).
+- **Reading.** Back in normal mode, you can navigate and select output without sending keystrokes to the program. Scrolling over another pane still scrolls that pane.
+- **Resizing.** When the layout changes, update both the PTY and emulator dimensions. A hidden pane keeps its last usable size. Recalculate its geometry when it becomes visible again.
+- **Control sequences.** Interpret each interactive application's sequences inside its own terminal. Never forward agent messages or command logs as control instructions to the outer terminal.
+
+## Images and the Kitty graphics protocol
+
+The two use cases have different implementation costs.
+
+**A native view displays an image.** The plugin provides an image, alternative text, and the available space. The client probes the actual connection for the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/), including any intermediate layers. When supported, the client draws the image and updates its position as the pane changes. Otherwise it shows the alternative text and offers to open the file externally.
+
+**An embedded program emits graphics.** From the program's perspective, Naive is its terminal. Naive must respond to capability queries, interpret images and placements, and confine every draw and delete operation to the program's pane. Blindly forwarding bytes would let one program erase images in another pane. The [icat documentation](https://sw.kovidgoyal.net/kitty/kittens/icat/) explains why multiplexers need explicit support.
+
+The first experiment covers static images transmitted directly in the byte stream. Each terminal has its own ID namespace. The compositor assigns unique IDs in the outer terminal, clips images to the visible area, and removes obsolete placements when a pane moves or disappears. Advertise only the capabilities supported along the entire path.
+
+The [terminal engine evaluation](../spikes/terminal-engine/README.md) tested `kitten icat` in isolation with graphics enabled. The [Ghostty graphics example](https://github.com/ghostty-org/ghostty/blob/main/example/c-vt-kitty-graphics/README.md) illustrates pixel access and placement handling. Before enabling this in Naive, the compositor needs to measure cell geometry, clip image placements and clean them up when a terminal is hidden.
+
+## Tests that inform the design
+
+1. Move a shell between two panes and a floating window. Verify that it keeps its PID and directory and receives the new dimensions.
+2. Use `Esc` in Neovim, return to Naive's normal mode, and navigate the transcript while the editor stays open.
+3. Launch tests in two worktrees. Attach an error from the first to the second draft. Verify the source directory and check that the agent receives nothing until you send the prompt.
+4. Show an image in the transcript and run `kitten icat --transfer-mode=stream image.png` in a pane. Move, shrink, and hide the pane. The transcript image must stay intact.
+5. Repeat capability detection with and without an outer multiplexer. Verify that the pane remains usable in text mode if graphics support disappears.
+6. Leave a shell running in A, switch to B, and close the TUI. Reconnect from a different directory. Verify that A's shell has the same PID and screen state, including any output generated while disconnected.
+
+## An HTML prototype inside a conversation
+
+The [runnable experiment](../spikes/html/README.md) covers the first graphics use case. A headless browser runs the HTML. The viewer displays the image in a region of the transcript and translates events in that region into browser coordinates. The content updates without reloading the document. Plugin viewers can use this approach independently of the graphics support a program inside a PTY needs.
+
+## What we've verified
+
+On macOS, a shell in a local PTY kept its PID and directory while resizing to 83 × 22, 140 × 38, and 52 × 12 columns and rows. The test ran `stty size` inside the shell. A separate macOS PTY test drove the Naive binary with both libghostty-vt 1.0.1 and 1.1.0. It made an unsaved Unicode edit in a clean Neovim session, switched to a shell, resized to 68 × 22 usable cells, returned to the editor, verified its dimensions, saved the file and quit. Image composition in a desktop terminal and Linux builds still need testing.

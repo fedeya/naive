@@ -1,0 +1,646 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>naive · terminal prototype</title>
+<style>
+:root {
+  --bg:oklch(from var(--code-background,#13151c) .195 .015 267);
+  --nav:oklch(from var(--card,#15161b) .175 .014 267);
+  --surface:oklch(from var(--muted,#17181e) .234 .018 267);
+  --line:oklch(from var(--border,#303242) .305 .022 267);
+  --faint:oklch(from var(--muted-foreground,#9294ac) .612 .027 267);
+  --muted-text:oklch(from var(--muted-foreground,#9294ac) .735 .025 267);
+  --text:oklch(from var(--foreground,#edefee) .915 .011 267);
+  --mint:oklch(from var(--success,#10b981) .863 .123 168);
+  --lilac:oklch(from var(--primary,#346bf1) .777 .112 299);
+  --sky:oklch(from var(--info,#3b82f6) .792 .099 240);
+  --gold:oklch(from var(--warning,#fe9a00) .839 .126 79);
+  --rose:oklch(from var(--destructive,#e33455) .756 .148 13);
+  --selection:color-mix(in srgb,var(--mint) 13%,var(--nav));
+  --type:var(--font-mono,"SFMono-Regular",Menlo,"DejaVu Sans Mono",monospace);
+  --pad:clamp(14px,2.35vw,28px);
+  --size:clamp(12.5px,1.7vw,15px);
+  --height:clamp(570px,73vw,794px);
+}
+* { box-sizing:border-box }
+html,body {margin:0;padding:0}
+button,input,textarea { font:inherit;color:inherit;background:transparent;border:none;padding:0;line-height:inherit;border-radius:0;outline:none;min-width:0 }
+button {cursor:pointer;text-align:inherit;display:inline-flex;align-items:center;gap:7px;white-space:nowrap;flex-shrink:0}
+button:focus-visible {outline:1px dotted var(--mint);outline-offset:-2px}
+button:hover {color:var(--text)}
+button:disabled {cursor:default;color:var(--faint)}
+svg {flex-shrink:0;display:block}
+button svg {pointer-events:none}
+h1,h2,p,pre { margin:0 }
+::selection {color:var(--nav);background:var(--mint)}
+* { scrollbar-width:thin;scrollbar-color:var(--line) transparent }
+[hidden] {display:none!important}
+.fill {flex:1;min-width:0}
+.end {margin-left:auto}
+.crop {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dim{color:var(--faint)}.soft{color:var(--muted-text)}.mint{color:var(--mint)}.purple{color:var(--lilac)}.blue{color:var(--sky)}.amber{color:var(--gold)}.red{color:var(--rose)}
+#naive {
+  display:grid;grid-template-columns:clamp(189px,27.4%,310px) minmax(0,1fr);grid-template-rows:minmax(0,1fr) 29px;
+  position:relative;isolation:isolate;overflow:hidden;height:var(--height);outline:none;
+  font:normal var(--size)/1.52 var(--type);font-variant-ligatures:none;
+  color:var(--text);text-align:left;letter-spacing:-.015em;color-scheme:dark;
+  --bar:var(--mint);--head:46px;--row:clamp(27px,3.85vw,34px);
+}
+#naive[data-mode="insert"]{--bar:var(--lilac)}
+#naive[data-mode="terminal"]{--bar:var(--gold)}
+#naive.fold {grid-template-columns:minmax(0,1fr)}
+#naive.fold aside {display:none}
+aside {display:flex;flex-direction:column;background:var(--nav);border-right:1px solid var(--line);min-width:0}
+.brand,.tabs {height:var(--head);flex-shrink:0;display:flex;align-items:center;border-bottom:1px solid var(--line)}
+.brand {padding:0 14px 0 var(--pad);gap:9px;color:var(--mint)}
+.brand svg.logo{width:clamp(76px,11vw,102px)}
+.brand button,.bare {color:var(--faint);padding:4px}
+.search {padding:0 14px 0 var(--pad);height:41px;color:var(--muted-text);gap:8px;font-size:.94em}
+.search:hover,.create:hover,.session:hover,.pop-row:hover,.soft-btn:hover {background:var(--surface)}
+.search .shortcut {margin-left:auto;color:var(--faint);font-size:.95em}
+#sessionList {overflow:auto;min-height:0;flex:1;padding:0 0 8px}
+.session {width:100%;display:flex;align-items:center;min-height:var(--row);padding:6px 9px 6px var(--pad);gap:8px;color:var(--muted-text);font-size:.96em}
+.session .session-label {display:grid;min-width:0;gap:3px;text-align:left}
+.session small {color:var(--faint);font-weight:400}
+.session.active {background:var(--selection);box-shadow:inset 3px 0 var(--mint);color:var(--mint);font-weight:bold}
+.session .state {width:12px;display:inline-grid;place-items:center;flex-shrink:0}
+.session .time {display:none;margin-left:auto;font-size:.9em;color:var(--faint)}
+.state.wait,.state.run {font-weight:bold}
+.state.run{color:var(--sky)}
+.state.done{color:var(--mint)}
+.state.wait{color:var(--gold)}
+.state.shell{color:var(--lilac)}
+.state.idle{color:var(--faint)}
+.create {border-top:1px solid var(--line);padding:0 14px 0 var(--pad);height:40px;font-size:.94em;color:var(--muted-text)}
+.create svg {color:var(--mint)}
+main {background:var(--bg);min-width:0;min-height:0;display:flex;flex-direction:column;position:relative}
+.tabs {gap:clamp(13px,2.3vw,28px);padding:0 var(--pad);color:var(--muted-text);font-size:.96em;overflow:hidden}
+.tabs .tab {height:100%;position:relative;gap:6px}
+.tab[aria-pressed=true] {color:var(--mint)}
+.tab[aria-pressed=true]:after{content:"";height:2px;position:absolute;bottom:0;left:0;right:0;background:var(--mint)}
+.tab .count {color:var(--faint);font-size:.93em}
+#openSide {display:none;padding:2px 0}
+.fold #openSide {display:inline-flex}
+.branch {margin-left:auto;display:flex;min-width:0;align-items:center;gap:5px;font-size:.94em;color:var(--muted-text)}
+.branch svg {color:var(--lilac)}
+#pane {min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;padding:var(--pad);scrollbar-gutter:auto}
+.message {overflow-wrap:anywhere}
+.message+.message {margin-top:1.15em}
+.message .who {display:flex;gap:8px;align-items:center;margin-bottom:.42em;font-weight:600}
+.message .who time {color:var(--faint);font-weight:400;font-size:.91em;margin-left:3px}
+.message .who small{font-weight:400;color:var(--faint);font-size:.9em}
+.message.you {border-left:2px solid var(--mint);padding-left:12px;padding-block:1px}
+.message.you .who{color:var(--mint);margin-bottom:.28em}
+.message.bot .who {color:var(--lilac)}
+.message p {line-height:1.57;max-width:92ch;text-wrap:pretty}
+.message p+p{margin-top:.66em}
+.path {color:var(--sky);max-width:100%;vertical-align:baseline}
+.path:hover {text-decoration:underline;color:var(--sky)}
+.runline {margin-top:.82em;width:100%;display:flex;align-items:center;gap:8px;color:var(--muted-text);font-size:.94em;min-width:0}
+.runline .ok{margin-left:auto;color:var(--mint)}
+.runline:hover .cmd {text-decoration:underline}
+.runline + p,.hunk + p {margin-top:.94em}
+.hunk {margin-top:.85em;background:var(--nav);font-size:.97em;overflow:hidden}
+.hunk:first-child {margin-top:0}
+.hunk-top {display:flex;align-items:center;gap:7px;padding:0 10px;height:2.55em;background:var(--surface);color:var(--muted-text)}
+.hunk-top .file {flex:1;min-width:0;overflow:hidden;color:var(--text)}
+.hunk-top .file:hover{color:var(--mint)}
+.file span {text-overflow:ellipsis;overflow:hidden}
+.hunk-top .rust {color:var(--gold)}
+.hunk-top .open {padding:2px;margin-left:3px}
+.code {padding:.4em 0;overflow:auto;line-height:1.63;scrollbar-width:none}
+.code-row {display:flex;white-space:pre;min-width:max-content}
+.num {width:3.15em;color:var(--faint);text-align:right;padding-right:.9em;flex-shrink:0;font-size:.95em;user-select:none}
+.sign {width:1.5em;flex-shrink:0;user-select:none}
+.code-row.add {background:color-mix(in srgb,var(--mint) 11%,var(--nav))}
+.code-row.del {background:color-mix(in srgb,var(--rose) 12%,var(--nav))}
+.code-row.add .sign,.code-row.add .num {color:var(--mint)}
+.code-row.del .sign,.code-row.del .num {color:var(--rose)}
+.diff-foot{display:flex;align-items:center;justify-content:flex-end;padding:5px 10px;color:var(--mint);font-size:.94em;border-top:1px solid var(--line)}
+.hunk.selected{box-shadow:inset 2px 0 var(--mint)}
+#composer {margin:5px var(--pad) var(--pad);background:var(--surface);border-left:2px solid var(--bar);padding:10px 12px 9px;cursor:text}
+#composeLine {display:flex;align-items:flex-start;gap:8px}
+#composeLine>i {margin-top:2px;color:var(--bar)}
+#draft {resize:none;display:block;flex:1;min-height:1.6em;max-height:5em;caret-color:var(--lilac);line-height:1.55;overflow-y:auto;color:var(--text);letter-spacing:-.015em}
+#draft::placeholder {color:var(--muted-text);opacity:.87}
+.meta {display:flex;align-items:center;gap:8px;margin-top:11px;color:var(--muted-text);font-size:.9em}
+.meta .model {color:var(--lilac);display:flex;gap:6px;align-items:center}
+#send {color:var(--bar);gap:5px;margin-left:4px}
+#send:disabled{color:var(--faint)}
+#context {color:var(--sky);display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:.92em}
+.meter {display:flex;gap:2px;align-items:center;margin-left:auto}
+.meter b {background:var(--line);width:4px;height:9px}
+.meter .on {background:var(--mint)}
+footer {grid-column:1/-1;display:flex;align-items:center;overflow:hidden;color:var(--muted-text);background:var(--surface);font-size:.91em;gap:clamp(12px,2vw,22px);padding-right:13px;white-space:nowrap;user-select:none}
+#mode {display:flex;align-items:center;height:100%;position:relative;font-weight:800;background:var(--bar);color:var(--bg);letter-spacing:.04em;padding:0 12px 0 14px;margin-right:5px}
+#mode:after{content:"";border-top:15px solid transparent;border-bottom:15px solid transparent;border-left:10px solid var(--bar);position:absolute;left:100%;top:0}
+footer button{gap:6px}
+footer b{color:var(--text);font-weight:600}
+footer .amber b{color:var(--gold)}
+#footPath {min-width:0;flex-shrink:1;overflow:hidden}
+#footPath span {overflow:hidden;text-overflow:ellipsis}
+#activity {margin-left:auto}
+#leadKeys {overflow:hidden;min-width:0;text-overflow:ellipsis;flex:1}
+#leadKeys b {color:var(--mint)}
+#leadKeys button + button {margin-left:15px}
+#notice {position:absolute;bottom:34px;right:var(--pad);background:var(--surface);border:1px solid var(--line);padding:6px 10px;color:var(--mint);font-size:.94em;z-index:4;max-width:92%;pointer-events:none}
+#shade {position:absolute;inset:0;background:color-mix(in srgb,var(--nav) 72%,transparent);z-index:5;display:flex;align-items:flex-start;justify-content:center;padding:clamp(50px,10%,90px) 10px 10px}
+#popup {width:min(460px,100%);max-height:100%;overflow:auto;background:var(--bg);border:1px solid var(--mint);box-shadow:5px 5px 0 var(--nav);padding:12px 0}
+.pop-title{font-weight:700;display:flex;align-items:center;gap:8px;color:var(--mint);margin:0 14px 10px}
+.pop-title button {margin-left:auto;color:var(--muted-text);font-size:.9em;font-weight:400}
+.filter {padding:8px 12px;display:flex;align-items:center;color:var(--mint);gap:8px;background:var(--surface);margin-bottom:8px}
+.filter input {flex:1;color:var(--text);caret-color:var(--mint)}
+.pop-row {width:100%;padding:6px 15px;min-width:0;display:flex}
+.pop-row.chosen{background:var(--selection);color:var(--mint)}
+.pop-row small{color:var(--muted-text);margin-left:auto;font-size:.93em}
+.pop-info {margin:9px 14px 0;color:var(--faint);font-size:.88em}
+.keyline{display:flex;gap:16px;padding:4px 16px}
+.keyline span{width:8em;color:var(--lilac);flex-shrink:0}
+.section-title {display:flex;align-items:center;gap:9px;color:var(--muted-text);margin-bottom:12px}
+.section-title .mint{margin-left:auto}
+.request{border-left:2px solid var(--gold);background:var(--surface);margin-top:15px;padding:12px}
+.request pre {font:inherit;color:var(--text);white-space:pre-wrap;margin:10px 0}
+.request button{padding:4px 8px;background:var(--line);margin-right:10px}
+.request button.yes{background:var(--gold);color:var(--bg)}
+#term {overflow-wrap:anywhere;line-height:1.65}
+#term pre{font:inherit;white-space:pre-wrap}
+#term .console-cmd {margin-top:12px;display:flex;align-items:center;gap:8px}
+.console-cmd input {flex:1;caret-color:var(--gold)}
+#term .welcome {color:var(--faint);font-size:.93em;margin-bottom:14px}
+#splitButton {color:var(--muted-text)}
+#splitButton[aria-pressed=true] {color:var(--mint)}
+#dock {height:clamp(134px,15vw,155px);flex-shrink:0;border-top:1px solid var(--line);background:var(--nav);overflow:auto;overscroll-behavior:contain}
+#dock .dock-bar {display:flex;align-items:center;gap:8px;padding:6px var(--pad);font-size:.9em;color:var(--muted-text);background:var(--surface);position:sticky;top:0}
+#dock .dock-bar .end {margin-right:6px}
+#dock #term {padding:5px var(--pad) 9px;font-size:.93em;line-height:1.4}
+#dock #term .welcome{display:none}
+#dock #term .console-cmd{margin-top:4px}
+#dock #term pre {color:var(--mint)}
+.more-file{display:flex;width:100%;background:var(--surface);margin-top:2px;padding:5px 10px;min-width:0;font-size:.97em}
+.more-file:hover{background:var(--line)}
+#sideShade{display:none}
+@media(min-width:950px){
+  #naive{--head:54px;grid-template-rows:minmax(0,1fr) 32px}
+  .session .time{display:inline;margin-right:5px}
+  .search {height:50px}
+  .message+.message{margin-top:1.35em}
+  .hunk-top{height:2.75em}
+  #composer{padding:13px 16px}
+  .meta{margin-top:17px}
+  #mode:after{border-top-width:16px;border-bottom-width:16px}
+}
+@media(max-width:670px) {
+  #naive{--size:12px;--height:570px}
+  .tabs{gap:14px}
+  .branch{max-width:110px}
+  .status-extra{display:none}
+}
+@media(max-width:610px) {
+  #naive {grid-template-columns:minmax(0,1fr);--size:12.5px}
+  aside {display:none}
+  #naive.nav-open aside {position:absolute;top:0;left:0;bottom:29px;width:220px;display:flex;z-index:3}
+  #naive.nav-open #sideShade {display:block;position:absolute;inset:0;z-index:2;background:color-mix(in srgb,var(--nav) 65%,transparent)}
+  #openSide{display:inline-flex}
+  #naive .branch{max-width:128px}
+}
+@media(max-width:470px) {
+  #naive{--height:610px;--pad:12px;--size:12px}
+  .tabs{gap:13px}
+  .tabs .tab{gap:4px}
+  #naive .branch,.hide-small,.meta .effort,.meta .sep{display:none}
+  #splitButton{margin-left:auto}
+  footer{gap:10px;padding-right:9px}
+  #mode{padding:0 7px}
+  #composer{padding:9px}
+  .hunk{font-size:.94em}
+  .num{width:2.6em;padding-right:.7em}
+  .sign{width:1.1em}
+}
+@media(max-width:344px) {
+  .tabs .tab svg,.meter,.runline .duration,#footPath,footer .help-title {display:none}
+  #naive{--size:11.5px}
+}
+</style>
+</head>
+<body>
+<div id="naive" tabindex="0" data-mode="normal" role="application" aria-label="Naive interactive prototype. Press the question mark key for shortcuts.">
+  <div id="sideShade" data-act="sidebar"></div>
+  <aside aria-label="Sessions">
+    <div class="brand"><span id="logo"></span><button class="end" data-act="sidebar" title="Hide sessions (b)" aria-label="Hide sessions" data-icon="sidebar"></button></div>
+    <button class="search" data-act="sessions" title="Find sessions (Space s)"><i data-icon="search"></i>Find session<span class="shortcut">␣s</span></button>
+    <div id="sessionList"></div>
+    <button class="create" data-act="new"><i data-icon="plus"></i>New session<span class="dim end">␣n</span></button>
+  </aside>
+  <main>
+    <nav class="tabs" aria-label="Session pane">
+      <button id="openSide" class="bare" data-act="sidebar" title="Show sessions (b)" aria-label="Show sessions" data-icon="sidebar"></button>
+      <button class="tab" data-tab="chat"><i data-icon="chat"></i>Chat</button>
+      <button class="tab" data-tab="changes"><i data-icon="diff"></i>Changes<span class="count" id="count"></span></button>
+      <button class="tab" data-tab="term"><i data-icon="term"></i>Terminal</button>
+      <span class="branch" id="branch"></span>
+      <button id="splitButton" data-act="split" title="Split with terminal (Space -)" aria-label="Split with terminal" data-icon="split"></button>
+    </nav>
+    <div id="pane"></div>
+    <div id="composer">
+      <div id="context" hidden></div>
+      <div id="composeLine"><i data-icon="chev"></i><textarea id="draft" rows="1" spellcheck="false" aria-label="Prompt draft" placeholder="Write a message…"></textarea></div>
+      <div class="meta">
+        <span class="model"><i data-icon="spark"></i>GPT-5.4</span><span class="dim sep">·</span><span class="effort">High</span>
+        <span class="meter" id="meter"></span><span id="usage"></span><span class="dim">│</span>
+        <button id="send" data-act="send" title="Send in demo (Enter)" disabled>Send <i data-icon="enter"></i></button>
+      </div>
+    </div>
+    <div id="dock" hidden></div>
+  </main>
+  <footer>
+    <span id="mode">NORMAL</span>
+    <button id="footPath" data-act="projects"></button>
+    <div id="leadKeys" hidden></div>
+    <button id="activity" data-act="attention"></button>
+    <button id="action" class="status-extra" data-act="insert"></button>
+    <button class="help" data-act="help"><b>?</b><span class="help-title">shortcuts</span></button>
+  </footer>
+  <div id="notice" role="status" hidden></div>
+  <div id="shade" hidden><div id="popup" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"></div></div>
+</div>
+<script>
+(() => {
+'use strict'
+const $ = id => document.getElementById(id)
+const root = $('naive'), draft = $('draft'), pane = $('pane')
+const esc = x => String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const paths = {
+ sidebar:'M1.5 2.5h13v11h-13z M6 2.5v11',
+ chat:'M3 2.5h10q1 0 1 1v7q0 1-1 1H7l-4.5 2.7.6-2.7H3q-1 0-1-1v-7q0-1 1-1z',
+ split:'M1.5 2.5h13v11h-13z M1.5 9.5h13',
+ diff:'M2.5 1.5h11v13h-11zM5.8 5.5h4.4M8 3.4v4.2M5.8 10.8h4.4',
+ term:'M2 3l5 5-5 5M8 13h6',
+ search:'M11.5 6.6a4.9 4.9 0 1 1-9.8 0 4.9 4.9 0 0 1 9.8 0zM10.2 10.2l4 4',
+ folder:'M1.5 4V3a1 1 0 0 1 1-1H6l2.1 2h5.4a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z M1.5 6h13',
+ branch:'M4 2v8.5m0 0a2 2 0 1 0 .01 0M12 5.5a2 2 0 1 0-.01 0M12 5.5C12 9 4 7 4 10.5',
+ down:'M3 6l5 5 5-5',chev:'M5.5 3l5 5-5 5',plus:'M8 2v12M2 8h12',
+ spark:'M8 1v14M1 8h14M3 3l10 10M13 3L3 13',
+ check:'M2.3 8.5l3.6 3.6L14 4',done:'M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M5.3 8l1.9 2L11 6',
+ wait:'M8 1l7 7-7 7-7-7zM8 5v3.3m0 2.5v.1',idle:'M13 8A5 5 0 1 1 3 8a5 5 0 1 1 10 0',
+ enter:'M14 3v7H2m4-4-4 4 4 4',
+ file:'M3 1.5h6.5L13 5v9.5H3z M9 2v4h4M5.5 9h5M5.5 11.5h4',
+ expand:'M2 7V2h5M9 2h5v5m0 2v5H9m-2 0H2V9',
+ code:'M5 4L1 8l4 4m6-8 4 4-4 4m-2-10-2 12',
+ close:'M3 3l10 10M13 3L3 13', attach:'M7 11l5-5a2 2 0 0 0-3-3L3 9a3.2 3.2 0 0 0 4.6 4.6l6-6',
+ run:'M8 1.5A6.5 6.5 0 1 1 1.5 8',prompt:'M3 4l4 4-4 4m5 0h5',
+}
+function icon(name,size=15,cls=''){
+ return `<svg viewBox="0 0 16 16" width="${size}" height="${size}" aria-hidden="true" class="ico-${name} ${cls}" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[name]||''}"/></svg>`
+}
+document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon))
+function wordmark(){
+ const letters=[
+ ['000000','000000','111110','110011','110011','110011','110011'],
+ ['000000','000000','011110','000011','011111','110011','011111'],
+ ['11','00','11','11','11','11','11'],
+ ['000000','000000','110011','110011','110011','011110','001100'],
+ ['000000','000000','011110','110011','111111','110000','011111']]
+ let d='',x=0
+ for(const rows of letters){
+  rows.forEach((row,y)=>[...row].forEach((bit,i)=>{if(bit==='1')d+=`M${x+i} ${y}h1v1h-1z`}))
+  x+=rows[0].length+1
+ }
+ return `<svg class="logo" role="img" aria-label="naive" viewBox="0 0 ${x-1} 7" fill="currentColor" shape-rendering="crispEdges"><path d="${d}"/></svg>`
+}
+$('logo').innerHTML=wordmark()
+const projects=[
+ {id:'naive',name:'naive',path:'~/pro/naive'},
+ {id:'atlas',name:'atlas-api',path:'~/pro/atlas-api'},
+ {id:'dots',name:'dotfiles',path:'~/dotfiles'}
+]
+const sample=[
+ {file:'src/ui/prompt.rs',line:42,rows:[' fn draft(&self) -> &str {','-    &self.draft','+    &self.session().draft',' }']},
+ {file:'src/session.rs',line:18,rows:[' pub struct Session {','     pub id: SessionId,','+    pub draft: String,',' }','+','+#[test]','+fn keeps_draft_on_switch() {','+    let mut app = fixture();','+    app.draft_mut().push_str("hello");','+    app.switch_to_next();','+    app.switch_to_previous();','+    assert_eq!(app.draft(), "hello");','+}']}
+]
+const sessions=[]
+function add(project,title,state,branch,options={}){
+ const s={id:sessions.length,project:projects.find(p=>p.id===project),title,state,branch,tab:'chat',draft:'',pos:{},context:null,files:[],turns:[],history:[],usage:18,hunk:0,age:'',...options}
+ sessions.push(s)
+ return s
+}
+add('naive','Drafts per session','idle','feat/drafts',{
+ ask:'I lose my draft when switching projects. Keep a draft per session and add a test.',
+ answer:'All sessions shared one draft. I moved the text into each session’s state.',
+ end:'The test confirms that switching back restores your draft.',
+ split:window.innerWidth>=1150 && window.innerHeight>=740,
+ command:'cargo test --lib',tests:'32 passed',duration:'0.8s',files:sample,usage:24,age:'1m'
+})
+add('naive','Vim motions','run','feat/motions',{ask:'Add ]h and [h to navigate hunks in file order.',answer:'I have the range of each change. I’m testing the jump from the last line of one file to the next.',command:'cargo test motions',age:'3m',usage:41})
+add('naive','File viewer','idle','feat/preview',{ask:'I want to open a file with gf and return to chat without losing my scroll position.',answer:'The viewer remembers your position in each file. Closing it returns focus to the reference you opened.',files:[{file:'src/ui/viewer.rs',line:9,rows:[' fn open(&mut self, path: PathBuf) {','+    self.remember_focus();','     self.show(path);',' }']}],command:'cargo test viewer',tests:'8 passed',age:'1h'})
+add('atlas','Payment migration','wait','fix/payments',{ask:'Find out why some payments get duplicated when the client retries.',answer:'The retry inserts the payment again. I added a unique constraint on the merchant and idempotency key. To verify it, I need to apply the migration to the local test database.',request:'pnpm db:migrate --env test',files:[{file:'db/014_payments.sql',line:1,rows:['+CREATE UNIQUE INDEX payment_key','+ON payments (merchant_id, request_key);']}],age:'2m',usage:52})
+add('atlas','User cache','run','perf/cache',{ask:'Measure latency on the users endpoint with and without caching.',answer:'The first run measured 140 ms at the 95th percentile. I’m repeating the test with the same data.',command:'pnpm bench users',usage:37,age:'8m'})
+add('atlas','Review endpoints','done','feat/search',{ask:'Review the public endpoints before release.',answer:'All six endpoints passed the expected cases. I also checked pagination and validation errors.',command:'pnpm test:api',tests:'24 passed',age:'21m'})
+add('dots','Ghostty config','idle','main',{ask:'Increase the terminal font size a little.',answer:'I increased the font size from 13 to 14 points. All other settings are unchanged.',files:[{file:'ghostty/config',line:2,rows:[' font-family = Berkeley Mono','-font-size = 13','+font-size = 14']}],age:'2h'})
+add('dots','zsh','shell','main',{tab:'term',age:'3h'})
+let cur=sessions[0],prev=sessions[3],leader='',dialog='',index=0,results=[],leadTimer,toastTimer
+const last=new Map()
+const narrow=()=>matchMedia('(max-width:610px)').matches
+function status(s) {
+ const active=s===cur&&s.state==='idle'
+ return `<span class="state ${s.state}" title="${({idle:'Idle',run:'Running',wait:'Needs approval',done:'New reply',shell:'Terminal'})[s.state]}">${active?'<span class="mint">●</span>':s.state==='run'?'<span style="font-size:1.24em">⠹</span>':icon(s.state==='shell'?'term':s.state,13)}</span>`
+}
+function sidebar(){
+ $('sessionList').innerHTML=sessions.map(s=>`<button data-session="${s.id}" class="session ${s===cur?'active':''}" aria-current="${s===cur}" title="${esc(s.title)}">${status(s)}<span class="session-label"><span class="crop">${esc(s.title)}</span><small>#${s.id+1} · ${esc(s.project.name)}</small></span><span class="time">${s.age}</span></button>`).join('')
+}
+function count(f,sign){return f.rows.filter(r=>r[0]===sign).length}
+function code(str){
+ return esc(str).replace(/\b(fn|pub|struct|let|mut|self|CREATE|UNIQUE|INDEX|ON|str|String|SessionId|Session|draft|session|assert_eq)\b/g,(w,_,i,s)=>{
+ const color=/^(fn|pub|struct|let|mut|CREATE|UNIQUE|INDEX|ON)$/.test(w)?'purple':/^(Session|SessionId|String|str)$/.test(w)?'amber':w==='self'?'red':s[i+w.length]==='('?'blue':''
+ return color?`<span class="${color}">${w}</span>`:w
+ })
+}
+function diff(f,i,full){
+ let old=f.line,n=f.line
+ return `<section class="hunk ${full&&cur.files.length>1&&cur.hunk===i?'selected':''}" data-file="${i}">
+ <div class="hunk-top"><button class="file" data-open="${i}">${icon('code',16,'rust')}<span>${esc(f.file)}</span></button><span class="mint">+${count(f,'+')}</span><span class="red">−${count(f,'-')}</span>
+ <button class="open soft" data-open="${i}" title="${full?'Back to chat':'View changes'}" aria-label="${full?'Back to chat':'View changes'}">${icon(full?'close':'expand',13)}</button></div>
+ <div class="code">${f.rows.map(r=>{
+ const mark=r[0],k=mark==='-'?'del':mark==='+'?'add':''
+ const line=mark==='-'?old:n
+ if(mark!=='+')old++
+ if(mark!=='-')n++
+ return `<div class="code-row ${k}"><span class="num">${line}</span><span class="sign">${mark}</span><span>${code(r.slice(1))}</span></div>`
+ }).join('')}</div>
+ ${full?`<div class="diff-foot"><button data-attach="${i}">${icon('attach',14)}Attach to prompt <span class="dim">aih</span></button></div>`:''}</section>`
+}
+function message(type,body,time){
+ return `<div class="message ${type}"><div class="who">${type==='you'?'fede':icon('spark',16)+'codex'}<time>${time}</time></div>${body}</div>`
+}
+function chat(){
+ let out=''
+ if(cur.ask){
+ out+=message('you',`<p>${esc(cur.ask)}</p>`,'14:32')
+ let body=`<p>${esc(cur.answer)}</p>`
+ if(cur.files.length)body+=diff(cur.files[0],0,false)
+ for(let i=1;i<cur.files.length;i++){
+  const f=cur.files[i]
+  body+=`<button class="more-file" data-open="${i}">${icon('code',16,'amber')}<span class="crop">${esc(f.file)}</span><span class="mint end">+${count(f,'+')}</span><span class="red">−${count(f,'-')}</span>${icon('chev',13,'soft')}</button>`
+ }
+ if(cur.command)body+=`<button class="runline" data-tab="term">${icon(cur.state==='run'?'run':'check',14,cur.state==='run'?'blue':'mint')}<span class="cmd crop">${esc(cur.command)}</span><span class="ok">${cur.tests||'Running'}</span><span class="dim duration">${cur.duration||''}</span></button>`
+ if(cur.request&&cur.state==='wait')body+=`<div class="request"><div class="amber">Approval required</div><pre>${esc(cur.request)}</pre><button class="yes" data-act="allow">Allow once</button><button data-act="deny">Deny</button><div class="dim" style="font-size:.88em;margin-top:10px">Local simulation · the command will not run</div></div>`
+ if(cur.end)body+=`<p>${esc(cur.end)}</p>`
+ out+=message('bot',body,'14:33')
+ }
+ if(!cur.ask&&!cur.turns.length)out=`<div class="section-title">${icon('chat')} ${esc(cur.title)}</div><p class="soft">Write your first message in this demo session.</p>`
+ for(const t of cur.turns)out+=message('you',`${t.file?'<p class="blue">'+esc(t.file)+'</p>':''}<p style="white-space:pre-wrap">${esc(t.prompt)}</p>`,t.time)+message('bot',`<p>${esc(t.reply)}</p>`,t.time)
+ return out
+}
+function changes(){
+ const sum=m=>cur.files.reduce((all,f)=>all+count(f,m),0)
+ return `<div class="section-title">${cur.files.length} ${cur.files.length===1?'changed file':'changed files'} <span class="mint">+${sum('+')}</span><span class="red">−${sum('-')}</span></div>`+(cur.files.map((f,i)=>diff(f,i,true)).join('')||'<p class="soft">The working tree is clean.</p>')
+}
+function termOutput(s,c){
+ if(c==='pwd')return s.project.path
+ if(c==='ls')return s.project.id==='naive'?'Cargo.toml   docs/   idea.md   src/   tests/':s.project.id==='dots'?'ghostty/   nvim/   tmux/   zsh/':'db/   src/   package.json   tests/'
+ if(c==='git status'||c==='git status --short')return 'On branch '+s.branch+'\n'+(s.files.length?s.files.map(f=>'  M '+f.file).join('\n'):'working tree clean')
+ if(c==='git branch')return '* '+s.branch
+ if(c==='help')return 'pwd · ls · git status · git branch · cargo test · clear'
+ if(c==='cargo test'||c==='cargo test --lib')return 'test session::keeps_draft_on_switch ... ok\ntest result: ok. 32 passed; 0 failed'
+ if(c===s.command)return s.tests||'Running…'
+ return 'This command is unavailable in the prototype. Try help.'
+}
+function terminal(){
+ const s=cur
+ if(!s.init){s.init=true;if(s.command)s.history.push([s.command,termOutput(s,s.command)])}
+ return `<div id="term"><div class="welcome">zsh · local simulation · type help for commands</div>${s.history.map(([c,result])=>`<div class="console-cmd"><span class="mint">❯</span> ${esc(c)}</div><pre class="soft">${esc(result)}</pre>`).join('')}<div class="console-cmd"><span class="mint">❯</span><span class="blue">${s.project.name}</span><input id="shell" aria-label="Simulated terminal" spellcheck="false" autocomplete="off"></div></div>`
+}
+function statusbar(){
+ const m=document.activeElement===draft?'insert':$('shell')&&document.activeElement===$('shell')?'terminal':'normal'
+ root.dataset.mode=m
+ $('mode').textContent=({normal:'NORMAL',insert:'INSERT',terminal:'TERM'})[m]
+ $('footPath').innerHTML=`<span>${esc(cur.project.path)}</span>`
+ const wait=sessions.filter(s=>s.state==='wait').length,done=sessions.filter(s=>s.state==='done').length
+ $('activity').className=wait?'amber':'soft'
+ $('activity').innerHTML=wait?`${icon('wait',13)}${wait} pending <b>ga</b>`:done?`${done} unread <b>ga</b>`:'All caught up'
+ $('action').innerHTML=m==='normal'?(cur.tab==='term'?'<b>i</b> terminal':'<b>i</b> write'):'<b>esc</b> normal'
+ const showKeys=Boolean(leader && leader!==' ')
+ $('leadKeys').hidden=!showKeys
+ for(const name of ['footPath','activity','action'])$(name).hidden=showKeys
+}
+function setDraftSize(){
+ draft.style.height='auto'
+ draft.style.height=draft.scrollHeight+'px'
+ $('send').disabled=!draft.value.trim()
+}
+function drawDock(){
+ const dock=$('dock')
+ dock.hidden=!cur.split||cur.tab==='term'
+ $('splitButton').setAttribute('aria-pressed',String(!dock.hidden))
+ dock.innerHTML=dock.hidden?'':`<div class="dock-bar">${icon('term',14,'mint')}zsh <span class="dim">·</span> local demo<button class="end" data-tab="term" title="Expand terminal" aria-label="Expand terminal">${icon('expand',13)}</button><button data-act="split" title="Hide terminal" aria-label="Hide terminal">${icon('close',14)}</button></div>${terminal()}`
+ dock.scrollTop=dock.scrollHeight
+}
+function toggleDock(){
+ if(cur.tab==='term'){cur.split=true;tab('chat')}
+ else {cur.split=!cur.split;drawDock()}
+ if(cur.split)focus($('shell'));else focus()
+}
+function render(){
+ sidebar()
+ $('branch').innerHTML=icon('branch',14)+`<span class="crop">${esc(cur.branch)}</span>`
+ $('count').textContent=cur.files.length||''
+ document.querySelectorAll('.tab').forEach(el=>el.setAttribute('aria-pressed',el.dataset.tab===cur.tab))
+ $('dock').replaceChildren()
+ pane.innerHTML=cur.tab==='chat'?chat():cur.tab==='changes'?changes():terminal()
+ drawDock()
+ $('composer').hidden=cur.tab==='term'
+ $('context').hidden=cur.context===null
+ $('context').innerHTML=cur.context===null?'':`<button data-act="unpin" title="Remove from context">${icon('attach',14)}${esc(cur.files[cur.context].file)} ${icon('close',12)}</button>`
+ draft.value=cur.draft
+ setDraftSize()
+ $('usage').textContent=cur.usage+'%'
+ $('usage').title='Context window used'
+ $('meter').innerHTML=Array.from({length:10},(_,i)=>`<b class="${i<Math.round(cur.usage/10)?'on':''}"></b>`).join('')
+ pane.scrollTop=cur.pos[cur.tab]||0
+ if(cur.tab==='term')pane.scrollTop=pane.scrollHeight
+ statusbar()
+}
+function focus(el=root){el.focus({preventScroll:true});statusbar()}
+function select(s){
+ if(!s)return
+ closeDialog()
+ cur.pos[cur.tab]=pane.scrollTop
+ if(cur!==s)prev=cur
+ cur=s
+ if(cur.state==='done')cur.state='idle'
+ last.set(cur.project.id,cur)
+ root.classList.remove('nav-open')
+ focus();render()
+ const list=$('sessionList'),row=list.querySelector('.active')
+ if(row){
+  const dy=row.getBoundingClientRect().top-list.getBoundingClientRect().top
+  if(dy<0||dy+row.clientHeight>list.clientHeight)list.scrollTop+=dy-list.clientHeight/2
+ }
+}
+function tab(t){
+ cur.pos[cur.tab]=pane.scrollTop
+ cur.tab=t;focus();render()
+ if(t==='term')focus($('shell'))
+}
+function notify(msg){
+ clearTimeout(toastTimer);$('notice').textContent=msg;$('notice').hidden=false
+ toastTimer=setTimeout(()=>$('notice').hidden=true,2400)
+}
+function compose(){
+ if(cur.tab!=='chat')tab('chat')
+ focus(draft)
+}
+function send(){
+ const prompt=draft.value.trim()
+ if(!prompt)return
+ const file=cur.context===null?'':cur.files[cur.context].file
+ cur.turns.push({prompt,file,time:new Date().toTimeString().slice(0,5),reply:'Demo message saved in '+cur.project.name+'. '+(file?'You attached '+file+'. ':'')+'This demo runs without a Codex connection.'})
+ if(!cur.ask&&cur.turns.length===1)cur.title=prompt.slice(0,20)
+ cur.draft='';cur.context=null;cur.tab='chat';focus();render();pane.scrollTop=pane.scrollHeight
+}
+function attach(i){
+ if(!cur.files[i])return notify('This session has no changes.')
+ cur.context=i;cur.tab='chat';render();compose()
+}
+function create(project){
+ const s=add(project.id,'New session','idle',(last.get(project.id)||sessions.find(s=>s.project===project))?.branch||'main',{usage:0,age:'now'})
+ select(s);compose()
+}
+function attention(){
+ const other=sessions.filter(s=>s!==cur)
+ const s=other.find(s=>s.state==='wait')||other.find(s=>s.state==='done')||sessions.find(s=>s.state==='wait')
+ if(!s)return notify('Nothing pending')
+ select(s);tab('chat')
+}
+function toggleSide(){root.classList.toggle(narrow()?'nav-open':'fold')}
+function resolve(allow){
+ cur.state='idle'
+ cur.end=allow?'Approval recorded in the demo. The simulated test passed.':'Request denied. The migration is still pending.'
+ cur.request=null;render();notify('Simulation · no changes applied')
+}
+const hints=[
+ ['Space p','Find a project'],['Space s','Find a session'],['Space × 2','Return to the previous session'],['Space n','Choose a project for a new session'],['Space t','Demo terminal'],['Space -','Split with terminal'],['ga','Jump to the next pending request'],[']s / [s','Next or previous session'],[']h / [h','Navigate changes'],['aih','Attach the hunk to the prompt'],['b','Toggle sessions'],['j / k','Scroll content'],['i / Esc','Write / return to normal mode'],['Enter','Send a demo message']
+]
+function closeDialog(){
+ dialog='';$('shade').hidden=true;$('popup').replaceChildren();focus()
+}
+function popup(type){
+ dialog=type;index=0;clearLead()
+ $('shade').hidden=false
+ const help=type==='help',title=help?'Shortcuts':type==='new'?'New session · Choose project':type==='projects'?'Projects':'Sessions'
+ $('popup').innerHTML=`<div class="pop-title" id="dialogTitle">${icon(help?'term':'search')} ${title}<button data-act="close">esc ${icon('close',13)}</button></div>`+(help?hints.map(([k,v])=>`<div class="keyline"><span>${k}</span>${v}</div>`).join('')+'<div class="pop-info">Local prototype · simulated conversations and terminal.</div>':`<div class="filter">❯ <input id="filter" aria-label="Search" placeholder="Filter…" autocomplete="off" spellcheck="false"></div><div id="options"></div><div class="pop-info">↑ ↓ navigate · Enter open · Esc cancel</div>`)
+ if(help){focus($('popup').querySelector('button'));return}
+ focus($('filter'));$('filter').oninput=()=>{index=0;filter()};filter()
+}
+function filter(){
+ const q=$('filter').value.toLowerCase()
+ results=(dialog==='sessions'?sessions:projects).filter(x=>(x.title?x.title+' '+x.project.name:x.path).toLowerCase().includes(q))
+ $('options').innerHTML=results.map((x,i)=>`<button class="pop-row ${index===i?'chosen':''}" data-pick="${i}">${x.title?status(x):icon('folder',15,'purple')} <span class="crop">${esc(x.title||x.name)}</span> <small>${esc(x.title?x.project.name:x.path)}</small></button>`).join('')||'<div class="pop-info">No matches</div>'
+ const active=$('options').querySelector('.chosen')
+ if(active){
+  const box=$('popup'),dy=active.getBoundingClientRect().bottom-box.getBoundingClientRect().bottom
+  if(dy>0)box.scrollTop+=dy
+  if(active.offsetTop<box.scrollTop)box.scrollTop=0
+ }
+}
+function choose(i){
+ const result=results[i]
+ if(result && dialog==='new')return create(result)
+ if(result)select(result.title?result:last.get(result.id)||sessions.find(s=>s.project===result))
+}
+function moveHunk(step){
+ if(!cur.files.length)return notify('No changes in this session')
+ cur.hunk=cur.tab==='changes'?(cur.hunk+step+cur.files.length)%cur.files.length:step===1?0:cur.files.length-1
+ showHunk(cur.hunk)
+}
+function showHunk(i){
+ cur.hunk=i;tab('changes')
+ const elem=pane.querySelector('[data-file="'+i+'"]')
+ if(elem&&elem.getBoundingClientRect().bottom>pane.getBoundingClientRect().bottom)pane.scrollTop+=elem.getBoundingClientRect().top-pane.getBoundingClientRect().top-6
+ else if(i===0)pane.scrollTop=0
+}
+const actions={
+ projects:()=>popup('projects'),sessions:()=>popup('sessions'),help:()=>popup('help'),close:closeDialog,
+ attention,send,insert:()=>root.dataset.mode!=='normal'?focus():cur.tab==='term'?focus($('shell')):compose(),sidebar:toggleSide,new:()=>popup('new'),split:toggleDock,
+ allow:()=>resolve(true),deny:()=>resolve(false),unpin:()=>{cur.context=null;render();compose()},term:()=>tab('term'),alternate:()=>select(prev)
+}
+$('action').addEventListener('mousedown',e=>e.preventDefault())
+root.addEventListener('click',e=>{
+ const b=e.target.closest('button,[data-act]')
+ if(e.target===$('shade'))return closeDialog()
+ if(!b){
+  if(e.target.closest('#composer'))compose()
+  else if(!e.target.closest('input,textarea,#popup')&&!window.getSelection().toString())focus()
+  return
+ }
+ const d=b.dataset
+ if(d.act)return actions[d.act]?.()
+ if(d.session!==undefined)return select(sessions[Number(d.session)])
+ if(d.tab)return tab(d.tab)
+ if(d.pick!==undefined)return choose(+d.pick)
+ if(d.open!==undefined)return cur.tab==='changes'?tab('chat'):showHunk(+d.open)
+ if(d.attach!==undefined)return attach(+d.attach)
+})
+draft.oninput=()=>{cur.draft=draft.value;setDraftSize()}
+root.addEventListener('focusin',statusbar)
+root.addEventListener('focusout',()=>queueMicrotask(statusbar))
+function clearLead(){
+ clearTimeout(leadTimer);leader='';statusbar()
+}
+function prefix(k){
+ clearTimeout(leadTimer);leader=k;statusbar()
+ if(k!==' ')$('leadKeys').innerHTML=`<b>${esc(k)}</b> ${k==='g'?'a attention':k==='a'?'i object':k==='ai'?'h hunk':'s session · h hunk'}`
+ leadTimer=setTimeout(clearLead,2100)
+}
+root.addEventListener('click',()=>{if(leader)clearLead()},true)
+document.addEventListener('keydown',e=>{
+ const k=e.key
+ if(e.metaKey||e.ctrlKey||e.altKey||e.isComposing||['Shift','Tab','CapsLock'].includes(k))return
+ if(dialog){
+  if(k==='Escape'){e.preventDefault();closeDialog()}
+  else if(dialog!=='help'&&['ArrowUp','ArrowDown','Enter'].includes(k)){
+   e.preventDefault()
+   if(k==='Enter')return choose(index)
+   if(results.length){index=(index+(k==='ArrowDown'?1:-1)+results.length)%results.length;filter()}
+  }
+  return
+ }
+ if(k==='Escape'){e.preventDefault();clearLead();root.classList.remove('nav-open');focus();return}
+ if(e.target===draft){
+  if(k==='Enter'&&!e.shiftKey){e.preventDefault();send()}
+  return
+ }
+ if(e.target.id==='shell'){
+  if(k==='Enter'){
+   e.preventDefault()
+   const cmd=e.target.value.trim()
+   if(cmd==='clear')cur.history=[]
+   else if(cmd)cur.history.push([cmd,termOutput(cur,cmd)])
+   if(cur.tab==='term')tab('term')
+   else {drawDock();focus($('shell'))}
+  }
+  return
+ }
+ if(leader){
+  e.preventDefault()
+  const seq=leader+k;clearLead()
+  const mapping={' p':'projects',' s':'sessions',' n':'new',' t':'term',' -':'split','  ':'alternate',ga:'attention'}
+  if(mapping[seq])return actions[mapping[seq]]()
+  if(seq==='ai')return prefix(seq)
+  if(seq==='aih')return attach(cur.hunk)
+  if(seq===']h'||seq==='[h')return moveHunk(seq[0]===']'?1:-1)
+  if(seq===']s'||seq==='[s')return select(sessions[(cur.id+(seq[0]===']'?1:-1)+sessions.length)%sessions.length])
+  return
+ }
+ if([' ','g','[',']','a'].includes(k)){e.preventDefault();return prefix(k)}
+ if(k==='?')popup('help')
+ if(k==='b')toggleSide()
+ if(k==='i')cur.tab==='term'?focus($('shell')):compose()
+ if(k==='j'||k==='k')pane.scrollBy(0,k==='j'?45:-45)
+})
+render()
+})()
+</script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+# Projects and navigation
+
+Start `naive` once. From the same TUI, you can find a project on your machine, pick up a conversation, or work with just a terminal.
+
+## Starting and returning
+
+On first launch, choose a project for a new session. Confirming a directory opens an empty prompt in insert mode. Sending the first prompt starts the Codex thread. Later launches [restore the last active session](persistence.md), draft, and reading position.
+
+The picker lists open projects first, then directories under the configured search roots. You can also enter a path directly. Naive resolves the path before opening it. Several sessions in a directory share one picker entry. Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
+
+The sidebar shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once Codex accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. You can [enable short English titles](../README.md#optional-ai-session-titles) in Lua. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+
+## Modal navigation
+
+The two editing modes are normal and insert. The project picker temporarily takes focus and preserves the current mode. Type to filter, use the arrow keys or mouse wheel to move, then press `Enter` or click a result. `Esc` dismisses the picker without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
+
+| Normal mode | Default action | Result |
+|---|---|---|
+| `Ctrl-h` | `panels.left` | Focus Sessions from the transcript or prompt when the sidebar is visible. |
+| `Ctrl-j` | `panels.down` | Focus the prompt below the transcript. Press `i` or `Enter` to edit. |
+| `Ctrl-k` | `panels.up` | Return to the transcript above the prompt. |
+| `Ctrl-l` | `panels.right` | Leave Sessions and return to the current transcript. |
+| `<leader>o` | `pickers.open` | Resume a live terminal or choose a directory for Neovim. |
+| `<leader>t` | `pickers.shell` | Open an interactive shell. |
+| `<leader>e` | `pickers.editor` | Open Neovim in the current project. |
+| `<leader>n` | `pickers.new_session` | Choose a project, create a fresh session there, and focus its prompt. |
+| `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
+| `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
+| `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in sidebar order. |
+| `i` | `prompt.insert` | Edit the current prompt. |
+| `k` / `j` | `transcript.up` / `transcript.down` | Scroll the transcript or move the cursor in Sessions. |
+| `G` | `transcript.follow` | Follow new output. |
+| `x` | `turn.interrupt` | Interrupt the active turn. |
+| `n` | `request.decline` | Decline the displayed request. |
+| `q` | `quit` | Save and exit. |
+
+`<leader>` defaults to Space. A partial mapping produces no command or visual change. `Esc` or an unmatched key clears it. In a prompt or filter, printable keys enter text.
+
+### Panel focus
+
+Use `F12` to toggle the [full-screen terminal](terminal.md) while keeping the current session in place. Moving focus preserves the open session. In **Sessions**, the cursor starts on that session. Use `j` and `k` or the arrow keys to browse. `Enter` opens the highlighted session. `Esc` returns to the current transcript without switching. Clicking a session opens it directly.
+
+Panel shortcuts work while editing. Moving away from the prompt returns to normal mode and preserves the draft and cursor. A direction with no visible neighbor leaves focus and mode unchanged. If the sidebar disappears on resize, its focus returns to the transcript. The project picker keeps focus until dismissed or confirmed. Inside it, `Ctrl-j` and `Ctrl-k` move the selection.
+
+### Lua configuration
+
+The [startup loader](../crates/naive-cli/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. `Ctrl-c`, `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
+
+```lua
+naive.g.mapleader = ","
+naive.keymap.del("n", "<leader>n")
+naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
+```
+
+The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. The previous string names `"projects.pick"` and `"sessions.new"` still work. For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
+
+The example above moves **New session** to `,c`. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. When two sequences are identical or one is a prefix of the other, the later mapping replaces the earlier one. Complete commands run immediately.
+
+To move left with `Ctrl-b` and restore the editor's default behavior for `Ctrl-h`, use these mappings.
+
+```lua
+naive.keymap.del("n", "<C-h>")
+naive.keymap.set("n", "<C-b>", "panels.left")
+```
+
+A global session picker (`<leader>s`) and a shortcut for the next session needing attention (`ga`) are planned.
+
+## What changes when you switch projects
+
+| Scope | State |
+|---|---|
+| Local Naive instance | Project catalog, live sessions, processes, and pending events across all projects. |
+| Project | Identity, name, root path, and associated sessions. A project may have several worktrees. |
+| Work session | Working directory, resources, optional conversation, draft, and prepared context. |
+| Client | Visible project and session, navigation history, mode, and focus. Restores the layout, active pane, and scroll position when you return. |
+
+Switching projects changes focus. Each process gets its own working directory at launch. A shell can run `cd` without affecting Codex or another shell. Each worktree has an explicit path. Two sessions in the same directory share the files in that checkout.
+
+Sending a prompt fixes its destination. When an event arrives, the adapter identifies the session by the connection and thread ID. Deltas apply to the corresponding turn and item. An approval stays attached to its original request. This routing is independent of which pane has focus when the response arrives.
+
+## Test walkthrough
+
+1. Start Naive from `~`, find project A, and send a prompt to Codex. Leave a draft for later.
+2. While the response streams in, find B and send another prompt. Check that A keeps making progress and its draft stays out of B.
+3. Return to A and continue the first conversation. Check the directory, draft, and reading position. This is the test for the [first spike](../roadmap.md#phase-1-first-codex-spike).
+4. In the [next phase](../roadmap.md#phase-2-directing-agents), leave a server running in a shell in A. From B, jump to an approval request in A and return to B. Close the TUI, launch `naive` from another directory, and verify that both sessions and the original server process are still there.

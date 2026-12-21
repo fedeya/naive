@@ -1,0 +1,158 @@
+# naive
+
+> the terminal is dead.
+>
+> yet here you are.
+
+A modal terminal workspace for directing coding agents across projects.
+
+Run Codex in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
+
+Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own read-only Codex thread when you send the first prompt. Codex keeps the conversation history. Quitting Naive stops the local agent process.
+
+By default, the database is `~/.local/share/naive/naive.db` or `$XDG_DATA_HOME/naive/naive.db`. Drafts and [session titles](docs/persistence.md#session-titles) are stored in plain text. Set `NAIVE_DATA_DIR` to choose a different data directory.
+
+## Try it
+
+With stable Rust and Cargo installed, run this command from the repository root. To send prompts, install the [Codex CLI](https://developers.openai.com/codex/cli/), make sure `codex` is on your `PATH`, and sign in with `codex login`. Opening the picker and editing a draft work without Codex.
+
+```sh
+cargo run --locked
+```
+
+Embedded terminals use libghostty-vt. On macOS the build downloads a verified prebuilt library. On Linux install Zig 0.17 for the default source build. You can run Naive in your existing terminal emulator. See [how the terminal works](docs/terminal.md#how-the-terminal-works-today).
+
+The project picker lists visible directories directly under `~/pro`. You can also enter an absolute path or a path starting with `~/` or `./` to open a directory outside that list. Projects can live outside Git repositories.
+
+On macOS and Linux, set `NAIVE_PROJECTS` to a colon-separated list of search roots.
+
+```sh
+NAIVE_PROJECTS="$HOME/work:$HOME/personal" cargo run --locked
+```
+
+## Shell and Neovim
+
+To work without an agent, press `Esc` at the initial project picker. The following shortcuts work in normal mode, with or without a session.
+
+| Keys | Action |
+|---|---|
+| `Space t` | Open or resume an interactive shell in the current project. |
+| `Space e` | Open or resume `nvim .` in the current project. |
+| `Space o` | Switch to a running terminal or choose a directory to open in Neovim. Try typing `~/.config`. |
+| `F12` | Toggle between Naive and the most recent terminal. |
+| `Ctrl-\` then `Ctrl-n` | Return to Naive from a terminal. Clicking its bottom bar also works. |
+
+The [Lua defaults](runtime/lua/naive/defaults/keymaps.lua) use your configured leader. Without a session, the shell and editor start in the directory where you launched Naive. The editor shortcuts require `nvim` on your `PATH`.
+
+Switching views preserves unsaved edits and running processes. **Quitting Naive stops its terminals.** Save your work before confirming the second quit. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
+
+## First walkthrough
+
+1. Choose a project on first launch. Type to filter by name, move with the arrow keys or mouse wheel, then press `Enter` or click a row.
+2. The prompt is ready. Ask “Suggest two names for a function that lists projects.” Press `Enter` to send. This starts the local Codex App Server and uses your Codex account.
+3. Press `Esc`, then `Space n`. Choose the same project or another one. Send a second prompt. The sidebar shows both sessions and their activity.
+4. Press `Esc`, then `Space Space` to return. Press `i` and ask “Which name do you prefer?” to continue the first conversation.
+5. Leave an unsent draft. Quit with `q` in normal mode or `Ctrl-C` anywhere. Restart Naive to check the draft, conversation, and previous session.
+
+## Controls
+
+`Space` is the default `<leader>`. Pressing it alone leaves the screen unchanged. The picker takes keyboard focus while it is open. `Esc` dismisses it and restores focus. Spaces are literal in both the filter and the prompt.
+
+Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the focused panel. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` focuses the prompt and `i` or `Enter` starts editing. `Ctrl-k` returns to the transcript and keeps the draft and cursor position.
+
+| Normal mode | Action |
+|---|---|
+| `<leader>n` | Choose a project and start a new session in insert mode. You can also click **+ New session**. |
+| `<leader>p` | Open a project and return to its session. Clicking the header also opens this picker. |
+| `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
+| `[s` / `]s` | Move to the previous or next session in sidebar order. |
+| `i` | Edit the single-line prompt. `Enter` sends it and `Esc` returns to normal mode. |
+| `k` / `j` | Move the session cursor in the sidebar or scroll the transcript. The mouse wheel works over the transcript while editing too. |
+| `G` or `End` | Follow new output again. |
+| `x` | Interrupt the current turn. |
+| `n` | Decline the displayed request. Naive offers no approval action in this spike. |
+
+One turn can run per session. You can prepare the next draft while a turn runs. Press `Enter` again after it finishes to submit that draft. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
+
+### Lua keybindings
+
+Naive reads `~/.config/naive/init.lua` at startup, or `$XDG_CONFIG_HOME/naive/init.lua` when set. This example changes the leader to a comma, keeps `,n` for new sessions and `,,` for switching back, and moves the project picker to `,f`.
+
+```lua
+naive.g.mapleader = ","
+naive.keymap.del("n", "<leader>p")
+naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
+```
+
+You can also bind a Lua closure. This example gives `<leader>p` a short list of favorite directories.
+
+```lua
+naive.keymap.set("n", "<leader>p", function()
+  naive.ui.select({ "~/pro/naive", "~/pro/drafo" }, {
+    prompt = "Favorites",
+  }, function(path)
+    if path then naive.projects.open(path) end
+  end)
+end)
+```
+
+The [bundled pickers](runtime/lua/naive/pickers.lua) use the same [Lua selection API](docs/ui.md#lua-pickers). See [the mapping rules](docs/projects.md#modal-navigation) for more options.
+
+### Panel focus
+
+The focused panel keeps its full colors. Naive dims the other panels, including [Lua panels](docs/ui.md#text-panels-available-today). Errors and requests for input stay bright.
+
+Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (strongest). The default is `0.4`. For a subtler effect, try this setting.
+
+```lua
+naive.g.inactive_dim = 0.2
+```
+
+### Text panels
+
+Add a [text panel](docs/ui.md#text-panels-available-today) in `init.lua`. At 98 columns or wider, press `Ctrl-l` from the transcript to focus it.
+
+```lua
+naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
+```
+
+### Optional AI session titles
+
+By default, the first accepted prompt supplies a local title. To ask Codex for a short English title in the background, set a model available to your account in `init.lua`. For example, if your account supports `gpt-5.4-mini`, use this setting.
+
+```lua
+naive.g.title_model = "gpt-5.4-mini"
+```
+
+This runs one additional [Codex request](docs/persistence.md#session-titles) per new conversation. It uses your Codex credentials and skips user configuration, including custom provider settings. Omit the setting to keep titles local.
+
+## Development
+
+The monorepo uses a [Cargo workspace](Cargo.toml) with six crates and one executable, `naive`. Run development commands from the repository root.
+
+| Crate | Responsibility |
+| --- | --- |
+| [naive-core](crates/naive-core/src/lib.rs) | Tracks session identity, working directories, draft revisions, turns, messages, and pending requests. Uses only the standard library. |
+| [naive-client](crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, the picker, and commands. Depends only on `naive-core`. |
+| [naive-tui](crates/naive-tui/src/lib.rs) | Renders with Ratatui, hosts [interactive terminals](crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
+| [naive-cli](crates/naive-cli/src/main.rs) | Hosts the [Lua runtime](crates/naive-cli/src/runtime.rs), connects the client to the TUI, starts Tokio, handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
+| [naive-store](crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
+| [naive-codex](adapters/codex/src/lib.rs) | Starts one local App Server over stdio and routes replies to the original session, turn, and message. |
+
+When you edit a draft, the TUI tracks the cursor and sends the client a `SetDraft` command with the text and session ID. The core updates that session even if focus has moved. Another frontend can reuse the navigation and commands without loading Ratatui, Crossterm, or Tokio.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+To test just the shared logic, run `cargo test --locked -p naive-core -p naive-client`.
+
+### How the monorepo grows
+
+Session types live in the core. We'll extract `naive-model` when another component needs those types independently of workspace state. The first adapter and its protocol dependencies live in `adapters/codex/`.
+
+The [design notes](idea.md), [roadmap](roadmap.md), and [interactive mockup](docs/mockup.html) describe the experience we're exploring. [Application state and rendering](docs/state.md) explains how the client handles input while agents stream output. The [plugin UI design](docs/ui.md) shows how Lua plugins could compose anything from a line of text to an entire screen.
+
+Experiments under `spikes/` stay outside the workspace. The [HTML viewer](spikes/html/README.md) has its own tests.
