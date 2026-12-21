@@ -30,6 +30,22 @@ On macOS and Linux, set `NAIVE_PROJECTS` to a colon-separated list of search roo
 NAIVE_PROJECTS="$HOME/work:$HOME/personal" cargo run --locked
 ```
 
+## Command line
+
+Run `naive` to open the workspace. When working from the repository, use `cargo run --locked -- doctor` to pass a command through Cargo.
+
+| Command | Behavior |
+|---|---|
+| `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
+| `naive --clean` | Skip user configuration and use bundled defaults. Saved sessions still load from the usual database. |
+| `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. |
+| `naive doctor` | Load the selected configuration and default backend module, check executable availability and project roots, and report the data directory. |
+| `naive completions zsh` | Write a completion script to stdout. Supported shells are Bash, Elvish, Fish, PowerShell and Zsh. |
+
+Use `naive doctor --clean` to troubleshoot a broken configuration or `naive doctor --config ./test.lua` to check a replacement. Choose one of the two options. Doctor works without a TTY and leaves the session database and agent connections untouched. Missing executables and unavailable project roots produce warnings. Configuration and module errors return a nonzero exit status.
+
+To try completions in an existing Zsh session with `compinit` enabled, run `source <(naive completions zsh)`. Generation does not modify your shell configuration.
+
 ## Lua backends
 
 Codex is the [default Lua adapter](runtime/lua/naive/backends/codex/init.lua). You can [add a backend](docs/backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.

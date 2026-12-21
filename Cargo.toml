@@ -15,6 +15,8 @@ naive-core = { path = "crates/naive-core" }
 naive-client = { path = "crates/naive-client" }
 naive-tui = { path = "crates/naive-tui" }
 
+clap = { version = "4.6", features = ["derive"] }
+clap_complete = "4.6"
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
@@ -28,3 +30,4 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 tui-input = { version = "0.15", default-features = false, features = ["crossterm"] }
+which = "8"

@@ -1,6 +1,9 @@
 //! Load the bundled Lua modules and apply init.lua before entering raw mode.
 use crate::runtime::Runtime;
-use std::{env, fs, io, path::Path};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
 use mlua::{Function, Lua, Table, Value, chunk::ChunkMode};
 use naive_client::{DEFAULT_LEADER, Keymap, Panels};
@@ -15,29 +18,41 @@ pub struct Config {
     pub title_model: Option<String>,
 }
 
-pub fn load() -> io::Result<Config> {
-    let root = env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::home_dir().map(|home| home.join(".config")));
-    match root {
-        Some(root) => load_file(&root.join("naive/init.lua")),
-        None => parse_config("", None).map_err(|e| io::Error::other(e.to_string())),
+pub enum Source {
+    Bundled,
+    Default(PathBuf),
+    Explicit(PathBuf),
+}
+
+impl Source {
+    pub fn discover() -> Self {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::home_dir().map(|home| home.join(".config")))
+            .map_or(Self::Bundled, |root| {
+                Self::Default(root.join("naive/init.lua"))
+            })
+    }
+
+    pub fn load(&self) -> io::Result<Config> {
+        match self {
+            Self::Bundled => parse_config("", None).map_err(|e| io::Error::other(e.to_string())),
+            Self::Default(path) => match load_file(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    parse_config("", Some(path)).map_err(|e| io::Error::other(e.to_string()))
+                }
+                result => result,
+            },
+            Self::Explicit(path) => load_file(path),
+        }
     }
 }
 
 fn load_file(path: &Path) -> io::Result<Config> {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            return Err(io::Error::new(
-                e.kind(),
-                format!("{} · {e}", path.display()),
-            ));
-        }
-    };
-    parse_config(&source, path.parent()).map_err(|e| {
+    let source = fs::read_to_string(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", path.display())))?;
+    parse_config(&source, Some(path)).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} · {e}", path.display()),
@@ -50,9 +65,9 @@ fn parse(source: &str) -> mlua::Result<Config> {
     parse_config(source, None)
 }
 
-fn parse_config(source: &str, config_dir: Option<&Path>) -> mlua::Result<Config> {
+fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
     let lua = Lua::new();
-    if let Some(dir) = config_dir {
+    if let Some(dir) = file.and_then(Path::parent) {
         let package: Table = lua.globals().get("package")?;
         let modules = dir.join("lua");
         let modules = modules.display();
@@ -70,7 +85,10 @@ fn parse_config(source: &str, config_dir: Option<&Path>) -> mlua::Result<Config>
     naive_backend::Registry::install(&lua)?;
     lua.set_app_data(Panels::default());
     lua.load(source)
-        .set_name("@init.lua")
+        .set_name(format!(
+            "@{}",
+            file.unwrap_or(Path::new("init.lua")).display()
+        ))
         .set_mode(ChunkMode::Text)
         .exec()?;
     let panels = lua.remove_app_data::<Panels>().unwrap();

@@ -17,7 +17,7 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("init.lua");
     let mut pending = PendingKeys::default();
-    let defaults = load_file(&file).unwrap();
+    let defaults = Source::Default(file.clone()).load().unwrap();
     assert!(defaults.title_model.is_none());
     let defaults = defaults.keymap;
     assert_eq!(pending.push(&defaults, ' '), None);

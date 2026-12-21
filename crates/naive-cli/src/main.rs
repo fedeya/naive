@@ -1,10 +1,14 @@
 //! Local host. Compose the modal client with a terminal and execute its I/O requests.
+mod cli;
 mod config;
 mod projects;
 mod runtime;
 mod storage;
 
-use std::io::{self, IsTerminal};
+use std::{
+    io::{self, IsTerminal},
+    process::ExitCode,
+};
 
 use naive_backend::{Event as BackendEvent, Host};
 use naive_client::{App, Command, Effect, Msg};
@@ -15,8 +19,19 @@ use tokio::{
     time::{Duration, Instant, sleep_until},
 };
 
+fn main() -> ExitCode {
+    match cli::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("naive: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> io::Result<()> {
+async fn workspace(source: config::Source) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("Naive requires an interactive terminal"));
     }
@@ -36,7 +51,7 @@ async fn main() -> io::Result<()> {
     #[cfg(not(unix))]
     let shutdown = tokio::signal::ctrl_c();
 
-    let config = config::load()?;
+    let config = source.load()?;
     let dir = naive_store::data_dir()?;
     let local = naive_store::Store::open(&dir)
         .and_then(storage::open)

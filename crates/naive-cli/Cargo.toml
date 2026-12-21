@@ -9,12 +9,15 @@ name = "naive"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+clap_complete.workspace = true
 mlua.workspace = true
 naive-client.workspace = true
 naive-backend.workspace = true
 naive-store.workspace = true
 naive-tui.workspace = true
 tokio.workspace = true
+which.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

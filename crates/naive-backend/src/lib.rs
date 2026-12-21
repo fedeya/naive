@@ -94,6 +94,21 @@ impl Registry {
 }
 
 impl Provider {
+    /// Read the module declaration without opening a connection or starting a child.
+    pub fn program(&self) -> Result<Option<String>> {
+        let (_lua, module) = self.load()?;
+        module.get::<mlua::Function>("connect")?;
+        let command = module.get::<Option<Vec<String>>>("command")?;
+        command
+            .map(|args| {
+                args.into_iter()
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| mlua::Error::runtime("Empty backend command"))
+            })
+            .transpose()
+    }
+
     fn load(&self) -> Result<(Lua, Table)> {
         let lua = Lua::new();
         let package = lua.globals().get::<Table>("package")?;
