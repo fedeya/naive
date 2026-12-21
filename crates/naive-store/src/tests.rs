@@ -1,6 +1,7 @@
 use super::*;
 use naive_client::{
-    Action, Anchor, App, Command, ConversationRef, Effect, Msg, SavedSession, SavedState,
+    Action, AgentEvent, Anchor, App, Change, Command, ConversationRef, Effect, HistoricalTurn, Msg,
+    Outcome, RunId, SavedSession, SavedState,
 };
 
 fn reference(provider: &str, native_id: &str) -> ConversationRef {
@@ -18,18 +19,22 @@ fn two_projects() -> SavedState {
                 title: Some("Review the API".into()),
                 draft: "café 🍊".into(),
                 conversation: Some(reference("codex", "a")),
+                anchor_item_id: Some("reply".into()),
                 anchor: Some(Anchor {
                     turn: 2,
                     item: 1,
                     offset: 35,
                 }),
+                activity: 3,
             },
             SavedSession {
                 directory: "/home/app".into(),
                 title: None,
                 draft: "draft b".into(),
                 conversation: None,
+                anchor_item_id: None,
                 anchor: None,
+                activity: 0,
             },
         ],
         active: Some(1),
@@ -240,16 +245,14 @@ async fn switching_references_keeps_old_links_and_rolls_back_cross_session_bindi
 }
 
 #[tokio::test]
-async fn second_writer_and_newer_formats_fail_without_resetting_the_database() {
+async fn newer_formats_fail_without_resetting_the_database() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
-    assert!(
-        matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
-    );
     sqlx::query("PRAGMA user_version = 2147483647")
         .execute(&mut db.connection)
         .await
         .unwrap();
+    assert!(Store::open(dir.path()).await.is_err());
     drop(db);
     assert!(Store::open(dir.path()).await.is_err());
     let mut c = connect(dir.path()).await;
@@ -258,6 +261,222 @@ async fn second_writer_and_newer_formats_fail_without_resetting_the_database() {
         .await
         .unwrap();
     assert_eq!(version, i64::from(i32::MAX));
+}
+
+#[tokio::test]
+async fn migrations_wait_for_running_clients_and_older_clients_keep_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    legacy_database(dir.path(), 2).await;
+    let other = private_file(&dir.path().join("naive.lock")).unwrap();
+    let blocked = async || matches!(Store::open(dir.path()).await, Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+    // A client on the current format shares the lock, so the schema cannot move.
+    other.try_lock_shared().unwrap();
+    assert!(blocked().await);
+    other.unlock().unwrap();
+    // Releases that supported a single client hold it exclusively.
+    other.try_lock().unwrap();
+    assert!(blocked().await);
+    other.unlock().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    assert_eq!(db.load().await.unwrap().sessions[0].draft, "next draft");
+}
+
+#[tokio::test]
+async fn several_clients_can_create_the_database_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Store::open(dir.path());
+    let (a, b, c) = tokio::join!(open(), open(), open());
+    for db in [a, b, c] {
+        assert!(db.unwrap().load().await.unwrap().sessions.is_empty());
+    }
+}
+
+struct Client {
+    db: Store,
+    app: App,
+    saved: SavedState,
+}
+
+impl Client {
+    async fn open(dir: &Path) -> Self {
+        let mut db = Store::open(dir).await.unwrap();
+        let (mut app, first) = App::restore(db.load().await.unwrap());
+        app.locks = Some(Box::new(db.locks()));
+        let saved = app.saved_state();
+        app.update(Msg::Command(first));
+        Self { db, app, saved }
+    }
+
+    async fn save(&mut self) {
+        let state = self.app.saved_state();
+        self.db.save(&self.saved, &state).await.unwrap();
+        self.saved = state;
+    }
+
+    async fn sync(&mut self) -> Effect {
+        let rows = self.db.poll().await.unwrap().expect("another client wrote");
+        self.app.update(Msg::Synced(rows)).effect
+    }
+
+    fn edit(&mut self, index: usize, text: &str) {
+        self.app.dispatch(Command::SetDraft {
+            session: self.app.sessions()[index].id,
+            text: text.into(),
+        });
+    }
+
+    fn drafts(&self) -> Vec<&str> {
+        self.app
+            .sessions()
+            .iter()
+            .map(|s| s.draft.as_str())
+            .collect()
+    }
+
+    fn agent(&mut self, run: RunId, change: Change) {
+        self.app
+            .update(Msg::Agent(AgentEvent::Turn { run, change }));
+    }
+}
+
+#[tokio::test]
+async fn clients_creating_sessions_together_keep_both_and_see_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    let mut b = Client::open(dir.path()).await;
+    // Both use local index 0 before either one has saved.
+    a.app.open("/a".into());
+    a.edit(0, "from a");
+    b.app.open("/b".into());
+    b.edit(0, "from b");
+    a.save().await;
+    b.save().await;
+    a.sync().await;
+    b.sync().await;
+    assert_eq!(a.drafts(), ["from a", "from b"]);
+    assert_eq!(b.drafts(), ["from b", "from a"]);
+    // Merged rows are not local changes, so saving them cannot wake the other client.
+    a.save().await;
+    b.save().await;
+    assert_eq!(a.db.poll().await.unwrap(), None);
+    assert_eq!(b.db.poll().await.unwrap(), None);
+
+    let mut c = Client::open(dir.path()).await;
+    assert_eq!(c.drafts(), ["from a", "from b"]);
+    // Each client keeps writing to its own row despite the different order.
+    a.edit(0, "a again");
+    b.edit(0, "b again");
+    b.save().await;
+    a.save().await;
+    c.sync().await;
+    assert_eq!(c.drafts(), ["a again", "b again"]);
+}
+
+#[tokio::test]
+async fn one_client_writes_a_session_until_it_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    a.app.open("/work".into());
+    a.edit(0, "draft");
+    a.save().await;
+
+    let mut b = Client::open(dir.path()).await;
+    assert_eq!(
+        b.app.notice(),
+        Some("Active in another Naive window · read only")
+    );
+    b.edit(0, "overwrite");
+    assert_eq!(b.drafts(), ["draft"]);
+    assert_eq!(b.app.dispatch(Command::Submit), Effect::None);
+    assert!(b.app.current().unwrap().turns.is_empty());
+
+    a.edit(0, "newer");
+    a.save().await;
+    b.sync().await;
+    assert_eq!(b.drafts(), ["newer"]);
+    drop(a);
+    b.edit(0, "taken over");
+    b.save().await;
+    assert_eq!(b.app.notice(), None);
+    assert_eq!(Client::open(dir.path()).await.drafts(), ["taken over"]);
+}
+
+#[tokio::test]
+async fn reading_a_session_saves_its_position_without_taking_or_reverting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    a.app.open("/work".into());
+    a.edit(0, "old");
+    a.save().await;
+    let mut b = Client::open(dir.path()).await;
+    a.edit(0, "new");
+    a.save().await;
+    // B has not synced yet, so its snapshot still carries the old draft.
+    let mut state = b.app.saved_state();
+    let anchor = Some(Anchor {
+        turn: 0,
+        item: 0,
+        offset: 7,
+    });
+    state.sessions[0].anchor = anchor;
+    b.db.save(&b.saved, &state).await.unwrap();
+    a.edit(0, "newest");
+    a.save().await;
+    let row = b.db.load().await.unwrap().sessions.remove(0);
+    assert_eq!((row.draft.as_str(), row.anchor), ("newest", anchor));
+}
+
+#[tokio::test]
+async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    a.app.open("/work".into());
+    a.edit(0, "question");
+    a.save().await;
+    let mut b = Client::open(dir.path()).await;
+
+    let Effect::Agent(Action::Submit(submission)) = a.app.dispatch(Command::Submit) else {
+        panic!("expected a turn");
+    };
+    let conversation = reference("codex", "thread");
+    let load = Effect::Agent(Action::LoadHistory {
+        session: b.app.sessions()[0].id,
+        conversation: conversation.clone(),
+    });
+    a.agent(submission.run, Change::Started(conversation.clone()));
+    a.save().await;
+    assert_eq!(b.sync().await, load);
+    assert_eq!(b.app.sessions()[0].title.as_deref(), Some("question"));
+
+    // The turn finishes while B is still reading, so one read is not enough.
+    a.agent(submission.run, Change::Finished(Outcome::Completed));
+    a.save().await;
+    assert_eq!(b.sync().await, Effect::None);
+    let history = |b: &mut Client, turns: usize| {
+        b.app
+            .update(Msg::Agent(AgentEvent::History {
+                session: b.app.sessions()[0].id,
+                conversation: conversation.clone(),
+                result: Ok((0..turns)
+                    .map(|_| HistoricalTurn {
+                        prompt: "question".into(),
+                        items: vec![],
+                        outcome: Outcome::Completed,
+                    })
+                    .collect()),
+            }))
+            .effect
+    };
+    assert_eq!(history(&mut b, 0), load);
+    assert_eq!(history(&mut b, 1), Effect::None);
+    assert_eq!(b.app.sessions()[0].turns.len(), 1);
+
+    // An unrelated edit does not read the history again. Neither does the owner.
+    a.edit(0, "next");
+    a.save().await;
+    assert_eq!(b.sync().await, Effect::None);
+    assert_eq!(b.drafts(), ["next"]);
+    assert!(!a.app.sessions()[0].outdated());
 }
 
 #[tokio::test]

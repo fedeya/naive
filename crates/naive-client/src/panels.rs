@@ -148,6 +148,13 @@ impl Panels {
         self.get(id)?.view.as_ref()
     }
 
+    pub(crate) fn views_mut(&mut self) -> impl Iterator<Item = &mut ViewState> {
+        self.registry
+            .entries
+            .values_mut()
+            .filter_map(|p| p.view.as_mut())
+    }
+
     pub(crate) fn window_mut(&mut self, id: WindowId) -> Option<&mut ViewState> {
         self.registry.entries.get_mut(&id)?.view.as_mut()
     }

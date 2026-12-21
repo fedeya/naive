@@ -15,6 +15,9 @@ pub enum Binding {
     Up,
     Down,
     Follow,
+    ToggleFold,
+    PreviousTool,
+    NextTool,
     Panel(Direction),
     Callback(usize),
 }
@@ -32,6 +35,9 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("<C-l>", "panels.right", Binding::Panel(Direction::Right)),
     ("[s", "sessions.previous", Binding::Previous),
     ("]s", "sessions.next", Binding::Next),
+    ("za", "transcript.toggle_fold", Binding::ToggleFold),
+    ("[i", "transcript.previous_tool", Binding::PreviousTool),
+    ("]i", "transcript.next_tool", Binding::NextTool),
     ("<leader><leader>", "sessions.alternate", Binding::Alternate),
 ];
 
@@ -80,6 +86,10 @@ impl Keymap {
             map.bind(keys, action);
         }
         map
+    }
+
+    pub fn leader(&self) -> char {
+        self.leader
     }
 
     fn expand(&self, keys: &str) -> String {

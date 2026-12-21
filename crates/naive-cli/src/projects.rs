@@ -46,10 +46,11 @@ pub fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
     paths
 }
 
-pub async fn resolve(path: &Path) -> io::Result<PathBuf> {
+/// A relative path starts where the user ran `naive`.
+pub async fn resolve(base: &Path, path: &Path) -> io::Result<PathBuf> {
     let expanded = match (path.strip_prefix("~"), env::home_dir()) {
         (Ok(rest), Some(home)) => home.join(rest),
-        _ => path.to_owned(),
+        _ => base.join(path),
     };
     let path = tokio::fs::canonicalize(expanded).await?;
     if !tokio::fs::metadata(&path).await?.is_dir() {
@@ -75,10 +76,10 @@ mod tests {
             [app.canonicalize().unwrap()]
         );
         assert_eq!(
-            resolve(&app.join("..").join("app")).await.unwrap(),
+            resolve(&app, Path::new("../app")).await.unwrap(),
             app.canonicalize().unwrap()
         );
-        assert!(resolve(&file).await.is_err());
+        assert!(resolve(&app, &file).await.is_err());
     }
 
     #[cfg(unix)]

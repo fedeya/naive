@@ -16,7 +16,7 @@ use crate::{config::Source, projects};
     name = "naive",
     bin_name = "naive",
     version,
-    after_help = "Run without a command to open the workspace."
+    after_help = "Run without a command to open the workspace. Every terminal shows the same one."
 )]
 struct Cli {
     /// Use bundled defaults and skip user configuration.
@@ -27,6 +27,10 @@ struct Cli {
     #[arg(long, global = true, value_name = "FILE", value_hint = ValueHint::FilePath)]
     config: Option<PathBuf>,
 
+    /// Open an independent workspace that ends with this terminal.
+    #[arg(long)]
+    standalone: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -36,6 +40,14 @@ enum Command {
     /// Control the focused Naive split from an embedded terminal.
     #[command(subcommand)]
     Window(crate::ipc::Window),
+    /// Stop the workspace running in the background.
+    Stop {
+        /// Also end running agents and terminals. Unsaved edits are lost.
+        #[arg(long)]
+        force: bool,
+    },
+    #[command(hide = true)]
+    Server,
     /// Check configuration, backend, local tools and paths.
     Doctor,
     /// Write a shell completion script to stdout.
@@ -73,10 +85,21 @@ pub fn run() -> io::Result<()> {
     } else {
         Source::discover()
     };
-    if matches!(args.command, Some(Command::Doctor)) {
-        doctor(source, &mut io::stdout().lock())
-    } else {
-        crate::workspace(source)
+    match args.command {
+        Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
+        #[cfg(unix)]
+        Some(Command::Stop { force }) => {
+            println!("{}", crate::daemon::stop(&source, force)?);
+            Ok(())
+        }
+        #[cfg(unix)]
+        Some(Command::Server) => crate::serve(source),
+        #[cfg(not(unix))]
+        Some(Command::Stop { .. } | Command::Server) => Err(io::Error::other(
+            "A background workspace requires Unix sockets",
+        )),
+        _ if args.standalone => crate::standalone(source),
+        _ => crate::shared(source),
     }
 }
 

@@ -1,0 +1,77 @@
+# Tool calls in the transcript
+
+**Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. The native fallback shows a single header for successful commands. Running, failed and interrupted commands can also show up to two lines from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
+
+Press `Ctrl-k` from the prompt to move toward the transcript. The focused conversation highlights a tool header. Use `[i` and `]i` to move between tools and `za` to toggle the output. The keyboard target defaults to the latest visible tool while following and the first visible tool when reading history. Press `G` to follow again.
+
+```text
+Codex   I'll check how position is restored.
+  ▸ Read    crates/naive-store/src/sessions.rs
+  ▸ Search  anchor_item in crates/
+  ▾ Shell   cargo test -p naive-store                  failed · exit 101
+      thread 'restore_anchor' panicked at src/tests.rs:116
+      assertion failed: left == right
+Codex   The old position now points at a tool call.
+```
+
+A successful read takes one line. A failure shows a short diagnostic even when the rest is folded. Clicking a header focuses its window and toggles that item. The commands `transcript.toggle_fold`, `transcript.previous_tool` and `transcript.next_tool` are remappable with `naive.keymap.set`. A second split can keep following the agent.
+
+## What the clients do
+
+| Client | Implementation | What to borrow |
+|---|---|---|
+| Codex CLI | [Markdown streaming](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/tui/src/streaming/controller.rs#L1-L31) separates stable scrollback from a mutable tail. [Command output](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/tui/src/exec_cell/live_output.rs#L6-L53) uses a bounded preview that also handles a line with no newline. [An execution cell](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/tui/src/exec_cell/model.rs#L233-L266) routes chunks by call ID and recognizes exploration. | Cache stable content independently. Bound both bytes and lines for tool previews. Each Naive window needs its own scroll position. |
+| OpenCode TUI | [A weighted slice of rows](https://github.com/anomalyco/opencode/blob/db1913c6a78a9728f29d502504f295e827e022f2/packages/tui/src/routes/session/index.tsx#L494-L511) feeds a [scrollbox](https://github.com/anomalyco/opencode/blob/db1913c6a78a9728f29d502504f295e827e022f2/packages/tui/src/routes/session/index.tsx#L1865-L1906). When a group opens, it can [hold the header on its screen row](https://github.com/anomalyco/opencode/blob/db1913c6a78a9728f29d502504f295e827e022f2/packages/tui/src/routes/session/index.tsx#L1114-L1128). | Anchor the header under the pointer while expanding. Keep following the end and reading history as distinct behaviors. |
+| Pi | [Partial and final results](https://github.com/earendil-works/pi/blob/0f4cef67ba340911232e75aa98f378e8e7238126/packages/coding-agent/src/modes/interactive/interactive-mode.ts#L3899-L3916) update the same tool component. [Call and result renderers](https://github.com/earendil-works/pi/blob/0f4cef67ba340911232e75aa98f378e8e7238126/packages/coding-agent/src/modes/interactive/components/tool-execution.ts#L108-L149) get expansion, partial state and previous components. [Fallbacks](https://github.com/earendil-works/pi/blob/0f4cef67ba340911232e75aa98f378e8e7238126/packages/coding-agent/src/modes/interactive/components/tool-execution.ts#L305-L349) keep a broken renderer local to the call. | Give bundled and user renderers the same API. Keep large output behind a host handle so an override can change just the label. |
+| T3 Code | [Work groups](https://github.com/pingdotgg/t3code/blob/6f4d140db2d22bba2911d67870ea2f596a10d603/apps/web/src/components/chat/MessagesTimeline.logic.ts#L2248-L2267) retain their underlying entries. An [incremental projection](https://github.com/pingdotgg/t3code/blob/6f4d140db2d22bba2911d67870ea2f596a10d603/apps/web/src/components/chat/useTimelineRows.ts#L51-L92) feeds a [virtualized list](https://github.com/pingdotgg/t3code/blob/6f4d140db2d22bba2911d67870ea2f596a10d603/apps/web/src/components/chat/MessagesTimeline.tsx#L1935-L1959). [Expanding a group](https://github.com/pingdotgg/t3code/blob/6f4d140db2d22bba2911d67870ea2f596a10d603/apps/web/src/components/chat/MessagesTimeline.tsx#L587-L610) can pause following and anchor it. | Derive groups for display. Keep each command addressable for navigation, copying and opening references. |
+
+## What survives a Codex restart
+
+I tested `codex-cli 0.177.3` with a temporary home, a real App Server over stdio and a local stub for the model's Responses API. The stub requested one `exec_command` followed by an assistant reply. Codex ran the command in a read-only sandbox. After restarting App Server I requested `thread/turns/list` with `itemsView = "full"`. These observations cover three runs with fresh threads.
+
+| Command | Live output deltas | Completed command | After restart |
+|---|---|---|---|
+| `cat sample.txt`, short file | One chunk | 17 bytes, exit 0 | Same ID and output |
+| `cat sample.txt`, one long line | None | 131,073 bytes, exit 0 | Same ID, 65,536 bytes with a truncation marker |
+| `cat missing.txt` | None | 44 bytes, exit 1, failed | Same ID and diagnostic |
+
+In all three runs, `turn/completed` contained only the assistant message in its summary. The full history contained the prompt, command and reply. The [persistence limit](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/rollout/src/policy.rs#L24-L28) applies to [paginated command history](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/rollout/src/policy.rs#L280-L294). An expanded view can show what the provider retained. Preserve any truncation marker. Keep [SQLite](persistence.md) for local metadata.
+
+The [App Server protocol](https://learn.chatgpt.com/docs/app-server) supplies [command metadata](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem.ts#L61-L99) and best-effort [actions](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/schema/typescript/v2/CommandAction.ts#L1-L7). In these runs even the failed read had a `read` action. Use `Read`, `Search` or `List` for an unambiguous action. Fall back to `Shell` for unknown or mixed commands. Keep the actual command and working directory available on expansion. The action describes intent. Success comes from the result.
+
+## Rendering tools
+
+1. **Backend Lua** decodes `item/started`, `item/commandExecution/outputDelta` and `item/completed`. Share the snapshot decoder with the [history reader](../runtime/lua/naive/backends/codex/history.lua). Keep the [request channel](backends.md#interactive-requests) separate. Rendering a command confers no permission to execute or approve it.
+2. **Rust** keeps items in first-seen order within a [turn](../crates/naive-core/src/turn.rs), indexed by run and item ID. A snapshot updates metadata in place. Append chunks by ID. A supplied final body replaces partial output, including when explicitly empty. If absent, preserve available chunks. Accept a completion with no prior chunks. Keep existing message-only backends working.
+3. **UI Lua** renders a single summary line per visible tool. The [default renderer](../runtime/lua/naive/transcript.lua) uses command metadata to show the complete command when expanded. The host handles body wrapping, preview limits, folding, scrolling and click targets. Missing or invalid renderers fall back to a native header for that item.
+
+```lua
+-- Backend worker, at three different points in a command's lifetime.
+run:item({ id = "a", kind = "command", status = "running", title = "cargo test" })
+run:delta("a", "running 2 tests\n")
+run:item({ id = "a", kind = "command", status = "completed",
+  title = "cargo test", text = "running 2 tests\n2 passed\n" })
+```
+
+In `init.lua`, register a renderer by kind. It receives `id`, `kind`, `title`, `status` and optional `data`. The view supplies `width` and `expanded`. Return a summary string or a line of spans. Regular messages and tool output stay native. Registration returns the previous function so extensions can wrap it.
+
+```lua
+naive.transcript.register("command", function(item, view)
+  return {
+    summary = {
+      naive.ui.span(view.expanded and "▾ " or "▸ ", "info"),
+      naive.ui.span(item.title),
+      naive.ui.span("  " .. item.status, "accent"),
+    },
+  }
+end)
+```
+
+## Verification and remaining work
+
+The [offline replay](../crates/naive-backend/src/replay.rs) covers interleaved commands, a final-only result, null and empty bodies, interruption and full history. A separate terminal check used the real App Server with a local model stub. Reading one existing file and one missing file produced the same command headers, exit code and error preview before and after restarting Naive.
+
+- If a process [finishes after another turn starts](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L770-L780), keep its original identity. The [current router](../runtime/lua/naive/backends/codex/init.lua) only tracks the active turn. Reconcile unresolved calls from history before supporting live background updates.
+- The [split test](../crates/naive-tui/src/view/windows.rs) checks keyboard and mouse folds in two windows. They share wrapped content at equal widths. Each window keeps its own expanded items, selection and anchor. Folds last for the life of the window.
+- The [anchor tests](../crates/naive-client/src/state.rs) cover older message-only ordinals and ID-based restoration with a positional fallback for [legacy synthesized IDs](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L551-L561).
+- Run the [100,000-item workload](ui.md#tests-before-stabilizing-the-api). Count bytes copied into UI Lua, items measured and input latency separately for append, expand and resize. A folded log growing off screen should need no body transfer to UI Lua. Measure this before choosing a more elaborate layout index or adding automatic grouping.

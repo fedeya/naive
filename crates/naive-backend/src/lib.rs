@@ -120,6 +120,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/codex/init.lua"),
             ),
             (
+                "naive.backends.codex.command",
+                include_str!("../../../runtime/lua/naive/backends/codex/command.lua"),
+            ),
+            (
                 "naive.backends.codex.history",
                 include_str!("../../../runtime/lua/naive/backends/codex/history.lua"),
             ),

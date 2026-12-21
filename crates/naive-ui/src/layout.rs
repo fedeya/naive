@@ -18,6 +18,16 @@ pub struct Node<T> {
 impl<T> Node<T> {
     /// Resolve the complete tree before handing any rectangles to a frontend.
     pub fn layout(self, width: u16, height: u16) -> Result<Vec<(T, Bounds)>, TaffyError> {
+        self.layout_measured(width, height, |_, _| None)
+    }
+
+    /// A column child can request its content height once the actual width is known.
+    pub fn layout_measured(
+        self,
+        width: u16,
+        height: u16,
+        measure: impl Fn(&T, u16) -> Option<u16>,
+    ) -> Result<Vec<(T, Bounds)>, TaffyError> {
         let mut tree = TaffyTree::<()>::new();
         let mut leaves = Vec::new();
         let root = Self {
@@ -26,13 +36,34 @@ impl<T> Node<T> {
             ..self
         }
         .build(&mut tree, &mut leaves, true)?;
-        tree.compute_layout(
-            root,
-            Size {
-                width: AvailableSpace::Definite(width.into()),
-                height: AvailableSpace::Definite(height.into()),
-            },
-        )?;
+        let space = Size {
+            width: AvailableSpace::Definite(width.into()),
+            height: AvailableSpace::Definite(height.into()),
+        };
+        tree.compute_layout(root, space)?;
+        let mut resized = false;
+        for (leaf, id) in &leaves {
+            let Some(parent) = tree.parent(*id) else {
+                continue;
+            };
+            if tree.style(parent)?.flex_direction != FlexDirection::Column {
+                continue;
+            }
+            let size = tree.layout(*id)?.size;
+            if let Some(rows) = measure(leaf, size.width as u16)
+                && rows != size.height as u16
+            {
+                let mut style = tree.style(*id)?.clone();
+                style.size.height = length(f32::from(rows));
+                style.flex_basis = style.size.height;
+                style.flex_grow = 0.;
+                tree.set_style(*id, style)?;
+                resized = true;
+            }
+        }
+        if resized {
+            tree.compute_layout(root, space)?;
+        }
         leaves
             .into_iter()
             .map(|(value, id)| {

@@ -33,7 +33,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `n` | `naive.requests.decline` | Decline the first request if it offers that action. |
-| `q` | `quit` | Save and exit. |
+| `q` | `quit` | Save and [detach this terminal](server.md). |
 
 `<leader>` defaults to Space. A partial mapping opens a [key preview](ui.md#key-preview) after a short pause. `Esc` or an unmatched key clears it without executing a command or changing focus. In a prompt or filter, printable keys enter text.
 

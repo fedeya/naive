@@ -8,20 +8,30 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 
 | Owner | Durable data |
 |---|---|
-| SQLite `sessions` | Local ID, resolved working directory, title, draft, reading anchor, and active conversation ID |
+| SQLite `sessions` | Durable ID, resolved working directory, title, draft, reading anchor, finished turn count, and active conversation ID |
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `navigation` | Active and previous session IDs |
 | Codex | The thread and its original turns and messages |
 
-Drafts and titles are stored as plain text. On Unix, Naive creates the data directory with mode `0700` and the database and lock file with mode `0600`. A process holds an OS lock on `naive.lock` while it owns the workspace. A second process using that directory reports the conflict. Another directory isolates Naive's metadata. Codex still uses its own profile.
+Drafts and titles are stored as plain text. On Unix, Naive creates the data directory with mode `0700` and the database and lock files with mode `0600`. Another directory isolates Naive's metadata. Codex still uses its own profile.
+
+## Separate workspaces
+
+Terminals normally [share one running workspace](server.md), so they need none of these rules. The rules apply to processes that use the same data directory independently, through `--standalone`, `--clean` or another `--config`. They share the session list, and a session created in one appears in the others.
+
+**One process writes to each session.** The first edit or prompt takes an OS lock on `sessions/<id>.lock` and keeps it until that process exits, even after a crash. Other workspaces can read and scroll the session. Editing or submitting there leaves the draft unchanged and shows **Active in another Naive window · read only**. Without this rule, two App Servers could resume one thread and diverge. The [locks](../crates/naive-store/src/locks.rs) also translate between durable IDs and each client's own session order, because two processes can create sessions at the same time.
+
+**Changes arrive by polling.** Every 250 ms the [writer](../crates/naive-cli/src/storage.rs) checks SQLite's [`data_version`](https://www.sqlite.org/pragma.html#pragma_data_version), which changes only after another connection commits. It then sends the saved sessions to the client, which adopts drafts, titles and conversations it does not own. The `activity` column counts finished turns. When it changes, a workspace showing that session reads the history from the provider again. Text that is still streaming, pending approvals and live status stay in the workspace running the turn.
+
+**Each save writes only local changes.** Reading positions and the last active session are shared, so the last one to move wins. If a workspace exits and you edit its session in another before the next poll, the second can replace the final edit.
 
 ## Schema migrations
 
-Naive opens a single asynchronous SQLx connection after acquiring the workspace lock. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
+Each client opens one asynchronous SQLx connection and holds a shared lock on `naive.lock`. A migration needs that lock exclusively, so the schema cannot change under a running workspace. If one from an incompatible version is running, startup stops after two seconds and asks you to close it. The binary embeds the [SQL migrations](../crates/naive-store/migrations) at build time. Starting the workspace applies pending migrations automatically. Building and running Naive requires neither a development database nor the SQLx CLI.
 
 Earlier releases recorded migrations 1 and 2 in SQLite's `user_version`. On first open, the [store](../crates/naive-store/src/lib.rs) registers those completed migrations with SQLx and applies any remaining ones in the same transaction. Later launches verify the checksums in `_sqlx_migrations`. A failed migration rolls back and stops startup.
 
-To change the schema, add the next numbered file under `crates/naive-store/migrations/`, such as `003_example.sql`. Set `PRAGMA user_version = 3` at the end of that migration so older binaries can detect the newer format. Keep applied files unchanged. Run `cargo test -p naive-store` to exercise fresh installs and upgrades.
+To change the schema, add the next numbered file under `crates/naive-store/migrations/`, such as `005_example.sql`. Set `PRAGMA user_version = 5` at the end of that migration so older binaries can detect the newer format. Keep applied files unchanged. Run `cargo test -p naive-store` to exercise fresh installs and upgrades.
 
 ## Session titles
 
@@ -37,19 +47,21 @@ The [version 2 migration](../crates/naive-store/migrations/002_titles.sql) adds 
 
 Suppose session 7 opens a project and sends its first prompt. SQLite gives the new conversation a local ID of 12. Session 7 points at conversation 12. Row 12 links back to session 7 and stores the pair `(codex, <native thread ID>)`. Only the native ID goes to Codex for history reads and resumption.
 
-The [schema](../crates/naive-store/migrations/001_sessions.sql) uses a composite foreign key to ensure that a session can only select one of its own conversations. A provider and native ID pair belongs to one local session. Changing the active link preserves earlier rows. Session IDs currently follow append order and the loader checks that order. Several sessions can share a directory. Each keeps its own draft, reading anchor, and conversation link. [Conversation splits](ui.md#conversation-windows) keep separate anchors in memory. SQLite stores the last focused transcript’s anchor per session. Window IDs, split layouts, turn selections and zoom state are client-local. Switching providers and combining histories are future work.
+The [schema](../crates/naive-store/migrations/001_sessions.sql) uses a composite foreign key to ensure that a session can only select one of its own conversations. A provider and native ID pair belongs to one local session. Changing the active link preserves earlier rows. Durable session IDs follow the order in which clients save them. Several sessions can share a directory. Each keeps its own draft, reading anchor, and conversation link. [Conversation splits](ui.md#conversation-windows) keep separate anchors in memory. SQLite stores the last focused transcript’s anchor per session. Window IDs, split layouts, turn selections and zoom state are client-local. Switching providers and combining histories are future work.
 
 T3 Code informed this separation. Its [application thread](https://github.com/pingdotgg/t3code/blob/9528e0d2342a04286a254194fe3db202ea9ba93f/apps/server/src/persistence/Migrations/055_OrchestrationV2.ts#L55-L83) selects an active [provider thread](https://github.com/pingdotgg/t3code/blob/9528e0d2342a04286a254194fe3db202ea9ba93f/apps/server/src/persistence/Migrations/055_OrchestrationV2.ts#L129-L175). Its [session manager](https://github.com/pingdotgg/t3code/blob/9528e0d2342a04286a254194fe3db202ea9ba93f/apps/server/src/orchestration-v2/ProviderSessionManager.ts#L458-L467) can identify a loaded thread by driver and native ID and [resume it when needed](https://github.com/pingdotgg/t3code/blob/9528e0d2342a04286a254194fe3db202ea9ba93f/apps/server/src/orchestration-v2/ProviderSessionManager.ts#L3040-L3056). Its [provider switch logic](https://github.com/pingdotgg/t3code/blob/9528e0d2342a04286a254194fe3db202ea9ba93f/apps/server/src/orchestration-v2/ProviderSwitchService.ts#L156-L176) distinguishes resumption from creating a conversation with a handoff. Naive keeps its running adapter and pending requests in memory. The current schema covers durable links only.
+
+The [version 3 migration](../crates/naive-store/migrations/003_anchor_item_id.sql) adds the backend item ID to the saved reading position. When history loads, Naive finds that ID within the saved turn, falling back to its ordinal if the ID changed. An older nonzero ordinal without an ID counts only assistant messages, so inserting commands before a reply preserves its location.
 
 ## Restart behavior
 
 1. The [client](../crates/naive-client/src/state.rs) restores the last active session in normal mode. With an empty database it opens the picker. Drafts and navigation work without an agent.
-2. The first time a linked session receives focus, the [adapter](../runtime/lua/naive/backends/codex/history.lua) reads its history using `thread/turns/list` in ascending pages of 50 turns. The TUI displays user text and agent messages. Other sessions load when selected, even within the same project. Loading history never submits a prompt.
+2. The first time a linked session receives focus, the [adapter](../runtime/lua/naive/backends/codex/history.lua) reads its history using `thread/turns/list` in ascending pages of 50 turns. The TUI displays user text, agent messages and command records. Other sessions load when selected, even within the same project. Loading history never submits a prompt.
 3. The next explicit submission calls [`thread/resume`](https://learn.chatgpt.com/docs/app-server) with the saved native ID, project directory, and read-only policy. The [router](../runtime/lua/naive/backends/codex/init.lua) checks the returned ID before sending `turn/start`. A missing or mismatched thread leaves the draft and reference intact. A failed history read can be retried with `Enter`.
-4. The [writer](../crates/naive-cli/src/storage.rs) batches edits in 75 ms windows. A transaction saves changed sessions, conversation links, and navigation together. Streamed text stays out of SQLite. On normal exit the host waits for the last snapshot. A crash can lose uncommitted edits. A write failure displays a warning and produces an error on exit.
+4. The [writer](../crates/naive-cli/src/storage.rs) batches edits in 75 ms windows. A transaction saves the changed fields, conversation links, and navigation together. Streamed text stays out of SQLite. On normal exit the host waits for the last snapshot. A crash can lose uncommitted edits. A write failure displays a warning and produces an error on exit.
 
-Exiting closes App Server. The next launch reads saved turns and treats any unfinished turn as interrupted. Nothing resends automatically. A daemon that keeps agents working after the TUI closes remains part of [phase 2](../roadmap.md#phase-2-directing-agents). Earlier builds requested ephemeral threads and kept no database, so they left no references to migrate.
+Detaching a terminal [keeps the workspace and its agents running](server.md). Stopping the workspace closes App Server. The next start reads saved turns and treats any unfinished turn as interrupted. Nothing resends automatically. Earlier builds requested ephemeral threads and kept no database, so they left no references to migrate.
 
 ## Verification
 
-The [store tests](../crates/naive-store/src/tests.rs) cover reopening, navigation, cross-session conflicts, schema versions, and file permissions. The [protocol tests](../crates/naive-backend/src/replay.rs) cover pagination, missing threads, incorrect resume IDs, and interrupted turns. The opt-in [live test](../crates/naive-backend/tests/live.rs) starts a second App Server, loads two histories from their saved references, and sends a follow-up to the first thread.
+The [store tests](../crates/naive-store/src/tests.rs) cover reopening, navigation, several clients, cross-session conflicts, schema versions, and file permissions. The [protocol tests](../crates/naive-backend/src/replay.rs) cover pagination, missing threads, incorrect resume IDs, and interrupted turns. The opt-in [live test](../crates/naive-backend/tests/live.rs) starts a second App Server, loads two histories from their saved references, and sends a follow-up to the first thread.

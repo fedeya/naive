@@ -7,3 +7,5 @@ publish.workspace = true
 [dependencies]
 naive-client.workspace = true
 taffy.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true

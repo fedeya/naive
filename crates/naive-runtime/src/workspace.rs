@@ -1,7 +1,7 @@
 //! Lua owns layout and content. Only visible rows and stable action keys reach the frontend.
 use std::collections::{HashMap, HashSet};
 
-use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData};
+use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserData};
 
 use naive_client::{
     AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, PanelId, Picker,
@@ -101,7 +101,7 @@ impl Scene {
                 self.size = None
             }
             Msg::Agent(AgentEvent::Turn {
-                change: Change::Delta { .. } | Change::Final { .. },
+                change: Change::Item(_) | Change::Delta { .. } | Change::Final { .. },
                 ..
             })
             | Msg::Command(Command::ScrollPanel { .. } | Command::SetField(..))
@@ -111,6 +111,14 @@ impl Scene {
             }
             _ => self.size = None,
         }
+    }
+
+    pub fn modal_input(&self, id: PanelId) -> bool {
+        self.sources
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.input.as_ref())
+            .is_some_and(|input| input.vim)
     }
 
     pub fn input_handler(&self, id: PanelId, action: InputAction) -> Option<Function> {
@@ -153,7 +161,21 @@ impl Scene {
         let root: Table = render.call(ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(root, &mut seen, 0)?;
-        let layout = tree.layout(width, height).map_err(Error::external)?;
+        let layout = tree
+            .layout_measured(width, height, |leaf, columns| {
+                let Leaf::Input(spec) = leaf else { return None };
+                if !spec.view.vim {
+                    return None;
+                }
+                let limit = spec.max_rows?.max(1);
+                let border = u16::from(spec.view.border);
+                let inner = columns.saturating_sub(4 * border);
+                let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
+                    .take(limit.into())
+                    .count();
+                Some((rows as u16).saturating_add(2 * border))
+            })
+            .map_err(Error::external)?;
         let mut surfaces: HashMap<_, _> = app
             .panels
             .iter()
@@ -342,6 +364,48 @@ fn key_preview(
 }
 
 impl Workspace for Runtime {
+    fn transcript_summary(
+        &self,
+        item: &naive_client::Item,
+        expanded: bool,
+        width: u16,
+    ) -> Option<Vec<Span>> {
+        use naive_client::ItemStatus;
+        let render = || -> Result<Vec<Span>> {
+            let lua = &self.lua;
+            let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
+            let renderer = api
+                .get::<Table>("renderers")?
+                .get::<Function>(item.info.kind.as_str())?;
+            let spec = lua.create_table()?;
+            spec.set("id", item.id.as_str())?;
+            spec.set("kind", item.info.kind.as_str())?;
+            spec.set("title", item.info.title.as_str())?;
+            spec.set("data", lua.to_value(&item.info.data)?)?;
+            spec.set(
+                "status",
+                match item.info.status {
+                    ItemStatus::Running => "running",
+                    ItemStatus::Completed => "completed",
+                    ItemStatus::Failed => "failed",
+                    ItemStatus::Declined => "declined",
+                    ItemStatus::Interrupted => "interrupted",
+                },
+            )?;
+            let view = lua.create_table()?;
+            view.set("expanded", expanded)?;
+            view.set("width", width)?;
+            let result = renderer.call::<Table>((spec, view))?;
+            let lines = lua.create_table()?;
+            lines.raw_push(result.get::<mlua::Value>("summary")?)?;
+            let mut lines = list::lines(mlua::Value::Table(lines), 1)?;
+            Ok(lines.pop().unwrap_or_default())
+        };
+        render()
+            .ok()
+            .filter(|spans| spans.iter().any(|s| !s.text.is_empty()))
+    }
+
     fn picker_bounds(
         &self,
         picker: &Picker,

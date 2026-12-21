@@ -1,4 +1,4 @@
-use naive_ui::{InputView, Pane, Workspace};
+use naive_ui::{InputView, Workspace};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -48,9 +48,7 @@ pub fn render(
         return hits;
     }
 
-    let panes = layout.compose(app, area.width, area.height);
-    editors.prune(app);
-    workspace(frame, app, panes, editors, area, &mut hits, transcripts);
+    workspace(frame, app, layout, editors, area, &mut hits, transcripts);
     for &(id, area) in &hits.panels {
         if let Some(spec) = app.window_terminal(id)
             && let Some(child) = children.get_mut(spec)
@@ -361,13 +359,15 @@ fn text_panel(
 
 fn workspace(
     frame: &mut Frame,
-    app: &App,
-    panes: &[Pane],
+    app: &mut App,
+    layout: &mut impl Workspace,
     editors: &mut Editors,
     body: Rect,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
+    let panes = layout.compose(app, body.width, body.height);
+    editors.prune(app);
     let mut status = None;
     let mut conversations = Vec::new();
     for pane in panes {
@@ -403,7 +403,8 @@ fn workspace(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                input_view(frame, app, id, area, draft, &view);
+                let inner = input_area(frame, app, id, area, &view);
+                field(frame, draft, inner, &view.placeholder, editing(app, id));
             }
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
@@ -411,10 +412,21 @@ fn workspace(
             crate::list::draw(frame, id, list, id == app.panel(), area, hits);
         } else if let Some(panel) = app.panels.get(id) {
             if let Some(view) = &pane.input {
-                let Some(input) = editors.input(app, id) else {
-                    continue;
-                };
-                input_view(frame, app, id, area, input, view);
+                let inner = input_area(frame, app, id, area, view);
+                if view.vim {
+                    hits.vim = Some(id);
+                    if let Some(editor) = editors.vim(app) {
+                        editor.draw(
+                            frame,
+                            inner,
+                            &view.placeholder,
+                            app.panel() == id && app.picker().is_none(),
+                            app.mode() == Mode::Insert,
+                        );
+                    }
+                } else if let Some(input) = editors.input(app, id) {
+                    field(frame, input, inner, &view.placeholder, editing(app, id));
+                }
                 hits.controls
                     .extend(view.controls.iter().map(|&ch| (id, ch)));
                 hits.targets.push((area, Command::EditField(id)));
@@ -429,7 +441,7 @@ fn workspace(
     }
     let multiple = conversations.len() > 1;
     for (id, mut content) in conversations {
-        if let Some(current) = app.current() {
+        if app.current().is_some() {
             if let Some(view) = app.panels.window(id)
                 && (multiple || view.cursor.is_some() || view.zoomed)
                 && content.height >= 4
@@ -450,7 +462,7 @@ fn workspace(
                 frame.render_widget(Line::from(label).fg(color).bg(PANEL), heading);
                 content = rest;
             }
-            transcript(frame, app, current, content, id, hits, transcripts);
+            transcript(frame, app, layout, content, id, hits, transcripts);
         } else {
             welcome(frame, content);
             hits.targets.push((content, Command::NewSession));
@@ -458,19 +470,21 @@ fn workspace(
     }
     transcripts.finish_frame();
     if let Some(status) = status {
-        status_line(frame, app, status);
+        let visual = hits.vim == Some(app.panel()) && editors.vim(app).is_some_and(|v| v.visual());
+        status_line(frame, app, status, visual);
     }
 }
 
 fn transcript(
     frame: &mut Frame,
     app: &App,
-    current: &naive_client::Session,
+    layout: &impl Workspace,
     content: Rect,
     id: PanelId,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
+    let Some(current) = app.current() else { return };
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
         let can_interrupt = caps.is_none_or(|c| c.interrupt);
@@ -488,13 +502,14 @@ fn transcript(
             Length(u16::from(turn.active() && can_interrupt)),
         ])
         .areas(content);
-        if let Some(scroll) =
-            transcripts.draw(frame, history.inner(Margin::new(2, 0)), app, current, id)
-        {
-            // Normal-mode scrolling from the prompt follows its transcript.
-            if id == app.panels.transcript() && hits.visible(app.panels.prompt()) {
-                hits.scrolls.push((app.panels.prompt(), scroll.clone()));
-            }
+        if let Some(scroll) = transcripts.draw(
+            frame,
+            history.inner(Margin::new(2, 0)),
+            app,
+            id,
+            hits,
+            layout,
+        ) {
             hits.scrolls.push((id, scroll));
         }
         if let Some(message) = alert {
@@ -513,6 +528,7 @@ fn transcript(
                 "interrupt"
             };
             let label = match app.keymap.hint(Binding::Interrupt) {
+                Some(_) if hits.vim == Some(app.panel()) => label.to_owned(),
                 Some(keys) if app.mode() == Mode::Normal => format!("{keys} {label}"),
                 Some(keys) => format!("Esc {keys} {label}"),
                 None => label.to_owned(),
@@ -558,17 +574,14 @@ pub(super) fn span_color(style: &str) -> Color {
     }
 }
 
-fn input_view(
-    frame: &mut Frame,
-    app: &App,
-    id: PanelId,
-    area: Rect,
-    editor: &Input,
-    view: &InputView,
-) {
+fn editing(app: &App, id: PanelId) -> bool {
+    app.panel() == id && app.mode() == Mode::Insert && app.picker().is_none()
+}
+
+fn input_area(frame: &mut Frame, app: &App, id: PanelId, area: Rect, view: &InputView) -> Rect {
     let focused = app.panel() == id;
-    let editing = focused && app.mode() == Mode::Insert && app.picker().is_none();
-    let inner = if view.border {
+    let editing = editing(app, id);
+    if view.border {
         let border = if editing {
             LILAC
         } else if focused {
@@ -597,8 +610,7 @@ fn input_view(
         inner
     } else {
         area
-    };
-    field(frame, editor, inner, &view.placeholder, editing);
+    }
 }
 
 fn welcome(frame: &mut Frame, area: Rect) {
@@ -628,8 +640,9 @@ fn field(frame: &mut Frame, input: &Input, area: Rect, hint: &str, focused: bool
     }
 }
 
-fn status_line(frame: &mut Frame, app: &App, area: Rect) {
+fn status_line(frame: &mut Frame, app: &App, area: Rect, visual: bool) {
     let (mode, color) = match app.mode() {
+        Mode::Normal if visual => (" VISUAL ", SKY),
         Mode::Normal => (" NORMAL ", MINT),
         Mode::Insert => (" INSERT ", LILAC),
         Mode::Terminal => (" TERMINAL ", SKY),

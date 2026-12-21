@@ -424,3 +424,70 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     let (after, _) = screen.render(190);
     assert_eq!(base.panels, after.panels);
 }
+
+#[test]
+fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Outcome};
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    for id in ["alpha", "beta"] {
+        let change = Change::Item(ItemSnapshot {
+            id: id.into(),
+            info: ItemInfo {
+                kind: "command".into(),
+                status: ItemStatus::Completed,
+                title: format!("Read {id}"),
+                data: Default::default(),
+            },
+            text: Some(format!("body-{id}")),
+        });
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+    }
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Completed),
+        }),
+    );
+    screen.keys(" wv");
+    let right = screen.app.panel();
+    screen.keys("[i");
+    screen.keys("za");
+    let (hits, lines) = screen.render(121);
+    let left = hits.panels[1].0;
+    assert_ne!(left, right);
+    assert_eq!(lines.join("").matches("body-alpha").count(), 1);
+    assert!(screen.app.view_anchor(left, run.session).is_none());
+    assert!(screen.app.view_anchor(right, run.session).is_some());
+    let (rect, _) = hits
+        .targets
+        .iter()
+        .find(|(_, cmd)| {
+            matches!(cmd,
+        Command::Tool {window, target, ..} if *window == left && target.item == 2)
+        })
+        .unwrap();
+    screen.event(
+        &hits,
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(screen.app.panel(), left);
+    let (_, lines) = screen.render(121);
+    assert_eq!(lines.join("").matches("body-alpha").count(), 1);
+    assert_eq!(lines.join("").matches("body-beta").count(), 1);
+    screen.keys("za");
+    let (_, lines) = screen.render(94);
+    assert!(!lines.join("").contains("body-beta"));
+    assert_eq!(lines.join("").matches("body-alpha").count(), 1);
+    screen.keys("G");
+    assert_eq!(screen.app.view_anchor(left, run.session), None);
+}

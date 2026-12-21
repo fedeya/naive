@@ -131,7 +131,7 @@ end
 
 The host calls `rows(query)` when the query or source changes. Each row has a required `label` and optional `detail` and `marked`. `choose(index)` receives a one-based visible row index or `nil` on cancellation. Both APIs accept `header`, `prompt`, `action`, `placeholder` and `empty` for display text. Lua positions the dialog. The TUI owns the filter field, scrolling, keyboard and mouse handling.
 
-Register normal-mode mappings during startup. Callbacks run on the UI thread, so keep them short. The runtime retains closures until shutdown and releases the active selector when it closes. A callback error appears in the status line. Restart Naive to reload your config.
+Register normal-mode mappings during startup. Callbacks run on the UI thread, so keep them short. The runtime retains closures until shutdown and releases the active selector when it closes. A callback error appears in the status line. To load a changed config, [restart the workspace](server.md#attach-detach-and-stop).
 
 ## Text panels available today
 
@@ -262,7 +262,24 @@ A keybinding or picker callback can read the last displayed snapshot with `naive
 
 ### Draft inputs
 
-The [bundled composer](../runtime/lua/naive/components/composer.lua) uses a single-line `ui.input` bound to the active session. For a minimal composer, put the following in `init.lua`.
+The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separate `ui.input` bound to the active session. Press `Esc` to edit the draft in normal mode. Use `Ctrl-k` to move up toward the conversation and `Ctrl-j` to move down toward the draft. Both work while typing. A pending request can occupy a panel in between. Returning to the draft enters normal mode with the cursor preserved.
+
+| Keys in the default prompt | Action |
+|---|---|
+| `i` / `a`, `I` / `A` | Insert before or after the cursor, at the first nonblank character or at the end of the line. |
+| `Enter` in insert mode | Submit through the input callback. |
+| `Ctrl-n` in insert mode | Insert a newline. Alt-Enter and Shift-Enter work when the terminal reports the modifier. Pasted newlines never submit. |
+| `o` / `O` | Open a line below or above and start typing. |
+| `h j k l`, `w b e` | Move by character, logical line or word. Try `2w`. |
+| `0 ^ $`, `gg` / `G` | Move to line start, first nonblank or line end, or jump to the first or last line. |
+| `d c y` | Delete, change or yank. Try `dw`, `ciw`, `d$`, `yy` or `2dd`. |
+| `x s D C` | Delete or change one character or the rest of the line. |
+| `v` | Start a character selection. Move and use `d`, `c` or `y`. Press `Esc` to cancel. |
+| `p` / `P`, `u` / `Ctrl-r` | Put after or before the cursor, undo or redo. |
+
+This is a subset of Vim. The cursor, yank register and undo history are local to a session in this client. Replacing or clearing the draft externally resets editing history. Local motions take priority over global character mappings. The configured leader still opens workspace mappings.
+
+For a minimal modal composer, put the following in `init.lua`.
 
 ```lua
 require("naive.defaults").setup {
@@ -272,7 +289,9 @@ require("naive.defaults").setup {
     return naive.ui.input {
       key = "minimal",
       buffer = ctx.draft,
+      vim = true,
       height = 1,
+      max_rows = 6,
       placeholder = "Ask the agent…",
       on_submit = function(text)
         if text:match("%S") then naive.sessions.submit(id) end
@@ -282,9 +301,10 @@ require("naive.defaults").setup {
 }
 ```
 
+- Set `vim = true` on a draft input to enable modal editing. In a column, `max_rows` grows the input to fit wrapped text up to that many content rows. Borders add two rows. A fixed height works without `max_rows`. Plain inputs and picker filters keep single-line editing.
 - `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
-- `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The single-line editor converts newlines and control characters to spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
+- `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
 - `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
 - `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. A bordered input requires at least five columns and three rows.
 
@@ -384,7 +404,7 @@ A text buffer works well for logs and documents. Copying text preserves the orig
 - **The Rust client** tracks focus and selection by identity. The runtime builds session snapshots for layout changes, then calls Lua row renderers only for visible items. A streamed text delta reuses this snapshot. Layout rebuilds still copy metadata for all sessions.
 - **The TUI** measures text, translates mouse events, and draws with Ratatui. [Taffy](../crates/naive-ui/src/layout.rs) allocates space between panes. Plugins that use the shared primitives leave coordinates to the client and can reuse their composition in a [future desktop client](../idea.md#terminal-and-desktop).
 
-The [list renderer](../crates/naive-tui/src/list.rs) binds each visible region to a panel ID and item ID. The [runtime tests](../crates/naive-runtime/src/config/tests/workspace.rs) exercise independent cursors, invalid layouts, the example board, and streamed updates. Variable-height lists, custom transcript renderers, and draggable cards remain future work.
+The [list renderer](../crates/naive-tui/src/list.rs) binds each visible region to a panel ID and item ID. The [runtime tests](../crates/naive-runtime/src/config/tests/workspace.rs) exercise independent cursors, invalid layouts, the example board, and streamed updates. The [tool renderer API](transcript.md#rendering-tools) covers transcript headers. Variable-height lists and draggable cards remain future work.
 
 ## Tests before stabilizing the API
 

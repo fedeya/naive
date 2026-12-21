@@ -7,8 +7,8 @@ use mlua::{
     UserDataMethods,
 };
 use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, Outcome, Request,
-    RequestAction, RunId,
+    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, ItemInfo,
+    ItemSnapshot, ItemStatus, Outcome, Request, RequestAction, RunId,
 };
 use serde_json::Value;
 
@@ -54,16 +54,41 @@ struct Run {
 fn required(table: &Table, field: &str) -> Result<String> {
     let mlua::Value::String(value) = table.get(field)? else {
         return Err(mlua::Error::runtime(format!(
-            "Expected a string request field · {field}"
+            "Expected a string field · {field}"
         )));
     };
     let value = value.to_str()?.to_owned();
     if value.trim().is_empty() {
-        return Err(mlua::Error::runtime(format!(
-            "Empty request field · {field}"
-        )));
+        return Err(mlua::Error::runtime(format!("Empty field · {field}")));
     }
     Ok(value)
+}
+
+fn snapshot(lua: &Lua, spec: Table) -> Result<ItemSnapshot> {
+    let status = match required(&spec, "status")?.as_str() {
+        "running" => ItemStatus::Running,
+        "completed" => ItemStatus::Completed,
+        "failed" => ItemStatus::Failed,
+        "declined" => ItemStatus::Declined,
+        "interrupted" => ItemStatus::Interrupted,
+        _ => return Err(mlua::Error::runtime("Invalid item status")),
+    };
+    let kind = required(&spec, "kind")?;
+    let title = if kind == "message" {
+        String::new()
+    } else {
+        required(&spec, "title")?
+    };
+    Ok(ItemSnapshot {
+        id: required(&spec, "id")?,
+        info: ItemInfo {
+            kind,
+            status,
+            title,
+            data: lua.from_value(spec.get("data")?)?,
+        },
+        text: spec.get("text")?,
+    })
 }
 
 impl Run {
@@ -112,6 +137,9 @@ impl UserData for Run {
                     native_id,
                 }),
             )
+        });
+        methods.add_method("item", |lua, run, spec: Table| {
+            run.emit(lua, Change::Item(snapshot(lua, spec)?))
         });
         methods.add_method("delta", |lua, run, (item, text)| {
             run.emit(lua, Change::Delta { item, text })
@@ -189,22 +217,33 @@ impl UserData for Run {
     }
 }
 
-fn history(turns: Table) -> Result<Vec<HistoricalTurn>> {
+fn history(lua: &Lua, turns: Table) -> Result<Vec<HistoricalTurn>> {
     turns
         .sequence_values::<Table>()
         .map(|turn| {
             let turn = turn?;
-            let messages = turn
-                .get::<Table>("messages")?
-                .sequence_values::<Table>()
-                .map(|m| {
-                    let m = m?;
-                    Ok((m.get("id")?, m.get("text")?))
-                })
-                .collect::<Result<_>>()?;
+            let items = if let Some(items) = turn.get::<Option<Table>>("items")? {
+                items
+                    .sequence_values::<Table>()
+                    .map(|item| snapshot(lua, item?))
+                    .collect::<Result<_>>()?
+            } else {
+                // Original backends only returned completed assistant messages.
+                turn.get::<Table>("messages")?
+                    .sequence_values::<Table>()
+                    .map(|m| {
+                        let m = m?;
+                        Ok(ItemSnapshot {
+                            id: m.get("id")?,
+                            info: ItemInfo::message(ItemStatus::Completed),
+                            text: Some(m.get("text")?),
+                        })
+                    })
+                    .collect::<Result<_>>()?
+            };
             Ok(HistoricalTurn {
                 prompt: turn.get("prompt")?,
-                messages,
+                items,
                 outcome: outcome(turn.get("status")?, turn.get("error")?)?,
             })
         })
@@ -338,7 +377,7 @@ impl Protocol {
                 let done = self.lua.create_function(
                     move |lua, (turns, error): (Option<Table>, Option<String>)| {
                         let result = match turns {
-                            Some(turns) => Ok(history(turns)?),
+                            Some(turns) => Ok(history(lua, turns)?),
                             None => Err(error.unwrap_or_else(|| "History unavailable".into())),
                         };
                         push(

@@ -53,6 +53,8 @@
 ---@class Naive.Input: Naive.Size
 ---@field key string
 ---@field title? string
+---@field max_rows? integer Grow a modal draft in a column up to this many content rows.
+---@field vim? boolean Enable modal multiline editing for a draft.
 ---@field buffer? Naive.Draft Mutually exclusive with initial.
 ---@field initial? string
 ---@field placeholder? string
@@ -167,3 +169,20 @@ function ui.list(spec) end
 ---@param opts Naive.SelectOptions<T>?
 ---@param choose fun(item: T?)
 function ui.select(items, opts, choose) end
+
+---@class Naive.TranscriptItem
+---@field id string
+---@field kind string
+---@field title string
+---@field status Naive.ItemStatus
+---@field data? table
+
+---@class Naive.TranscriptView
+---@field expanded boolean
+---@field width integer
+
+---@alias Naive.TranscriptRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): {summary: Naive.Line}
+
+---@class Naive.Transcript
+---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
+---@field renderers table<string, Naive.TranscriptRenderer>

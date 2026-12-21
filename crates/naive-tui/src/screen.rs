@@ -1,0 +1,391 @@
+//! One composed screen, shown by any number of outer terminals. The layout has
+//! a single size because a PTY can only have one.
+use std::{convert::Infallible, io, path::PathBuf, sync::Arc};
+
+use crossterm::{
+    cursor::{Hide, MoveTo, Show},
+    event::{Event, MouseEventKind},
+    queue,
+    terminal::{BeginSynchronizedUpdate, Clear, ClearType as Erase, EndSynchronizedUpdate},
+};
+use ratatui::{
+    Frame, Terminal,
+    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
+    buffer::{Buffer, Cell},
+    layout::{Position, Rect, Size},
+};
+use tokio::sync::{oneshot, watch};
+
+pub type ClientId = u64;
+
+/// A terminal attached to this workspace.
+pub struct View {
+    pub size: Size,
+    /// Where the user ran `naive`. Relative paths start here.
+    pub directory: PathBuf,
+    pub notice: Option<String>,
+    /// Ends the connection with a farewell. Dropping it means the workspace stopped.
+    pub close: oneshot::Sender<String>,
+}
+
+pub enum Input {
+    Attach(ClientId, View),
+    Event(ClientId, Event),
+    Detach(ClientId),
+}
+
+/// A finished frame. Each client compares it with what its terminal shows.
+#[derive(Default)]
+pub struct Picture {
+    buffer: Buffer,
+    cursor: Option<Position>,
+    /// An embedded program has the keyboard, so escape codes must be unambiguous.
+    pub terminal_keys: bool,
+}
+
+/// Compose frames without a terminal. Ratatui already keeps the cells, so this
+/// backend only answers for the size and remembers the cursor.
+#[derive(Default)]
+struct Canvas {
+    size: Size,
+    cursor: Position,
+    visible: bool,
+}
+
+impl Backend for Canvas {
+    type Error = Infallible;
+
+    fn draw<'a, I>(&mut self, _: I) -> Result<(), Infallible>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        Ok(())
+    }
+
+    fn hide_cursor(&mut self) -> Result<(), Infallible> {
+        self.visible = false;
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> Result<(), Infallible> {
+        self.visible = true;
+        Ok(())
+    }
+
+    fn get_cursor_position(&mut self) -> Result<Position, Infallible> {
+        Ok(self.cursor)
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Result<(), Infallible> {
+        self.cursor = position.into();
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn clear_region(&mut self, _: ClearType) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn size(&self) -> Result<Size, Infallible> {
+        Ok(self.size)
+    }
+
+    fn window_size(&mut self) -> Result<WindowSize, Infallible> {
+        Ok(WindowSize {
+            columns_rows: self.size,
+            pixels: Size::ZERO,
+        })
+    }
+
+    fn flush(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+}
+
+pub(crate) struct Screen {
+    terminal: Terminal<Canvas>,
+    pictures: watch::Sender<Arc<Picture>>,
+    // The most recently used terminal is last. It sets the size for everyone.
+    views: Vec<(ClientId, View)>,
+}
+
+impl Screen {
+    pub fn new() -> Self {
+        let Ok(terminal) = Terminal::new(Canvas {
+            size: Size::new(80, 24),
+            ..Default::default()
+        });
+        Self {
+            terminal,
+            pictures: watch::channel(Arc::default()).0,
+            views: Vec::new(),
+        }
+    }
+
+    pub fn pictures(&self) -> watch::Receiver<Arc<Picture>> {
+        self.pictures.subscribe()
+    }
+
+    pub fn size(&self) -> Size {
+        self.terminal.backend().size
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty()
+    }
+
+    /// The terminal that sent the latest input.
+    pub fn latest(&self) -> Option<&View> {
+        self.views.last().map(|(_, view)| view)
+    }
+
+    pub fn attach(&mut self, id: ClientId, view: View) {
+        self.views.push((id, view));
+        self.fit();
+    }
+
+    /// Return the view when it was still attached.
+    pub fn detach(&mut self, id: ClientId) -> Option<View> {
+        let index = self.views.iter().position(|(other, _)| *other == id)?;
+        let (_, view) = self.views.remove(index);
+        self.fit();
+        Some(view)
+    }
+
+    pub fn detach_latest(&mut self) -> Option<View> {
+        let id = self.views.last()?.0;
+        self.detach(id)
+    }
+
+    /// Account for who sent an event. Return the event if it applies to the
+    /// current layout, and whether the layout has to change first.
+    pub fn accept(&mut self, id: ClientId, event: Event) -> (Option<Event>, bool) {
+        let Some(index) = self.views.iter().position(|(other, _)| *other == id) else {
+            return (None, false);
+        };
+        let latest = index + 1 == self.views.len();
+        if let Event::Resize(width, height) = event {
+            self.views[index].1.size = Size::new(width, height);
+            return (None, latest && self.fit());
+        }
+        if latest {
+            return (Some(event), false);
+        }
+        // Moving the pointer across another window is not a sign of using it.
+        if matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
+            return (None, false);
+        }
+        self.views[index..].rotate_left(1);
+        let resized = self.fit();
+        // The pointer referred to a layout that is about to move.
+        let stale = resized && matches!(event, Event::Mouse(_));
+        ((!stale).then_some(event), resized)
+    }
+
+    fn fit(&mut self) -> bool {
+        let Some(size) = self.latest().map(|view| view.size) else {
+            return false; // Keep the size of running programs until someone returns.
+        };
+        let changed = self.size() != size;
+        self.terminal.backend_mut().size = size;
+        changed
+    }
+
+    pub fn draw(&mut self, terminal_keys: impl FnOnce(&mut Frame) -> bool) {
+        let mut keys = false;
+        let Ok(frame) = self.terminal.draw(|frame| keys = terminal_keys(frame));
+        let buffer = frame.buffer.clone();
+        let canvas = self.terminal.backend();
+        self.pictures.send_replace(Arc::new(Picture {
+            buffer,
+            cursor: canvas.visible.then_some(canvas.cursor),
+            terminal_keys: keys,
+        }));
+    }
+}
+
+/// What one outer terminal currently shows.
+#[derive(Default)]
+pub struct Painter {
+    shown: Buffer,
+    cursor: Option<Position>,
+}
+
+impl Painter {
+    /// Bytes that turn the current contents into this picture, cropped to `size`.
+    pub fn paint(&mut self, picture: &Picture, size: Size) -> io::Result<Vec<u8>> {
+        let area = Rect::from((Position::ORIGIN, size));
+        let next = crop(&picture.buffer, area);
+        let cursor = picture.cursor.filter(|cursor| area.contains(*cursor));
+        let mut out = Vec::new();
+        queue!(out, BeginSynchronizedUpdate)?;
+        let start = out.len();
+        if self.shown.area != area {
+            self.shown = Buffer::empty(area);
+            self.cursor = None;
+            queue!(out, Hide, Clear(Erase::All))?;
+        }
+        let mut cells = self.shown.diff_iter(&next).peekable();
+        let moved = cells.peek().is_some();
+        if moved {
+            CrosstermBackend::new(&mut out).draw(cells)?;
+        }
+        if moved || cursor != self.cursor {
+            match cursor {
+                Some(at) => queue!(out, MoveTo(at.x, at.y), Show)?,
+                None => queue!(out, Hide)?,
+            }
+        }
+        self.shown = next;
+        self.cursor = cursor;
+        if out.len() == start {
+            return Ok(Vec::new());
+        }
+        queue!(out, EndSynchronizedUpdate)?;
+        Ok(out)
+    }
+}
+
+fn crop(source: &Buffer, area: Rect) -> Buffer {
+    use unicode_width::UnicodeWidthStr;
+    if source.area == area {
+        return source.clone();
+    }
+    let mut next = Buffer::empty(area);
+    let shared = source.area.intersection(area);
+    for position in shared.positions() {
+        let cell = &source[position];
+        next[position] = cell.clone();
+        // Half of a wide character would wrap onto the next row.
+        if usize::from(position.x) + cell.symbol().width() > usize::from(area.width) {
+            next[position].set_symbol(" ");
+        }
+    }
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
+    use ghostty_vt::{Terminal as Emulator, TerminalOptions};
+
+    fn view(width: u16, height: u16) -> View {
+        View {
+            size: Size::new(width, height),
+            directory: "/".into(),
+            notice: None,
+            close: oneshot::channel().0,
+        }
+    }
+
+    fn key() -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
+    }
+
+    fn mouse(kind: MouseEventKind) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    fn text(term: &Emulator) -> String {
+        use ghostty_vt::fmt::{Formatter, FormatterOptions};
+        let mut bytes = Vec::new();
+        Formatter::new(term, FormatterOptions::new().with_trim(true))
+            .unwrap()
+            .format_to(&mut bytes)
+            .unwrap();
+        let text = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
+        text.trim_end().into()
+    }
+
+    fn emulator(cols: u16, rows: u16) -> Emulator {
+        Emulator::new(TerminalOptions {
+            cols,
+            rows,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_most_recently_used_terminal_sets_the_size() {
+        let mut screen = Screen::new();
+        screen.attach(1, view(100, 30));
+        screen.attach(2, view(60, 20));
+        assert_eq!(screen.size(), Size::new(60, 20));
+
+        // Looking is not using, and resizing an idle window leaves the others alone.
+        assert_eq!(
+            screen.accept(1, mouse(MouseEventKind::Moved)),
+            (None, false)
+        );
+        assert_eq!(screen.accept(1, Event::Resize(90, 30)), (None, false));
+        assert_eq!(screen.size(), Size::new(60, 20));
+
+        // Keys keep their meaning. A click pointed at the previous layout.
+        assert_eq!(screen.accept(1, key()), (Some(key()), true));
+        assert_eq!(screen.size(), Size::new(90, 30));
+        let click = mouse(MouseEventKind::Down(MouseButton::Left));
+        assert_eq!(screen.accept(2, click.clone()), (None, true));
+        assert_eq!(screen.accept(2, click.clone()), (Some(click), false));
+
+        screen.detach_latest().unwrap();
+        assert_eq!(screen.size(), Size::new(90, 30));
+        assert!(screen.detach(2).is_none());
+        assert_eq!(screen.accept(2, key()), (None, false));
+
+        // Programs keep their size while nobody watches.
+        screen.detach(1).unwrap();
+        assert!(screen.is_empty());
+        assert_eq!(screen.size(), Size::new(90, 30));
+    }
+
+    #[test]
+    fn each_terminal_catches_up_from_whatever_it_shows() {
+        let mut screen = Screen::new();
+        let pictures = screen.pictures();
+        screen.attach(1, view(12, 3));
+        let mut draw = |lines: &'static str, cursor: Option<(u16, u16)>| {
+            screen.draw(|frame| {
+                frame.render_widget(ratatui::text::Text::from(lines), frame.area());
+                if let Some(cursor) = cursor {
+                    frame.set_cursor_position(cursor);
+                }
+                false
+            });
+            pictures.borrow().clone()
+        };
+        let mut same = (Painter::default(), emulator(12, 3));
+        let mut small = (Painter::default(), emulator(7, 2));
+        let mut large = (Painter::default(), emulator(20, 5));
+
+        let first = draw("hello world\nsecond\nthird", Some((4, 1)));
+        let bytes = same.0.paint(&first, Size::new(12, 3)).unwrap();
+        same.1.vt_write(&bytes);
+        assert_eq!(text(&same.1), "hello world\nsecond\nthird");
+        assert!(same.0.paint(&first, Size::new(12, 3)).unwrap().is_empty());
+
+        // One client skips a frame and another attaches late.
+        let last = draw("hello 世界x\nsecond", None);
+        for (client, size) in [
+            (&mut same, Size::new(12, 3)),
+            (&mut small, Size::new(7, 2)),
+            (&mut large, Size::new(20, 5)),
+        ] {
+            let bytes = client.0.paint(&last, size).unwrap();
+            client.1.vt_write(&bytes);
+        }
+        assert_eq!(text(&same.1), "hello 世界x\nsecond");
+        assert_eq!(text(&large.1), "hello 世界x\nsecond");
+        // The wide character does not fit in the last column.
+        assert_eq!(text(&small.1), "hello\nsecond");
+    }
+}

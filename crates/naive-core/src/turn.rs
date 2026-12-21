@@ -1,5 +1,6 @@
 //! Sessions own a durable conversation reference. Wire request IDs stay in the adapter.
-use crate::{Session, SessionId};
+use crate::{Item, ItemInfo, ItemSnapshot, ItemStatus, Session, SessionId};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,7 +27,7 @@ pub enum History {
 #[derive(Debug, PartialEq, Eq)]
 pub struct HistoricalTurn {
     pub prompt: String,
-    pub messages: Vec<(String, String)>,
+    pub items: Vec<ItemSnapshot>,
     pub outcome: Outcome,
 }
 
@@ -72,6 +73,7 @@ pub enum AgentEvent {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Started(ConversationRef),
+    Item(ItemSnapshot),
     Delta { item: String, text: String },
     Final { item: String, text: String },
     Requested(Request),
@@ -119,19 +121,13 @@ pub enum Status {
 }
 
 #[derive(Debug)]
-pub struct Message {
-    pub id: String,
-    pub text: String,
-    pub revision: u64,
-    complete: bool,
-}
-
-#[derive(Debug)]
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
     pub status: Status,
-    pub messages: Vec<Message>,
+    pub items: Vec<Item>,
+    // Only active turns need a lookup table for interleaved updates.
+    item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
     pub notice: Option<String>,
     draft_revision: u64,
@@ -143,46 +139,81 @@ impl Turn {
     }
 
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
+        let mut turn = Self::new(id, source.prompt, 0);
+        for snapshot in source.items {
+            turn.snapshot(snapshot);
+        }
+        turn.finish(source.outcome);
+        turn
+    }
+
+    fn new(id: RunId, prompt: String, draft_revision: u64) -> Self {
         Self {
             id,
-            prompt: source.prompt,
-            status: Status::Finished(source.outcome),
-            messages: source
-                .messages
-                .into_iter()
-                .map(|(id, text)| Message {
-                    id,
-                    text,
-                    revision: 1,
-                    complete: true,
-                })
-                .collect(),
+            prompt,
+            status: Status::Sending,
+            items: Vec::new(),
+            item_index: HashMap::new(),
             requests: Vec::new(),
             notice: None,
-            draft_revision: 0,
+            draft_revision,
         }
     }
 
-    fn write(&mut self, item: String, text: String, complete: bool) {
-        if let Some(message) = self.messages.iter_mut().find(|m| m.id == item) {
-            if message.complete {
-                return;
-            }
-            if complete {
-                message.text = text;
-            } else {
-                message.text.push_str(&text);
-            }
-            message.complete = complete;
-            message.revision += 1;
-        } else {
-            self.messages.push(Message {
-                id: item,
-                text,
-                complete,
-                revision: 1,
+    fn item(&mut self, id: String) -> &mut Item {
+        let index = self.item_index.entry(id).or_insert_with_key(|key| {
+            self.items.push(Item {
+                id: key.clone(),
+                info: ItemInfo::message(ItemStatus::Running),
+                text: String::new(),
+                revision: 0,
             });
+            self.items.len() - 1
+        });
+        &mut self.items[*index]
+    }
+
+    fn snapshot(&mut self, snapshot: ItemSnapshot) {
+        let item = self.item(snapshot.id);
+        if item.info.status != ItemStatus::Running {
+            return;
         }
+        item.info = snapshot.info;
+        if let Some(text) = snapshot.text {
+            item.text = text;
+        }
+        item.revision += 1;
+    }
+
+    fn write(&mut self, id: String, text: String, complete: bool) {
+        let item = self.item(id);
+        if item.info.status != ItemStatus::Running {
+            return;
+        }
+        if complete {
+            item.text = text;
+            item.info.status = ItemStatus::Completed;
+        } else {
+            item.text.push_str(&text);
+        }
+        item.revision += 1;
+    }
+
+    fn finish(&mut self, outcome: Outcome) {
+        for item in &mut self.items {
+            if item.info.status == ItemStatus::Running {
+                item.info.status = if item.info.kind == "message" && outcome == Outcome::Completed {
+                    ItemStatus::Completed
+                } else {
+                    ItemStatus::Interrupted
+                };
+                item.revision += 1;
+            }
+        }
+        self.item_index = HashMap::new();
+        self.status = Status::Finished(outcome);
+        self.requests.clear();
+        self.notice = None;
     }
 }
 
@@ -222,15 +253,8 @@ impl Session {
             session: self.id,
             index: self.turns.len(),
         };
-        self.turns.push(Turn {
-            id: run,
-            prompt: self.draft.clone(),
-            draft_revision: self.draft_revision,
-            status: Status::Sending,
-            messages: Vec::new(),
-            requests: Vec::new(),
-            notice: None,
-        });
+        self.turns
+            .push(Turn::new(run, self.draft.clone(), self.draft_revision));
         Some(Submission {
             conversation: self.conversation.clone(),
             run,
@@ -255,6 +279,7 @@ impl Session {
                 }
             }
             Change::Started(_) => return false,
+            Change::Item(snapshot) => turn.snapshot(snapshot),
             Change::Delta { item, text } => turn.write(item, text, false),
             Change::Final { item, text } => turn.write(item, text, true),
             Change::Requested(request) => {
@@ -282,9 +307,12 @@ impl Session {
                 {
                     self.draft.clone_from(&turn.prompt);
                 }
-                turn.status = Status::Finished(outcome);
-                turn.requests.clear();
-                turn.notice = None;
+                if turn.status == Status::Running {
+                    // The provider has a new turn, which this client already shows.
+                    self.activity += 1;
+                    self.seen_activity = self.activity;
+                }
+                turn.finish(outcome);
             }
         }
         true

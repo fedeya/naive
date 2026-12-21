@@ -50,7 +50,7 @@ async fn a_lua_backend_and_the_default_picker_exchange_an_arbitrary_action() {
                         turn.status,
                         Status::Finished(naive_client::Outcome::Completed)
                     );
-                    assert_eq!(turn.messages[0].text, "test");
+                    assert_eq!(turn.items[0].text, "test");
                     assert!(turn.requests.is_empty());
                     break;
                 }

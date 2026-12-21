@@ -1,4 +1,17 @@
+---@class Naive.CodexAction
+---@field type string
+---@field name? string
+---@field query? string
+---@field path? string
+
 ---@class Naive.CodexItem
+---@field command? string
+---@field cwd? string
+---@field status? string
+---@field commandActions? Naive.CodexAction[]
+---@field exitCode? integer
+---@field durationMs? integer
+---@field aggregatedOutput? string
 ---@field type string
 ---@field id string
 ---@field text? string
@@ -34,6 +47,7 @@
 ---@field requests table<string, {id: Naive.RpcId, method: string}>
 
 local worker = naive --[[@as Naive.Worker]]
+local command = require("naive.backends.codex.command")
 local history = require("naive.backends.codex.history")
 ---@param method string
 ---@param params Naive.CodexEvent
@@ -128,10 +142,21 @@ local function connect(rpc)
         description = label,
         actions = { { id = "decline", label = "Decline" } },
       })
-    elseif method == "item/agentMessage/delta" then
+    elseif method == "item/agentMessage/delta" or method == "item/commandExecution/outputDelta" then
       if type(p.itemId) == "string" and type(p.delta) == "string" then run:delta(p.itemId, p.delta) end
-    elseif method == "item/completed" and type(p.item) == "table" and p.item.type == "agentMessage" then
-      if type(p.item.id) == "string" and type(p.item.text) == "string" then run:final(p.item.id, p.item.text) end
+    elseif method == "item/started" or method == "item/completed" then
+      local item = p.item
+      if type(item) ~= "table" then return end
+      if item.type == "commandExecution" then
+        local snapshot = command(item)
+        if snapshot then run:item(snapshot) end
+      elseif item.type == "agentMessage" and type(item.id) == "string" and item.id:find("%S") then
+        if method == "item/started" then
+          run:item({ id = item.id, kind = "message", status = "running" })
+        elseif type(item.text) == "string" then
+          run:final(item.id, item.text)
+        end
+      end
     elseif method == "error" then
       run:notice(error_message(p.error, "Codex error"))
     elseif method == "turn/completed" then

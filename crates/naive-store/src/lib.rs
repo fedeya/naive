@@ -1,7 +1,8 @@
-//! Local session metadata. SQLite belongs to a single writer outside the UI loop.
+//! Local session metadata. Each client writes through one connection outside the
+//! UI loop, and several clients can share the database.
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
 };
@@ -10,11 +11,16 @@ use sqlx::{
     ConnectOptions, Connection, SqliteConnection, migrate::Migrator, sqlite::SqliteConnectOptions,
 };
 
+use tokio::time::{Duration, Instant, sleep};
+
+mod locks;
 mod sessions;
+pub use locks::Locks;
 #[cfg(test)]
 mod tests;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
+const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn data_dir() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("NAIVE_DATA_DIR").filter(|p| !p.is_empty()) {
@@ -30,46 +36,100 @@ pub fn data_dir() -> io::Result<PathBuf> {
 
 pub struct Store {
     connection: SqliteConnection,
-    // An OS lock across transactions prevents two independent clients from
-    // replacing each other's drafts. The OS releases it even on a crash.
+    locks: Locks,
+    // SQLite changes this number after another connection commits.
+    data_version: i64,
+    // Every client shares this lock. A migration needs it exclusively, so the
+    // schema never changes under a running client.
     _lock: File,
+}
+
+/// Create a directory that only this user can read.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut options = fs::DirBuilder::new();
+    options.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut options, 0o700);
+    options.create(dir)
+}
+
+/// Open or create a file that only this user can read.
+pub fn private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Return false when another process holds a conflicting lock.
+fn granted(result: Result<(), TryLockError>) -> io::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
 }
 
 impl Store {
     pub async fn open(dir: &Path) -> io::Result<Self> {
-        let mut options = fs::DirBuilder::new();
-        options.recursive(true);
-        let mut file = OpenOptions::new();
-        file.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-            options.mode(0o700);
-            file.mode(0o600);
-        }
-        options.create(dir)?;
-        let lock = file.open(dir.join("naive.lock"))?;
-        lock.try_lock().map_err(|err| match err {
-            fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Another instance of Naive is using this database",
-            ),
-            fs::TryLockError::Error(e) => e,
-        })?;
+        private_dir(dir)?;
+        let lock = private_file(&dir.join("naive.lock"))?;
         let path = dir.join("naive.db");
-        file.open(&path)?;
-        let mut connection = SqliteConnectOptions::new()
-            .filename(path)
-            .foreign_keys(true)
-            .connect()
-            .await
-            .map_err(io::Error::other)?;
-        migrate(&mut connection).await.map_err(io::Error::other)?;
+        private_file(&path)?;
+        let latest = MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0);
+        let deadline = Instant::now() + LOCK_TIMEOUT;
+        let connection = loop {
+            if granted(lock.try_lock_shared())? {
+                let mut connection = connect(&path).await?;
+                let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+                    .fetch_one(&mut connection)
+                    .await
+                    .map_err(io::Error::other)?;
+                if version >= latest {
+                    // Nothing to apply. This verifies the version and checksums.
+                    migrate(&mut connection).await.map_err(io::Error::other)?;
+                    break connection;
+                }
+                connection.close().await.map_err(io::Error::other)?;
+                lock.unlock()?;
+            }
+            if granted(lock.try_lock())? {
+                let mut connection = connect(&path).await?;
+                migrate(&mut connection).await.map_err(io::Error::other)?;
+                connection.close().await.map_err(io::Error::other)?;
+                lock.unlock()?;
+                continue;
+            }
+            // Another client may be migrating a new database right now.
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "A different version of Naive is using this database. Close it and try again",
+                ));
+            }
+            sleep(Duration::from_millis(25)).await;
+        };
         Ok(Self {
             connection,
+            locks: Locks::new(dir)?,
+            data_version: 0,
             _lock: lock,
         })
     }
+
+    pub fn locks(&self) -> Locks {
+        self.locks.clone()
+    }
+}
+
+async fn connect(path: &Path) -> io::Result<SqliteConnection> {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .foreign_keys(true)
+        .connect()
+        .await
+        .map_err(io::Error::other)
 }
 
 async fn migrate(connection: &mut SqliteConnection) -> sqlx::Result<()> {

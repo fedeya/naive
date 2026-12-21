@@ -33,6 +33,14 @@ pub trait Workspace {
         height: u16,
     ) -> Result<Bounds, String>;
 
+    /// Describe a visible tool header. Bodies stay in the native text layout.
+    fn transcript_summary(
+        &self,
+        item: &naive_client::Item,
+        expanded: bool,
+        width: u16,
+    ) -> Option<Vec<Span>>;
+
     /// A transient, non-focusable view above the workspace.
     fn key_preview(&self, app: &App, prefix: &str, width: u16, height: u16) -> Option<Overlay>;
 }
@@ -51,6 +59,7 @@ pub struct Pane {
 
 #[derive(Clone, Default)]
 pub struct InputView {
+    pub vim: bool,
     pub placeholder: String,
     pub border: bool,
     pub label: String,
@@ -113,4 +122,32 @@ impl Navigation {
             start..(start + capacity).min(keys.len()),
         ))
     }
+}
+
+/// Byte offsets and visible slices shared by draft measurement and painting.
+/// Reserve one cell for the caret. Preserve empty lines, including a final one.
+pub fn draft_rows(text: &str, columns: u16) -> impl Iterator<Item = (usize, &str)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let width = usize::from(columns.saturating_sub(1).max(1));
+    let mut glyphs = text.grapheme_indices(true).peekable();
+    let mut begin = Some(0);
+    std::iter::from_fn(move || {
+        let start = begin.take()?;
+        let mut cells = 0;
+        while let Some(&(i, g)) = glyphs.peek() {
+            if g == "\n" {
+                glyphs.next();
+                begin = Some(i + 1);
+                return Some((start, &text[start..i]));
+            }
+            cells += g.width();
+            if i > start && cells > width {
+                begin = Some(i);
+                return Some((start, &text[start..i]));
+            }
+            glyphs.next();
+        }
+        Some((start, &text[start..]))
+    })
 }

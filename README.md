@@ -8,7 +8,9 @@ A modal terminal workspace for directing coding agents across projects.
 
 Run Codex in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
-Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. By default, each session starts its own read-only Codex thread when you send the first prompt. Codex keeps the conversation history. Quitting Naive stops the local agent process.
+Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. By default, each session starts its own read-only Codex thread when you send the first prompt. Codex keeps the conversation history.
+
+Run `naive` in as many terminals as you like. They [show the same live workspace](docs/server.md), like tmux. Closing one leaves your agents and shells running. Run `naive` again to return.
 
 By default, the database is `~/.local/share/naive/naive.db` or `$XDG_DATA_HOME/naive/naive.db`. Drafts and [session titles](docs/persistence.md#session-titles) are stored in plain text. Set `NAIVE_DATA_DIR` to choose a different data directory.
 
@@ -32,10 +34,12 @@ NAIVE_PROJECTS="$HOME/work:$HOME/personal" cargo run --locked
 
 ## Command line
 
-Run `naive` to open the workspace. When working from the repository, use `cargo run --locked -- doctor` to pass a command through Cargo.
+Run `naive` to open the workspace or attach to the one already running. When working from the repository, use `cargo run --locked -- doctor` to pass a command through Cargo.
 
 | Command | Behavior |
 |---|---|
+| `naive stop` | Stop the [background workspace](docs/server.md). Add `--force` to end running agents and terminals too. |
+| `naive --standalone` | Open an independent workspace that ends with this terminal. |
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
 | `naive --clean` | Skip user configuration and use bundled defaults. Saved sessions still load from the usual database. |
 | `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. |
@@ -66,7 +70,7 @@ The [Lua defaults](runtime/lua/naive/defaults/keymaps.lua) use your configured l
 
 To navigate from Neovim straight to the agent, enable the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
 
-Switching views preserves unsaved edits and running processes. **Quitting Naive stops its terminals.** Save your work before confirming the second quit. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
+Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
 
 ## First walkthrough
 
@@ -74,7 +78,9 @@ Switching views preserves unsaved edits and running processes. **Quitting Naive 
 2. The prompt is ready. Ask “Suggest two names for a function that lists projects.” Press `Enter` to send. This starts the local Codex App Server and uses your Codex account.
 3. Press `Esc`, then `Space n`. Choose the same project or another one. Send a second prompt. The sidebar shows both sessions and their activity.
 4. Press `Esc`, then `Space Space` to return. Press `i` and ask “Which name do you prefer?” to continue the first conversation.
-5. Leave an unsent draft. Quit with `q` in normal mode or `Ctrl-C` anywhere. Restart Naive to check the draft, conversation, and previous session.
+5. Leave an unsent draft. Leave with `q` in normal mode or `Ctrl-C` anywhere. Run `naive` again to check the draft, conversation, and previous session.
+
+Ask Codex to read a file in your project. The [transcript](docs/transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
 
 ## Controls
 
@@ -90,10 +96,13 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `<leader>p` | Open a project and return to its session. Clicking the header also opens this picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `[s` / `]s` | Move to the previous or next session in creation order. |
-| `i` | In a terminal window, send keys to the program. Elsewhere, edit the single-line prompt. `Enter` sends it and `Esc` returns to normal mode. |
-| `k` / `j` | Move the session cursor in the sidebar or scroll the transcript. The mouse wheel works over the transcript while editing too. |
-| `G` or `End` | Follow new output again. |
-| `x` | Interrupt the current turn. |
+| `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline and `Esc` keeps focus in the prompt in normal mode. |
+| `k` / `j` | Move between draft lines, browse sessions or scroll the transcript according to focus. The mouse wheel works over the transcript while editing too. |
+| `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `u` to undo and `Ctrl-r` to redo. |
+| `[i` / `]i` | Select the previous or next tool in the focused conversation. |
+| `za` | Toggle the highlighted tool output. Clicking a tool header does the same. Each split keeps its own folds. |
+| `G` or `End` | In the transcript, follow new output again. |
+| `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `<leader>r` | Search the available responses to pending requests in the current session. |
 | `n` | Decline the first request if it offers that action. The bundled Codex backend only offers **Decline**. |
 
@@ -119,13 +128,13 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `v` | Start or end a turn selection. Extend it with `[t` or `]t`. `Esc` clears the highlight. |
 | `G` / `End` | Resume live output in this window. |
 
-Each session remembers its splits during this run. On restart, SQLite restores one reading position per session. The [Lua window API](docs/ui.md#conversation-windows) also supports custom layouts. Run `cargo run --locked -- --config examples/windows.lua` to try the [plan and output example](examples/windows.lua).
+Each session remembers its splits while the workspace runs. After it stops, SQLite restores one reading position per session. The [Lua window API](docs/ui.md#conversation-windows) also supports custom layouts. Run `cargo run --locked -- --config examples/windows.lua` to try the [plan and output example](examples/windows.lua).
 
 ### Lua keybindings
 
 The [LuaLS setup](docs/ui.md#editor-support) provides completions for the host API, bundled modules and backend handlers. The repository includes its own [LuaLS configuration](.luarc.json).
 
-Naive reads `~/.config/naive/init.lua` at startup, or `$XDG_CONFIG_HOME/naive/init.lua` when set. This example changes the leader to a comma, keeps `,n` for new sessions and `,,` for switching back, and moves the project picker to `,f`.
+Naive reads `~/.config/naive/init.lua` when the [workspace starts](docs/server.md#attach-detach-and-stop), or `$XDG_CONFIG_HOME/naive/init.lua` when set. This example changes the leader to a comma, keeps `,n` for new sessions and `,,` for switching back, and moves the project picker to `,f`.
 
 ```lua
 naive.g.mapleader = ","
@@ -201,12 +210,12 @@ The monorepo uses a [Cargo workspace](Cargo.toml) with eight crates and one exec
 
 | Crate | Responsibility |
 | --- | --- |
-| [naive-core](crates/naive-core/src/lib.rs) | Tracks session identity, working directories, draft revisions, turns, messages, and pending requests. Uses only the standard library. |
+| [naive-core](crates/naive-core/src/lib.rs) | Tracks session identity, working directories, draft revisions, turns, transcript items and pending requests. Uses `serde_json` for backend-defined item metadata. |
 | [naive-client](crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, the picker, and commands. Depends only on `naive-core`. |
 | [naive-runtime](crates/naive-runtime/src/lib.rs) | Loads Lua 5.4 configuration and bundled modules, runs callbacks and composes workspace views. |
 | [naive-ui](crates/naive-ui/src/lib.rs) | Computes pane geometry with Taffy and defines list navigation and visible content for frontends. |
 | [naive-tui](crates/naive-tui/src/lib.rs) | Renders with Ratatui, hosts [interactive terminals](crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
-| [naive-cli](crates/naive-cli/src/main.rs) | Connects the client to the TUI, starts Tokio, handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
+| [naive-cli](crates/naive-cli/src/main.rs) | Runs the [shared workspace](docs/server.md) and attaches terminals to it, starts Tokio, handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
 | [naive-store](crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
 | [naive-backend](crates/naive-backend/src/lib.rs) | Loads backend modules in separate Lua states and manages their processes, RPC and typed events. |
 

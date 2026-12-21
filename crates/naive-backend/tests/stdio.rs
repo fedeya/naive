@@ -62,7 +62,7 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     assert_eq!(session.conversation.as_ref().unwrap().provider, "localtest");
     let turn = session.latest().unwrap();
     assert_eq!(turn.status, Status::Finished(Outcome::Completed));
-    assert_eq!(turn.messages[0].text, "streamed");
+    assert_eq!(turn.items[0].text, "streamed");
 }
 
 #[tokio::test]
@@ -81,6 +81,7 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
             native_id: "thread".into(),
         }),
         None,
+        0,
     );
     for provider in ["missing", "codex"] {
         let event = host

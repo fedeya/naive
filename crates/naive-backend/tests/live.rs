@@ -35,6 +35,7 @@ async fn two_projects_and_followup() {
             old.draft.clone(),
             old.conversation.clone(),
             old.title.clone(),
+            old.activity,
         );
     }
     drop(workspace);
@@ -106,9 +107,7 @@ fn assert_reply(workspace: &Workspace, session: SessionId, expected: &str) {
     let turn = workspace.get(session).unwrap().latest().unwrap();
     assert_eq!(turn.status, Status::Finished(Outcome::Completed));
     assert!(
-        turn.messages
-            .last()
-            .is_some_and(|m| m.text.contains(expected)),
+        turn.items.last().is_some_and(|m| m.text.contains(expected)),
         "Unexpected response in {session:?}"
     );
 }

@@ -26,7 +26,7 @@ return {
 }
 ```
 
-Register the module in `init.lua` and restart Naive.
+Register the module in `init.lua` and [restart the workspace](server.md#attach-detach-and-stop).
 
 ```lua
 naive.backends.register("echo", "backends.echo")
@@ -58,7 +58,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
 
-History is an ordered list of `{ prompt, messages, status, error }` records with named fields. Each message has an `id` and `text`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
+History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 
 ### Turn events
 
@@ -66,9 +66,29 @@ Store the run handle with its corresponding remote turn. The host binds the hand
 
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment can clear the original draft. A changed draft survives.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
+- Publish a [transcript item](#transcript-items) with `run:item(snapshot)`.
 - Use [interactive requests](#interactive-requests) to offer a choice during a turn.
 - Use `run:notice(message)` for a nonfatal issue.
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
+
+### Transcript items
+
+Use one ID per item within a turn. The first event establishes its position. Later snapshots replace metadata in place. Set `kind` to `"message"` for assistant text. For other kinds, supply a nonempty `title` for the compact display. The optional `data` table holds JSON-compatible metadata. Keep output in `text`.
+
+```lua
+run:item {
+  id = "build", kind = "command", status = "running",
+  title = "Shell   cargo test", data = { command = "cargo test" },
+}
+run:delta("build", "running 2 tests\n")
+run:item {
+  id = "build", kind = "command", status = "failed",
+  title = "Shell   cargo test", data = { command = "cargo test", exit_code = 101 },
+  text = "running 2 tests\n1 passed, 1 failed",
+}
+```
+
+A snapshot with `text` replaces accumulated output. Omit it to preserve prior chunks or send `""` to clear them. A single final snapshot also works. The terminal states are `completed`, `failed`, `declined` and `interrupted`. Further updates to a terminal item are ignored. An unresolved tool becomes interrupted when the turn ends. An item cannot authorize an action.
 
 ### Interactive requests
 

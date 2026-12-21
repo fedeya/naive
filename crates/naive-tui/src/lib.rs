@@ -1,105 +1,81 @@
 //! Ratatui frontend. Terminal events and cursor state stay inside this crate.
+mod console;
 mod editor;
 mod input;
 mod list;
+mod screen;
 mod terminal;
 mod transcript;
+pub use console::{Console, Events};
+pub use screen::{ClientId, Input, Painter, Picture, View};
 pub use terminal::TerminalOutput;
 mod view;
 
-use std::{
-    collections::HashMap,
-    io::{self, stdout},
-};
+use std::{collections::HashMap, future::pending, path::Path, sync::Arc};
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{Instant, sleep_until},
 };
 
-use crossterm::{
-    cursor::Show,
-    event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, EventStream, KeyCode, KeyEventKind, KeyboardEnhancementFlags, MouseEventKind,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-    },
-    execute,
-};
-use futures_util::StreamExt;
+use crossterm::event::{Event, KeyCode, KeyEventKind, MouseEventKind};
 use naive_client::{
     App, Command, Direction, Mode, PendingKeys, ResourceId, TerminalSpec, TerminalSplit,
 };
-use ratatui::DefaultTerminal;
 
 use editor::{Edit, Editors};
 use input::Hits;
 
 pub use naive_ui::Appearance;
 
-#[derive(Default)]
-struct RestoreTerminal {
-    enhanced_keys: bool,
-}
-
-impl RestoreTerminal {
-    // Request unambiguous input only while a PTY has focus. Each child
-    // negotiates its own keyboard protocol with Ghostty independently.
-    fn terminal_keys(&mut self, active: bool) -> io::Result<()> {
-        if self.enhanced_keys != active {
-            if active {
-                execute!(
-                    stdout(),
-                    PushKeyboardEnhancementFlags(
-                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                    )
-                )?;
-            } else {
-                execute!(stdout(), PopKeyboardEnhancementFlags)?;
-            }
-            self.enhanced_keys = active;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for RestoreTerminal {
-    fn drop(&mut self) {
-        let _ = self.terminal_keys(false);
-        let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture, Show);
-        ratatui::restore();
-    }
-}
-
 pub struct Tui {
     pub appearance: Appearance,
-    terminal: DefaultTerminal,
-    events: EventStream,
+    screen: screen::Screen,
+    inputs: mpsc::Receiver<Input>,
+    // Input that arrived with a new layout waits until that layout is drawn.
+    deferred: Option<Event>,
     hits: Hits,
     children: HashMap<TerminalSpec, terminal::Terminal>,
     pending: PendingKeys,
     preview_at: Option<Instant>,
     editors: Editors,
     transcripts: transcript::Transcripts,
-    restore: RestoreTerminal,
 }
 
 impl Tui {
-    pub fn new() -> io::Result<Self> {
-        let restore = RestoreTerminal::default();
-        let terminal = ratatui::try_init()?;
-        execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)?;
-        Ok(Self {
+    pub fn new(inputs: mpsc::Receiver<Input>) -> Self {
+        Self {
             appearance: Appearance::default(),
-            terminal,
-            events: EventStream::new(),
+            screen: screen::Screen::new(),
+            inputs,
+            deferred: None,
             hits: Hits::default(),
             children: HashMap::new(),
             pending: PendingKeys::default(),
             preview_at: None,
             editors: Editors::default(),
             transcripts: transcript::Transcripts::default(),
-            restore,
-        })
+        }
+    }
+
+    /// Every attached terminal follows the latest frame. A slow one skips some.
+    pub fn pictures(&self) -> watch::Receiver<Arc<Picture>> {
+        self.screen.pictures()
+    }
+
+    pub fn is_attached(&self) -> bool {
+        !self.screen.is_empty()
+    }
+
+    /// Where the user who sent the latest input ran `naive`.
+    pub fn directory(&self) -> Option<&Path> {
+        self.screen.latest().map(|view| view.directory.as_path())
+    }
+
+    /// Disconnect the terminal that sent the latest input. The others stay.
+    pub fn detach(&mut self, farewell: String) {
+        if let Some(view) = self.screen.detach_latest() {
+            let _ = view.close.send(farewell);
+        }
     }
 
     pub fn open_terminal(
@@ -107,7 +83,7 @@ impl Tui {
         app: &mut App,
         spec: TerminalSpec,
         split: Option<TerminalSplit>,
-        socket: Option<&std::path::Path>,
+        socket: Option<&Path>,
         tx: mpsc::Sender<TerminalOutput>,
     ) {
         let bounds = match app.show_terminal(spec.clone(), split) {
@@ -121,15 +97,11 @@ impl Tui {
             let ResourceId::Terminal(id) = app.terminals()[0].resource else {
                 unreachable!()
             };
-            let result = bounds
-                .map_or_else(
-                    || self.terminal.size(),
-                    |area| Ok(ratatui::layout::Size::new(area.width, area.height)),
-                )
-                .and_then(|size| {
-                    terminal::Terminal::spawn(&spec, size, tx, socket.map(|path| (path, id)))
-                });
-            match result {
+            let size = bounds.map_or_else(
+                || self.screen.size(),
+                |area| ratatui::layout::Size::new(area.width, area.height),
+            );
+            match terminal::Terminal::spawn(&spec, size, tx, socket.map(|path| (path, id))) {
                 Ok(child) => {
                     self.children.insert(spec.clone(), child);
                 }
@@ -165,11 +137,13 @@ impl Tui {
         self.preview_at = None;
     }
 
-    pub fn draw(
-        &mut self,
-        app: &mut App,
-        workspace: &mut impl naive_ui::Workspace,
-    ) -> io::Result<()> {
+    pub fn draw(&mut self, app: &mut App, workspace: &mut impl naive_ui::Workspace) {
+        if self.screen.is_empty() {
+            // A half-typed sequence belongs to whoever left.
+            self.cancel_prefix();
+            self.hits.overlay = None;
+            return;
+        }
         if app.mode() != Mode::Normal || app.picker().is_some() || app.terminal().is_some() {
             self.cancel_prefix();
             self.hits.overlay = None;
@@ -177,18 +151,18 @@ impl Tui {
         if let Some(spec) = app.terminal()
             && let Some(child) = self.children.get_mut(spec)
         {
-            self.restore.terminal_keys(true)?;
-            self.terminal.draw(|frame| {
+            self.screen.draw(|frame| {
                 child.draw(
                     frame,
                     frame.area(),
                     spec,
                     terminal::Presentation::Fullscreen,
-                )
-            })?;
-            return Ok(());
+                );
+                true
+            });
+            return;
         }
-        self.terminal.draw(|frame| {
+        self.screen.draw(|frame| {
             self.hits = view::render(
                 frame,
                 app,
@@ -201,15 +175,15 @@ impl Tui {
             if self.preview_at.is_none() && !self.pending.prefix().is_empty() {
                 self.hits.overlay = view::key_preview(frame, app, workspace, self.pending.prefix());
             }
-        })?;
+            // Rendering can move the focus away from a panel that disappeared.
+            app.mode() == Mode::Terminal && app.picker().is_none()
+        });
         let captured = app.mode() == Mode::Terminal && app.picker().is_none();
-        self.restore.terminal_keys(captured)?;
         for (spec, child) in &mut self.children {
             if !captured || app.window_terminal(app.panel()) != Some(spec) {
                 child.reset_prefix();
             }
         }
-        Ok(())
     }
 
     pub fn controls_window(&self, app: &App, source: u64) -> bool {
@@ -220,32 +194,52 @@ impl Tui {
         self.hits.navigate(app, direction)
     }
 
-    /// None requests a redraw for a local change (resize or cursor movement).
-    pub async fn next_command(&mut self, app: &App) -> io::Result<Option<Command>> {
+    /// None requests a redraw for a local change (another size or cursor movement).
+    pub async fn next_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
             // Keep the deadline across iterations of the host's select loop.
             // Streaming messages must neither postpone nor reveal a preview.
             if self.hits.overlay.is_some() && self.pending.prefix().is_empty() {
-                return Ok(None);
+                return None;
             }
-            let event = if let Some(deadline) = self.preview_at {
-                tokio::select! {
-                    biased;
-                    event = self.events.next() => event,
-                    _ = sleep_until(deadline) => {
-                        self.preview_at = None;
-                        return Ok(None);
-                    }
-                }
+            let mut event = if let Some(event) = self.deferred.take() {
+                event
             } else {
-                self.events.next().await
+                let input = tokio::select! {
+                    biased;
+                    input = self.inputs.recv() => match input {
+                        Some(input) => input,
+                        None => pending().await, // Nobody else can attach.
+                    },
+                    _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
+                        if self.preview_at.is_some() =>
+                    {
+                        self.preview_at = None;
+                        return None;
+                    }
+                };
+                match input {
+                    Input::Attach(id, mut view) => {
+                        if let Some(notice) = view.notice.take() {
+                            app.notify(notice);
+                        }
+                        self.screen.attach(id, view);
+                        return None;
+                    }
+                    Input::Detach(id) => {
+                        self.screen.detach(id);
+                        return None;
+                    }
+                    Input::Event(id, event) => match self.screen.accept(id, event) {
+                        (event, true) => {
+                            self.deferred = event;
+                            return None;
+                        }
+                        (Some(event), false) => event,
+                        (None, false) => continue,
+                    },
+                }
             };
-            let Some(mut event) = event.transpose()? else {
-                return Ok(Some(Command::Quit));
-            };
-            if matches!(event, Event::Resize(..)) {
-                return Ok(None);
-            }
             if app.picker().is_none()
                 && matches!(&event, Event::Key(key) if key.code == KeyCode::F(12)
                 && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
@@ -254,13 +248,13 @@ impl Tui {
                 for child in self.children.values_mut() {
                     child.reset_prefix();
                 }
-                return Ok(Some(Command::ToggleTerminal));
+                return Some(Command::ToggleTerminal);
             }
             // Dismiss a preview without activating a hidden control or PTY.
             if self.hits.over_overlay(&event) {
                 if !matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
                     self.cancel_prefix();
-                    return Ok(None);
+                    return None;
                 }
                 continue;
             }
@@ -275,13 +269,24 @@ impl Tui {
             if let Some((spec, leave)) = target {
                 self.cancel_prefix();
                 let Some(child) = self.children.get_mut(spec) else {
-                    return Ok(Some(leave));
+                    return Some(leave);
                 };
                 match child.input(&event) {
-                    terminal::Action::Hide => return Ok(Some(leave)),
-                    terminal::Action::Redraw => return Ok(None),
+                    terminal::Action::Hide => return Some(leave),
+                    terminal::Action::Redraw => return None,
                     _ => continue,
                 }
+            }
+            if self.hits.vim == Some(app.panel())
+                && app.picker().is_none()
+                && self.pending.prefix().is_empty()
+                && let Some(editor) = self.editors.vim(app)
+                && let Some(edit) = editor.handle(app, &self.hits, &event)
+            {
+                return match edit {
+                    Edit::Changed(cmd) => Some(cmd),
+                    Edit::Cursor => None,
+                };
             }
             let previous = self.pending.prefix().len();
             let cmd = input::command(app, &self.hits, &mut self.pending, &event);
@@ -292,11 +297,11 @@ impl Tui {
                 self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
             }
             if cmd.is_some() || (current != 0 && current != previous && self.preview_at.is_none()) {
-                return Ok(cmd);
+                return cmd;
             }
             match self.editors.edit(app, &event) {
-                Some(Edit::Changed(cmd)) => return Ok(Some(cmd)),
-                Some(Edit::Cursor) => return Ok(None),
+                Some(Edit::Changed(cmd)) => return Some(cmd),
+                Some(Edit::Cursor) => return None,
                 None => continue,
             }
         }

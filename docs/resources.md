@@ -2,7 +2,7 @@
 
 **Design direction.** A session groups work. A resource keeps its identity while the UI changes. A window shows a resource. Lua components decide how to present it.
 
-The [Lua composer](ui.md#draft-inputs), [conversation windows](ui.md#conversation-windows) and [terminal splits](terminal.md#edit-alongside-the-agent) implement this separation today. The general resource registry, reference routing and daemon below are proposals.
+The [Lua composer](ui.md#draft-inputs), [conversation windows](ui.md#conversation-windows) and [terminal splits](terminal.md#edit-alongside-the-agent) implement this separation today. A [background process](server.md) keeps them alive between terminals. The general resource registry and reference routing below are proposals.
 
 ## What survives closing a view?
 
@@ -44,7 +44,7 @@ For example, show the plan in the left window and live output in the right. Open
 |---|---|---|---|
 | Text buffer | Text, revision and eventually undo history | Independent cursors over shared text | Restore session drafts from SQLite. Scratch buffers can be ephemeral. |
 | Conversation | Turns, requests, live output and provider reference | Multiple readers with independent anchors | Ask the backend to resume or replay when supported. |
-| Terminal | PTY, process, emulator and scrollback | Start with one interactive size owner. Additional mirrors would need a resize and input policy. | Reattach to a surviving process when a daemon exists. |
+| Terminal | PTY, process, emulator and scrollback | One size at a time, set by [the terminal used last](server.md#different-window-sizes). | Attach to the workspace that still runs it. |
 | File, diff or PR | Source reference and revision | Open excerpts or a review without losing the source version | Resolve again and detect stale revisions. |
 | Plugin resource | Plugin-defined model and identity | Declare support for duplication, editing and activation | Restore only when a provider can resolve it. |
 
@@ -85,7 +85,7 @@ An attention view could collect approvals, questions or failed commands from eve
 
 ## Client and process lifetime
 
-Today Naive runs in one process. A hidden [terminal](terminal.md) keeps running until it exits or Naive quits. SQLite holds durable metadata and drafts. A future local daemon would own live resources, backend connections and process supervision. Each attached client would have its own layout, focus, mode and Lua UI. Resource events must name their targets even when no client shows them.
+One [background process](server.md) owns live resources, backend connections and process supervision. A hidden [terminal](terminal.md) keeps running until it exits or that process stops, even with no window open. SQLite holds durable metadata and drafts. Attached terminals share one layout, focus and mode. Giving each its own would require separate client state and a policy for the size of shared programs.
 
 Distinguish reconnecting to a living PTY from reconstructing a layout after process loss. Restoring a command description should require an explicit decision to run it again. [tmux](https://man.openbsd.org/tmux.1) links windows across sessions, [WezTerm](https://wezterm.org/multiplexing.html) separates multiplexing from display, and [Zellij](https://zellij.dev/documentation/session-resurrection.html) describes how it restores layouts and gates command replay.
 

@@ -446,6 +446,7 @@ dependencies = [
  "mio",
  "parking_lot",
  "rustix",
+ "serde",
  "signal-hook",
  "signal-hook-mio",
  "winapi",
@@ -1407,11 +1408,15 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "crossterm",
  "naive-backend",
  "naive-client",
  "naive-runtime",
  "naive-store",
  "naive-tui",
+ "portable-pty",
+ "ratatui",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -1429,6 +1434,9 @@ dependencies = [
 [[package]]
 name = "naive-core"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "naive-runtime"
@@ -1479,6 +1487,8 @@ version = "0.1.0"
 dependencies = [
  "naive-client",
  "taffy",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

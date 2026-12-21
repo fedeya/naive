@@ -66,18 +66,18 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 3. Make an unsaved edit and press `F12`. Check your original draft and reading position. Use `<leader>t` to open a shell in the project. Run a command and return with `Ctrl-\` followed by `Ctrl-n`.
 4. Press `<leader>o` and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.
 
-`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use Naive's launch directory when there is no active agent session. A running terminal is identified by its resolved launch directory and exact command arguments. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
+`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. A running terminal is identified by its resolved launch directory and exact command arguments. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
 
 The program receives `Esc`, `Ctrl-c`, the leader and panel keys. Naive reserves `F12` and the two-key return sequence. Click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history. The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
 
-Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive with any terminals running requires a second quit within three seconds. **Save files before quitting.** SQLite holds agent workspace data only. Terminal processes and buffers last for this Naive run.
+Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [detaches this window](server.md) and leaves every process running. Run `naive` again to return to it. `naive stop` refuses to end live terminals unless you add `--force`. **Save files first.** With `naive --standalone`, terminals end with the window, after a second quit within three seconds. SQLite holds agent workspace data only.
 
 ## How the terminal works today
 
 - **Process.** The [terminal host](../crates/naive-tui/src/terminal/mod.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. Each process has one libghostty-vt instance on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
 - **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, leaving the last row for Naive. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
 - **Input.** While a terminal has the keyboard, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
-- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. Only the outer TUI writes to stdout.
+- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. Only the attached client writes to stdout.
 
 The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
 
@@ -119,7 +119,7 @@ The same workflow should work with a tool Naive has never seen. The integration 
 
 Users and plugins can move any view. Hiding a terminal keeps its process alive. Moving it adjusts the dimensions the program sees. Terminating the process is a separate action.
 
-In phase 2, the local daemon owns the PTYs and terminal emulator state. It keeps reading output and responding to application queries even when no TUI is connected. When you run `naive` again, the client restores the screen and layout, applies the new dimensions, and continues receiving updates. Keeping a process alive requires both the machine and the daemon to stay running.
+The [background workspace](server.md) owns the PTYs and terminal emulator state. It keeps reading output and responding to application queries even when no terminal is attached. When you run `naive` again, you get the current screen at your dimensions. Keeping a process alive requires both the machine and the workspace to stay running.
 
 Each process gets its working directory at launch. [Switching projects or sessions](./projects.md) never moves an open shell to another worktree. Each terminal has its own current directory.
 
@@ -133,7 +133,7 @@ Each process gets its working directory at launch. [Switching projects or sessio
 
 A program can expose multiple interfaces. A plugin can run `git status --porcelain` to build its own list or open Lazygit for direct interaction. Even a short-lived command can use a PTY if it requires a terminal.
 
-For a one-off tool, Naive can hand over the entire terminal and restore the layout when the program exits. An embedded terminal hosted in the client can survive project switches. To survive client disconnections, the terminal needs a longer-lived host such as the daemon.
+For a one-off tool, Naive can hand over the entire terminal and restore the layout when the program exits. An embedded terminal survives project switches and closed windows because the background workspace hosts it.
 
 ## Plugin API
 

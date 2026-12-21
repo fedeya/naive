@@ -16,7 +16,9 @@ pub struct Hits {
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,
+    pub tools: Vec<(PanelId, Binding, Command)>,
     pub controls: Vec<(PanelId, char)>,
+    pub vim: Option<PanelId>,
     pub interrupt: Option<Command>,
 }
 
@@ -260,6 +262,11 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
                     .unwrap_or(Command::FocusPanel(app.panel())),
             )
         }
+        Binding::ToggleFold | Binding::PreviousTool | Binding::NextTool => hits
+            .tools
+            .iter()
+            .find(|(id, b, _)| *id == app.panel() && *b == action)
+            .map(|(_, _, cmd)| cmd.clone()),
         Binding::Callback(id) => Some(Command::Callback(id)),
         Binding::Pick => Some(Command::Pick),
         Binding::NewSession => Some(Command::NewSession),

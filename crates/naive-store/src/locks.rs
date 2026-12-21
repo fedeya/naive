@@ -1,0 +1,116 @@
+//! One OS lock per session. The first client to write keeps it until exit, so
+//! two processes never edit one draft or resume one conversation. The OS
+//! releases it even on a crash.
+use std::{
+    collections::HashMap,
+    fs::{File, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use naive_client::SessionLocks;
+
+/// Shared by the UI thread and the writer. Lock calls never wait.
+#[derive(Clone)]
+pub struct Locks(Arc<Mutex<Inner>>);
+
+struct Inner {
+    dir: PathBuf,
+    // Clients can create sessions at the same time. The position in this list
+    // is local to the process and the value is the durable row ID.
+    keys: Vec<Option<i64>>,
+    held: HashMap<i64, File>,
+}
+
+impl Inner {
+    fn key(&self, session: usize) -> Option<i64> {
+        self.keys.get(session).copied().flatten()
+    }
+
+    fn file(&self, key: i64) -> io::Result<File> {
+        crate::private_file(&self.dir.join(format!("{key}.lock")))
+    }
+
+    fn acquire(&mut self, key: i64) -> io::Result<bool> {
+        if self.held.contains_key(&key) {
+            return Ok(true);
+        }
+        let file = self.file(key)?;
+        match file.try_lock() {
+            Ok(()) => {
+                self.held.insert(key, file);
+                Ok(true)
+            }
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+impl Locks {
+    pub(crate) fn new(dir: &Path) -> io::Result<Self> {
+        let dir = dir.join("sessions");
+        crate::private_dir(&dir)?;
+        Ok(Self(Arc::new(Mutex::new(Inner {
+            dir,
+            keys: Vec::new(),
+            held: HashMap::new(),
+        }))))
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap()
+    }
+
+    pub(crate) fn reset(&self, keys: Vec<Option<i64>>) {
+        self.inner().keys = keys;
+    }
+
+    pub(crate) fn key(&self, session: usize) -> Option<i64> {
+        self.inner().key(session)
+    }
+
+    pub(crate) fn acquire_key(&self, key: i64) -> io::Result<bool> {
+        self.inner().acquire(key)
+    }
+}
+
+impl SessionLocks for Locks {
+    fn acquire(&self, session: usize) -> bool {
+        let mut inner = self.inner();
+        // No other client knows about a session that has not been saved yet.
+        inner
+            .key(session)
+            .is_none_or(|key| inner.acquire(key).unwrap_or(false))
+    }
+
+    fn owned(&self, session: usize) -> bool {
+        let inner = self.inner();
+        inner
+            .key(session)
+            .is_none_or(|key| inner.held.contains_key(&key))
+    }
+
+    fn busy(&self, session: usize) -> bool {
+        let inner = self.inner();
+        inner.key(session).is_some_and(|key| {
+            !inner.held.contains_key(&key)
+                && inner
+                    .file(key)
+                    .is_ok_and(|f| matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)))
+        })
+    }
+
+    fn find(&self, key: i64) -> Option<usize> {
+        self.inner().keys.iter().position(|k| *k == Some(key))
+    }
+
+    fn bind(&self, session: usize, key: i64) {
+        let mut inner = self.inner();
+        if inner.keys.len() <= session {
+            inner.keys.resize(session + 1, None);
+        }
+        inner.keys[session] = Some(key);
+    }
+}

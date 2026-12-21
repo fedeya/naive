@@ -21,11 +21,12 @@ return function(ctx)
     buffer = ctx.draft,
     title = "Prompt",
     placeholder = "Write a message…",
+    vim = true,
     height = 3,
+    max_rows = math.max(1, math.min(6, ctx.height // 4)),
     border = true,
     label = name:gsub("^%l", string.upper),
     badge = ui.span("· " .. status:gsub("_", " "), colors[status] or "muted"),
-    hint = not ctx.following and (naive.keymap.hint("transcript.follow") or "End") .. " follow" or nil,
     on_submit = function() naive.sessions.submit(id) end,
   }
 end

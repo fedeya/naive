@@ -7,22 +7,23 @@ mod terminals;
 mod windows;
 pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
-pub use state::{SavedSession, SavedState};
+pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{LiveTerminal, TerminalSpec, TerminalSplit};
 use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction};
 
 use naive_core::Workspace;
 pub use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, History, Outcome, Request,
-    RequestAction, ResourceId, Response, RunId, Session, SessionId, Status, Turn,
+    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
+    ItemInfo, ItemSnapshot, ItemStatus, Outcome, Request, RequestAction, ResourceId, Response,
+    RunId, Session, SessionId, Status, Turn,
 };
 pub use picker::{Choice, Picker, project_name};
 use std::{collections::HashMap, path::PathBuf};
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
 /// marks the heading, followed by one-based byte offsets in the item's text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Anchor {
     pub turn: usize,
     pub item: usize,
@@ -72,6 +73,11 @@ pub enum Command {
         height: usize,
     },
     EditField(PanelId),
+    ChangeDraft {
+        panel: PanelId,
+        session: SessionId,
+        text: String,
+    },
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
     Activate(PanelId, Option<ItemId>),
@@ -88,6 +94,13 @@ pub enum Command {
     Interrupt(RunId),
     Respond(Response),
     Window(WindowAction),
+    Tool {
+        window: WindowId,
+        session: SessionId,
+        target: Anchor,
+        top: Anchor,
+        toggle: bool,
+    },
     Read {
         window: WindowId,
         session: SessionId,
@@ -147,6 +160,8 @@ pub enum Msg {
     BackendCapabilities(String, Capabilities),
     Disconnected(String, String),
     StorageFailed,
+    /// Every saved session with its durable ID, after another client wrote.
+    Synced(Vec<(i64, SavedSession)>),
 }
 
 pub struct Update {
@@ -176,9 +191,12 @@ pub struct App {
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
     storage_failed: bool,
+    /// Absent when no other client can reach these sessions.
+    pub locks: Option<Box<dyn SessionLocks>>,
     windows: Windows,
     // Last durable reading position, also used by the legacy transcript surface.
     anchors: HashMap<SessionId, Anchor>,
+    pending_anchor_ids: HashMap<SessionId, String>,
 }
 
 impl App {
@@ -290,14 +308,18 @@ impl App {
         }
         let mut redraw = true;
         // Streaming chunks and cursor motion never trigger a database write.
-        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. })
+        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. } | Command::Tool { window, session, .. })
             if self.active == Some(*session) && *window == self.panels.transcript())
             || matches!(
                 &msg,
-                Msg::Command(Command::SetDraft { .. } | Command::Focus(_) | Command::Alternate)
-                    | Msg::Resolved(_, Ok(_))
+                Msg::Command(
+                    Command::SetDraft { .. }
+                        | Command::ChangeDraft { .. }
+                        | Command::Focus(_)
+                        | Command::Alternate
+                ) | Msg::Resolved(_, Ok(_))
                     | Msg::Agent(AgentEvent::Turn {
-                        change: Change::Started(_) | Change::Finished(Outcome::Failed(_)),
+                        change: Change::Started(_) | Change::Finished(_),
                         ..
                     })
                     | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
@@ -357,7 +379,10 @@ impl App {
                 let (session, content) = match &event {
                     AgentEvent::Turn { run, change } => (
                         run.session,
-                        matches!(change, Change::Delta { .. } | Change::Final { .. }),
+                        matches!(
+                            change,
+                            Change::Item(_) | Change::Delta { .. } | Change::Final { .. }
+                        ),
                     ),
                     AgentEvent::History { session, .. } => (*session, false),
                 };
@@ -374,13 +399,33 @@ impl App {
                         .workspace
                         .get(session)
                         .is_some_and(|s| s.conversation.is_none() && s.title.is_none());
+                let loaded = matches!(&event, AgentEvent::History { result: Ok(_), .. });
+                // A reload keeps earlier items in place, so only the first load
+                // has a saved position to translate.
+                let first = self
+                    .workspace
+                    .get(session)
+                    .is_some_and(|s| s.turns.is_empty());
                 let applied = self.workspace.apply(event);
+                if applied && loaded {
+                    if first {
+                        self.resolve_anchor(session);
+                    }
+                    self.prune_views(session);
+                }
                 redraw = applied && (visible || !content);
                 if initial && applied {
                     self.title_request(session).unwrap_or(Effect::None)
+                } else if applied && loaded {
+                    // Another client may have finished a turn during the request.
+                    self.refresh_history()
                 } else {
                     Effect::None
                 }
+            }
+            Msg::Synced(rows) => {
+                redraw = self.sync(rows);
+                self.refresh_history()
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
@@ -553,7 +598,11 @@ impl App {
                 .unwrap_or(self.panels.transcript()),
         );
         self.mode = Mode::Normal;
-        self.notice = None;
+        self.notice = self
+            .locks
+            .as_ref()
+            .is_some_and(|locks| locks.busy(id.index()))
+            .then(|| state::IN_USE.into());
         if let Some(error) = self
             .active
             .and_then(|id| self.offline.get(self.backend(id)))
@@ -582,11 +631,17 @@ impl App {
                 }
             }
             Command::Quit => return Effect::Quit,
-            Command::Normal if self.mode == Mode::Terminal => self.mode = Mode::Normal,
+            Command::Normal
+                if self.mode == Mode::Terminal
+                    || (self.panel() == self.panels.prompt() && self.field_focused()) =>
+            {
+                self.mode = Mode::Normal
+            }
             Command::Normal => {
                 if let Some(view) = self.panels.window_mut(self.panel()) {
                     view.cursor = None;
                     view.selection = None;
+                    view.tool = None;
                 }
                 self.mode = Mode::Normal;
                 self.focus_panel(self.panels.transcript());
@@ -665,9 +720,25 @@ impl App {
                     return Effect::Ui(UiEvent::Filter);
                 }
             }
+            Command::ChangeDraft {
+                panel,
+                session,
+                text,
+            } => {
+                if self.panel() == panel
+                    && self.active == Some(session)
+                    && matches!(self.panels.get(panel).and_then(|p| p.input.as_ref()), Some(InputBuffer::Draft(bound)) if *bound == session)
+                    && self.claim(session)
+                {
+                    self.workspace.set_draft(session, text);
+                    self.mode = Mode::Insert;
+                }
+            }
             Command::SetDraft { session, text } => {
-                if self.workspace.set_draft(session, text).is_none() {
+                if self.workspace.get(session).is_none() {
                     self.notice = Some("Unknown session".into());
+                } else if self.claim(session) {
+                    self.workspace.set_draft(session, text);
                 }
             }
             Command::Input(id, action) => {
@@ -703,6 +774,10 @@ impl App {
                         self.notice = Some("Loading history · send again when ready".into());
                         return Effect::None;
                     }
+                    if self.current().is_some_and(|s| !s.draft.trim().is_empty()) && !self.claim(id)
+                    {
+                        return Effect::None;
+                    }
                     if let Some(submission) = self.workspace.submit(id) {
                         return Effect::Agent(Action::Submit(submission));
                     }
@@ -734,6 +809,34 @@ impl App {
             Command::Window(action) => {
                 if let Err(reason) = self.window_action(action) {
                     self.notice = Some(reason.into());
+                }
+            }
+            Command::Tool {
+                window,
+                session,
+                target,
+                top,
+                toggle,
+            } => {
+                if self.active == Some(session)
+                    && target.offset == 0
+                    && self.windows.visible.contains(&window)
+                    && self
+                        .current()
+                        .and_then(|s| s.turns.get(target.turn))
+                        .and_then(|t| t.items.get(target.item.checked_sub(1)?))
+                        .is_some_and(|item| item.info.kind != "message")
+                    && let Some(view) = self.panels.window_mut(window)
+                    && view.resource == ResourceId::Conversation(session)
+                {
+                    view.tool = Some(target);
+                    view.anchor = Some(top);
+                    view.cursor = None;
+                    view.selection = None;
+                    if toggle && !view.expanded.remove(&target) {
+                        view.expanded.insert(target);
+                    }
+                    self.focus_panel(window);
                 }
             }
             Command::Read {
@@ -960,7 +1063,7 @@ mod async_tests {
                 conversation: conversation.clone(),
                 result: Ok(vec![naive_core::HistoricalTurn {
                     prompt,
-                    messages: vec![],
+                    items: vec![],
                     outcome: Outcome::Completed,
                 }]),
             }));
@@ -1102,7 +1205,7 @@ mod async_tests {
                 }
             ));
         }
-        assert_eq!(app.sessions()[0].latest().unwrap().messages[0].text, "ab");
+        assert_eq!(app.sessions()[0].latest().unwrap().items[0].text, "ab");
         event(
             &mut app,
             a,
@@ -1138,7 +1241,7 @@ mod async_tests {
         assert_eq!(app.dispatch(reply()), Effect::None);
         app.dispatch(Command::Alternate);
         let turn = app.current().unwrap().active_turn().unwrap();
-        assert_eq!(turn.messages[0].text, "abc");
+        assert_eq!(turn.items[0].text, "abc");
         assert_eq!(turn.requests.len(), 1);
         assert_eq!(
             app.dispatch(Command::Respond(Response {

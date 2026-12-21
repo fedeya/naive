@@ -1,5 +1,7 @@
 //! Sessions owned by Naive. Paths are resolved by the host before they reach the workspace.
+mod item;
 mod turn;
+pub use item::*;
 use std::path::PathBuf;
 pub use turn::*;
 
@@ -33,12 +35,26 @@ pub struct Session {
     pub turns: Vec<Turn>,
     pub conversation: Option<ConversationRef>,
     pub history: History,
+    /// Finished turns across every client. It tells a client that only displays
+    /// this session when the provider has more to read.
+    pub activity: usize,
+    // Activity covered by the current turns, or by the request in flight.
+    seen_activity: usize,
+    /// Each load replaces the turns, including finished ones.
+    pub history_revision: u64,
 }
 
 impl Session {
     /// Track edits made by action callbacks without cloning or comparing draft text.
     pub fn draft_revision(&self) -> u64 {
         self.draft_revision
+    }
+
+    /// Whether the provider has turns that this client has not requested.
+    pub fn outdated(&self) -> bool {
+        self.conversation.is_some()
+            && self.history != History::Loading
+            && (self.history == History::Unloaded || self.seen_activity != self.activity)
     }
 }
 
@@ -79,7 +95,7 @@ impl Workspace {
     }
 
     pub fn create(&mut self, directory: PathBuf) -> SessionId {
-        self.restore(directory, String::new(), None, None)
+        self.restore(directory, String::new(), None, None, 0)
     }
 
     /// Restore in durable ID order. No directory lookup or agent request here.
@@ -89,6 +105,7 @@ impl Workspace {
         draft: String,
         conversation: Option<ConversationRef>,
         title: Option<String>,
+        activity: usize,
     ) -> SessionId {
         let id = SessionId(self.sessions.len());
         self.sessions.push(Session {
@@ -104,8 +121,49 @@ impl Workspace {
             conversation,
             draft_revision: 0,
             turns: Vec::new(),
+            activity,
+            seen_activity: activity,
+            history_revision: 0,
         });
         id
+    }
+
+    /// Adopt what the client that owns this session saved. Return whether
+    /// anything changed. The caller checks ownership.
+    pub fn sync(
+        &mut self,
+        id: SessionId,
+        draft: String,
+        conversation: Option<ConversationRef>,
+        title: Option<String>,
+        activity: usize,
+    ) -> bool {
+        let Some(s) = self.sessions.get_mut(id.0) else {
+            return false;
+        };
+        if s.active_turn().is_some()
+            || (&s.draft, &s.conversation, &s.title, s.activity)
+                == (&draft, &conversation, &title, activity)
+        {
+            return false;
+        }
+        if s.draft != draft {
+            s.draft = draft;
+            s.draft_revision += 1;
+        }
+        if s.conversation != conversation {
+            s.history = if conversation.is_some() {
+                History::Unloaded
+            } else {
+                History::Ready
+            };
+            s.conversation = conversation;
+            s.turns.clear();
+            s.history_revision += 1;
+        }
+        s.title = title;
+        s.activity = activity;
+        true
     }
 
     pub fn set_draft(&mut self, id: SessionId, text: String) -> Option<()> {
@@ -164,11 +222,12 @@ impl Workspace {
 
     pub fn load_history(&mut self, id: SessionId) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
-        if !matches!(session.history, History::Unloaded | History::Failed(_)) {
+        if !matches!(session.history, History::Failed(_)) && !session.outdated() {
             return None;
         }
         let conversation = session.conversation.clone()?;
         session.history = History::Loading;
+        session.seen_activity = session.activity;
         Some(Action::LoadHistory {
             session: id,
             conversation,
@@ -205,6 +264,7 @@ impl Workspace {
                             .map(|(index, turn)| Turn::historical(RunId { session, index }, turn))
                             .collect();
                         s.history = History::Ready;
+                        s.history_revision += 1;
                     }
                     Err(reason) => s.history = History::Failed(reason),
                 }

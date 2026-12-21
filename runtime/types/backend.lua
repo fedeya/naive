@@ -41,7 +41,18 @@
 ---@field description? string
 ---@field actions Naive.RequestAction[]
 
+---@alias Naive.ItemStatus "running"|"completed"|"failed"|"declined"|"interrupted"
+
+---@class Naive.ItemSnapshot
+---@field id string Unique within the turn.
+---@field kind string
+---@field status Naive.ItemStatus
+---@field title? string Required except for messages.
+---@field data? table JSON-compatible metadata.
+---@field text? string Replace output when present, preserve it when omitted.
+
 ---@class Naive.Run
+---@field item fun(self: Naive.Run, snapshot: Naive.ItemSnapshot)
 ---@field session integer Zero-based worker session index.
 ---@field started fun(self: Naive.Run, native_id: string)
 ---@field delta fun(self: Naive.Run, item: string, text: string)
@@ -54,7 +65,8 @@
 
 ---@class Naive.HistoricalTurn
 ---@field prompt string
----@field messages {id: string, text: string}[]
+---@field items? Naive.ItemSnapshot[]
+---@field messages? {id: string, text: string}[] Legacy message-only history.
 ---@field status Naive.Outcome
 ---@field error? string
 

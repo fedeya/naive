@@ -544,7 +544,7 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
     }
     let turn = app.current().unwrap().latest().unwrap();
     assert_eq!(turn.status, Status::Finished(Outcome::Completed));
-    assert_eq!(turn.messages[0].text, "ORIGINAL");
+    assert_eq!(turn.items[0].text, "ORIGINAL");
     drop(events);
     host.shutdown().await;
     fs::write(&init, "naive.backends.register('localtest', 'example')").unwrap();
@@ -565,7 +565,7 @@ async fn custom_provider_runs_outside_ui_and_owns_its_history_after_default_chan
     };
     restored.update(Msg::Agent(history));
     assert_eq!(
-        restored.current().unwrap().turns[0].messages[0].text,
+        restored.current().unwrap().turns[0].items[0].text,
         "restored"
     );
     drop(events);

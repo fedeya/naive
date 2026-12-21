@@ -111,9 +111,9 @@ fn replay_interleaved_projects_interrupt_and_followup() {
     }
     assert!(continued && interrupt_sent);
     let turns = &ws.get(a).unwrap().turns;
-    assert_eq!(turns[0].messages.len(), 1);
-    assert_eq!(turns[0].messages[0].text, chunks);
-    assert_eq!(turns[1].messages[0].text, "25");
+    assert_eq!(turns[0].items.len(), 1);
+    assert_eq!(turns[0].items[0].text, chunks);
+    assert_eq!(turns[1].items[0].text, "25");
     assert_eq!(turns[1].status, Status::Finished(Outcome::Completed));
     assert_eq!(
         ws.get(b).unwrap().latest().unwrap().status,
@@ -242,6 +242,7 @@ fn restored() -> (Workspace, SessionId, Protocol) {
             native_id: "native".into(),
         }),
         None,
+        0,
     );
     let mut p = Protocol::default();
     let output = p.command(ws.load_history(session).unwrap());
@@ -272,7 +273,7 @@ fn paged_history_is_read_before_resuming_and_sending() {
     assert!(ws.apply(ev));
     let saved = ws.get(session).unwrap();
     assert_eq!(saved.turns[0].prompt, "hello");
-    assert_eq!(saved.turns[0].messages[0].text, "world");
+    assert_eq!(saved.turns[0].items[0].text, "world");
     assert_eq!(
         saved.turns[1].status,
         Status::Finished(Outcome::Interrupted)
@@ -464,4 +465,129 @@ fn older_decline_handlers_receive_only_the_original_request_id() {
     assert!(
         matches!(&events[..], [Output::Event(AgentEvent::Turn { change: Change::Resolved(id), .. })] if id == "old")
     );
+}
+
+#[test]
+fn commands_keep_their_order_and_identity_across_streaming_and_history() {
+    use naive_core::ItemStatus;
+
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    submit(&mut ws, session, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    let read = json!({"type":"commandExecution","id":"read","status":"inProgress",
+        "command":"cat sample.txt","cwd":"/app","commandActions":[{"type":"read","name":"sample.txt","path":"/app/sample.txt"}],
+        "aggregatedOutput":null,"exitCode":null,"durationMs":null});
+    let shell = json!({"type":"commandExecution","id":"shell","command":"cargo test",
+        "commandActions":[],"status":"inProgress"});
+    let event = |method: &str, item: &Value| {
+        json!({"method":method,"params":{
+        "threadId":"a","turnId":"current","item":item}})
+    };
+    let delta = |id: &str, text: &str| {
+        json!({"method":"item/commandExecution/outputDelta",
+        "params":{"threadId":"a","turnId":"current","itemId":id,"delta":text}})
+    };
+    let apply = |ws: &mut Workspace, output: Vec<Output>| {
+        for out in output {
+            let Output::Event(e) = out else {
+                panic!("unexpected RPC")
+            };
+            assert!(ws.apply(e));
+        }
+    };
+    assert!(p.receive(event("item/started", &read)).is_empty());
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
+    );
+    apply(&mut ws, p.receive(event("item/started", &shell)));
+    apply(&mut ws, p.receive(delta("shell", "tests")));
+    apply(&mut ws, p.receive(delta("read", "partial")));
+    apply(&mut ws, p.receive(delta("shell", " failed")));
+    let running = &ws.get(session).unwrap().latest().unwrap().items;
+    assert_eq!(running[0].info.status, ItemStatus::Running);
+    assert_eq!(running[0].text, "partial");
+    assert_eq!(running[1].text, "tests failed");
+
+    let mut finished = read;
+    finished["status"] = json!("completed");
+    finished["aggregatedOutput"] = json!("hello");
+    finished["durationMs"] = json!(17);
+    finished["exitCode"] = json!(0);
+    let mut failed = shell;
+    failed["status"] = json!("failed");
+    failed["exitCode"] = json!(101);
+    failed["aggregatedOutput"] = Value::Null;
+    let search = json!({"type":"commandExecution","id":"search","command":"rg foo","status":"completed",
+        "commandActions":[{"type":"search","query":"foo","path":null}],"aggregatedOutput":"foo.rs"});
+    let reply = json!({"type":"agentMessage","id":"reply","text":"done"});
+    apply(&mut ws, p.receive(event("item/started", &reply)));
+    for item in [&failed, &finished, &search, &reply] {
+        apply(&mut ws, p.receive(event("item/completed", item)));
+    }
+    apply(&mut ws, p.receive(delta("read", "late")));
+    apply(
+        &mut ws,
+        p.receive(json!({"method":"turn/completed","params":{
+        "threadId":"a","turn":{"id":"current","status":"completed","items":[reply]}}})),
+    );
+    let live = &ws.get(session).unwrap().latest().unwrap().items;
+    assert_eq!(live.len(), 4);
+    assert_eq!(live[0].info.title, "Read    sample.txt");
+    assert_eq!(live[0].info.data["cwd"], "/app");
+    assert_eq!(live[0].info.data["duration_ms"], 17);
+    assert_eq!(live[0].info.data["actions"][0]["path"], "/app/sample.txt");
+    assert_eq!(live[0].text, "hello");
+    assert_eq!(live[1].info.status, ItemStatus::Failed);
+    assert_eq!(live[1].info.data["exit_code"], 101);
+    assert_eq!(live[1].text, "tests failed");
+    assert_eq!(live[3].info.title, "Search  foo");
+    assert_eq!(live[3].text, "foo.rs");
+    assert_eq!(live[2].text, "done");
+
+    failed["aggregatedOutput"] = json!("tests failed");
+    let (mut other, id, mut p) = restored();
+    apply(
+        &mut other,
+        p.receive(json!({"id":1,"result":{"data":[{"status":"completed",
+        "items":[finished, failed, reply, search]}]}})),
+    );
+    let saved = &other.get(id).unwrap().turns[0].items;
+    assert_eq!(saved.len(), live.len());
+    for (a, b) in saved.iter().zip(live) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.info, b.info);
+        assert_eq!(a.text, b.text);
+    }
+}
+
+#[test]
+fn empty_output_clears_partials_and_unresolved_tools_stop_at_turn_end() {
+    use naive_core::ItemStatus;
+    let (_, _, output) = local_adapter(
+        r#"
+        return { connect = function() return { submit = function(run)
+          run:started("test")
+          run:item({id="a", kind="build", title="Build", status="running"})
+          run:delta("a", "partial")
+          run:item({id="a", kind="build", title="Build", status="declined", text=""})
+          run:item({id="b", kind="task", title="Task", status="running"})
+          run:finish("interrupted")
+        end } end }
+    "#,
+    );
+    let mut ws = Workspace::default();
+    let id = ws.open("/a".into());
+    ws.set_draft(id, "test".into());
+    ws.submit(id).unwrap();
+    for out in output {
+        let Output::Event(event) = out else { panic!() };
+        assert!(ws.apply(event));
+    }
+    let items = &ws.get(id).unwrap().turns[0].items;
+    assert_eq!(items[0].info.status, ItemStatus::Declined);
+    assert!(items[0].text.is_empty());
+    assert_eq!(items[1].info.status, ItemStatus::Interrupted);
 }

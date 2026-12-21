@@ -71,7 +71,7 @@ Two panes can show the same conversation. They share the draft and turn data, bu
 
 The [current editor](../crates/naive-tui/src/editor.rs) keys its cursor by session. That works for one pane switching between projects. If we add multiple simultaneous draft editors, key it by `(WindowId, SessionId)` so each pane remembers where the user left off. Moving a cursor stays local. Editing text updates the shared draft.
 
-For the first spike, the client owns the local workspace in process and [persists metadata through SQLite](persistence.md). When the daemon arrives, it will own workspace changes and publish updates to each client. Navigation and rendering stay local. Each backend remains authoritative for the conversation it ran.
+One background process keeps the workspace and [persists metadata through SQLite](persistence.md). [Every attached terminal](server.md) sends input to it and shows the same frames, so navigation and focus are shared too. Separate workspaces can [use the same database](persistence.md#separate-workspaces), with one writer per session. Each backend remains authoritative for the conversation it ran.
 
 The [keymap](../crates/naive-client/src/keymap.rs) resolves normal-mode sequences to native actions or callback IDs. Each input stream holds its own partial sequence. The leader is a configurable key. The project picker owns its query, selection, and pending filesystem requests while it has focus. Dismissing it drops those requests from client state and leaves the editing mode intact.
 
@@ -96,6 +96,7 @@ enum Msg {
     Agent(AgentEvent),
     Disconnected(String),
     StorageFailed,
+    Synced(Vec<(i64, SavedSession)>),
 }
 
 struct Update {
@@ -124,7 +125,7 @@ The proposed [Lua UI](ui.md) will read a consistent view of the model. Plugin ac
 
 **When should we draw?** Start with a dirty flag and a frame deadline in the host. The first redraw request sets the deadline. Later requests can bring it forward or share the frame. Preserve the order of each session's events, including text deltas and approval requests. Bound each batch so input and due frames get a turn even when the event queue never empties. Sleep when idle.
 
-Each [Ratatui draw](https://ratatui.rs/concepts/rendering/) paints the full visible viewport into a buffer. Ratatui sends changed cells to the terminal. The [transcript](../crates/naive-tui/src/transcript.rs) caches wrapped rows for finished turns at the current width. When the active turn changes, it rewraps that turn. Markdown parsing and custom transcript renderers remain future work. Refresh click targets even when the characters on screen stay identical.
+Each [Ratatui draw](https://ratatui.rs/concepts/rendering/) paints the full visible viewport into a buffer. Ratatui sends changed cells to the terminal. The [transcript](../crates/naive-tui/src/transcript.rs) caches wrapped rows for finished turns at the current width. When the active turn changes, it rebuilds rows for changed items. Each split combines compact rows with its own expanded output. Lua styles visible tool headers and Rust keeps the output text. Refresh click targets even when the characters on screen stay identical.
 
 ## What to validate
 

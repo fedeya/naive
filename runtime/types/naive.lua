@@ -5,7 +5,7 @@
 ---@alias Naive.Status "new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
----@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.follow"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
+---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
 ---@alias Naive.Mapping (fun())|Naive.Command
 
 ---@class Naive.Settings
@@ -121,6 +121,7 @@
 ---@field backends Naive.Backends
 ---@field str Naive.Strings
 ---@field ui Naive.UI
+---@field transcript Naive.Transcript
 ---@field notify fun(message: string)
 
 ---Backend workers have their own Lua state with only version and json.

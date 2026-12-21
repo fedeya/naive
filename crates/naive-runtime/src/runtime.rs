@@ -100,6 +100,11 @@ impl Runtime {
                 Ok(Some(snapshot))
             })?,
         )?;
+        api.set(
+            "transcript",
+            lua.load("return require('naive.transcript')")
+                .eval::<Table>()?,
+        )?;
         let pickers = lua.load("return require('naive.pickers')").eval()?;
         lua.load("require('naive.defaults.keymaps')").exec()?;
         lua.load("require('naive.defaults').setup()").exec()?;
@@ -338,10 +343,11 @@ impl Runtime {
             if draft.get::<bool>("submit")? {
                 app.dispatch(Command::SubmitDraft(session))
             } else {
+                let multiline = self.scene.modal_input(app.panels.prompt());
                 let text = draft
                     .get::<String>("text")?
-                    .replace("\r\n", " ")
-                    .replace(char::is_control, " ");
+                    .replace("\r\n", "\n")
+                    .replace(|c: char| c.is_control() && !(multiline && c == '\n'), " ");
                 app.dispatch(Command::SetDraft { session, text })
             }
         } else if let Some(id) = focus {

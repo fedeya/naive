@@ -9,6 +9,7 @@ pub(super) struct InputSpec {
     pub key: String,
     pub title: String,
     pub draft: Option<SessionId>,
+    pub max_rows: Option<u16>,
     pub initial: String,
     pub actions: InputActions,
     pub view: InputView,
@@ -39,6 +40,10 @@ impl InputSpec {
         if draft.is_some() && node.contains_key("initial")? {
             return Err(Error::runtime("A bound input cannot have an initial value"));
         }
+        let vim = node.get::<bool>("vim")?;
+        if vim && draft.is_none() {
+            return Err(Error::runtime("Vim editing needs a draft buffer"));
+        }
         let badge = if let Some(span) = node.get::<Option<Table>>("badge")? {
             Some(Span {
                 text: text(&span, "text", "")?,
@@ -63,6 +68,7 @@ impl InputSpec {
         }
         Ok(Self {
             view: InputView {
+                vim,
                 controls: controls.keys().copied().collect(),
                 placeholder: text(node, "placeholder", &title)?,
                 border: node.get("border")?,
@@ -71,6 +77,7 @@ impl InputSpec {
                 hint: text(node, "hint", "")?,
             },
             key,
+            max_rows: node.get("max_rows")?,
             title,
             draft,
             initial: text(node, "initial", "")?,

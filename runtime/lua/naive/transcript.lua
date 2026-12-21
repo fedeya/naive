@@ -1,0 +1,38 @@
+local ui = require("naive.ui")
+---@type table<string, Naive.TranscriptRenderer>
+local renderers = {}
+
+---@param kind string
+---@param render Naive.TranscriptRenderer
+---@return Naive.TranscriptRenderer?
+local function register(kind, render)
+  assert(type(kind) == "string" and kind ~= "" and kind ~= "message", "expected a tool kind")
+  assert(type(render) == "function", "expected a transcript renderer")
+  local previous = renderers[kind]
+  renderers[kind] = render
+  return previous
+end
+
+---@type table<Naive.ItemStatus, Naive.Style>
+local colors = {
+  running = "info", completed = "muted", failed = "warning",
+  declined = "warning", interrupted = "warning",
+}
+
+register("command", function(item, view)
+  local color = colors[item.status]
+  local data = item.data or {}
+  local title = item.title
+  if view.expanded and type(data.command) == "string" then title = data.command end
+  local suffix = item.status == "completed" and "" or " · " .. item.status
+  if type(data.exit_code) == "number" and data.exit_code ~= 0 then
+    suffix = suffix .. " · exit " .. data.exit_code
+  end
+  return { summary = {
+    ui.span(view.expanded and "▾ " or "▸ ", color),
+    ui.span(title, color),
+    ui.span(suffix, color),
+  } }
+end)
+
+return { register = register, renderers = renderers }

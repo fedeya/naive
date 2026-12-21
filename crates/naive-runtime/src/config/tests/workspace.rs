@@ -878,3 +878,63 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(app.mode(), Mode::Terminal);
     assert_eq!(app.notice(), None);
 }
+
+#[test]
+fn transcript_renderers_receive_only_metadata_and_fail_locally() {
+    use naive_client::{Item, ItemInfo, ItemStatus};
+    let runtime = parse(
+        r#"
+        naive.transcript.register("build",function(item,view)
+            assert(item.text == nil and item.id == "compile" and item.status == "running")
+            assert(view.width == 70)
+            if view.expanded then error("bad renderer") end
+            return {summary = {naive.ui.span(item.title,"info")}}
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let item = Item {
+        id: "compile".into(),
+        text: "private output".into(),
+        revision: 1,
+        info: ItemInfo {
+            kind: "build".into(),
+            status: ItemStatus::Running,
+            title: "Building".into(),
+            data: Default::default(),
+        },
+    };
+    let summary = runtime.transcript_summary(&item, false, 70).unwrap();
+    assert_eq!(summary[0].text, "Building");
+    assert_eq!(summary[0].style, "info");
+    assert!(runtime.transcript_summary(&item, true, 70).is_none());
+    assert!(runtime.transcript_summary(&item, false, 70).is_some());
+}
+
+#[test]
+fn modal_composer_grows_at_actual_width_and_caps_visible_rows() {
+    let mut runtime = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let session = app.current().unwrap().id;
+    let mut height = |text: &str, width| {
+        run(
+            &mut runtime,
+            &mut app,
+            Command::SetDraft {
+                session,
+                text: text.to_string(),
+            },
+        );
+        let panes = runtime.compose(&mut app, width, 24);
+        let prompt = panes.iter().find(|p| p.id == app.panels.prompt()).unwrap();
+        assert!(prompt.input.as_ref().unwrap().vim);
+        prompt.bounds.height
+    };
+    assert_eq!(height("", 100), 3);
+    assert_eq!(height("a\nb\n", 100), 5);
+    assert_eq!(height(&"🍊".repeat(34), 100), 4);
+    assert_eq!(height(&"🍊".repeat(34), 120), 3);
+    assert_eq!(height(&"x\n".repeat(25), 120), 8);
+}

@@ -1,11 +1,17 @@
-//! Local host. Compose the modal client with a terminal and execute its I/O requests.
+//! Local host. Run the workspace, execute its I/O requests and attach terminals to it.
+mod attach;
 mod cli;
+#[cfg(unix)]
+mod daemon;
 mod ipc;
 mod projects;
+mod protocol;
+mod server;
 mod storage;
 
 use std::{
     io::{self, IsTerminal},
+    path::Path,
     process::ExitCode,
 };
 
@@ -30,27 +36,86 @@ fn main() -> ExitCode {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn workspace(source: config::Source) -> io::Result<()> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(io::Error::other("Naive requires an interactive terminal"));
+fn require_terminal() -> io::Result<()> {
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return Ok(());
     }
-    // Register before entering raw mode, even if the signal arrives during the first draw.
-    #[cfg(unix)]
-    let shutdown = {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        let mut terminate = signal(SignalKind::terminate())?;
-        async move {
-            tokio::select! {
-                _ = interrupt.recv() => Ok(()),
-                _ = terminate.recv() => Ok(()),
-            }
-        }
-    };
-    #[cfg(not(unix))]
-    let shutdown = tokio::signal::ctrl_c();
+    Err(io::Error::other("Naive requires an interactive terminal"))
+}
 
+/// Attach this terminal to the shared workspace, starting it when necessary.
+#[cfg(unix)]
+#[tokio::main(flavor = "current_thread")]
+async fn shared(source: config::Source) -> io::Result<()> {
+    require_terminal()?;
+    let shutdown = signals()?;
+    let farewell = tokio::select! {
+        farewell = daemon::attach(&source) => farewell?,
+        result = shutdown => return result,
+    };
+    if !farewell.is_empty() {
+        println!("{farewell}");
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn shared(source: config::Source) -> io::Result<()> {
+    standalone(source)
+}
+
+/// Run a separate workspace that lasts as long as this terminal.
+#[tokio::main(flavor = "current_thread")]
+async fn standalone(source: config::Source) -> io::Result<()> {
+    require_terminal()?;
+    // Register before entering raw mode, even if the signal arrives during the first draw.
+    let shutdown = signals()?;
+    let (server, client) = tokio::io::duplex(1 << 16);
+    let (ended, farewell) = tokio::join!(
+        run(&source, shutdown, server::Listener::Once(Some(server))),
+        attach::attach(client),
+    );
+    // Without a workspace there was nothing to attach to. Report why.
+    ended?;
+    farewell.map(|_| ())
+}
+
+/// Host the workspace for `naive` clients. Started by the first of them.
+#[cfg(unix)]
+#[tokio::main(flavor = "current_thread")]
+async fn serve(source: config::Source) -> io::Result<()> {
+    // Closing the terminal that started this process must not reach it.
+    let _ = rustix::process::setsid();
+    let shutdown = signals()?;
+    let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
+        return Ok(()); // Another server won.
+    };
+    run(&source, shutdown, server::Listener::Shared(lock)).await
+}
+
+#[cfg(unix)]
+fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => Ok(()),
+            _ = terminate.recv() => Ok(()),
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
+    Ok(tokio::signal::ctrl_c())
+}
+
+async fn run(
+    source: &config::Source,
+    shutdown: impl Future<Output = io::Result<()>>,
+    listener: server::Listener,
+) -> io::Result<()> {
     let config = source.load()?;
     let dir = naive_store::data_dir()?;
     let local = storage::open(&dir)
@@ -60,23 +125,45 @@ async fn workspace(source: config::Source) -> io::Result<()> {
         mut app,
         first,
         saves,
+        synced,
         writer,
     } = local;
     app.keymap = config.keymap;
     app.panels = config.panels;
     app.title_model = config.title_model;
     app.default_backend = config.backends.default.clone();
-    let mut tui = Tui::new()?;
+    let control = ipc::Server::start()?;
+    let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
     tui.appearance = config.appearance;
     let (mut host, events) = Host::new(config.backends);
     let result = tokio::select! {
         result = shutdown => result,
-        result = event_loop(&mut tui, &mut app, (config.runtime, first), saves, &mut host, events) => result,
+        result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut host, events, control, &mut connections) => result,
     };
     drop(tui);
+    // Restore the terminals before waiting for agents to exit.
+    connections.close().await;
     let _ = tokio::time::timeout(Duration::from_secs(2), host.shutdown()).await;
     writer.await??;
     result
+}
+
+/// Describe what would stop with this workspace.
+fn running(app: &App) -> Option<String> {
+    let count = |n: usize, one: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {one}s")),
+    };
+    let agents = app.sessions().iter().filter(|s| s.active_turn().is_some());
+    let parts: Vec<_> = [
+        count(app.terminals().len(), "terminal"),
+        count(agents.count(), "agent"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" and "))
 }
 
 #[derive(Default)]
@@ -99,15 +186,17 @@ impl Frames {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn event_loop(
     tui: &mut Tui,
     app: &mut App,
     (mut runtime, first): (Runtime, Command),
-    saves: storage::Saves,
+    (saves, mut synced): (storage::Saves, storage::Synced),
     host: &mut Host,
     mut events: mpsc::Receiver<BackendEvent>,
+    mut control: ipc::Server,
+    connections: &mut server::Connections,
 ) -> io::Result<()> {
-    let mut control = ipc::Server::start()?;
     let mut jobs = JoinSet::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
@@ -126,6 +215,12 @@ async fn event_loop(
             frames.request(Instant::now(), immediate);
         }
         match update.effect {
+            // Only this terminal leaves. Everything else continues without it.
+            Effect::Quit if connections.shared() => {
+                tui.detach(running(app).map_or_else(String::new, |work| {
+                    format!("Detached · {work} still running")
+                }));
+            }
             Effect::Quit if !app.terminals().is_empty() => {
                 let now = Instant::now();
                 if quit_armed.is_some_and(|deadline| deadline > now) {
@@ -148,10 +243,13 @@ async fn event_loop(
                 });
             }
             Effect::Open(id, path) => {
+                let base = tui.directory().unwrap_or(Path::new(".")).to_owned();
                 jobs.spawn(async move {
                     Msg::Resolved(
                         id,
-                        projects::resolve(&path).await.map_err(|e| e.to_string()),
+                        projects::resolve(&base, &path)
+                            .await
+                            .map_err(|e| e.to_string()),
                     )
                 });
             }
@@ -179,13 +277,27 @@ async fn event_loop(
             Effect::None => {}
         }
         msg = loop {
+            let idle = running(app).is_none() && jobs.is_empty();
+            if connections.finished(tui.is_attached(), idle) {
+                return Ok(());
+            }
             // Check every iteration, including when the stream is always ready.
             if frames.take_due(Instant::now()) {
-                tui.draw(app, &mut runtime)?;
+                tui.draw(app, &mut runtime);
             }
             tokio::select! {
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
+                stop = connections.next() => match (stop, running(app)) {
+                    (None, _) => {}
+                    (Some(stop), Some(work)) if !stop.force => {
+                        let _ = stop.refused.send(format!(
+                            "{work} still running · `naive stop --force` ends that work"
+                        ));
+                    }
+                    _ => return Ok(()),
+                },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
+                Some(rows) = synced.recv() => break Msg::Synced(rows),
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,
                 Some(event) = events.recv() => break match event {
                     BackendEvent::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
@@ -203,7 +315,7 @@ async fn event_loop(
                         frames.request(Instant::now(), false);
                     }
                 }
-                command = tui.next_command(app) => match command? {
+                command = tui.next_command(app) => match command {
                     Some(command) => break Msg::Command(command),
                     None => frames.request(Instant::now(), true),
                 },

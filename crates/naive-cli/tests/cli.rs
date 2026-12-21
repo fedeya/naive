@@ -97,6 +97,156 @@ fn invalid_arguments_fail_before_entering_the_workspace() {
         assert!(naive(dir, args, 2).contains("error:"));
     }
     assert!(naive(dir, &[], 1).contains("interactive terminal"));
+    assert!(naive(dir, &["--standalone"], 1).contains("interactive terminal"));
+    #[cfg(unix)]
+    assert!(naive(dir, &["stop"], 0).contains("not running"));
+    assert!(!dir.join("data").exists());
+}
+
+/// Actual terminals sharing the workspace of an actual background process.
+#[cfg(unix)]
+mod attached {
+    use super::*;
+    use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+    use std::{
+        io::{Read, Write},
+        sync::mpsc::{Receiver, channel},
+        time::{Duration, Instant},
+    };
+
+    struct Terminal {
+        child: Box<dyn Child + Send + Sync>,
+        input: Box<dyn Write + Send>,
+        output: Receiver<Vec<u8>>,
+        _master: Box<dyn MasterPty + Send>,
+    }
+
+    impl Terminal {
+        fn open(dir: &Path, cols: u16) -> Self {
+            let size = PtySize {
+                rows: 24,
+                cols,
+                ..Default::default()
+            };
+            let pty = native_pty_system().openpty(size).unwrap();
+            let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_naive"));
+            command.arg("--clean");
+            command.cwd(dir);
+            command.env("NAIVE_DATA_DIR", dir.join("data"));
+            command.env("NAIVE_PROJECTS", dir.join("projects"));
+            command.env_remove("NAIVE_SOCKET");
+            let child = pty.slave.spawn_command(command).unwrap();
+            let mut reader = pty.master.try_clone_reader().unwrap();
+            let (tx, output) = channel();
+            std::thread::spawn(move || {
+                let mut buffer = [0; 4096];
+                while let Ok(len @ 1..) = reader.read(&mut buffer) {
+                    let _ = tx.send(buffer[..len].to_vec());
+                }
+            });
+            Self {
+                child,
+                input: pty.master.take_writer().unwrap(),
+                output,
+                _master: pty.master,
+            }
+        }
+
+        fn send(&mut self, bytes: &str) {
+            self.input.write_all(bytes.as_bytes()).unwrap();
+            self.input.flush().unwrap();
+        }
+
+        fn paste(&mut self, text: &str) {
+            self.send(&format!("\x1b[200~{text}\x1b[201~"));
+        }
+
+        fn wait(&self, text: &str) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut seen = Vec::new();
+            while !String::from_utf8_lossy(&seen).contains(text) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let Ok(bytes) = self.output.recv_timeout(left) else {
+                    panic!("{text:?} not in {}", String::from_utf8_lossy(&seen));
+                };
+                seen.extend(bytes);
+            }
+        }
+    }
+
+    /// Leave no background process behind, even after a failed assertion.
+    struct Workspace<'a>(&'a Path);
+
+    impl Workspace<'_> {
+        fn stop(&self, force: bool) -> String {
+            let output = Command::new(env!("CARGO_BIN_EXE_naive"))
+                .args(["--clean", "stop"])
+                .args(force.then_some("--force"))
+                .env("NAIVE_DATA_DIR", self.0.join("data"))
+                .output()
+                .unwrap();
+            String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+        }
+    }
+
+    impl Drop for Workspace<'_> {
+        fn drop(&mut self) {
+            self.stop(true);
+        }
+    }
+
+    #[test]
+    fn terminals_share_one_workspace_that_outlives_each_of_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir_all(dir.join("projects/alpha")).unwrap();
+        let workspace = Workspace(dir);
+
+        let mut first = Terminal::open(dir, 100);
+        first.wait("alpha");
+        let mut second = Terminal::open(dir, 80);
+        second.wait("alpha");
+        first.paste("shared");
+        second.wait("shared");
+
+        // Start a shell from one terminal, then lose that terminal.
+        first.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        first.send(" t");
+        first.wait("F12");
+        first.send("VALUE=kept\r");
+        second.wait("VALUE=kept");
+        first.child.kill().unwrap();
+        first.child.wait().unwrap();
+        second.send("echo is-$VALUE\r");
+        second.wait("is-kept");
+
+        // Leave with nobody watching. The shell survives and holds back `stop`.
+        second.send("\x1b[24~");
+        second.wait("NORMAL");
+        second.send("q");
+        second.wait("1 terminal still running");
+        assert!(second.child.wait().unwrap().success());
+        assert!(workspace.stop(false).contains("--force"));
+        let mut third = Terminal::open(dir, 90);
+        third.wait("NORMAL");
+        third.send("\x1b[24~");
+        third.wait("is-kept");
+        assert_eq!(workspace.stop(true).trim(), "Naive stopped");
+        third.wait("Naive stopped");
+        assert!(third.child.wait().unwrap().success());
+
+        // An idle workspace ends with its last terminal.
+        let mut last = Terminal::open(dir, 90);
+        last.wait("NORMAL");
+        last.send("\x03");
+        assert!(last.child.wait().unwrap().success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !workspace.stop(false).contains("not running") {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 #[cfg(unix)]

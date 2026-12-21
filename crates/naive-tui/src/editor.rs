@@ -1,5 +1,7 @@
 //! Terminal-only cursor and line editing state. Session text lives in the workspace.
 use std::collections::HashMap;
+mod vim;
+use vim::Vim;
 
 use crossterm::event::Event;
 use naive_client::{App, Command, InputBuffer, Mode, PanelId, Picker, SessionId};
@@ -9,6 +11,7 @@ use tui_input::{Input, backend::crossterm::to_input_request};
 pub struct Editors {
     query: Input,
     drafts: HashMap<SessionId, Input>,
+    modal: HashMap<SessionId, Vim>,
     fields: HashMap<PanelId, Input>,
 }
 
@@ -21,6 +24,13 @@ fn sync<'a>(input: &'a mut Input, text: &str) -> &'a mut Input {
 }
 
 impl Editors {
+    pub fn vim(&mut self, app: &App) -> Option<&mut Vim> {
+        let session = app.current()?;
+        let editor = self.modal.entry(session.id).or_default();
+        editor.sync(&session.draft);
+        Some(editor)
+    }
+
     pub fn query(&mut self, picker: &Picker) -> &mut Input {
         sync(&mut self.query, &picker.query)
     }
