@@ -1,13 +1,7 @@
 use taffy::TaffyError;
 use taffy::prelude::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Bounds {
-    pub x: u16,
-    pub y: u16,
-    pub width: u16,
-    pub height: u16,
-}
+pub use naive_client::Bounds;
 
 pub enum View<T> {
     Row(Vec<Node<T>>),

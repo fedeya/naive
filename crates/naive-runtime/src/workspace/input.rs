@@ -1,11 +1,9 @@
 //! The Lua handle identifies a session draft without copying its text into a view.
-use mlua::{AnyUserData, Error, Function, Result, Table, UserData};
-use naive_client::{Keymap, SessionId};
+use super::Resource;
+use mlua::{AnyUserData, Error, Function, Result, Table};
+use naive_client::{Keymap, ResourceId, SessionId};
 use naive_ui::{InputView, Span};
 use std::collections::BTreeMap;
-
-pub(super) struct DraftBuffer(pub SessionId);
-impl UserData for DraftBuffer {}
 
 pub(super) struct InputSpec {
     pub key: String,
@@ -33,7 +31,10 @@ impl InputSpec {
     pub fn parse(node: &Table, key: String, title: String) -> Result<Self> {
         let draft = node
             .get::<Option<AnyUserData>>("buffer")?
-            .map(|handle| handle.borrow::<DraftBuffer>().map(|b| b.0))
+            .map(|handle| match handle.borrow::<Resource>()?.0 {
+                ResourceId::Draft(id) => Ok(id),
+                _ => Err(Error::runtime("ui.input requires a draft resource")),
+            })
             .transpose()?;
         if draft.is_some() && node.contains_key("initial")? {
             return Err(Error::runtime("A bound input cannot have an initial value"));

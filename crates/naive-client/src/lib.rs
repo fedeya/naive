@@ -3,14 +3,17 @@ mod keymap;
 mod panels;
 mod picker;
 mod state;
+mod windows;
 pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
-pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels};
+pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use state::{SavedSession, SavedState};
+use windows::Windows;
+pub use windows::{Bounds, ViewState, WindowAction};
 
 use naive_core::Workspace;
 pub use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, History, Outcome, Request, RunId,
-    Session, SessionId, Status, Turn,
+    Action, AgentEvent, Capabilities, Change, ConversationRef, History, Outcome, Request,
+    ResourceId, RunId, Session, SessionId, Status, Turn,
 };
 pub use picker::{Choice, Picker, project_name};
 use std::{collections::HashMap, path::PathBuf};
@@ -83,7 +86,9 @@ pub enum Command {
         run: RunId,
         request: String,
     },
+    Window(WindowAction),
     Read {
+        window: WindowId,
         session: SessionId,
         anchor: Option<Anchor>,
     },
@@ -177,7 +182,8 @@ pub struct App {
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
     storage_failed: bool,
-    // A single view per session in the spike. A missing anchor follows output.
+    windows: Windows,
+    // Last durable reading position, also used by the legacy transcript surface.
     anchors: HashMap<SessionId, Anchor>,
 }
 
@@ -216,11 +222,28 @@ impl App {
         if !self.panels.focus(panel) {
             return;
         }
+        self.remember_window(panel);
         self.mode = Mode::Normal;
     }
 
     /// Resolve focus before rendering so a hidden field cannot consume input.
     pub fn reconcile_focus(&mut self, visible: impl Iterator<Item = PanelId>) {
+        let visible: Vec<_> = visible.collect();
+        self.windows.visible = visible
+            .iter()
+            .copied()
+            .filter(|&id| self.panels.window(id).is_some())
+            .collect();
+        let preferred = self
+            .active
+            .and_then(|id| self.windows.last.get(&id))
+            .copied()
+            .filter(|id| self.windows.visible.contains(id))
+            .or_else(|| self.windows.visible.first().copied());
+        self.panels.set_transcript(preferred);
+        if let Some(id) = preferred {
+            self.remember_window(id);
+        }
         let mut fallback = None;
         for id in visible {
             if id == self.panel() {
@@ -250,7 +273,10 @@ impl App {
     }
 
     pub fn anchor(&self, session: SessionId) -> Option<Anchor> {
-        self.anchors.get(&session).copied()
+        self.windows.last.get(&session).map_or_else(
+            || self.anchors.get(&session).copied(),
+            |&id| self.view_anchor(id, session),
+        )
     }
 
     pub fn storage_failed(&self) -> bool {
@@ -267,7 +293,9 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Update {
         let ignore = match &msg {
             Msg::Command(Command::FocusPanel(to)) => {
-                *to == self.panel() || self.panels.get(*to).is_none()
+                *to == self.panel()
+                    || self.panels.get(*to).is_none()
+                    || (self.panels.window(*to).is_some() && !self.windows.visible.contains(to))
             }
             Msg::Command(Command::ScrollPanel { panel, .. }) => self.panels.get(*panel).is_none(),
             _ => false,
@@ -281,21 +309,19 @@ impl App {
         }
         let mut redraw = true;
         // Streaming chunks and cursor motion never trigger a database write.
-        let persist = matches!(
-            &msg,
-            Msg::Command(
-                Command::SetDraft { .. }
-                    | Command::Read { .. }
-                    | Command::Focus(_)
-                    | Command::Alternate
-            ) | Msg::Resolved(_, Ok(_))
-                | Msg::Agent(AgentEvent::Turn {
-                    change: Change::Started(_) | Change::Finished(Outcome::Failed(_)),
-                    ..
-                })
-                | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
-                | Msg::Disconnected(..)
-        );
+        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. })
+            if self.active == Some(*session) && *window == self.panels.transcript())
+            || matches!(
+                &msg,
+                Msg::Command(Command::SetDraft { .. } | Command::Focus(_) | Command::Alternate)
+                    | Msg::Resolved(_, Ok(_))
+                    | Msg::Agent(AgentEvent::Turn {
+                        change: Change::Started(_) | Change::Finished(Outcome::Failed(_)),
+                        ..
+                    })
+                    | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
+                    | Msg::Disconnected(..)
+            );
         let effect = match msg {
             Msg::Command(command) => self.dispatch(command),
             Msg::Discovered(id, paths) if self.picker().and_then(|p| p.scan) == Some(id) => {
@@ -534,10 +560,13 @@ impl App {
         };
         self.last_focused.insert(session.directory.clone(), id);
         self.close_picker();
-        self.focus_panel(self.panels.transcript());
         if self.active != Some(id) {
             self.previous = self.active.replace(id);
+            self.windows.visible.clear();
         }
+        self.panels
+            .set_transcript(self.windows.last.get(&id).copied());
+        self.focus_panel(self.panels.transcript());
         self.mode = Mode::Normal;
         self.notice = None;
         if let Some(error) = self
@@ -565,6 +594,10 @@ impl App {
             }
             Command::Quit => return Effect::Quit,
             Command::Normal => {
+                if let Some(view) = self.panels.window_mut(self.panel()) {
+                    view.cursor = None;
+                    view.selection = None;
+                }
                 self.mode = Mode::Normal;
                 self.focus_panel(self.panels.transcript());
             }
@@ -705,13 +738,16 @@ impl App {
                     return Effect::Agent(Action::Decline { run, request });
                 }
             }
-            Command::Read { session, anchor } => {
-                if let Some(position) = anchor {
-                    self.anchors.insert(session, position);
-                } else {
-                    self.anchors.remove(&session);
+            Command::Window(action) => {
+                if let Err(reason) = self.window_action(action) {
+                    self.notice = Some(reason.into());
                 }
             }
+            Command::Read {
+                window,
+                session,
+                anchor,
+            } => self.read_window(window, session, anchor),
         }
         Effect::None
     }

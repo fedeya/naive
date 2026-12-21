@@ -1,11 +1,11 @@
 //! UI callbacks stay on the UI thread. Workers exchange ordinary Rust values with the client.
 use std::{collections::HashSet, path::PathBuf};
 
-use crate::workspace::Scene;
+use crate::workspace::{Resource, Scene};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
     App, Binding, Choice, Command, Effect, InputBuffer, Msg, OpenIntent, Panels, Picker,
-    TerminalSpec, UiEvent, Update, project_name,
+    TerminalSpec, UiEvent, Update, WindowAction, project_name,
 };
 
 pub struct Runtime {
@@ -76,6 +76,26 @@ impl Runtime {
                 Ok(lua.app_data_ref::<PathBuf>().map(|path| path.clone()))
             })?,
         )?;
+        api.get::<Table>("windows")?.set(
+            "current",
+            lua.create_function(|lua, ()| {
+                let Some(panels) = lua.app_data_ref::<Panels>() else {
+                    return Ok(None);
+                };
+                let id = panels.focused();
+                let Some(view) = panels.window(id) else {
+                    return Ok(None);
+                };
+                let snapshot = lua.create_table()?;
+                snapshot.set("id", id.get())?;
+                snapshot.set("resource", Resource(view.resource))?;
+                snapshot.set("following", view.anchor.is_none())?;
+                snapshot.set("zoomed", view.zoomed)?;
+                snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
+                snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
+                Ok(Some(snapshot))
+            })?,
+        )?;
         let pickers = lua.load("return require('naive.pickers')").eval()?;
         lua.load("require('naive.defaults.keymaps')").exec()?;
         lua.load("require('naive.defaults').setup()").exec()?;
@@ -129,7 +149,10 @@ impl Runtime {
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.scene.invalidate(app, &msg);
-        let version = |app: &App| app.current().map(|s| (s.id, s.draft_revision()));
+        let version = |app: &App| {
+            app.current()
+                .map(|s| (s.id, s.draft_revision(), app.anchor(s.id)))
+        };
         let previous = version(app);
         let mut update = app.update(msg);
         while let Effect::Ui(event) = update.effect {
@@ -238,7 +261,30 @@ impl Runtime {
         let open = pending.get::<Option<Table>>("open")?;
         let notice = pending.get::<Option<String>>("notice")?;
         let focus = pending.get::<Option<usize>>("focus")?;
-        let effect = if let Some(draft) = pending.get::<Option<Table>>("draft")? {
+        let draft = pending.get::<Option<Table>>("draft")?;
+        let effect = if let Some(spec) = pending.get::<Option<Table>>("window")? {
+            if draft.is_some()
+                || focus.is_some()
+                || open.is_some()
+                || picker.is_some()
+                || discover.is_some()
+            {
+                return Err(mlua::Error::runtime("A window action must run on its own"));
+            }
+            let action = match spec.get::<String>("action")?.as_str() {
+                "right" => WindowAction::SplitRight,
+                "down" => WindowAction::SplitDown,
+                "close" => WindowAction::Close,
+                "zoom" => WindowAction::Zoom,
+                "swap" => WindowAction::Swap,
+                "resize" => WindowAction::Resize(spec.get("amount")?),
+                "previous_turn" => WindowAction::PreviousTurn,
+                "next_turn" => WindowAction::NextTurn,
+                "select_turn" => WindowAction::SelectTurn,
+                _ => return Err(mlua::Error::runtime("Unknown window action")),
+            };
+            app.dispatch(Command::Window(action))
+        } else if let Some(draft) = draft {
             if focus.is_some() || open.is_some() || picker.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
                     "Cannot edit or submit a draft and navigate together",

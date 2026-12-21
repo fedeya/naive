@@ -27,6 +27,20 @@ function naive.terminals.open(opts)
   request("open", { path = path, argv = opts.command or {} })
 end
 
+naive.windows = {}
+function naive.windows.split(direction)
+  assert(direction == "right" or direction == "down", "expected right or down")
+  request("window", { action = direction })
+end
+function naive.windows.resize(amount)
+  assert(math.type(amount) == "integer" and math.abs(amount) <= 100,
+    "expected an integer percentage from -100 to 100")
+  request("window", { action = "resize", amount = amount })
+end
+for _, action in ipairs({ "close", "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
+  naive.windows[action] = function() request("window", { action = action }) end
+end
+
 naive.sessions = {}
 local function session_id(id)
   assert(math.type(id) == "integer" and id > 0, "expected a positive session ID")

@@ -94,6 +94,23 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 
 One turn can run per session. You can prepare the next draft while a turn runs. Press `Enter` again after it finishes to submit that draft. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
 
+### Conversation splits
+
+Scroll back to a plan and press `Space w v` in normal mode. The left window stays where you were reading. The new window on the right follows the same agent. Use `Ctrl-h/j/k/l` or click to focus a window. The mouse wheel scrolls the window under the pointer without moving focus.
+
+| Default keys | Action in a conversation window |
+|---|---|
+| `<leader>wv` / `<leader>ws` | Open a live view to the right or below. |
+| `<leader>wx` | Swap the focused window with its sibling. |
+| `<leader>w+` / `<leader>w-` | Grow or shrink the focused window along its nearest split. |
+| `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |
+| `<leader>wc` | Close the focused split. The last window stays open. |
+| `[t` / `]t` | Move the turn cursor backward or forward. |
+| `v` | Start or end a turn selection. Extend it with `[t` or `]t`. `Esc` clears the highlight. |
+| `G` / `End` | Resume live output in this window. |
+
+Each session remembers its splits during this run. On restart, SQLite restores one reading position per session. The [Lua window API](docs/ui.md#conversation-windows) also supports custom layouts. Run `cargo run --locked -- --config examples/windows.lua` to try the [plan and output example](examples/windows.lua).
+
 ### Lua keybindings
 
 Naive reads `~/.config/naive/init.lua` at startup, or `$XDG_CONFIG_HOME/naive/init.lua` when set. This example changes the leader to a comma, keeps `,n` for new sessions and `,,` for switching back, and moves the project picker to `,f`.

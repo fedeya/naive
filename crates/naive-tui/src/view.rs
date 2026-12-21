@@ -249,7 +249,7 @@ fn workspace(
     transcripts: &mut Transcripts,
 ) {
     let mut status = None;
-    let mut content = None;
+    let mut conversations = Vec::new();
     let mut submit_label = "send";
     for pane in panes {
         let id = pane.id;
@@ -270,8 +270,8 @@ fn workspace(
             continue;
         }
         hits.panels.push((id, area));
-        if id == app.panels.transcript() {
-            content = Some(area);
+        if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
+            conversations.push((id, area));
         } else if id == app.panels.native_prompt() {
             // Minimal editor for the legacy surface and plugin error recovery.
             let view = InputView {
@@ -306,22 +306,36 @@ fn workspace(
             }
         }
     }
-    if let Some(content) = content {
+    let multiple = conversations.len() > 1;
+    for (id, mut content) in conversations {
         if let Some(current) = app.current() {
-            transcript(
-                frame,
-                app,
-                current,
-                content,
-                hits.visible(app.panels.prompt()),
-                hits,
-                transcripts,
-            );
+            if let Some(view) = app.panels.window(id)
+                && (multiple || view.cursor.is_some() || view.zoomed)
+                && content.height >= 4
+            {
+                let [heading, rest] = Layout::vertical([Length(1), Fill(1)]).areas(content);
+                let title = &app.panels.get(id).unwrap().title;
+                let position = match (view.selection, view.cursor) {
+                    (Some(start), Some(end)) => {
+                        format!("turns {}–{}", start.min(end) + 1, start.max(end) + 1)
+                    }
+                    (_, Some(turn)) => format!("turn {}", turn + 1),
+                    _ if view.anchor.is_some() => "reading".into(),
+                    _ => "live".into(),
+                };
+                let zoom = if view.zoomed { " · zoom" } else { "" };
+                let label = format!("  {title} · {position}{zoom}");
+                let color = if id == app.panel() { MINT } else { TEXT };
+                frame.render_widget(Line::from(label).fg(color).bg(PANEL), heading);
+                content = rest;
+            }
+            transcript(frame, app, current, content, id, hits, transcripts);
         } else {
             welcome(frame, content);
             hits.targets.push((content, Command::NewSession));
         }
     }
+    transcripts.finish_frame();
     if let Some(status) = status {
         status_line(frame, app, status, hits, submit_label);
     }
@@ -332,7 +346,7 @@ fn transcript(
     app: &App,
     current: &naive_client::Session,
     content: Rect,
-    has_prompt: bool,
+    id: PanelId,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
@@ -360,13 +374,13 @@ fn transcript(
         ])
         .areas(content);
         if let Some(scroll) =
-            transcripts.draw(frame, history.inner(Margin::new(2, 0)), app, current)
+            transcripts.draw(frame, history.inner(Margin::new(2, 0)), app, current, id)
         {
             // Normal-mode scrolling from the prompt follows its transcript.
-            if has_prompt {
+            if id == app.panels.transcript() && hits.visible(app.panels.prompt()) {
                 hits.scrolls.push((app.panels.prompt(), scroll.clone()));
             }
-            hits.scrolls.push((app.panels.transcript(), scroll));
+            hits.scrolls.push((id, scroll));
         }
         if let Some(message) = alert {
             let safe = message.replace(char::is_control, " ");
@@ -419,8 +433,7 @@ fn transcript(
         match &current.history {
             History::Loading => frame.render_widget("  Loading history…".fg(MUTED), content),
             History::Failed(reason) => {
-                hits.enter
-                    .push((app.panels.transcript(), Command::Focus(current.id)));
+                hits.enter.push((id, Command::Focus(current.id)));
                 let message = format!(
                     "Could not load history. Press Enter to retry.\n{}",
                     reason.replace(char::is_control, " ")
@@ -1244,3 +1257,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod windows;

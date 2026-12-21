@@ -6,6 +6,13 @@ pub use turn::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionId(usize);
 
+/// Stable workspace slots, including the conversation before a backend assigns a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceId {
+    Conversation(SessionId),
+    Draft(SessionId),
+}
+
 impl SessionId {
     pub fn index(self) -> usize {
         self.0

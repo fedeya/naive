@@ -111,9 +111,51 @@ Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Ea
 | `ui.input { key = "search", height = 1, initial = "", on_submit = search }` | Edit one line. Press `i` or click to edit. `Enter` calls `search(value)`. |
 | `ui.list { key = "results", ... }` | Render selectable items using the [list contract](#list-contract). |
 | `ui.span("Ready", "accent")` | Style part of a list row or an input badge. |
+| `ui.window { key = "review", resource = ctx.session.conversation }` | Mount a [conversation window](#conversation-windows) with independent reading state. |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
 
 Give every input, scroll view, and list a unique, stable string `key`. Plain text can omit the key. A view keeps its state while its key and kind stay in the tree. Removing it retires its panel ID. An unbound input reads `initial` only when created. Its value stays local to that view and never enters the session draft or SQLite. Save the submitted value in Lua to restore it when reopening a view.
+
+### Conversation windows
+
+The [default transcript](../runtime/lua/naive/components/transcript.lua) mounts one window group for the active conversation. This example shows two groups. Both read the same stream. No additional model request or history fetch is needed.
+
+```lua
+local ui = require("naive.ui")
+local transcript = require("naive.components.transcript")
+
+require("naive.defaults").setup {
+  sidebar = false,
+  transcript = function(ctx)
+    if not ctx.session or ctx.width < 60 then return transcript(ctx) end
+    local conversation = ctx.session.conversation
+    return ui.row {
+      ui.window { key = "plan", title = "Plan", resource = conversation, follow = false },
+      ui.window { key = "live", title = "Output", resource = conversation, follow = true },
+    }
+  end,
+}
+```
+
+- `resource` accepts the active session's conversation handle, including before the first prompt. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
+- Each `key` names a group within a session. Use a stable key. The client retains hidden groups, their splits and their reading positions until exit. Do not generate fresh keys on every render.
+- `follow` applies when a group first appears. `false` anchors the first turn and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
+- Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
+- `title` names the window in the status line and split headings. The title can repeat. The active session's composer and turn controls are shared across views.
+
+Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
+
+| Function | Result |
+|---|---|
+| `naive.windows.current()` | Return the focused conversation window snapshot or `nil`. Fields include its client-local `id`, `resource`, `following`, `zoomed`, and optional one-based turn numbers `cursor` and `selection_start`. |
+| `naive.windows.split("right")` or `split("down")` | Focus a new live view of the same conversation. |
+| `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
+| `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
+| `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
+| `naive.windows.close()` | Retire the selected split's ID and expand its sibling. Lua owns the last window of a group. |
+| `naive.windows.previous_turn()`, `next_turn()`, `select_turn()` | Move the window's turn cursor or toggle its selection origin. Scrolling clears the highlight. |
+
+Request one window operation per callback. A failed callback discards the staged operation. Opening another session, editing a draft and changing window layout are separate actions. Terminal programs still use their [full-screen view](terminal.md).
 
 ### Draft inputs
 
@@ -192,7 +234,7 @@ end)
 
 A root can also return a single `ui.text("Hello")` with no session open. Include at least one focusable view. Native header and status line surfaces do not take focus. Each native surface can appear at most once. The native prompt needs at least five columns and three rows. Pickers and full-screen terminals have their own screens.
 
-Try the [session browser](../examples/browser.lua) with `cargo run --locked -- --config examples/browser.lua`. Press `Space b`, then `i`, type a project or title, and press `Enter` to filter. Press `Ctrl-j` and select a result with `Enter` to return to the workspace. The [session board](../examples/board.lua) reuses the native transcript and the Lua composer beneath three Lua lists.
+Try the [session browser](../examples/browser.lua) with `cargo run --locked -- --config examples/browser.lua`. Press `Space b`, then `i`, type a project or title, and press `Enter` to filter. Press `Ctrl-j` and select a result with `Enter` to return to the workspace. The [session board](../examples/board.lua) reuses the transcript and composer components beneath three Lua lists.
 
 When updating an older config, move sidebar overrides into `require("naive.defaults").setup { sidebar = ... }` and register custom layouts with `ui.root(render)`. Assignments to `ui.sidebar` and `ui.workspace` no longer affect the layout.
 
@@ -204,9 +246,9 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
 | `active` | Active session ID or `nil` |
-| `session` | Active session snapshot or `nil`, independent of the order of `sessions` |
+| `session` | Active session snapshot with a `conversation` resource handle, or `nil` without a session |
 | `draft` | Active session draft handle or `nil` |
-| `following` | Whether the active transcript follows new output, or `nil` without a session |
+| `following` | Whether the last focused conversation window follows new output, or `nil` without a session |
 | `sessions` | Array of session snapshots in creation order |
 
 Each snapshot has a stable, one-based `id`, `active`, `project`, `cwd`, `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. Status values are `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.

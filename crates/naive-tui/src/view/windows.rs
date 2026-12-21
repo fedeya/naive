@@ -1,0 +1,193 @@
+use super::*;
+use crate::input;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use naive_client::{Action, AgentEvent, Change, Effect, Msg, PendingKeys, WindowAction};
+use naive_runtime::{Runtime, config::Source};
+use ratatui::{Terminal, backend::TestBackend};
+
+struct Screen {
+    app: App,
+    runtime: Runtime,
+    transcripts: Transcripts,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let config = Source::Bundled.load().unwrap();
+        let mut app = App::default();
+        app.keymap = config.keymap;
+        app.open("/project".into());
+        Self {
+            app,
+            runtime: config.runtime,
+            transcripts: Transcripts::default(),
+        }
+    }
+
+    fn render(&mut self, width: u16) -> (Hits, Vec<String>) {
+        let mut term = Terminal::new(TestBackend::new(width, 18)).unwrap();
+        let mut hits = Hits::default();
+        term.draw(|frame| {
+            hits = render(
+                frame,
+                &mut self.app,
+                &mut Editors::default(),
+                &mut self.transcripts,
+                Appearance::default(),
+                &mut self.runtime,
+            );
+        })
+        .unwrap();
+        let lines = term
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect();
+        (hits, lines)
+    }
+
+    fn event(&mut self, hits: &Hits, event: Event) {
+        let cmd = input::command(&self.app, hits, &mut PendingKeys::default(), &event).unwrap();
+        assert_eq!(
+            self.runtime.update(&mut self.app, Msg::Command(cmd)).effect,
+            Effect::None
+        );
+    }
+
+    fn keys(&mut self, keys: &str) {
+        let (hits, _) = self.render(120);
+        let mut pending = PendingKeys::default();
+        let mut handled = false;
+        for ch in keys.chars() {
+            let event = Event::Key(KeyEvent::from(KeyCode::Char(ch)));
+            if let Some(cmd) = input::command(&self.app, &hits, &mut pending, &event) {
+                assert_eq!(
+                    self.runtime.update(&mut self.app, Msg::Command(cmd)).effect,
+                    Effect::None
+                );
+                handled = true;
+            }
+        }
+        assert!(handled, "missing mapping {keys}");
+    }
+
+    fn start(&mut self, text: &str) -> naive_client::RunId {
+        let session = self.app.current().unwrap().id;
+        self.runtime.update(
+            &mut self.app,
+            Msg::Command(Command::SetDraft {
+                session,
+                text: text.into(),
+            }),
+        );
+        let Effect::Agent(Action::Submit(submission)) = self
+            .runtime
+            .update(&mut self.app, Msg::Command(Command::Submit))
+            .effect
+        else {
+            panic!("expected one submit")
+        };
+        submission.run
+    }
+}
+
+#[test]
+fn wheel_and_stream_target_distinct_windows_after_resizing() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect the output");
+    let delta = |text| {
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "answer".into(),
+                text,
+            },
+        })
+    };
+    screen.runtime.update(
+        &mut screen.app,
+        delta((0..40).map(|n| format!("line {n:02}\n")).collect()),
+    );
+    screen.keys(" wv");
+    let (hits, lines) = screen.render(120);
+    assert_eq!(lines.join("").matches("line 39").count(), 2);
+    let left = hits.panels[1].0;
+    let right = screen.app.panel();
+    assert_ne!(left, right);
+    let control = |ch| Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL));
+    screen.event(&hits, control('j'));
+    assert_eq!(screen.app.panel(), screen.app.panels.prompt());
+    screen.event(&hits, control('k'));
+    assert_eq!(screen.app.panel(), right);
+    let wheel = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 34,
+        row: 6,
+        modifiers: KeyModifiers::NONE,
+    });
+    screen.event(&hits, wheel);
+    let anchored = screen.app.view_anchor(left, run.session).unwrap();
+    assert_eq!(screen.app.panel(), right);
+    assert_eq!(screen.app.view_anchor(right, run.session), None);
+    let (_, lines) = screen.render(120);
+    let first = lines[3].split("line ").nth(1).unwrap()[..2].to_string();
+    screen.keys(" w+");
+    screen
+        .runtime
+        .update(&mut screen.app, delta("new content\nfinal line".into()));
+    let (hits, lines) = screen.render(107);
+    assert!(lines[3].contains(&format!("line {first}")));
+    assert_eq!(lines.join("").matches("final line").count(), 1);
+    assert_eq!(screen.app.view_anchor(left, run.session), Some(anchored));
+    assert_eq!(screen.app.current().unwrap().turns.len(), 1);
+    screen.event(
+        &hits,
+        Event::Key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL)),
+    );
+    assert_eq!(screen.app.panel(), left);
+    screen.keys("G");
+    assert!(screen.app.view_anchor(left, run.session).is_none());
+    assert_eq!(
+        screen.render(120).1.join("").matches("final line").count(),
+        2
+    );
+}
+
+#[test]
+fn turn_cursor_and_selection_stay_with_the_window() {
+    let mut screen = Screen::new();
+    for prompt in ["first", "second", "third"] {
+        let run = screen.start(prompt);
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn {
+                run,
+                change: Change::Finished(Outcome::Completed),
+            }),
+        );
+    }
+    screen.render(120);
+    let left = screen.app.panel();
+    screen.keys("[t");
+    screen.keys("v");
+    screen.keys("[t");
+    screen.keys(" wv");
+    let right = screen.app.panel();
+    let (_, lines) = screen.render(120);
+    assert!(lines[1].contains("turns 1–2"));
+    let view = screen.app.panels.window(left).unwrap();
+    assert_eq!((view.cursor, view.selection), (Some(0), Some(1)));
+    assert!(view.selected(0) && view.selected(1) && !view.selected(2));
+    assert!(screen.app.panels.window(right).unwrap().cursor.is_none());
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Command(Command::Window(WindowAction::Close)),
+    );
+    assert_eq!(screen.app.panel(), left);
+    let (hits, _) = screen.render(120);
+    screen.event(&hits, Event::Key(KeyEvent::from(KeyCode::Esc)));
+    let view = screen.app.panels.window(left).unwrap();
+    assert!(view.cursor.is_none() && view.selection.is_none());
+}

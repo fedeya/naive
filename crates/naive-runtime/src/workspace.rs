@@ -1,9 +1,11 @@
 //! Lua owns layout and content. Only visible rows and stable action keys reach the frontend.
 use std::collections::{HashMap, HashSet};
 
-use mlua::{Error, Function, Lua, Result, Table};
+use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData};
 
-use naive_client::{AgentEvent, App, Change, Command, InputAction, ItemId, Msg, PanelId};
+use naive_client::{
+    AgentEvent, App, Change, Command, InputAction, ItemId, Msg, PanelId, ResourceId, SessionId,
+};
 use naive_ui::{Activity, Bounds, InputView, Node, Pane, View, Workspace};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -11,8 +13,18 @@ use crate::Runtime;
 
 mod input;
 mod list;
-use input::{DraftBuffer, InputActions, InputSpec};
+use input::{InputActions, InputSpec};
 use list::ListSpec;
+
+pub(super) struct Resource(pub ResourceId);
+
+impl UserData for Resource {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(mlua::MetaMethod::Eq, |_, this, other: AnyUserData| {
+            Ok(other.borrow::<Resource>().is_ok_and(|v| v.0 == this.0))
+        });
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Scene {
@@ -34,8 +46,15 @@ struct Source {
 impl Scene {
     pub fn invalidate(&mut self, app: &App, msg: &Msg) {
         match msg {
-            Msg::Command(Command::Read { session, anchor })
-                if app.anchor(*session).is_some() == anchor.is_some() => {}
+            Msg::Command(Command::Read {
+                window,
+                session,
+                anchor,
+            }) if *window != app.panels.transcript()
+                || app.view_anchor(*window, *session).is_some() == anchor.is_some() => {}
+            Msg::Command(Command::FocusPanel(id)) if app.panels.window(*id).is_some() => {
+                self.size = None
+            }
             Msg::Agent(AgentEvent::Turn {
                 change: Change::Delta { .. } | Change::Final { .. },
                 ..
@@ -88,7 +107,9 @@ impl Scene {
             .panels
             .iter()
             .filter(|(id, p)| {
-                p.key.is_none() && (*id != app.panels.native_prompt() || app.current().is_some())
+                p.key.is_none()
+                    && p.view.is_none()
+                    && (*id != app.panels.native_prompt() || app.current().is_some())
             })
             .map(|(id, _)| (id.get(), id))
             .collect();
@@ -103,6 +124,27 @@ impl Scene {
             }
             let mut input = None;
             let (id, list, actions) = match leaf {
+                Leaf::Window {
+                    session,
+                    key,
+                    title,
+                    follow,
+                } => {
+                    if app.current().map(|s| s.id) != Some(session) {
+                        return Err(Error::runtime("Conversation belongs to another session"));
+                    }
+                    for (id, bounds) in app.mount_conversation(session, key, title, follow, bounds)
+                    {
+                        sources.push(Source {
+                            id,
+                            bounds,
+                            list: None,
+                            actions: None,
+                            input: None,
+                        });
+                    }
+                    continue;
+                }
                 Leaf::Surface(handle) => {
                     let id = surfaces
                         .remove(&handle)
@@ -225,7 +267,7 @@ impl Workspace for Runtime {
                 } else {
                     status
                 };
-                scene.panes = vec![pane(app.panels.transcript(), 0, prompt)];
+                scene.panes = vec![pane(app.panels.native_transcript(), 0, prompt)];
                 if prompt < status {
                     scene
                         .panes
@@ -253,6 +295,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         item.set("id", s.id.index() + 1)?;
         item.set("active", Some(s.id) == active)?;
         if Some(s.id) == active {
+            item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
             ctx.set("session", item.clone())?;
         }
         item.set("title", s.title.as_deref())?;
@@ -276,9 +319,9 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let surfaces = lua.create_table()?;
     surfaces.set("header", app.panels.header().get())?;
     surfaces.set("statusline", app.panels.statusline().get())?;
-    surfaces.set("transcript", app.panels.transcript().get())?;
+    surfaces.set("transcript", app.panels.native_transcript().get())?;
     if let Some(session) = active {
-        ctx.set("draft", DraftBuffer(session))?;
+        ctx.set("draft", Resource(ResourceId::Draft(session)))?;
         ctx.set("following", app.anchor(session).is_none())?;
         surfaces.set("prompt", app.panels.native_prompt().get())?;
     }
@@ -301,6 +344,12 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 
 enum Leaf {
     Surface(u64),
+    Window {
+        session: SessionId,
+        key: String,
+        title: String,
+        follow: Option<bool>,
+    },
     List(Box<ListSpec>),
     Text {
         key: String,
@@ -330,7 +379,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
             }
         }
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
-        "list" | "text" | "input" => {
+        "list" | "text" | "input" | "window" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -350,6 +399,22 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 })
                 .replace(char::is_control, " ");
             View::Leaf(match kind.as_str() {
+                "window" => {
+                    let resource = node.get::<AnyUserData>("resource")?;
+                    let ResourceId::Conversation(session) = resource.borrow::<Resource>()?.0 else {
+                        return Err(Error::runtime("ui.window requires a conversation resource"));
+                    };
+                    Leaf::Window {
+                        session,
+                        key,
+                        title: if title.is_empty() {
+                            "Transcript".into()
+                        } else {
+                            title
+                        },
+                        follow: node.get("follow")?,
+                    }
+                }
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title)?)),
                 _ => Leaf::Text {

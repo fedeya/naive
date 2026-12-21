@@ -477,3 +477,192 @@ fn draft_callbacks_are_explicit_and_fail_without_mutating_the_session() {
         assert_eq!(app.current().unwrap().draft, "unsent");
     }
 }
+
+fn window_key(map: &Keymap, keys: &str) -> Command {
+    let mut pending = PendingKeys::default();
+    let binding = keys.chars().find_map(|ch| pending.push(map, ch));
+    let Some(Binding::Callback(id)) = binding else {
+        panic!("unbound {keys}")
+    };
+    Command::Callback(id)
+}
+
+#[test]
+fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
+    let config = parse("naive.g.mapleader = ','").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let a = app.current().unwrap().id;
+    app.open("/b".into());
+    let b = app.current().unwrap().id;
+    let windows = |rt: &mut Runtime, app: &mut App, width, height| {
+        rt.compose(app, width, height)
+            .iter()
+            .filter(|pane| app.panels.window(pane.id).is_some())
+            .map(|pane| (pane.id, pane.bounds))
+            .collect::<Vec<_>>()
+    };
+    let key = |rt: &mut Runtime, app: &mut App, keys| {
+        assert_eq!(run(rt, app, window_key(&config.keymap, keys)), Effect::None);
+    };
+    let (left, full) = windows(&mut rt, &mut app, 120, 26)[0];
+    let anchor = naive_client::Anchor {
+        turn: 1,
+        item: 1,
+        offset: 3,
+    };
+    run(
+        &mut rt,
+        &mut app,
+        Command::Read {
+            window: left,
+            session: b,
+            anchor: Some(anchor),
+        },
+    );
+    key(&mut rt, &mut app, ",wv");
+    let views = windows(&mut rt, &mut app, 120, 26);
+    assert_eq!(views.len(), 2);
+    let (right, bounds) = views[1];
+    assert_eq!(app.panel(), right);
+    assert_eq!(views[0].0, left);
+    assert_eq!(views[0].1.width + bounds.width, full.width);
+    assert_eq!(app.view_anchor(left, b), Some(anchor));
+    assert_eq!(app.view_anchor(right, b), None);
+    key(&mut rt, &mut app, ",w+");
+    let wide = windows(&mut rt, &mut app, 120, 26);
+    assert!(wide[1].1.width > bounds.width);
+    key(&mut rt, &mut app, ",wx");
+    let swapped = windows(&mut rt, &mut app, 120, 26);
+    assert_eq!(swapped[0].0, right);
+    key(&mut rt, &mut app, ",ws");
+    let three = windows(&mut rt, &mut app, 120, 26);
+    assert_eq!(three.len(), 3);
+    let bottom = app.panel();
+    assert_eq!(three[1].0, bottom);
+    assert_eq!(three[0].1.height + three[1].1.height, full.height);
+    assert_eq!(windows(&mut rt, &mut app, 60, 8).len(), 1);
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
+    key(&mut rt, &mut app, ",wz");
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
+    run(&mut rt, &mut app, Command::Focus(a));
+    assert_eq!(windows(&mut rt, &mut app, 120, 26).len(), 1);
+    assert_ne!(app.panel(), bottom);
+    run(&mut rt, &mut app, Command::Focus(b));
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
+    assert_eq!(app.panel(), bottom);
+    key(&mut rt, &mut app, ",wz");
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
+    key(&mut rt, &mut app, ",wc");
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), swapped);
+    assert!(app.panels.get(bottom).is_none());
+    run(
+        &mut rt,
+        &mut app,
+        Command::Read {
+            window: bottom,
+            session: b,
+            anchor: Some(anchor),
+        },
+    );
+    assert_eq!(app.anchor(b), None);
+    key(&mut rt, &mut app, ",wc");
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(left, full)]);
+    assert_eq!(app.saved_state().sessions[b.index()].anchor, Some(anchor));
+    key(&mut rt, &mut app, ",wc");
+    assert_eq!(app.notice(), Some("Only one window"));
+}
+
+#[test]
+fn declarative_conversation_views_have_typed_resources_and_independent_defaults() {
+    let mut rt = parse(include_str!("../../../../../examples/windows.lua"))
+        .unwrap()
+        .runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    let panes = rt.compose(&mut app, 100, 20);
+    let (plan, live) = (panes[1].id, panes[2].id);
+    assert_ne!(plan, live);
+    let view = app.panels.window(plan).unwrap();
+    assert_eq!(
+        view.resource,
+        naive_client::ResourceId::Conversation(session)
+    );
+    assert_eq!(view.anchor.unwrap().turn, 0);
+    assert_eq!(app.panels.window(live).unwrap().resource, view.resource);
+    assert_eq!(app.view_anchor(live, session), None);
+    run(
+        &mut rt,
+        &mut app,
+        Command::Read {
+            window: plan,
+            session,
+            anchor: None,
+        },
+    );
+    rt.compose(&mut app, 55, 20);
+    let panes = rt.compose(&mut app, 100, 20);
+    assert_eq!(panes[1].id, plan);
+    assert_eq!(app.view_anchor(plan, session), None);
+    assert!(app.notice().is_none());
+}
+
+#[test]
+fn invalid_resources_and_keys_fail_into_the_native_layout() {
+    for invalid in [
+        "return ui.window {key='bad', resource=ctx.draft}",
+        "return ui.input {key='bad', buffer=ctx.session.conversation, on_submit=print}",
+        "return ui.row {w,w}",
+        "return ui.window {resource=ctx.session.conversation}",
+    ] {
+        let mut rt = parse(&format!(
+            r#"
+            local ui = naive.ui
+            ui.root(function(ctx)
+              local w = ui.window {{ key='one', resource=ctx.session.conversation }}
+              {invalid}
+            end)
+        "#
+        ))
+        .unwrap()
+        .runtime;
+        let mut app = App::default();
+        app.open("/project".into());
+        let panes = rt.compose(&mut app, 80, 20);
+        assert_eq!(panes[0].id, app.panels.native_transcript());
+        assert!(app.notice().unwrap().contains("Lua"));
+    }
+}
+
+#[test]
+fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
+    let config = parse(
+        r#"
+        local resource
+        naive.ui.root(function(ctx)
+          resource = resource or ctx.session.conversation
+          assert(resource == ctx.session.conversation and resource ~= ctx.draft)
+          return naive.ui.window { key = "only", resource = resource, follow = false }
+        end)
+        naive.keymap.set("n", "<leader>r", function()
+          local w = naive.windows.current()
+          assert(w.resource == resource and not w.following and not w.zoomed)
+          naive.notify(tostring(w.id))
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let id = rt.compose(&mut app, 40, 7)[0].id;
+    run(&mut rt, &mut app, window_key(&config.keymap, " ws"));
+    assert!(app.notice().unwrap().contains("Not enough space"));
+    let panes = rt.compose(&mut app, 100, 20);
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].id, id);
+    run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+    assert_eq!(app.notice().unwrap(), id.get().to_string());
+}

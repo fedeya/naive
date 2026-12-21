@@ -13,7 +13,7 @@ The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local 
 
 The host handles input, directory searches, adapter events, and frame deadlines in the same loop. An output update that needs a redraw sets a deadline 16 ms ahead. Further updates can share that frame. Local input can bring the deadline forward. The loop checks the deadline between events, including while the queue is busy. Actual latency also depends on layout, rendering, and terminal throughput.
 
-A hidden thread's text updates the workspace without redrawing the visible conversation. Status changes and approval requests still update the sidebar. The [transcript renderer](../crates/naive-tui/src/transcript.rs) caches finished turns at the current width. Scrolling captures the turn, item, and byte position at the top of the viewport. Switching projects and resizing preserve that anchor. Scroll to the bottom or press `G` in normal mode to follow output again.
+A hidden thread's text updates the workspace without redrawing the visible conversation. Status changes and approval requests still update the sidebar. The [transcript renderer](../crates/naive-tui/src/transcript.rs) shares finished rows between [conversation windows](ui.md#conversation-windows) of the same session and width. Each visible width gets its own wrapping cache. The renderer drops unused widths after each workspace frame. Scrolling captures the turn, item, and byte position at the top of the viewport. Switching projects and resizing preserve that anchor. Scroll to the bottom or press `G` in normal mode to follow output again.
 
 ## Control and recovery
 

@@ -2,22 +2,22 @@
 //! item, so wrapping at a different width never changes what the user selected.
 use std::collections::HashMap;
 
-use naive_client::{Anchor, App, Command, Session, SessionId};
+use naive_client::{Anchor, App, Command, Session, SessionId, WindowId};
 use ratatui::{Frame, layout::Rect, style::Stylize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
     input::Scroll,
-    view::{LILAC, MINT, TEXT},
+    view::{LILAC, MINT, SELECTED, TEXT},
 };
 
 #[derive(Default)]
-pub struct Transcripts(HashMap<SessionId, Layout>);
+pub struct Transcripts(HashMap<(SessionId, u16), Layout>);
 
 #[derive(Default)]
 struct Layout {
-    width: usize,
+    used: bool,
     rows: Vec<Row>,
     // Finished turns form an immutable prefix at this width.
     finished: usize,
@@ -32,12 +32,7 @@ struct Row {
 
 impl Layout {
     fn refresh(&mut self, session: &Session, width: usize) {
-        if self.width != width {
-            *self = Self {
-                width,
-                ..Self::default()
-            };
-        }
+        self.used = true;
         for turn in &session.turns[self.finished..] {
             let revision = turn.messages.iter().map(|m| m.revision).sum();
             if self.revision != Some(revision) {
@@ -110,34 +105,51 @@ fn wrap(rows: &mut Vec<Row>, mut anchor: Anchor, text: &str, width: usize) {
 }
 
 impl Transcripts {
+    // Equal widths share the same wrapped rows. Drop obsolete sizes after a resize.
+    pub fn finish_frame(&mut self) {
+        self.0.retain(|_, layout| std::mem::take(&mut layout.used));
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame,
         area: Rect,
         app: &App,
         session: &Session,
+        window: WindowId,
     ) -> Option<Scroll> {
         if area.is_empty() {
             return None;
         }
-        let layout = self.0.entry(session.id).or_default();
-        layout.refresh(session, area.width.into());
+        let layout = self.0.entry((session.id, area.width)).or_default();
+        if !layout.used {
+            layout.refresh(session, area.width.into());
+        }
+        let state = app.panels.window(window);
         let rows = &layout.rows;
         let bottom = rows.len().saturating_sub(area.height.into());
-        let top = app.anchor(session.id).map_or(bottom, |position| {
-            rows.partition_point(|r| r.anchor <= position)
-                .saturating_sub(1)
-                .min(bottom)
-        });
+        let top = app
+            .view_anchor(window, session.id)
+            .map_or(bottom, |position| {
+                rows.partition_point(|r| r.anchor <= position)
+                    .saturating_sub(1)
+                    .min(bottom)
+            });
         for (rect, row) in area.rows().zip(&rows[top..]) {
             let line = match (row.anchor.item, row.anchor.offset) {
                 (0, 0) => row.text.as_str().fg(MINT).bold(),
                 (_, 0) => row.text.as_str().fg(LILAC).bold(),
                 _ => row.text.as_str().fg(TEXT),
             };
+            let line = if state.is_some_and(|v| v.selected(row.anchor.turn)) {
+                line.bg(SELECTED)
+            } else {
+                line
+            };
             frame.render_widget(line, rect);
         }
         let read = |start: usize| Command::Read {
+            window,
             session: session.id,
             anchor: (start < bottom).then(|| rows[start].anchor),
         };
@@ -208,7 +220,14 @@ mod tests {
             let mut scroll = None;
             terminal
                 .draw(|frame| {
-                    scroll = layouts.draw(frame, frame.area(), app, app.current().unwrap());
+                    scroll = layouts.draw(
+                        frame,
+                        frame.area(),
+                        app,
+                        app.current().unwrap(),
+                        app.panels.transcript(),
+                    );
+                    layouts.finish_frame();
                 })
                 .unwrap();
             let first = terminal.backend().buffer()[(0, 0)].symbol().to_owned();

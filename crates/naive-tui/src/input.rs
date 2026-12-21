@@ -36,21 +36,24 @@ impl Hits {
             .map(|(_, scroll)| scroll)
     }
 
-    // A shared edge makes two visible panels neighbors. Render order breaks
-    // ties, so moving right from the sidebar prefers the transcript.
-    fn neighbor(&self, current: PanelId, direction: Direction) -> Option<PanelId> {
-        let (_, from) = self.panels.iter().find(|(p, _)| *p == current)?;
-        self.panels.iter().find_map(|(panel, to)| {
-            let overlap_x = from.left() < to.right() && from.right() > to.left();
-            let overlap_y = from.top() < to.bottom() && from.bottom() > to.top();
-            let adjacent = match direction {
-                Direction::Left => overlap_y && to.right() == from.left(),
-                Direction::Right => overlap_y && to.left() == from.right(),
-                Direction::Up => overlap_x && to.bottom() == from.top(),
-                Direction::Down => overlap_x && to.top() == from.bottom(),
-            };
-            adjacent.then_some(*panel)
-        })
+    // Return to the last conversation window when several splits share an edge
+    // with the composer or sidebar. Otherwise render order breaks ties.
+    fn neighbor(&self, app: &App, direction: Direction) -> Option<PanelId> {
+        let (_, from) = self.panels.iter().find(|(p, _)| *p == app.panel())?;
+        self.panels
+            .iter()
+            .filter_map(|(panel, to)| {
+                let overlap_x = from.left() < to.right() && from.right() > to.left();
+                let overlap_y = from.top() < to.bottom() && from.bottom() > to.top();
+                let adjacent = match direction {
+                    Direction::Left => overlap_y && to.right() == from.left(),
+                    Direction::Right => overlap_y && to.left() == from.right(),
+                    Direction::Up => overlap_x && to.bottom() == from.top(),
+                    Direction::Down => overlap_x && to.top() == from.bottom(),
+                };
+                adjacent.then_some(*panel)
+            })
+            .min_by_key(|id| *id != app.panels.transcript())
     }
 }
 
@@ -184,7 +187,7 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
         Binding::Panel(direction) => {
             // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
             // otherwise reach the line editor and delete draft text.
-            let to = hits.neighbor(app.panel(), direction).unwrap_or(app.panel());
+            let to = hits.neighbor(app, direction).unwrap_or(app.panel());
             Some(Command::FocusPanel(to))
         }
         Binding::Callback(id) => Some(Command::Callback(id)),
@@ -231,10 +234,10 @@ mod tests {
         hits.panels.push((left, Rect::new(0, 0, 15, 10)));
         hits.panels.push((right, Rect::new(15, 0, 15, 10)));
         app.dispatch(Command::FocusPanel(left));
-        assert_eq!(hits.neighbor(app.panel(), Direction::Right), Some(right));
+        assert_eq!(hits.neighbor(&app, Direction::Right), Some(right));
         hits.panels[0].1 = Rect::new(15, 10, 15, 10);
-        assert_eq!(hits.neighbor(app.panel(), Direction::Up), Some(right));
-        assert_eq!(hits.neighbor(app.panel(), Direction::Right), None);
+        assert_eq!(hits.neighbor(&app, Direction::Up), Some(right));
+        assert_eq!(hits.neighbor(&app, Direction::Right), None);
         assert!(app.panels.remove(left));
         assert_eq!(app.panel(), app.panels.transcript());
         let replacement = app.panels.register("Same");

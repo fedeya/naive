@@ -19,6 +19,7 @@ ui.row = constructor("row")
 ui.column = constructor("column")
 ui.list = constructor("list")
 ui.input = constructor("input")
+ui.window = constructor("window")
 
 function ui.stack(spec)
   local active = spec.active or 1

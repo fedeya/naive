@@ -1,11 +1,14 @@
 //! Panel identity belongs to one client. A frame supplies geometry separately.
-use crate::SessionId;
+use crate::{SessionId, ViewState};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PanelId(u64);
+pub struct WindowId(u64);
 
-impl PanelId {
+/// Existing panel APIs share the window identity space.
+pub type PanelId = WindowId;
+
+impl WindowId {
     pub fn get(self) -> u64 {
         self.0
     }
@@ -28,6 +31,7 @@ pub struct Panel {
     pub title: String,
     pub key: Option<String>,
     pub input: Option<InputBuffer>,
+    pub view: Option<ViewState>,
     pub scrollable: bool,
     pub lines: Option<Vec<String>>,
     pub offset: usize,
@@ -50,13 +54,14 @@ impl Registry {
     fn insert(&mut self, title: String, lines: Option<Vec<String>>) -> PanelId {
         // Never recycle the ID of a closed panel. An event can outlive its frame.
         self.next = self.next.checked_add(1).expect("panel ID space exhausted");
-        let id = PanelId(self.next);
+        let id = WindowId(self.next);
         self.entries.insert(
             id,
             Panel {
                 title,
                 key: None,
                 input: None,
+                view: None,
                 scrollable: lines.is_some(),
                 lines,
                 offset: 0,
@@ -74,6 +79,7 @@ pub struct Panels {
     header: PanelId,
     statusline: PanelId,
     transcript: PanelId,
+    current_view: Option<WindowId>,
     prompt: PanelId,
     draft_view: Option<PanelId>,
     focused: PanelId,
@@ -89,6 +95,7 @@ impl Default for Panels {
             statusline: registry.insert("Status".into(), None),
             registry,
             transcript,
+            current_view: None,
             prompt,
             draft_view: None,
             focused: transcript,
@@ -110,6 +117,10 @@ impl Panels {
     }
 
     pub fn transcript(&self) -> PanelId {
+        self.current_view.unwrap_or(self.transcript)
+    }
+
+    pub fn native_transcript(&self) -> PanelId {
         self.transcript
     }
 
@@ -131,6 +142,30 @@ impl Panels {
 
     pub fn iter(&self) -> impl Iterator<Item = (PanelId, &Panel)> {
         self.registry.entries.iter().map(|(&id, panel)| (id, panel))
+    }
+
+    pub fn window(&self, id: WindowId) -> Option<&ViewState> {
+        self.get(id)?.view.as_ref()
+    }
+
+    pub(crate) fn window_mut(&mut self, id: WindowId) -> Option<&mut ViewState> {
+        self.registry.entries.get_mut(&id)?.view.as_mut()
+    }
+
+    pub(crate) fn add_window(&mut self, title: String, state: ViewState) -> WindowId {
+        let id = self.register(title);
+        self.registry.entries.get_mut(&id).unwrap().view = Some(state);
+        id
+    }
+
+    pub(crate) fn show_window(&mut self, id: WindowId, title: &str, zoomed: bool) {
+        let panel = self.registry.entries.get_mut(&id).unwrap();
+        title.clone_into(&mut panel.title);
+        panel.view.as_mut().unwrap().zoomed = zoomed;
+    }
+
+    pub(crate) fn set_transcript(&mut self, window: Option<WindowId>) {
+        self.current_view = window;
     }
 
     pub fn register(&mut self, title: impl Into<String>) -> PanelId {
@@ -253,11 +288,22 @@ impl Panels {
     }
 
     pub fn remove(&mut self, id: PanelId) -> bool {
+        // Conversation windows must also be removed from their split tree.
+        if self.window(id).is_some() {
+            return false;
+        }
+        self.retire(id)
+    }
+
+    pub(crate) fn retire(&mut self, id: PanelId) -> bool {
         if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
             return false;
         }
         if self.registry.entries.remove(&id).is_none() {
             return false;
+        }
+        if self.current_view == Some(id) {
+            self.current_view = None;
         }
         if self.draft_view == Some(id) {
             self.draft_view = None;

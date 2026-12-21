@@ -2,7 +2,7 @@
 
 **Design direction.** A session groups work. A resource keeps its identity while the UI changes. A window shows a resource. Lua components decide how to present it.
 
-The [Lua composer](../runtime/lua/naive/components/composer.lua) is the first implementation of this separation. See the [working API](ui.md#draft-inputs) for the supported subset. The resource registry, general window API, reference routing, terminal splits and daemon below are proposals.
+The [Lua composer](ui.md#draft-inputs) and [conversation windows](ui.md#conversation-windows) implement this separation today. The general resource registry, reference routing, terminal splits and daemon below are proposals.
 
 ## What survives closing a view?
 
@@ -30,13 +30,13 @@ Keep these operations distinct.
 - **Detach from a session** removes a relationship. Show other references before offering to stop a shared process.
 - **Stop or dispose** acts on the resource. Handle unsaved content, running processes and pending requests explicitly.
 
-Use client-local window IDs independent of screen coordinates. A Lua key identifies a view across successive layout passes. When an instance is destroyed, retire its ID so stale actions cannot affect its replacement. Today a keyed panel removed from the root is retired. Keeping a hidden window alive across layouts is a separate, future operation.
+Use client-local window IDs independent of screen coordinates. A Lua key identifies a view across successive layout passes. When an instance is destroyed, retire its ID so stale actions cannot affect its replacement. Removing a transient list or input retires its panel ID. A conversation window group survives removal from the layout so the client can restore it when the key returns.
 
 ### State belongs to the right pair
 
 Keep a navigation history per window. Remember cursor, selection, scroll anchor, folds and follow mode for each **window and resource** pair, according to the resource's capabilities. Layout caches also depend on width. For a conversation use a stable item and offset, so wrapping or a streamed update does not move a reader to another turn.
 
-For example, show the plan in the left window and live output in the right. Open a file on the left. Going back should restore the plan while the right side continues to follow the agent. Today the [client](../crates/naive-client/src/lib.rs) stores one transcript anchor per session. [Helix](https://github.com/helix-editor/helix/blob/master/helix-view/src/document.rs) tracks selections by view within a document. [Emacs window history](https://github.com/emacs-mirror/emacs/blob/master/doc/lispref/windows.texi) remembers the positions of previously displayed buffers. [Neovim](https://github.com/neovim/neovim/blob/master/runtime/doc/windows.txt) separates loaded content from window visibility.
+For example, show the plan in the left window and live output in the right. Open a file on the left. Going back should restore the plan while the right side continues to follow the agent. Today the [client](../crates/naive-client/src/windows.rs) stores a separate anchor, turn cursor and selection per window. File navigation history remains future work. [Helix](https://github.com/helix-editor/helix/blob/master/helix-view/src/document.rs) tracks selections by view within a document. [Emacs window history](https://github.com/emacs-mirror/emacs/blob/master/doc/lispref/windows.texi) remembers the positions of previously displayed buffers. [Neovim](https://github.com/neovim/neovim/blob/master/runtime/doc/windows.txt) separates loaded content from window visibility.
 
 ### Capabilities vary by resource
 
@@ -92,7 +92,7 @@ Distinguish reconnecting to a living PTY from reconstructing a layout after proc
 ## Experiments in order
 
 1. **Lua composer, first slice implemented.** Mount a session draft through a generic input. Customize its presentation, shortcut and submission policy from Lua. Switch sessions, remount the field, and type while the previous send is acknowledged. Preserve unsent edits and reject stale actions. Single-line editing and one visible draft remain the current limits.
-2. **Two views of one conversation.** Split a transcript, scroll one view back while the other follows output, resize, open a file and return. Verify independent anchors, width-specific wrapping and a single backend stream. This is the next test for a general window abstraction.
+2. **Two views of one conversation, implemented.** The [TUI tests](../crates/naive-tui/src/view/windows.rs) exercise independent scrolling, turn selection, resizing and a shared stream. The [runtime tests](../crates/naive-runtime/src/config/tests/workspace.rs) cover zoom, restoring splits across sessions and retiring closed windows. A window currently displays one conversation for its lifetime.
 3. **Neovim beside a conversation.** Move the current full-screen terminal into a split. Verify PTY resize, mouse input, modal focus transfer, zoom and restoration with unsaved edits. Switching sessions must leave the process alive.
 
 Use these experiments to decide which operations belong in a shared resource interface before committing to a universal registry or daemon protocol.
