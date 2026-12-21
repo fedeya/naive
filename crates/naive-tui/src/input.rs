@@ -3,7 +3,9 @@ use crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
-use naive_client::{App, Binding, Command, Direction, InputAction, Mode, PanelId, PendingKeys};
+use naive_client::{
+    App, Binding, Command, Direction, InputAction, Mode, PanelId, PendingKeys, ResourceId,
+};
 
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
@@ -60,6 +62,28 @@ impl Hits {
             .iter()
             .find(|(id, _)| *id == panel)
             .map(|(_, scroll)| scroll)
+    }
+
+    /// Only a program currently receiving keys can navigate the last visible frame.
+    pub fn controls_window(&self, app: &App, source: u64) -> bool {
+        let id = app.panel();
+        app.mode() == Mode::Terminal
+            && app.picker().is_none()
+            && app.terminal().is_none()
+            && self.visible(id)
+            && app
+                .panels
+                .window(id)
+                .is_some_and(|view| view.resource == ResourceId::Terminal(source))
+    }
+
+    pub fn navigate(&self, app: &App, direction: Direction) -> Option<Command> {
+        let id = self.neighbor(app, direction)?;
+        Some(if app.window_terminal(id).is_some() {
+            Command::EnterTerminal(id)
+        } else {
+            Command::FocusPanel(id)
+        })
     }
 
     // Return to the last conversation window when several splits share an edge
@@ -213,8 +237,10 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
         Binding::Panel(direction) => {
             // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
             // otherwise reach the line editor and delete draft text.
-            let to = hits.neighbor(app, direction).unwrap_or(app.panel());
-            Some(Command::FocusPanel(to))
+            Some(
+                hits.navigate(app, direction)
+                    .unwrap_or(Command::FocusPanel(app.panel())),
+            )
         }
         Binding::Callback(id) => Some(Command::Callback(id)),
         Binding::Pick => Some(Command::Pick),

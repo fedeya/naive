@@ -64,6 +64,8 @@ To work without an agent, press `Esc` at the initial project picker. The followi
 
 The [Lua defaults](runtime/lua/naive/defaults/keymaps.lua) use your configured leader. Without a session, the shell and editor start in the directory where you launched Naive. The editor shortcuts require `nvim` on your `PATH`.
 
+To navigate from Neovim straight to the agent, enable the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
+
 Switching views preserves unsaved edits and running processes. **Quitting Naive stops its terminals.** Save your work before confirming the second quit. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
 
 ## First walkthrough

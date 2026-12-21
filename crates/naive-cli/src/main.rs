@@ -1,5 +1,6 @@
 //! Local host. Compose the modal client with a terminal and execute its I/O requests.
 mod cli;
+mod ipc;
 mod projects;
 mod storage;
 
@@ -106,6 +107,7 @@ async fn event_loop(
     host: &mut Host,
     mut events: mpsc::Receiver<BackendEvent>,
 ) -> io::Result<()> {
+    let mut control = ipc::Server::start()?;
     let mut jobs = JoinSet::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
@@ -133,9 +135,13 @@ async fn event_loop(
                 app.notify("Live terminals · quit again within 3s to stop them".into());
             }
             Effect::Quit => return Ok(()),
-            Effect::Terminal(spec, split) => {
-                tui.open_terminal(app, spec, split, terminal_tx.clone())
-            }
+            Effect::Terminal(spec, split) => tui.open_terminal(
+                app,
+                spec,
+                split,
+                control.path.as_deref(),
+                terminal_tx.clone(),
+            ),
             Effect::Discover(id) => {
                 jobs.spawn_blocking(move || {
                     Msg::Discovered(id, projects::discover(&projects::roots()))
@@ -186,6 +192,12 @@ async fn event_loop(
                     BackendEvent::Agent(event) => Msg::Agent(event),
                     BackendEvent::Disconnected(provider, reason) => Msg::Disconnected(provider, reason),
                 },
+                Some(request) = control.requests.recv() => {
+                    if let Some(cmd) = request.apply(tui, app, &mut runtime) {
+                        break Msg::Command(cmd);
+                    }
+                    frames.request(Instant::now(), true);
+                }
                 Some(output) = terminal_rx.recv() => {
                     if tui.terminal_output(app, output) {
                         frames.request(Instant::now(), false);

@@ -141,6 +141,19 @@ impl Runtime {
         )
     }
 
+    /// External callers need the result of a resize or zoom to decide whether
+    /// to handle the key locally. Keep failures out of the user's status line.
+    pub fn try_window_action(
+        &mut self,
+        app: &mut App,
+        action: WindowAction,
+    ) -> Result<(), &'static str> {
+        app.window_action(action)?;
+        self.scene
+            .invalidate(app, &Msg::Command(Command::Window(action)));
+        Ok(())
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.scene.invalidate(app, &msg);
         let version = |app: &App| {

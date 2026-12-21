@@ -2,7 +2,7 @@
 //! reading state. Hiding a leaf preserves its identity, closing retires it.
 use std::collections::HashMap;
 
-use crate::{Anchor, App, Mode, Panels, ResourceId, SessionId, TerminalSplit, WindowId};
+use crate::{Anchor, App, Direction, Mode, Panels, ResourceId, SessionId, TerminalSplit, WindowId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
@@ -19,6 +19,7 @@ pub enum WindowAction {
     Close,
     Swap,
     Resize(i8),
+    ResizeCells(Direction, u16),
     Zoom,
     PreviousTurn,
     NextTurn,
@@ -106,7 +107,7 @@ impl Group {
         let next = panels.add_window(String::new(), ViewState::new(resource, None));
         *self.tree.leaf(id).unwrap() = Tree::Split {
             side_by_side,
-            percent: 50,
+            share: Share(1, 2),
             children: Box::new([Tree::Leaf(id), Tree::Leaf(next)]),
         };
         let (width, height) = self.tree.minimum();
@@ -122,11 +123,21 @@ impl Group {
     }
 }
 
+/// Keep cell-based changes exact, even on a display wider than 100 columns.
+#[derive(Clone, Copy)]
+struct Share(u16, u16);
+
+impl Share {
+    fn of(self, length: u16) -> u16 {
+        (u32::from(length) * u32::from(self.0) / u32::from(self.1)) as u16
+    }
+}
+
 enum Tree {
     Leaf(WindowId),
     Split {
         side_by_side: bool,
-        percent: u16,
+        share: Share,
         children: Box<[Tree; 2]>,
     },
 }
@@ -198,21 +209,64 @@ impl Tree {
         }
     }
 
+    // Follow the path to the leaf and move the nearest divider on the
+    // requested axis. An orthogonal split does not change that axis's length.
+    fn resize_cells(
+        &mut self,
+        id: WindowId,
+        horizontal: bool,
+        length: u16,
+        delta: i32,
+    ) -> Option<bool> {
+        let Self::Split {
+            side_by_side,
+            share,
+            children,
+        } = self
+        else {
+            return None;
+        };
+        let side = usize::from(!children[0].contains(id));
+        if *side_by_side != horizontal {
+            return children[side].resize_cells(id, horizontal, length, delta);
+        }
+        let (min, max) = Self::limits(children, horizontal, length);
+        let cut = share.of(length).clamp(min, max);
+        let child_length = if side == 0 { cut } else { length - cut };
+        if let Some(changed) = children[side].resize_cells(id, horizontal, child_length, delta) {
+            return Some(changed);
+        }
+        let next = (i32::from(cut) + delta).clamp(i32::from(min), i32::from(max)) as u16;
+        if next == cut {
+            return Some(false);
+        }
+        *share = Share(next, length);
+        Some(true)
+    }
+
+    fn limits(children: &[Tree; 2], horizontal: bool, length: u16) -> (u16, u16) {
+        let axis = |(w, h)| if horizontal { w } else { h };
+        (
+            axis(children[0].minimum()),
+            length - axis(children[1].minimum()),
+        )
+    }
+
     fn layout(&self, area: Bounds, out: &mut Vec<(WindowId, Bounds)>) {
         match self {
             Self::Leaf(id) => out.push((*id, area)),
             Self::Split {
                 side_by_side,
-                percent,
+                share,
                 children,
             } => {
-                let axis = |(w, h)| if *side_by_side { w } else { h };
-                let length = axis((area.width, area.height));
-                let cut = (u32::from(length) * u32::from(*percent) / 100) as u16;
-                let cut = cut.clamp(
-                    axis(children[0].minimum()),
-                    length - axis(children[1].minimum()),
-                );
+                let length = if *side_by_side {
+                    area.width
+                } else {
+                    area.height
+                };
+                let (min, max) = Self::limits(children, *side_by_side, length);
+                let cut = share.of(length).clamp(min, max);
                 let (mut a, mut b) = (area, area);
                 if *side_by_side {
                     a.width = cut;
@@ -440,7 +494,7 @@ impl App {
         }
     }
 
-    pub(crate) fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
+    pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
         let id = self.panel();
         let session = self.active.ok_or("Open a session first")?;
@@ -490,10 +544,31 @@ impl App {
                 }
                 group.zoom = !group.zoom;
             }
+            ResizeCells(direction, cells) => {
+                let (width, height) = group.tree.minimum();
+                if group.zoom || group.area.width < width || group.area.height < height {
+                    return Err("Split is not visible");
+                }
+                let horizontal = matches!(direction, Direction::Left | Direction::Right);
+                let length = if horizontal {
+                    group.area.width
+                } else {
+                    group.area.height
+                };
+                let delta = match direction {
+                    Direction::Up | Direction::Left => -i32::from(cells),
+                    Direction::Down | Direction::Right => i32::from(cells),
+                };
+                match group.tree.resize_cells(id, horizontal, length, delta) {
+                    Some(true) => {}
+                    Some(false) => return Err("Split reached its minimum size"),
+                    None => return Err("No divider on that axis"),
+                }
+            }
             Swap | Resize(_) => {
                 let (parent, side) = group.tree.parent(id).ok_or("Only one window")?;
                 let Tree::Split {
-                    children, percent, ..
+                    children, share, ..
                 } = parent
                 else {
                     unreachable!()
@@ -501,19 +576,24 @@ impl App {
                 match action {
                     Swap => {
                         children.swap(0, 1);
-                        *percent = 100 - *percent;
+                        share.0 = share.1 - share.0;
                     }
                     Resize(amount) => {
                         let change = i16::from(amount) * if side == 0 { 1 } else { -1 };
-                        *percent = percent.saturating_add_signed(change).clamp(10, 90);
+                        *share = Share(
+                            share.of(100).saturating_add_signed(change).clamp(10, 90),
+                            100,
+                        );
                     }
                     _ => unreachable!(),
                 }
                 group.zoom = false;
             }
         }
-        self.mode = Mode::Normal;
-        self.focus_panel(target);
+        if self.mode != Mode::Terminal || target != id {
+            self.mode = Mode::Normal;
+            self.focus_panel(target);
+        }
         Ok(())
     }
 }

@@ -33,6 +33,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Control the focused Naive split from an embedded terminal.
+    #[command(subcommand)]
+    Window(crate::ipc::Window),
     /// Check configuration, backend, local tools and paths.
     Doctor,
     /// Write a shell completion script to stdout.
@@ -53,6 +56,9 @@ pub fn run() -> io::Result<()> {
                 "--clean cannot be used with --config <FILE>",
             )
             .exit();
+    }
+    if let Some(Command::Window(command)) = args.command {
+        return crate::ipc::send(command);
     }
     if let Some(Command::Completions { shell }) = args.command {
         let mut command = Cli::command();

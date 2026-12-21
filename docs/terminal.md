@@ -6,10 +6,56 @@ Naive runs interactive programs in splits or full screen inside the TUI. Each ha
 
 1. Focus a conversation in normal mode. Press `<leader>we` for Neovim on the right or `<leader>wt` for a shell below. Both use the current project directory.
 2. Type directly into the program. Press `Ctrl-\` followed by `Ctrl-n` or click the terminal bar to return to normal mode in the same window. The program stays visible.
-3. Use `Ctrl-h/j/k/l` to focus a neighbor. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Press `i` or `Enter` in a terminal window to resume typing. Clicking inside it also transfers the keyboard.
+3. Use `Ctrl-h/j/k/l` to focus a neighbor. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Moving into a terminal with a directional key or clicking inside it transfers the keyboard immediately. If you stayed on the same window in normal mode, press `i` or `Enter` to resume typing.
 4. Press `<leader>wc` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
 
 Each split uses its own rectangle and reserves the last row for a control bar. An interactive program can have one visible size at a time. Repeating the shortcut focuses an existing visible window for that program. Session changes keep the layout and release keyboard capture. The agent can continue streaming throughout.
+
+## Navigate between Neovim and Naive
+
+The optional [Naive backend](../integrations/smart-splits-backend-naive/lua/smart-splits-backend-naive.lua) implements the [smart-splits.nvim v3 protocol](https://github.com/smart-splits-nvim/smart-splits.nvim/blob/v3.0.0/PROTOCOL.md) on Unix. It works when Neovim starts directly in a split or from an embedded shell.
+
+With [smart-splits.nvim](https://github.com/smart-splits-nvim/smart-splits.nvim) v3 on your Neovim runtime path, load the [example](../integrations/smart-splits-backend-naive/example.lua) from your Neovim configuration. Adjust the checkout path as needed.
+
+```lua
+dofile(vim.fn.expand("~/pro/naive/integrations/smart-splits-backend-naive/example.lua"))
+```
+
+If you use lazy.nvim and are adding smart-splits for the first time, this plugin spec installs the dependency and loads the same example.
+
+```lua
+return {
+  "smart-splits-nvim/smart-splits.nvim",
+  version = "^3.0.0",
+  cond = function() return vim.env.NAIVE_SOCKET ~= nil end,
+  config = function()
+    dofile(vim.fn.expand("~/pro/naive/integrations/smart-splits-backend-naive/example.lua"))
+  end,
+}
+```
+
+The example maps `Ctrl-h/j/k/l` in Neovim normal mode only. It stops at the outer edge. If you already have custom mappings, add the integration directory to `runtimepath` and put `"smart-splits-backend-naive"` first in your existing `mux.backend` list instead of loading the example. The backend itself sets no mappings. It supports smart-splits resize actions too.
+
+Try `<leader>we` from a conversation, then run `:rightbelow vsplit` in Neovim. Press `Ctrl-h` twice. The first press goes to the left editor window, the second to the transcript. Press `Ctrl-l` to return straight to the editor. Without the integration, `Ctrl-\` followed by `Ctrl-n` always releases the keyboard to Naive. This also works in programs that use those directional keys for other commands.
+
+To run the [backend tests](../integrations/smart-splits-backend-naive/test.lua) from the repository root, use `nvim --clean --headless -l integrations/smart-splits-backend-naive/test.lua /path/to/smart-splits.nvim`. The test uses a clean configuration and a simulated host.
+
+## Control a split from a program
+
+Run these commands inside a focused terminal split. When working from a checkout, use `"$NAIVE_BIN"` in place of `naive` to reach the exact running build.
+
+```sh
+naive window resize down 5
+naive window zoom
+naive window zoom
+naive window focus up
+```
+
+- `focus` accepts `left`, `down`, `up` or `right`. It uses the same adjacent panel as keyboard navigation. A missing neighbor returns a nonzero exit code so the calling program can decide what to do.
+- `resize` moves the nearest divider on the requested axis by the given number of cells, defaulting to one. Moving a divider left grows its right side. The minimum width is 12 columns and the minimum height is four rows per leaf. Zoomed or collapsed groups reject resize requests.
+- `zoom` toggles the current split inside its group. Zoom and resize keep the program in control of the keyboard.
+
+Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_TERMINAL_ID` and `NAIVE_BIN` to its embedded programs. The terminal ID follows the process across window changes. The host checks the ID against the visible split receiving input. Hidden terminals, full-screen programs, pickers and terminals in Naive normal mode cannot move focus. The ID routes requests within the same user's workspace. It is not an authentication token. The socket is removed when the workspace shuts down normally.
 
 <a id="first-test-return-to-a-running-editor"></a>
 

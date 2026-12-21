@@ -1412,6 +1412,8 @@ dependencies = [
  "naive-runtime",
  "naive-store",
  "naive-tui",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "which",

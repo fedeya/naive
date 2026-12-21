@@ -98,3 +98,79 @@ fn invalid_arguments_fail_before_entering_the_workspace() {
     }
     assert!(naive(dir, &[], 1).contains("interactive terminal"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn window_commands_use_the_inherited_terminal_without_starting_a_workspace() {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixListener,
+        time::{Duration, timeout},
+    };
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = dir.path().join("host");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let binary = env!("CARGO_BIN_EXE_naive");
+    for (args, expected, response) in [
+        (
+            &["focus", "left"][..],
+            serde_json::json!({"action":"focus","direction":"left"}),
+            "No adjacent panel",
+        ),
+        (
+            &["resize", "down", "5"],
+            serde_json::json!({"action":"resize","direction":"down","cells":5}),
+            "ok",
+        ),
+        (&["zoom"], serde_json::json!({"action":"zoom"}), "ok"),
+    ] {
+        let mut process = tokio::process::Command::new(binary);
+        process
+            .args(["--config", "missing.lua", "window"])
+            .args(args)
+            .env("NAIVE_SOCKET", &socket)
+            .env("NAIVE_TERMINAL_ID", "123")
+            .env("NAIVE_DATA_DIR", dir.path());
+        let host = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                serde_json::json!({"terminal":123,"window":expected})
+            );
+            stream
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+        };
+        let (output, ()) = tokio::join!(process.output(), async {
+            timeout(Duration::from_secs(3), host).await.unwrap()
+        });
+        let output = output.unwrap();
+        assert_eq!(output.status.success(), response == "ok");
+        assert!(output.stdout.is_empty());
+        if !output.status.success() {
+            assert!(String::from_utf8_lossy(&output.stderr).contains(response));
+        }
+    }
+    assert!(!dir.path().join("naive.db").exists());
+    assert!(
+        !Command::new(binary)
+            .args(["window", "focus", "up"])
+            .env_remove("NAIVE_SOCKET")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    for args in [
+        &["window", "resize", "left", "0"][..],
+        &["window", "focus", "diagonal"],
+    ] {
+        naive(dir.path(), args, 2);
+    }
+}

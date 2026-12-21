@@ -835,3 +835,55 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
         assert_eq!(app.notice(), None);
     }
 }
+
+#[test]
+fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
+    use naive_client::{Direction::*, TerminalSpec, TerminalSplit, WindowAction::*};
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    let bounds = |rt: &mut Runtime, app: &mut App| {
+        let panes = rt.compose(app, 202, 45);
+        panes.iter().find(|p| p.id == app.panel()).unwrap().bounds
+    };
+    let full = bounds(&mut rt, &mut app);
+    rt.try_window_action(&mut app, SplitRight).unwrap();
+    let right = bounds(&mut rt, &mut app);
+    let split = TerminalSplit {
+        target: app.panel(),
+        side_by_side: false,
+    };
+    let shell = TerminalSpec {
+        cwd: "/project".into(),
+        argv: vec![],
+    };
+    app.show_terminal(shell, Some(split)).unwrap();
+    let before = bounds(&mut rt, &mut app);
+    let terminal = app.panel();
+    rt.try_window_action(&mut app, ResizeCells(Left, 1))
+        .unwrap();
+    rt.try_window_action(&mut app, ResizeCells(Up, 3)).unwrap();
+    let resized = bounds(&mut rt, &mut app);
+    assert_eq!(resized.width, right.width + 1);
+    assert_eq!(resized.height, before.height + 3);
+    assert_eq!(resized.x + 1, right.x);
+    assert_eq!(resized.y + 3, before.y);
+    rt.try_window_action(&mut app, Zoom).unwrap();
+    assert_eq!(bounds(&mut rt, &mut app), full);
+    assert!(
+        rt.try_window_action(&mut app, ResizeCells(Left, 2))
+            .is_err()
+    );
+    rt.try_window_action(&mut app, Zoom).unwrap();
+    assert_eq!(bounds(&mut rt, &mut app), resized);
+    rt.try_window_action(&mut app, ResizeCells(Down, u16::MAX))
+        .unwrap();
+    assert_eq!(bounds(&mut rt, &mut app).height, 4);
+    assert!(
+        rt.try_window_action(&mut app, ResizeCells(Down, 1))
+            .is_err()
+    );
+    assert_eq!(app.panel(), terminal);
+    assert_eq!(app.mode(), Mode::Terminal);
+    assert_eq!(app.notice(), None);
+}

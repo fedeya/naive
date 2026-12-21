@@ -76,6 +76,7 @@ impl Terminal {
         spec: &TerminalSpec,
         area: Size,
         output: mpsc::Sender<TerminalOutput>,
+        control: Option<(&std::path::Path, u64)>,
     ) -> io::Result<Self> {
         let size = size(area);
         let emulator = emulator(size).map_err(io::Error::other)?;
@@ -108,6 +109,15 @@ impl Terminal {
             "TMUX_PANE",
         ] {
             cmd.env_remove(key);
+        }
+        if let Some((path, id)) = control {
+            cmd.env("NAIVE_SOCKET", path);
+            cmd.env("NAIVE_TERMINAL_ID", id.to_string());
+            cmd.env("NAIVE_BIN", env::current_exe()?);
+        } else {
+            for key in ["NAIVE_SOCKET", "NAIVE_TERMINAL_ID", "NAIVE_BIN"] {
+                cmd.env_remove(key);
+            }
         }
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
@@ -305,7 +315,7 @@ mod tests {
             ],
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let mut terminal = Terminal::spawn(&spec, Size::new(48, 13), tx).unwrap();
+        let mut terminal = Terminal::spawn(&spec, Size::new(48, 13), tx, None).unwrap();
         let mut output = Vec::new();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut resized = false;
@@ -344,7 +354,7 @@ mod tests {
             ],
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let mut terminal = Terminal::spawn(&spec, Size::new(180, 20), tx).unwrap();
+        let mut terminal = Terminal::spawn(&spec, Size::new(180, 20), tx, None).unwrap();
         terminal.input(&Event::Paste("hello\r".into()));
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while let Some(chunk) = rx.recv().await {

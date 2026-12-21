@@ -243,6 +243,12 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
             modifiers: KeyModifiers::NONE,
         })
     };
+    let naive_client::ResourceId::Terminal(source) = screen.app.terminals()[0].resource else {
+        panic!()
+    };
+    assert!(hits.controls_window(&screen.app, source));
+    assert!(!hits.controls_window(&screen.app, source + 1));
+    assert!(!Hits::default().controls_window(&screen.app, source));
     let mut inside = click(rect.x + 3, rect.y + 4);
     assert_eq!(
         hits.terminal_event(&screen.app, &mut inside),
@@ -255,9 +261,20 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     let mut key = Event::Key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
     assert_eq!(hits.terminal_event(&screen.app, &mut key), Some(terminal));
     screen.app.dispatch(Command::Normal);
+    assert!(!hits.controls_window(&screen.app, source));
     assert_eq!(hits.terminal_event(&screen.app, &mut key), None);
     screen.event(&hits, key);
     assert_eq!(screen.app.panel(), transcript);
+    screen.event(
+        &hits,
+        Event::Key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
+    );
+    assert_eq!(screen.app.panel(), terminal);
+    assert!(hits.controls_window(&screen.app, source));
+    screen.app.dispatch(Command::ToggleTerminal);
+    assert!(!hits.controls_window(&screen.app, source));
+    screen.app.dispatch(Command::ToggleTerminal);
+    screen.app.dispatch(Command::FocusPanel(transcript));
     screen.event(&hits, click(rect.x + 2, rect.y + 3));
     assert_eq!(screen.app.panel(), terminal);
     assert_eq!(screen.app.mode(), Mode::Terminal);

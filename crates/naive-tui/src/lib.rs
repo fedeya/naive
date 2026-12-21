@@ -23,7 +23,9 @@ use crossterm::{
     execute,
 };
 use futures_util::StreamExt;
-use naive_client::{App, Command, Mode, PendingKeys, TerminalSpec, TerminalSplit};
+use naive_client::{
+    App, Command, Direction, Mode, PendingKeys, ResourceId, TerminalSpec, TerminalSplit,
+};
 use ratatui::DefaultTerminal;
 
 use editor::{Edit, Editors};
@@ -100,6 +102,7 @@ impl Tui {
         app: &mut App,
         spec: TerminalSpec,
         split: Option<TerminalSplit>,
+        socket: Option<&std::path::Path>,
         tx: mpsc::Sender<TerminalOutput>,
     ) {
         let bounds = match app.show_terminal(spec.clone(), split) {
@@ -110,12 +113,17 @@ impl Tui {
             }
         };
         if !self.children.contains_key(&spec) {
+            let ResourceId::Terminal(id) = app.terminals()[0].resource else {
+                unreachable!()
+            };
             let result = bounds
                 .map_or_else(
                     || self.terminal.size(),
                     |area| Ok(ratatui::layout::Size::new(area.width, area.height)),
                 )
-                .and_then(|size| terminal::Terminal::spawn(&spec, size, tx));
+                .and_then(|size| {
+                    terminal::Terminal::spawn(&spec, size, tx, socket.map(|path| (path, id)))
+                });
             match result {
                 Ok(child) => {
                     self.children.insert(spec.clone(), child);
@@ -185,6 +193,14 @@ impl Tui {
             }
         }
         Ok(())
+    }
+
+    pub fn controls_window(&self, app: &App, source: u64) -> bool {
+        self.hits.controls_window(app, source)
+    }
+
+    pub fn navigate(&self, app: &App, direction: Direction) -> Option<Command> {
+        self.hits.navigate(app, direction)
     }
 
     /// None requests a redraw for a local change (resize or cursor movement).
