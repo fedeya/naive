@@ -7,6 +7,8 @@ Naive is a programmable, modal workspace for the terminal. Open it once to manag
 
 This document defines Naive's scope and explains where features belong. The [roadmap](./roadmap.md) lays out the implementation phases.
 
+[From Neovim to Naive](./docs/vision.md) describes the daily workflow we want to support, from keeping your existing editor setup to teaching an agent to customize the workspace you share.
+
 ## Why Naive exists
 
 Much of a software engineer's day has shifted from writing code to directing agents. We make architectural decisions, review APIs, evaluate results, and coordinate multiple sessions in parallel. Today's tools are largely closed graphical interfaces or command-line clients tied to one agent.

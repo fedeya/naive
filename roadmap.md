@@ -6,6 +6,8 @@ The first spike tests a workflow across two projects. Start Naive from any direc
 
 ## Ground rules for every phase
 
+- **Develop Naive inside Naive.** Use [From Neovim to Naive](./docs/vision.md) to choose which workflow to improve. Record when we leave for another agent client or multiplexer and why.
+
 - **Test each phase with real work.** The first test covers two projects. In phase 2, spend a full day working without another multiplexer.
 - **Use messages between the core and the TUI from phase 1**, even while they run in the same process. This lets us move the daemon into a separate process later without a rewrite.
 - **Make commands callable without simulating keystrokes.** This lets us support mouse input, test the grammar without a screen, and expose the same actions to Lua.
@@ -66,6 +68,7 @@ Naive should be able to replace Herdr and tmux in daily work, even with a single
 
 The [editor round trip](./docs/terminal.md#first-test-return-to-a-running-editor) works inside a running Naive client. The next steps are split panes and reconnection. Preserve unsaved edits, terminal output, agent progress and reading position throughout.
 
+- Prototype an optional [Neovim bridge](./docs/vision.md#make-neovim-feel-at-home). Open a reference in the right worktree and attach an unsaved selection to a draft without sending it.
 - Move session state, connections, commands, and terminals to a local daemon for each user. Running `naive` connects to the existing daemon or starts one. Disconnecting the TUI and stopping work are separate actions.
 - Support sessions with just a shell. Choose a worktree when creating a session.
 - Provide [global navigation](./docs/projects.md#modal-navigation) across projects, sessions, requests that need attention, and the previous session. Remember recent projects and the last view in each one.
@@ -83,6 +86,8 @@ The [editor round trip](./docs/terminal.md#first-test-return-to-a-running-editor
 ## Phase 3. Composition
 
 Test the full grammar, Naive's central design idea, against the working backend.
+
+Start with the [proposed motions and cross-session register test](./docs/vision.md#give-engineering-work-a-grammar). Treat the mappings as hypotheses until we have tried them on real conversations.
 
 - Apply operators to objects to copy them, change them, or send them to another session.
 - Support registers, visual mode including mouse selection, macros, and repetition.
