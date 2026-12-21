@@ -390,11 +390,11 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
             .runtime
             .update(&mut app, Msg::Resolved(id, Ok("/project".into())));
         assert!(!result.persist);
-        let Effect::Terminal(spec) = result.effect else {
+        let Effect::Terminal(spec, None) = result.effect else {
             panic!()
         };
         assert_eq!(spec.argv, argv);
-        app.show_terminal(spec);
+        app.show_terminal(spec, None).unwrap();
         app.dispatch(Command::ToggleTerminal);
     }
     assert_eq!(app.terminals().len(), 2);
@@ -407,12 +407,12 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
         .runtime
         .update(&mut app, Msg::Discovered(3, vec!["/project".into()]));
     assert_eq!(app.picker().unwrap().rows.len(), 2);
-    let shell = app.terminals()[1].clone();
+    let shell = app.terminals()[1].spec.clone();
     assert_eq!(
         run(&mut config.runtime, &mut app, Command::Choose(1)),
-        Effect::Terminal(shell.clone())
+        Effect::Terminal(shell.clone(), None)
     );
-    app.show_terminal(shell.clone());
+    app.show_terminal(shell.clone(), None).unwrap();
     assert_eq!(app.terminals().len(), 2);
     assert_eq!(app.terminal(), Some(&shell));
     app.terminal_exited(&shell);
@@ -438,11 +438,11 @@ fn open_folder_in_neovim_without_creating_an_agent_session() {
     let update = config
         .runtime
         .update(&mut app, Msg::Resolved(2, Ok("/home/user/.config".into())));
-    let Effect::Terminal(spec) = update.effect else {
+    let Effect::Terminal(spec, None) = update.effect else {
         panic!()
     };
     assert_eq!(spec.argv, ["nvim", "."]);
-    app.show_terminal(spec);
+    app.show_terminal(spec, None).unwrap();
     assert!(app.saved_state().sessions.is_empty());
     assert!(app.picker().is_none());
 }

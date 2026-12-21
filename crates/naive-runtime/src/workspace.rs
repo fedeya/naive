@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use mlua::{AnyUserData, Error, Function, Lua, Result, Table, UserData};
 
 use naive_client::{
-    AgentEvent, App, Change, Command, InputAction, ItemId, Msg, PanelId, ResourceId, SessionId,
+    AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, PanelId, ResourceId,
 };
 use naive_ui::{Activity, Bounds, InputView, Node, Pane, View, Workspace};
 use unicode_segmentation::UnicodeSegmentation;
@@ -29,6 +29,7 @@ impl UserData for Resource {
 #[derive(Default)]
 pub(crate) struct Scene {
     size: Option<(u16, u16)>,
+    terminal_revision: u64,
     sources: Vec<Source>,
     panes: Vec<Pane>,
     rows_dirty: bool,
@@ -114,6 +115,7 @@ impl Scene {
             .map(|(id, _)| (id.get(), id))
             .collect();
         let mut sources = Vec::new();
+        let mut terminals = HashSet::new();
         for (leaf, bounds) in layout {
             if bounds.width == 0
                 || bounds.height == 0
@@ -125,16 +127,37 @@ impl Scene {
             let mut input = None;
             let (id, list, actions) = match leaf {
                 Leaf::Window {
-                    session,
+                    resource,
                     key,
                     title,
                     follow,
                 } => {
-                    if app.current().map(|s| s.id) != Some(session) {
-                        return Err(Error::runtime("Conversation belongs to another session"));
-                    }
-                    for (id, bounds) in app.mount_conversation(session, key, title, follow, bounds)
-                    {
+                    let windows = match resource {
+                        ResourceId::Conversation(session) => {
+                            if app.current().map(|s| s.id) != Some(session) {
+                                return Err(Error::runtime(
+                                    "Conversation belongs to another session",
+                                ));
+                            }
+                            app.mount_conversation(session, key, title, follow, bounds)
+                        }
+                        ResourceId::Terminal(_) => {
+                            let id = app
+                                .mount_terminal(resource, key, title)
+                                .map_err(Error::runtime)?;
+                            vec![(id, bounds)]
+                        }
+                        ResourceId::Draft(_) => {
+                            return Err(Error::runtime("Use ui.input for a draft"));
+                        }
+                    };
+                    for (id, bounds) in windows {
+                        if let Some(ResourceId::Terminal(key)) =
+                            app.panels.window(id).map(|v| v.resource)
+                            && !terminals.insert(key)
+                        {
+                            return Err(Error::runtime("A terminal can only be visible once"));
+                        }
                         sources.push(Source {
                             id,
                             bounds,
@@ -236,6 +259,11 @@ impl Workspace for Runtime {
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
         let size = Some((width, height));
         let scene = &mut self.scene;
+        // PTY exits can arrive between commands, even with an unchanged viewport.
+        if scene.terminal_revision != app.terminal_revision() {
+            scene.terminal_revision = app.terminal_revision();
+            scene.size = None;
+        }
         if scene.size != size || (scene.rows_dirty && !scene.sources.is_empty()) {
             let result = if scene.size != size {
                 scene.rebuild(&self.lua, app, width, height)
@@ -283,9 +311,22 @@ impl Workspace for Runtime {
     }
 }
 
+pub(super) fn terminal_list(lua: &Lua, live: &[LiveTerminal]) -> Result<Table> {
+    let items = lua.create_table()?;
+    for terminal in live {
+        let item = lua.create_table()?;
+        item.set("cwd", terminal.spec.cwd.as_path())?;
+        item.set("command", terminal.spec.argv.clone())?;
+        item.set("resource", Resource(terminal.resource))?;
+        items.raw_push(item)?;
+    }
+    Ok(items)
+}
+
 fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -> Result<Table> {
     let ctx = lua.create_table()?;
     ctx.set("width", width)?;
+    ctx.set("terminals", terminal_list(lua, app.terminals())?)?;
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
@@ -345,7 +386,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 enum Leaf {
     Surface(u64),
     Window {
-        session: SessionId,
+        resource: ResourceId,
         key: String,
         title: String,
         follow: Option<bool>,
@@ -401,14 +442,16 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
             View::Leaf(match kind.as_str() {
                 "window" => {
                     let resource = node.get::<AnyUserData>("resource")?;
-                    let ResourceId::Conversation(session) = resource.borrow::<Resource>()?.0 else {
-                        return Err(Error::runtime("ui.window requires a conversation resource"));
-                    };
+                    let resource = resource.borrow::<Resource>()?.0;
                     Leaf::Window {
-                        session,
+                        resource,
                         key,
                         title: if title.is_empty() {
-                            "Transcript".into()
+                            if matches!(resource, ResourceId::Terminal(_)) {
+                                "Terminal".into()
+                            } else {
+                                "Transcript".into()
+                            }
                         } else {
                             title
                         },

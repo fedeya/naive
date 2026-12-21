@@ -86,7 +86,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `<leader>p` | Open a project and return to its session. Clicking the header also opens this picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `[s` / `]s` | Move to the previous or next session in creation order. |
-| `i` | Edit the single-line prompt. `Enter` sends it and `Esc` returns to normal mode. |
+| `i` | In a terminal window, send keys to the program. Elsewhere, edit the single-line prompt. `Enter` sends it and `Esc` returns to normal mode. |
 | `k` / `j` | Move the session cursor in the sidebar or scroll the transcript. The mouse wheel works over the transcript while editing too. |
 | `G` or `End` | Follow new output again. |
 | `x` | Interrupt the current turn. |
@@ -98,9 +98,12 @@ One turn can run per session. You can prepare the next draft while a turn runs. 
 
 Scroll back to a plan and press `Space w v` in normal mode. The left window stays where you were reading. The new window on the right follows the same agent. Use `Ctrl-h/j/k/l` or click to focus a window. The mouse wheel scrolls the window under the pointer without moving focus.
 
-| Default keys | Action in a conversation window |
+To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-\` then `Ctrl-n` to leave the editor visible and navigate with `Ctrl-h/j/k/l`. Press `i`, `Enter` or click inside the terminal to type again. Closing its split keeps the program running. Repeating the shortcut brings it back.
+
+| Default keys | Action in a window group |
 |---|---|
-| `<leader>wv` / `<leader>ws` | Open a live view to the right or below. |
+| `<leader>we` / `<leader>wt` | Open Neovim on the right or a shell below. |
+| `<leader>wv` / `<leader>ws` | Open a live conversation view to the right or below. |
 | `<leader>wx` | Swap the focused window with its sibling. |
 | `<leader>w+` / `<leader>w-` | Grow or shrink the focused window along its nearest split. |
 | `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |

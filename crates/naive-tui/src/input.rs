@@ -22,6 +22,32 @@ impl Hits {
         self.panels.iter().any(|(panel, _)| *panel == id)
     }
 
+    /// Mouse coordinates belong to the last displayed frame. Never send an
+    /// event from an adjacent pane to the focused program.
+    pub fn terminal_event(&self, app: &App, event: &mut Event) -> Option<PanelId> {
+        if app.picker().is_some() {
+            return None;
+        }
+        let capture = app.mode() == Mode::Terminal;
+        let Event::Mouse(mouse) = event else {
+            return capture.then(|| app.panel());
+        };
+        let point = Position::new(mouse.column, mouse.row);
+        let &(id, area) = self.panels.iter().find(|(_, area)| area.contains(point))?;
+        app.window_terminal(id)?;
+        if !(capture && id == app.panel())
+            && !matches!(
+                mouse.kind,
+                MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+            )
+        {
+            return None;
+        }
+        mouse.column -= area.x;
+        mouse.row -= area.y;
+        Some(id)
+    }
+
     fn panel_at(&self, point: Position) -> Option<PanelId> {
         self.panels
             .iter()
@@ -196,6 +222,9 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
         Binding::Previous => Some(Command::Focus(app.adjacent_session(-1)?)),
         Binding::Next => Some(Command::Focus(app.adjacent_session(1)?)),
         Binding::Alternate => Some(Command::Alternate),
+        Binding::Insert if app.window_terminal(app.panel()).is_some() => {
+            Some(Command::EnterTerminal(app.panel()))
+        }
         Binding::Insert if app.field_focused() => Some(Command::EditField(app.panel())),
         Binding::Insert if app.current().is_none() || hits.visible(app.panels.prompt()) => {
             Some(Command::Insert)

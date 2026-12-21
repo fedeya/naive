@@ -2,7 +2,7 @@
 
 **Design direction.** A session groups work. A resource keeps its identity while the UI changes. A window shows a resource. Lua components decide how to present it.
 
-The [Lua composer](ui.md#draft-inputs) and [conversation windows](ui.md#conversation-windows) implement this separation today. The general resource registry, reference routing, terminal splits and daemon below are proposals.
+The [Lua composer](ui.md#draft-inputs), [conversation windows](ui.md#conversation-windows) and [terminal splits](terminal.md#edit-alongside-the-agent) implement this separation today. The general resource registry, reference routing and daemon below are proposals.
 
 ## What survives closing a view?
 
@@ -92,7 +92,7 @@ Distinguish reconnecting to a living PTY from reconstructing a layout after proc
 ## Experiments in order
 
 1. **Lua composer, first slice implemented.** Mount a session draft through a generic input. Customize its presentation, shortcut and submission policy from Lua. Switch sessions, remount the field, and type while the previous send is acknowledged. Preserve unsent edits and reject stale actions. Single-line editing and one visible draft remain the current limits.
-2. **Two views of one conversation, implemented.** The [TUI tests](../crates/naive-tui/src/view/windows.rs) exercise independent scrolling, turn selection, resizing and a shared stream. The [runtime tests](../crates/naive-runtime/src/config/tests/workspace.rs) cover zoom, restoring splits across sessions and retiring closed windows. A window currently displays one conversation for its lifetime.
-3. **Neovim beside a conversation.** Move the current full-screen terminal into a split. Verify PTY resize, mouse input, modal focus transfer, zoom and restoration with unsaved edits. Switching sessions must leave the process alive.
+2. **Two views of one conversation, implemented.** The [TUI tests](../crates/naive-tui/src/view/windows.rs) exercise independent scrolling, turn selection, resizing and a shared stream. The [runtime tests](../crates/naive-runtime/src/config/tests/workspace.rs) cover zoom, restoring splits across sessions and retiring closed windows. Each conversation window displays one conversation for its lifetime.
+3. **Neovim beside a conversation, implemented.** [Terminal windows](ui.md#terminal-windows) share the same live process as the full-screen view. Closing a split retires its window ID. Reopening it recovers the PTY, emulator and unsaved edits until the process exits.
 
 Use these experiments to decide which operations belong in a shared resource interface before committing to a universal registry or daemon protocol.

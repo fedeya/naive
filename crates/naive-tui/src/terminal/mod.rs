@@ -15,13 +15,23 @@ use ghostty_vt::{
 };
 use naive_client::TerminalSpec;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use ratatui::{Frame, layout::Size};
+use ratatui::{
+    Frame,
+    layout::{Rect, Size},
+};
 use tokio::sync::mpsc;
 
 pub struct TerminalOutput {
     pub(super) spec: Arc<TerminalSpec>,
     // An empty chunk ends the stream, after all previous output.
     pub(super) bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Presentation {
+    Fullscreen,
+    Captured,
+    Normal,
 }
 
 pub(super) struct Terminal {
@@ -178,14 +188,25 @@ impl Terminal {
         Ok(())
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, spec: &TerminalSpec) {
-        if let Err(e) = self.resize(size(frame.area().as_size())) {
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        spec: &TerminalSpec,
+        presentation: Presentation,
+    ) {
+        if let Err(e) = self.resize(size(area.as_size())) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
-        if let Err(e) = self.renderer.draw(frame, &self.emulator) {
+        if let Err(e) = self.renderer.draw(
+            frame,
+            area,
+            &self.emulator,
+            presentation != Presentation::Normal,
+        ) {
             self.warning = Some(format!("Render failed · {e}"));
         }
-        render::bar(frame, spec, self.warning.as_deref());
+        render::bar(frame, area, spec, self.warning.as_deref(), presentation);
     }
 
     pub fn reset_prefix(&mut self) {
@@ -270,6 +291,43 @@ mod tests {
             .format_to(&mut bytes)
             .unwrap();
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_shell_sees_split_and_zoom_dimensions_without_restarting() {
+        let spec = TerminalSpec {
+            cwd: std::env::temp_dir(),
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "stty size; read -r line; stty size; printf '%s' \"$line\"".into(),
+            ],
+        };
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut terminal = Terminal::spawn(&spec, Size::new(48, 13), tx).unwrap();
+        let mut output = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut resized = false;
+            while let Some(chunk) = rx.recv().await {
+                if chunk.bytes.is_empty() {
+                    break;
+                }
+                output.extend_from_slice(&chunk.bytes);
+                terminal.process(&chunk.bytes);
+                if !resized && output.contains(&b'\n') {
+                    terminal.resize(size(Size::new(96, 25))).unwrap();
+                    terminal.input(&Event::Paste("same shell\r".into()));
+                    resized = true;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.starts_with("12 48"));
+        assert!(output.contains("24 96"));
+        assert!(output.ends_with("same shell"));
     }
 
     #[cfg(unix)]

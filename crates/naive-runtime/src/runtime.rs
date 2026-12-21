@@ -4,8 +4,8 @@ use std::{collections::HashSet, path::PathBuf};
 use crate::workspace::{Resource, Scene};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
-    App, Binding, Choice, Command, Effect, InputBuffer, Msg, OpenIntent, Panels, Picker,
-    TerminalSpec, UiEvent, Update, WindowAction, project_name,
+    App, Binding, Choice, Command, Effect, InputBuffer, LiveTerminal, Msg, OpenIntent, Panels,
+    Picker, ResourceId, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 
 pub struct Runtime {
@@ -52,17 +52,9 @@ impl Runtime {
         let terminals = lua.create_table()?;
         terminals.set(
             "list",
-            lua.create_function(|lua, ()| {
-                let items = lua.create_table()?;
-                if let Some(live) = lua.app_data_ref::<Vec<TerminalSpec>>() {
-                    for spec in live.iter() {
-                        let item = lua.create_table()?;
-                        item.set("cwd", spec.cwd.as_path())?;
-                        item.set("command", spec.argv.clone())?;
-                        items.raw_push(item)?;
-                    }
-                }
-                Ok(items)
+            lua.create_function(|lua, ()| match lua.app_data_ref::<Vec<LiveTerminal>>() {
+                Some(live) => crate::workspace::terminal_list(lua, &live),
+                None => lua.create_table(),
             })?,
         )?;
         api.set("terminals", terminals)?;
@@ -89,7 +81,9 @@ impl Runtime {
                 let snapshot = lua.create_table()?;
                 snapshot.set("id", id.get())?;
                 snapshot.set("resource", Resource(view.resource))?;
-                snapshot.set("following", view.anchor.is_none())?;
+                if matches!(view.resource, ResourceId::Conversation(_)) {
+                    snapshot.set("following", view.anchor.is_none())?;
+                }
                 snapshot.set("zoomed", view.zoomed)?;
                 snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
                 snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
@@ -240,7 +234,7 @@ impl Runtime {
         self.lua.set_app_data(std::mem::take(&mut app.panels));
         let result = self.run.call((callback, args));
         self.lua.remove_app_data::<PathBuf>();
-        self.lua.remove_app_data::<Vec<TerminalSpec>>();
+        self.lua.remove_app_data::<Vec<LiveTerminal>>();
         app.panels = self.lua.remove_app_data::<Panels>().unwrap();
         result
     }
@@ -328,7 +322,13 @@ impl Runtime {
                 {
                     return Err(mlua::Error::runtime("Invalid terminal command"));
                 }
-                OpenIntent::Terminal(argv)
+                let split = open
+                    .get::<Option<String>>("split")?
+                    .map(|direction| TerminalSplit {
+                        target: app.panel(),
+                        side_by_side: direction == "right",
+                    });
+                OpenIntent::Terminal(argv, split)
             } else if open.get::<bool>("create")? {
                 OpenIntent::Create
             } else {

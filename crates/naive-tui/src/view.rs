@@ -38,6 +38,7 @@ pub fn render(
     transcripts: &mut Transcripts,
     appearance: Appearance,
     layout: &mut impl Workspace,
+    children: &mut std::collections::HashMap<naive_client::TerminalSpec, crate::terminal::Terminal>,
 ) -> Hits {
     let mut hits = Hits::default();
     let area = frame.area();
@@ -56,6 +57,18 @@ pub fn render(
         let panes = layout.compose(app, area.width, area.height);
         editors.prune(app);
         workspace(frame, app, panes, editors, area, &mut hits, transcripts);
+        for &(id, area) in &hits.panels {
+            if let Some(spec) = app.window_terminal(id)
+                && let Some(child) = children.get_mut(spec)
+            {
+                let presentation = if app.panel() == id && app.mode() == Mode::Terminal {
+                    crate::terminal::Presentation::Captured
+                } else {
+                    crate::terminal::Presentation::Normal
+                };
+                child.draw(frame, area, spec, presentation);
+            }
+        }
         dim_inactive(
             frame.buffer_mut(),
             &hits.panels,
@@ -270,7 +283,10 @@ fn workspace(
             continue;
         }
         hits.panels.push((id, area));
-        if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
+        if app.window_terminal(id).is_some() {
+            hits.targets.push((area, Command::EnterTerminal(id)));
+            hits.enter.push((id, Command::EnterTerminal(id)));
+        } else if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
             conversations.push((id, area));
         } else if id == app.panels.native_prompt() {
             // Minimal editor for the legacy surface and plugin error recovery.
@@ -539,6 +555,7 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits, submit_lab
     let (mode, color) = match app.mode() {
         Mode::Normal => (" NORMAL ", MINT),
         Mode::Insert => (" INSERT ", LILAC),
+        Mode::Terminal => (" TERMINAL ", SKY),
     };
     let hints = if let Some(picker) = app.picker() {
         let action = &picker.action;
@@ -548,6 +565,10 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits, submit_lab
             "↑↓ select".into(),
             "Ctrl-C quit".into(),
         ]
+    } else if app.mode() == Mode::Terminal {
+        vec!["Ctrl-\\ Ctrl-n normal".into()]
+    } else if app.window_terminal(app.panel()).is_some() {
+        vec!["Enter to type".into(), "Esc back".into()]
     } else if app.mode() == Mode::Insert {
         vec![format!("Enter {submit_label}"), "Esc normal".into()]
     } else if app
@@ -668,6 +689,7 @@ mod tests {
             &mut Transcripts::default(),
             appearance,
             runtime,
+            &mut Default::default(),
         )
     }
 
@@ -1058,6 +1080,7 @@ mod tests {
                         &mut Transcripts::default(),
                         Appearance::default(),
                         &mut config.runtime,
+                        &mut Default::default(),
                     );
                 })
                 .unwrap();

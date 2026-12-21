@@ -111,7 +111,7 @@ Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Ea
 | `ui.input { key = "search", height = 1, initial = "", on_submit = search }` | Edit one line. Press `i` or click to edit. `Enter` calls `search(value)`. |
 | `ui.list { key = "results", ... }` | Render selectable items using the [list contract](#list-contract). |
 | `ui.span("Ready", "accent")` | Style part of a list row or an input badge. |
-| `ui.window { key = "review", resource = ctx.session.conversation }` | Mount a [conversation window](#conversation-windows) with independent reading state. |
+| `ui.window { key = "review", resource = ctx.session.conversation }` | Mount a [conversation group](#conversation-windows) or a [live terminal](#terminal-windows). |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
 
 Give every input, scroll view, and list a unique, stable string `key`. Plain text can omit the key. A view keeps its state while its key and kind stay in the tree. Removing it retires its panel ID. An unbound input reads `initial` only when created. Its value stays local to that view and never enters the session draft or SQLite. Save the submitted value in Lua to restore it when reopening a view.
@@ -147,15 +147,31 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 
 | Function | Result |
 |---|---|
-| `naive.windows.current()` | Return the focused conversation window snapshot or `nil`. Fields include its client-local `id`, `resource`, `following`, `zoomed`, and optional one-based turn numbers `cursor` and `selection_start`. |
-| `naive.windows.split("right")` or `split("down")` | Focus a new live view of the same conversation. |
+| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor` and `selection_start`. |
+| `naive.windows.split("right")` or `split("down")` | Focus a new live view of the group’s conversation. |
+| `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
 | `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
 | `naive.windows.close()` | Retire the selected split's ID and expand its sibling. Lua owns the last window of a group. |
 | `naive.windows.previous_turn()`, `next_turn()`, `select_turn()` | Move the window's turn cursor or toggle its selection origin. Scrolling clears the highlight. |
 
-Request one window operation per callback. A failed callback discards the staged operation. Opening another session, editing a draft and changing window layout are separate actions. Terminal programs still use their [full-screen view](terminal.md).
+Request one window operation per callback. A failed callback discards the staged operation. Opening another session, editing a draft and changing window layout are separate actions.
+
+### Terminal windows
+
+A root can display an existing terminal even without an active session. This example shows the most recently used terminal after returning from full screen. Open a shell with `<leader>t`, press `F12`, then press `i` to type in the window.
+
+```lua
+local ui = require("naive.ui")
+ui.root(function(ctx)
+  local term = ctx.terminals[1]
+  if not term then return ui.text("Open a terminal to begin") end
+  return ui.window { key = "tool", title = "Tool", resource = term.resource }
+end)
+```
+
+Lua controls the placement and lifetime of this standalone view. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
 
 ### Draft inputs
 
@@ -243,6 +259,7 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | Context field | Value |
 |---|---|
 | `width`, `height` | Full workspace size in terminal cells |
+| `terminals` | Live terminals in most recently used order. Each entry has `resource`, `cwd` and `command`. |
 | `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
 | `active` | Active session ID or `nil` |

@@ -35,6 +35,7 @@ impl Screen {
                 &mut self.transcripts,
                 Appearance::default(),
                 &mut self.runtime,
+                &mut Default::default(),
             );
         })
         .unwrap();
@@ -190,4 +191,78 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     screen.event(&hits, Event::Key(KeyEvent::from(KeyCode::Esc)));
     let view = screen.app.panels.window(left).unwrap();
     assert!(view.cursor.is_none() && view.selection.is_none());
+}
+
+#[test]
+fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
+    use crossterm::event::MouseButton;
+    use naive_client::{TerminalSpec, TerminalSplit};
+    let mut screen = Screen::new();
+    let run = screen.start("Read this");
+    screen.render(120);
+    let transcript = screen.app.panel();
+    let split = TerminalSplit {
+        target: transcript,
+        side_by_side: true,
+    };
+    screen
+        .app
+        .show_terminal(
+            TerminalSpec {
+                cwd: "/project".into(),
+                argv: vec![],
+            },
+            Some(split),
+        )
+        .unwrap();
+    let terminal = screen.app.panel();
+    let update = screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "answer".into(),
+                text: "still streaming".into(),
+            },
+        }),
+    );
+    assert!(update.redraw);
+    let (hits, lines) = screen.render(120);
+    assert!(lines.join("").contains("still streaming"));
+    let rect = hits
+        .panels
+        .iter()
+        .find(|(id, _)| *id == terminal)
+        .unwrap()
+        .1;
+    let click = |x, y| {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let mut inside = click(rect.x + 3, rect.y + 4);
+    assert_eq!(
+        hits.terminal_event(&screen.app, &mut inside),
+        Some(terminal)
+    );
+    assert_eq!(inside, click(3, 4));
+    let mut outside = click(rect.x - 1, rect.y + 3);
+    assert_eq!(hits.terminal_event(&screen.app, &mut outside), None);
+    assert_eq!(outside, click(rect.x - 1, rect.y + 3));
+    let mut key = Event::Key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    assert_eq!(hits.terminal_event(&screen.app, &mut key), Some(terminal));
+    screen.app.dispatch(Command::Normal);
+    assert_eq!(hits.terminal_event(&screen.app, &mut key), None);
+    screen.event(&hits, key);
+    assert_eq!(screen.app.panel(), transcript);
+    screen.event(&hits, click(rect.x + 2, rect.y + 3));
+    assert_eq!(screen.app.panel(), terminal);
+    assert_eq!(screen.app.mode(), Mode::Terminal);
+    screen.app.dispatch(Command::Normal);
+    screen.keys("i");
+    assert_eq!(screen.app.mode(), Mode::Terminal);
+    assert_eq!(screen.app.panel(), terminal);
 }

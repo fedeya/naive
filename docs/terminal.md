@@ -1,8 +1,19 @@
 # Terminal tools in Naive
 
-Naive runs full-screen interactive programs inside the TUI. Each has its own pseudoterminal (PTY), screen, cursor and a scrollback budget of roughly 2,000 lines or 10 MB. Ghostty prunes whole pages, so these are estimates. The [terminal host](../crates/naive-tui/src/terminal/mod.rs) keeps reading output while the process is hidden. Agent events continue to arrive while you edit.
+Naive runs interactive programs in splits or full screen inside the TUI. Each has its own pseudoterminal (PTY), screen, cursor and a scrollback budget of roughly 2,000 lines or 10 MB. Ghostty prunes whole pages, so these are estimates. The [terminal host](../crates/naive-tui/src/terminal/mod.rs) keeps reading output while the process is hidden. Agent events continue to arrive while you edit.
 
-## First test: return to a running editor
+## Edit alongside the agent
+
+1. Focus a conversation in normal mode. Press `<leader>we` for Neovim on the right or `<leader>wt` for a shell below. Both use the current project directory.
+2. Type directly into the program. Press `Ctrl-\` followed by `Ctrl-n` or click the terminal bar to return to normal mode in the same window. The program stays visible.
+3. Use `Ctrl-h/j/k/l` to focus a neighbor. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Press `i` or `Enter` in a terminal window to resume typing. Clicking inside it also transfers the keyboard.
+4. Press `<leader>wc` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
+
+Each split uses its own rectangle and reserves the last row for a control bar. An interactive program can have one visible size at a time. Repeating the shortcut focuses an existing visible window for that program. Session changes keep the layout and release keyboard capture. The agent can continue streaming throughout.
+
+<a id="first-test-return-to-a-running-editor"></a>
+
+## Return to a full-screen editor
 
 1. Leave a draft in the composer and press `Esc`. You can also start without an agent by pressing `Esc` at the first project picker.
 2. Press `<leader>o`, enter `~/.config`, and press `Enter`. Naive starts `nvim .` there, without creating an agent thread.
@@ -19,7 +30,7 @@ Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive wi
 
 - **Process.** The [terminal host](../crates/naive-tui/src/terminal/mod.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. Each process has one libghostty-vt instance on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
 - **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, leaving the last row for Naive. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
-- **Input.** While a terminal is visible, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
+- **Input.** While a terminal has the keyboard, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
 - **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. Only the outer TUI writes to stdout.
 
 The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
@@ -34,13 +45,15 @@ naive.keymap.set("n", "<leader>c", function()
 end, { desc = "config" })
 
 naive.keymap.set("n", "<leader>g", function()
-  naive.terminals.open({ command = { "lazygit" } })
+  naive.terminals.open({ command = { "lazygit" }, split = "right" })
 end, { desc = "git" })
 ```
 
-Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd` and `command`, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
+Use `split = "right"` or `split = "down"` from a conversation group. Omit `split` for full screen. Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
 
-## Planned split-pane workflow
+A custom layout can also [mount an existing terminal](ui.md#terminal-windows) through `ui.window`. The resource handle lasts until the child exits. Launching the same command again after exit creates a new resource.
+
+## Future integrations
 
 The remaining sections describe the [phase 2 design](../roadmap.md#phase-2-directing-agents).
 
@@ -97,7 +110,7 @@ Both launch functions take the executable and its arguments as separate entries.
 
 A [PTY](https://man7.org/linux/man-pages/man7/pty.7.html) connects the program to Naive. The emulator interprets the program's bytes and tracks its screen, cursor, modes, and scrollback. Naive's compositor places the result in a pane alongside the other views. Only one component writes to the outer terminal.
 
-- **Focus.** In terminal mode, the program receives keystrokes, including `Esc`, and the mouse events it requests, with coordinates relative to its pane. A configurable key sequence returns control to Naive. Try `Ctrl-\` followed by `Ctrl-n`, following [Neovim's terminal mode](https://neovim.io/doc/user/terminal/).
+- **Focus.** In terminal mode, the program receives keystrokes, including `Esc`, and the mouse events it requests, with coordinates relative to its pane. A two-key sequence returns control to Naive. Try `Ctrl-\` followed by `Ctrl-n`, following [Neovim's terminal mode](https://neovim.io/doc/user/terminal/).
 - **Reading.** Back in normal mode, you can navigate and select output without sending keystrokes to the program. Scrolling over another pane still scrolls that pane.
 - **Resizing.** When the layout changes, update both the PTY and emulator dimensions. A hidden pane keeps its last usable size. Recalculate its geometry when it becomes visible again.
 - **Control sequences.** Interpret each interactive application's sequences inside its own terminal. Never forward agent messages or command logs as control instructions to the outer terminal.

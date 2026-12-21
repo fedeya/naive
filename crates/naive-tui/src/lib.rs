@@ -23,7 +23,7 @@ use crossterm::{
     execute,
 };
 use futures_util::StreamExt;
-use naive_client::{App, Command, PendingKeys, TerminalSpec};
+use naive_client::{App, Command, Mode, PendingKeys, TerminalSpec, TerminalSplit};
 use ratatui::DefaultTerminal;
 
 use editor::{Edit, Editors};
@@ -99,30 +99,40 @@ impl Tui {
         &mut self,
         app: &mut App,
         spec: TerminalSpec,
+        split: Option<TerminalSplit>,
         tx: mpsc::Sender<TerminalOutput>,
     ) {
+        let bounds = match app.show_terminal(spec.clone(), split) {
+            Ok(bounds) => bounds,
+            Err(message) => {
+                app.notify(message.into());
+                return;
+            }
+        };
         if !self.children.contains_key(&spec) {
-            let result = self
-                .terminal
-                .size()
+            let result = bounds
+                .map_or_else(
+                    || self.terminal.size(),
+                    |area| Ok(ratatui::layout::Size::new(area.width, area.height)),
+                )
                 .and_then(|size| terminal::Terminal::spawn(&spec, size, tx));
             match result {
                 Ok(child) => {
                     self.children.insert(spec.clone(), child);
                 }
                 Err(e) => {
+                    app.terminal_exited(&spec);
                     app.notify(format!("Could not open terminal · {e}"));
                     return;
                 }
             }
         }
         self.pending.clear();
-        app.show_terminal(spec);
     }
 
     pub fn terminal_output(&mut self, app: &mut App, output: TerminalOutput) -> bool {
         let spec = output.spec.as_ref();
-        let active = app.terminal() == Some(spec);
+        let active = app.terminal_visible(spec);
         if output.bytes.is_empty() {
             self.children.remove(spec);
             app.terminal_exited(spec);
@@ -146,10 +156,16 @@ impl Tui {
             && let Some(child) = self.children.get_mut(spec)
         {
             self.restore.terminal_keys(true)?;
-            self.terminal.draw(|frame| child.draw(frame, spec))?;
+            self.terminal.draw(|frame| {
+                child.draw(
+                    frame,
+                    frame.area(),
+                    spec,
+                    terminal::Presentation::Fullscreen,
+                )
+            })?;
             return Ok(());
         }
-        self.restore.terminal_keys(false)?;
         self.terminal.draw(|frame| {
             self.hits = view::render(
                 frame,
@@ -158,15 +174,23 @@ impl Tui {
                 &mut self.transcripts,
                 self.appearance,
                 workspace,
+                &mut self.children,
             );
         })?;
+        let captured = app.mode() == Mode::Terminal && app.picker().is_none();
+        self.restore.terminal_keys(captured)?;
+        for (spec, child) in &mut self.children {
+            if !captured || app.window_terminal(app.panel()) != Some(spec) {
+                child.reset_prefix();
+            }
+        }
         Ok(())
     }
 
     /// None requests a redraw for a local change (resize or cursor movement).
     pub async fn next_command(&mut self, app: &App) -> io::Result<Option<Command>> {
         loop {
-            let Some(event) = self.events.next().await.transpose()? else {
+            let Some(mut event) = self.events.next().await.transpose()? else {
                 return Ok(Some(Command::Quit));
             };
             if matches!(event, Event::Resize(..)) {
@@ -177,17 +201,26 @@ impl Tui {
                 && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
             {
                 self.pending.clear();
-                if let Some(child) = app.terminal().and_then(|spec| self.children.get_mut(spec)) {
+                for child in self.children.values_mut() {
                     child.reset_prefix();
                 }
                 return Ok(Some(Command::ToggleTerminal));
             }
-            if let Some(spec) = app.terminal() {
+            let target = if let Some(spec) = app.terminal() {
+                Some((spec, Command::ToggleTerminal))
+            } else {
+                self.hits
+                    .terminal_event(app, &mut event)
+                    .and_then(|id| app.window_terminal(id))
+                    .map(|spec| (spec, Command::Normal))
+            };
+            if let Some((spec, leave)) = target {
+                self.pending.clear();
                 let Some(child) = self.children.get_mut(spec) else {
-                    return Ok(Some(Command::ToggleTerminal));
+                    return Ok(Some(leave));
                 };
                 match child.input(&event) {
-                    terminal::Action::Hide => return Ok(Some(Command::ToggleTerminal)),
+                    terminal::Action::Hide => return Ok(Some(leave)),
                     terminal::Action::Redraw => return Ok(None),
                     _ => continue,
                 }

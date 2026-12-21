@@ -133,7 +133,9 @@ async fn event_loop(
                 app.notify("Live terminals · quit again within 3s to stop them".into());
             }
             Effect::Quit => return Ok(()),
-            Effect::Terminal(spec) => tui.open_terminal(app, spec, terminal_tx.clone()),
+            Effect::Terminal(spec, split) => {
+                tui.open_terminal(app, spec, split, terminal_tx.clone())
+            }
             Effect::Discover(id) => {
                 jobs.spawn_blocking(move || {
                     Msg::Discovered(id, projects::discover(&projects::roots()))

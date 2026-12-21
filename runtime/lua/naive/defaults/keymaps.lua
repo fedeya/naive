@@ -7,6 +7,12 @@ naive.keymap.set("n", "<leader>e", pickers.editor, { desc = "nvim" })
 
 local windows = naive.windows
 local map = naive.keymap.set
+map("n", "<leader>wt", function()
+  naive.terminals.open({ split = "down" })
+end, { desc = "shell below" })
+map("n", "<leader>we", function()
+  naive.terminals.open({ command = { "nvim", "." }, split = "right" })
+end, { desc = "nvim right" })
 map("n", "<leader>wv", function() windows.split("right") end, { desc = "split right" })
 map("n", "<leader>ws", function() windows.split("down") end, { desc = "split down" })
 map("n", "<leader>wc", windows.close)

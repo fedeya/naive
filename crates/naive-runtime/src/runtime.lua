@@ -24,7 +24,8 @@ end
 function naive.terminals.open(opts)
   opts = opts or {}
   local path = opts.cwd or naive.projects.current() or "."
-  request("open", { path = path, argv = opts.command or {} })
+  assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
+  request("open", { path = path, argv = opts.command or {}, split = opts.split })
 end
 
 naive.windows = {}

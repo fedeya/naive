@@ -1,3 +1,4 @@
+use super::Presentation;
 use ghostty_vt::{
     RenderState, Terminal,
     error::Result,
@@ -38,8 +39,13 @@ impl Renderer {
         })
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, term: &Terminal) -> Result<()> {
-        let area = frame.area();
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        term: &Terminal,
+        cursor: bool,
+    ) -> Result<()> {
         let height = area.height.saturating_sub(1);
         if height == 0 || area.width == 0 {
             return Ok(());
@@ -98,7 +104,8 @@ impl Renderer {
                 }
             }
         }
-        if term.is_viewport_active()?
+        if cursor
+            && term.is_viewport_active()?
             && snapshot.cursor_visible()?
             && let Some(cursor) = snapshot.cursor_viewport()?
             && cursor.y < height
@@ -110,8 +117,13 @@ impl Renderer {
     }
 }
 
-pub(super) fn bar(frame: &mut Frame, spec: &TerminalSpec, warning: Option<&str>) {
-    let area = frame.area();
+pub(super) fn bar(
+    frame: &mut Frame,
+    area: Rect,
+    spec: &TerminalSpec,
+    warning: Option<&str>,
+    presentation: Presentation,
+) {
     if area.is_empty() {
         return;
     }
@@ -123,9 +135,14 @@ pub(super) fn bar(frame: &mut Frame, spec: &TerminalSpec, warning: Option<&str>)
         None => format!("{}   {}", program, spec.cwd.display()),
     }
     .replace(char::is_control, " ");
+    let (label, hint) = match presentation {
+        Presentation::Fullscreen => (" F12  Naive ", "  Ctrl-\\ Ctrl-n   "),
+        Presentation::Captured => (" Terminal ", " Ctrl-\\ Ctrl-n   "),
+        Presentation::Normal => (" Terminal ", " Enter to type   "),
+    };
     let line = Line::from(vec![
-        " F12  Naive ".fg(super::super::view::MINT).bold(),
-        "  Ctrl-\\ Ctrl-n   ".fg(super::super::view::LILAC),
+        label.fg(super::super::view::MINT).bold(),
+        hint.fg(super::super::view::LILAC),
         detail.fg(super::super::view::TEXT),
     ])
     .bg(Color::Rgb(28, 30, 39));
@@ -138,6 +155,29 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     #[test]
+    fn split_clips_output_and_only_moves_the_cursor_when_captured() {
+        let mut term = Terminal::new(Default::default()).unwrap();
+        let mut renderer = Renderer::new().unwrap();
+        let mut tui = ratatui::Terminal::new(TestBackend::new(32, 10)).unwrap();
+        let area = Rect::new(9, 3, 12, 4);
+        term.vt_write(b"first line overflows\r\nedit");
+        for capture in [true, false] {
+            tui.draw(|frame| {
+                frame.set_cursor_position((1, 1));
+                renderer.draw(frame, area, &term, capture).unwrap();
+            })
+            .unwrap();
+            let buf = tui.backend().buffer();
+            assert_eq!(buf[(9, 3)].symbol(), "f");
+            assert_eq!(buf[(9, 4)].symbol(), "e");
+            assert_eq!(buf[(21, 3)].symbol(), " ");
+            assert_eq!(buf[(8, 3)].symbol(), " ");
+            tui.backend_mut()
+                .assert_cursor_position(if capture { (13, 4) } else { (1, 1) });
+        }
+    }
+
+    #[test]
     fn paints_graphemes_color_and_erase_background_on_repeated_draws() {
         let mut term = Terminal::new(Default::default()).unwrap();
         let mut renderer = Renderer::new().unwrap();
@@ -148,7 +188,7 @@ mod tests {
         }
         term.vt_write(b"\x1b[0;42m\x1b[K");
         for _ in 0..2 {
-            tui.draw(|frame| renderer.draw(frame, &term).unwrap())
+            tui.draw(|frame| renderer.draw(frame, frame.area(), &term, true).unwrap())
                 .unwrap();
             let buf = tui.backend().buffer();
             assert_eq!(buf[(0, 0)].symbol(), "界");
@@ -174,7 +214,7 @@ mod tests {
         term.resize(12, 3, 0, 0).unwrap();
         for (sequence, expected) in [("\x1b[?1049h\x1b[Heditor", "e"), ("\x1b[?1049l", "s")] {
             term.vt_write(sequence.as_bytes());
-            tui.draw(|frame| renderer.draw(frame, &term).unwrap())
+            tui.draw(|frame| renderer.draw(frame, frame.area(), &term, true).unwrap())
                 .unwrap();
             let buf = tui.backend().buffer();
             assert_eq!(buf[(0, 0)].symbol(), expected);

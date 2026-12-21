@@ -3,10 +3,12 @@ mod keymap;
 mod panels;
 mod picker;
 mod state;
+mod terminals;
 mod windows;
 pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use state::{SavedSession, SavedState};
+pub use terminals::{LiveTerminal, TerminalSpec, TerminalSplit};
 use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction};
 
@@ -32,6 +34,7 @@ pub enum Mode {
     #[default]
     Normal,
     Insert,
+    Terminal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,7 @@ pub enum InputAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     ToggleTerminal,
+    EnterTerminal(WindowId),
     Quit,
     Normal,
     Pick,
@@ -113,19 +117,11 @@ pub enum UiEvent {
     Discovered(Vec<PathBuf>),
 }
 
-/// A live, client-local terminal. Its process never enters the saved agent workspace.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TerminalSpec {
-    pub cwd: PathBuf,
-    /// Empty launches the user's interactive shell.
-    pub argv: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenIntent {
     Resume,
     Create,
-    Terminal(Vec<String>),
+    Terminal(Vec<String>, Option<TerminalSplit>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -135,7 +131,7 @@ pub enum Effect {
     Quit,
     Discover(u64),
     Open(u64, PathBuf),
-    Terminal(TerminalSpec),
+    Terminal(TerminalSpec, Option<TerminalSplit>),
     GenerateTitle {
         target: TitleTarget,
         model: String,
@@ -176,8 +172,9 @@ pub struct App {
     previous: Option<SessionId>,
     serial: u64,
     opening: Option<(u64, OpenIntent)>,
-    terminals: Vec<TerminalSpec>,
-    terminal_visible: bool,
+    terminals: Vec<LiveTerminal>,
+    terminal_revision: u64,
+    terminal_fullscreen: bool,
     pub default_backend: String,
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
@@ -188,28 +185,6 @@ pub struct App {
 }
 
 impl App {
-    pub fn terminals(&self) -> &[TerminalSpec] {
-        &self.terminals
-    }
-
-    pub fn terminal(&self) -> Option<&TerminalSpec> {
-        self.terminals.first().filter(|_| self.terminal_visible)
-    }
-
-    pub fn show_terminal(&mut self, spec: TerminalSpec) {
-        self.close_picker();
-        self.terminals.retain(|t| t != &spec);
-        self.terminals.insert(0, spec);
-        self.terminal_visible = true;
-    }
-
-    pub fn terminal_exited(&mut self, spec: &TerminalSpec) {
-        if self.terminal() == Some(spec) {
-            self.terminal_visible = false;
-        }
-        self.terminals.retain(|t| t != spec);
-    }
-
     pub fn mode(&self) -> Mode {
         self.mode
     }
@@ -239,25 +214,34 @@ impl App {
             .and_then(|id| self.windows.last.get(&id))
             .copied()
             .filter(|id| self.windows.visible.contains(id))
-            .or_else(|| self.windows.visible.first().copied());
+            .or_else(|| {
+                self.windows
+                    .visible
+                    .iter()
+                    .copied()
+                    .find(|&id| self.window_terminal(id).is_none())
+            });
         self.panels.set_transcript(preferred);
-        if let Some(id) = preferred {
-            self.remember_window(id);
+        if let (Some(session), Some(id)) = (self.active, preferred) {
+            self.windows.last.insert(session, id);
         }
-        let mut fallback = None;
-        for id in visible {
-            if id == self.panel() {
-                fallback = None;
-                break;
-            }
-            if self.panels.focusable(id) && (fallback.is_none() || id == self.panels.transcript()) {
-                fallback = Some(id);
-            }
-        }
-        if let Some(id) = fallback {
+        if !visible.contains(&self.panel())
+            && let Some(id) = visible
+                .into_iter()
+                .filter(|&id| self.panels.focusable(id))
+                .min_by_key(|&id| {
+                    (
+                        id != self.panels.transcript(),
+                        !self.windows.visible.contains(&id),
+                    )
+                })
+        {
             self.focus_panel(id);
         }
-        if self.panel() != self.panels.prompt() && !self.field_focused() {
+        if self.mode == Mode::Insert
+            && self.panel() != self.panels.prompt()
+            && !self.field_focused()
+        {
             self.mode = Mode::Normal;
         }
     }
@@ -336,9 +320,9 @@ impl App {
             {
                 let (_, intent) = self.opening.take().unwrap();
                 match (result, intent) {
-                    (Ok(cwd), OpenIntent::Terminal(argv)) => {
+                    (Ok(cwd), OpenIntent::Terminal(argv, split)) => {
                         return Update {
-                            effect: Effect::Terminal(TerminalSpec { cwd, argv }),
+                            effect: Effect::Terminal(TerminalSpec { cwd, argv }, split),
                             persist: false,
                             redraw: true,
                         };
@@ -523,13 +507,13 @@ impl App {
 
     pub fn resolve(&mut self, path: PathBuf, intent: OpenIntent) -> Effect {
         // A running shell may have changed directories or lost its original path.
-        if let OpenIntent::Terminal(argv) = &intent
+        if let OpenIntent::Terminal(argv, split) = &intent
             && let Some(live) = self
                 .terminals
                 .iter()
-                .find(|t| t.cwd == path && &t.argv == argv)
+                .find(|t| t.spec.cwd == path && &t.spec.argv == argv)
         {
-            return Effect::Terminal(live.clone());
+            return Effect::Terminal(live.spec.clone(), *split);
         }
         self.serial += 1;
         self.opening = Some((self.serial, intent));
@@ -566,7 +550,13 @@ impl App {
         }
         self.panels
             .set_transcript(self.windows.last.get(&id).copied());
-        self.focus_panel(self.panels.transcript());
+        self.focus_panel(
+            self.windows
+                .focused
+                .get(&id)
+                .copied()
+                .unwrap_or(self.panels.transcript()),
+        );
         self.mode = Mode::Normal;
         self.notice = None;
         if let Some(error) = self
@@ -584,15 +574,20 @@ impl App {
     pub fn dispatch(&mut self, command: Command) -> Effect {
         self.notice = None;
         match command {
+            Command::EnterTerminal(id) => self.enter_terminal(id),
             Command::ToggleTerminal => {
                 if self.terminals.is_empty() {
                     self.notify("No running terminal".into());
                 } else {
                     self.close_picker();
-                    self.terminal_visible = !self.terminal_visible;
+                    self.terminal_fullscreen = !self.terminal_fullscreen;
+                    if self.mode == Mode::Terminal {
+                        self.mode = Mode::Normal;
+                    }
                 }
             }
             Command::Quit => return Effect::Quit,
+            Command::Normal if self.mode == Mode::Terminal => self.mode = Mode::Normal,
             Command::Normal => {
                 if let Some(view) = self.panels.window_mut(self.panel()) {
                     view.cursor = None;

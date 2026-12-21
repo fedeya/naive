@@ -11,6 +11,8 @@ pub struct SessionId(usize);
 pub enum ResourceId {
     Conversation(SessionId),
     Draft(SessionId),
+    /// A live PTY in this client. A new process always gets a fresh identity.
+    Terminal(u64),
 }
 
 impl SessionId {
