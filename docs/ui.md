@@ -110,10 +110,41 @@ Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Ea
 | `ui.scroll { key = "log", text = log }` | Show text with independent scrolling by keyboard or wheel. |
 | `ui.input { key = "search", height = 1, initial = "", on_submit = search }` | Edit one line. Press `i` or click to edit. `Enter` calls `search(value)`. |
 | `ui.list { key = "results", ... }` | Render selectable items using the [list contract](#list-contract). |
-| `ui.span("Ready", "accent")` | Style part of a list row. |
+| `ui.span("Ready", "accent")` | Style part of a list row or an input badge. |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
 
-Give every input, scroll view, and list a unique, stable string `key`. Plain text can omit the key. A view keeps its state while its key and kind stay in the tree. Removing it retires its panel ID. An input reads `initial` only when created. Its value stays local to that view and never enters the session draft or SQLite. Save the submitted value in Lua to restore it when reopening a view.
+Give every input, scroll view, and list a unique, stable string `key`. Plain text can omit the key. A view keeps its state while its key and kind stay in the tree. Removing it retires its panel ID. An unbound input reads `initial` only when created. Its value stays local to that view and never enters the session draft or SQLite. Save the submitted value in Lua to restore it when reopening a view.
+
+### Draft inputs
+
+The [bundled composer](../runtime/lua/naive/components/composer.lua) uses a single-line `ui.input` bound to the active session. For a minimal composer, put the following in `init.lua`.
+
+```lua
+require("naive.defaults").setup {
+  composer = function(ctx)
+    local id = ctx.active
+    if not id then return nil end
+    return naive.ui.input {
+      key = "minimal",
+      buffer = ctx.draft,
+      height = 1,
+      placeholder = "Ask the agent…",
+      submit_label = "send",
+      on_submit = function(text)
+        if text:match("%S") then naive.sessions.submit(id) end
+      end,
+    }
+  end,
+}
+```
+
+- `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
+- `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
+- `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The single-line editor converts newlines and control characters to spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
+- `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
+- `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. A bordered input requires at least five columns and three rows. `submit_label` sets the status line's Enter hint.
+
+The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix without sending. See [sessions, resources and views](resources.md) for the ownership model.
 
 ## Lua workspace
 
@@ -138,7 +169,7 @@ require("naive.defaults").setup {
 }
 ```
 
-Use `naive.keymap.hint(fn)` during rendering to show a function's configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The sidebar uses this with `require("naive.pickers").new_session`.
+Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The sidebar uses this with `require("naive.pickers").new_session`.
 
 ### Compose a layout
 
@@ -161,7 +192,7 @@ end)
 
 A root can also return a single `ui.text("Hello")` with no session open. Include at least one focusable view. Native header and status line surfaces do not take focus. Each native surface can appear at most once. The native prompt needs at least five columns and three rows. Pickers and full-screen terminals have their own screens.
 
-Try the [session browser](../examples/browser.lua) with `cargo run --locked -- --config examples/browser.lua`. Press `Space b`, then `i`, type a project or title, and press `Enter` to filter. Press `Ctrl-j` and select a result with `Enter` to return to the workspace. The [session board](../examples/board.lua) reuses the native conversation beneath three Lua lists.
+Try the [session browser](../examples/browser.lua) with `cargo run --locked -- --config examples/browser.lua`. Press `Space b`, then `i`, type a project or title, and press `Enter` to filter. Press `Ctrl-j` and select a result with `Enter` to return to the workspace. The [session board](../examples/board.lua) reuses the native transcript and the Lua composer beneath three Lua lists.
 
 When updating an older config, move sidebar overrides into `require("naive.defaults").setup { sidebar = ... }` and register custom layouts with `ui.root(render)`. Assignments to `ui.sidebar` and `ui.workspace` no longer affect the layout.
 
@@ -173,6 +204,9 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
 | `active` | Active session ID or `nil` |
+| `session` | Active session snapshot or `nil`, independent of the order of `sessions` |
+| `draft` | Active session draft handle or `nil` |
+| `following` | Whether the active transcript follows new output, or `nil` without a session |
 | `sessions` | Array of session snapshots in creation order |
 
 Each snapshot has a stable, one-based `id`, `active`, `project`, `cwd`, `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. Status values are `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.

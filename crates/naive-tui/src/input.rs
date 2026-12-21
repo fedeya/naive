@@ -3,7 +3,7 @@ use crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
-use naive_client::{App, Binding, Command, Direction, Mode, PanelId, PendingKeys};
+use naive_client::{App, Binding, Command, Direction, InputAction, Mode, PanelId, PendingKeys};
 
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub struct Hits {
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,
+    pub controls: Vec<(PanelId, char)>,
     pub interrupt: Option<Command>,
     pub decline: Option<Command>,
 }
@@ -121,6 +122,14 @@ fn key_command(
     }
     if let Char(ch) = key.code
         && key.modifiers == KeyModifiers::CONTROL
+        && app.picker().is_none()
+        && app.mode() == Mode::Insert
+        && hits.controls.contains(&(app.panel(), ch))
+    {
+        return Some(Command::Input(app.panel(), InputAction::Control(ch)));
+    }
+    if let Char(ch) = key.code
+        && key.modifiers == KeyModifiers::CONTROL
         && let Some(action) = app.keymap.control(ch)
     {
         pending.clear();
@@ -150,6 +159,9 @@ fn key_command(
         return Some(Command::Normal);
     }
     match (app.mode(), key.code) {
+        (Mode::Insert, Enter) if app.field_focused() => {
+            Some(Command::Input(app.panel(), InputAction::Submit))
+        }
         (Mode::Insert, Enter) => Some(Command::Submit),
         (Mode::Insert, _) => None,
         _ if !key.modifiers.is_empty() => None,

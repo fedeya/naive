@@ -4,7 +4,7 @@ mod panels;
 mod picker;
 mod state;
 pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
-pub use panels::{ItemId, ListState, Panel, PanelId, Panels};
+pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels};
 pub use state::{SavedSession, SavedState};
 
 use naive_core::Workspace;
@@ -39,6 +39,12 @@ pub enum Direction {
     Right,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputAction {
+    Submit,
+    Control(char),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     ToggleTerminal,
@@ -62,6 +68,7 @@ pub enum Command {
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
     Activate(PanelId, Option<ItemId>),
+    Input(PanelId, InputAction),
     Alternate,
     Insert,
     Filter(String),
@@ -70,6 +77,7 @@ pub enum Command {
         text: String,
     },
     Submit,
+    SubmitDraft(SessionId),
     Interrupt(RunId),
     Decline {
         run: RunId,
@@ -91,6 +99,7 @@ pub struct TitleTarget {
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
     Activate(PanelId, Option<ItemId>),
+    Input(PanelId, InputAction),
     Projects,
     NewSession,
     Callback(usize),
@@ -638,10 +647,22 @@ impl App {
                     self.notice = Some("Unknown session".into());
                 }
             }
-            Command::Submit if self.field_focused() => {
-                return Effect::Ui(UiEvent::Activate(self.panel(), None));
+            Command::Input(id, action) => {
+                if self.mode == Mode::Insert
+                    && self.panel() == id
+                    && self.field_focused()
+                    && self.picker.is_none()
+                {
+                    return Effect::Ui(UiEvent::Input(id, action));
+                }
             }
-            Command::Submit => {
+            Command::Submit if self.field_focused() => {
+                return self.dispatch(Command::Input(self.panel(), InputAction::Submit));
+            }
+            Command::SubmitDraft(id) if Some(id) != self.active => {
+                self.notice = Some("Session changed · draft preserved".into());
+            }
+            Command::Submit | Command::SubmitDraft(_) => {
                 if let Some(error) = self
                     .active
                     .and_then(|id| self.offline.get(self.backend(id)))

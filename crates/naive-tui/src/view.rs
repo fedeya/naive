@@ -1,4 +1,4 @@
-use naive_ui::{Activity, Pane, Workspace};
+use naive_ui::{InputView, Pane, Workspace};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -51,7 +51,7 @@ pub fn render(
         let [header, body, status] = Layout::vertical([Length(1), Fill(1), Length(1)]).areas(area);
         header_line(frame, app, header);
         selection(frame, picker, editors.visible(app), body, &mut hits);
-        status_line(frame, app, status, &hits);
+        status_line(frame, app, status, &hits, "");
     } else {
         let panes = layout.compose(app, area.width, area.height);
         editors.prune(app);
@@ -250,7 +250,7 @@ fn workspace(
 ) {
     let mut status = None;
     let mut content = None;
-    let mut prompt = None;
+    let mut submit_label = "send";
     for pane in panes {
         let id = pane.id;
         let bounds = pane.bounds;
@@ -272,16 +272,30 @@ fn workspace(
         hits.panels.push((id, area));
         if id == app.panels.transcript() {
             content = Some(area);
-        } else if id == app.panels.prompt() {
-            prompt = Some(area);
+        } else if id == app.panels.native_prompt() {
+            // Minimal editor for the legacy surface and plugin error recovery.
+            let view = InputView {
+                border: true,
+                label: "Prompt".into(),
+                placeholder: "Write a message…".into(),
+                ..Default::default()
+            };
+            input_view(frame, app, id, area, editors.visible(app), &view);
+            hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
         } else if let Some(list) = &pane.list {
             crate::list::draw(frame, id, list, id == app.panel(), area, hits);
         } else if let Some(panel) = app.panels.get(id) {
-            if let Some(text) = &panel.input {
-                let editing = app.panel() == id && app.mode() == Mode::Insert;
-                let input = editors.field(id, text);
-                field(frame, input, area, &panel.title, editing);
+            if let Some(view) = &pane.input {
+                let Some(input) = editors.input(app, id) else {
+                    continue;
+                };
+                input_view(frame, app, id, area, input, view);
+                hits.controls
+                    .extend(view.controls.iter().map(|&ch| (id, ch)));
+                if app.panel() == id {
+                    submit_label = &view.submit_label;
+                }
                 hits.targets.push((area, Command::EditField(id)));
                 hits.enter.push((id, Command::EditField(id)));
             } else {
@@ -299,7 +313,7 @@ fn workspace(
                 app,
                 current,
                 content,
-                prompt.is_some(),
+                hits.visible(app.panels.prompt()),
                 hits,
                 transcripts,
             );
@@ -308,11 +322,8 @@ fn workspace(
             hits.targets.push((content, Command::NewSession));
         }
     }
-    if let (Some(prompt), Some(current)) = (prompt, app.current()) {
-        composer(frame, app, current, prompt, editors.visible(app), hits);
-    }
     if let Some(status) = status {
-        status_line(frame, app, status, hits);
+        status_line(frame, app, status, hits, submit_label);
     }
 }
 
@@ -426,48 +437,57 @@ fn transcript(
     }
 }
 
-fn composer(
+pub(super) fn span_color(style: &str) -> Color {
+    match style {
+        "muted" => MUTED,
+        "accent" => MINT,
+        "info" => SKY,
+        "warning" => AMBER,
+        _ => TEXT,
+    }
+}
+
+fn input_view(
     frame: &mut Frame,
     app: &App,
-    current: &naive_client::Session,
-    prompt: Rect,
+    id: PanelId,
+    area: Rect,
     editor: &Input,
-    hits: &mut Hits,
+    view: &InputView,
 ) {
-    let editing = app.mode() == Mode::Insert && app.panel() == app.panels.prompt();
-    let border = if editing {
-        LILAC
-    } else if app.panel() == app.panels.prompt() {
-        MINT
+    let focused = app.panel() == id;
+    let editing = focused && app.mode() == Mode::Insert;
+    let inner = if view.border {
+        let border = if editing {
+            LILAC
+        } else if focused {
+            MINT
+        } else {
+            MUTED
+        };
+        let mut block = Block::bordered().border_style(border);
+        let mut title = Line::default();
+        if !view.label.is_empty() {
+            title.push_span(format!(" {} ", view.label).fg(border));
+        }
+        if let Some(badge) = &view.badge {
+            title.push_span(format!("{} ", badge.text).fg(span_color(&badge.style)));
+        }
+        block = block.title(title);
+        if !view.hint.is_empty() {
+            block = block.title(
+                Line::from(format!(" {} ", view.hint))
+                    .right_aligned()
+                    .fg(SKY),
+            );
+        }
+        let inner = block.inner(area).inner(Margin::new(1, 0));
+        frame.render_widget(block, area);
+        inner
     } else {
-        MUTED
+        area
     };
-    let activity = Activity::of(current);
-    let color = match activity {
-        Activity::Error | Activity::NeedsInput => AMBER,
-        Activity::Loading | Activity::Sending | Activity::Working => SKY,
-        Activity::Done => MINT,
-        Activity::Saved | Activity::New | Activity::Interrupted => MUTED,
-    };
-    let status = activity.name().replace('_', " ");
-    let mut block = Block::bordered()
-        .border_style(border)
-        .title(Line::from(vec![
-            format!(" {} ", backend_label(app.backend(current.id))).fg(border),
-            format!("· {status} ").fg(color),
-        ]));
-    if hits.visible(app.panels.transcript()) && app.anchor(current.id).is_some() {
-        let end = app.keymap.hint(Binding::Follow).unwrap_or("End");
-        block = block.title(
-            Line::from(format!(" {end} follow "))
-                .right_aligned()
-                .fg(SKY),
-        );
-    }
-    let input = block.inner(prompt).inner(Margin::new(1, 0));
-    frame.render_widget(block, prompt);
-    field(frame, editor, input, "Write a message…", editing);
-    hits.targets.push((prompt, Command::Insert));
+    field(frame, editor, inner, &view.placeholder, editing);
 }
 
 fn welcome(frame: &mut Frame, area: Rect) {
@@ -502,7 +522,7 @@ fn shortcut(app: &App, binding: Binding) -> &str {
     app.keymap.hint(binding).unwrap_or_default()
 }
 
-fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits) {
+fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits, submit_label: &str) {
     let (mode, color) = match app.mode() {
         Mode::Normal => (" NORMAL ", MINT),
         Mode::Insert => (" INSERT ", LILAC),
@@ -516,12 +536,7 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect, hits: &Hits) {
             "Ctrl-C quit".into(),
         ]
     } else if app.mode() == Mode::Insert {
-        let action = if app.field_focused() {
-            "Enter submit"
-        } else {
-            "Enter send"
-        };
-        vec![action.into(), "Esc normal".into()]
+        vec![format!("Enter {submit_label}"), "Esc normal".into()]
     } else if app
         .panels
         .get(app.panel())
@@ -948,6 +963,53 @@ mod tests {
             MouseEventKind::Down(MouseButton::Left),
         );
         assert_eq!(app.current().unwrap().id.index(), 10);
+    }
+
+    #[test]
+    fn a_custom_input_can_rewrite_then_submit_only_its_bound_draft() {
+        use crate::editor::Edit;
+        use crossterm::event::{KeyCode::*, KeyEvent};
+        use naive_client::{Action, Effect, Msg};
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/composer.lua");
+        let mut runtime = Source::Explicit(path).load().unwrap().runtime;
+        let mut app = App::default();
+        app.open("/a".into());
+        app.dispatch(Command::SetDraft {
+            session: app.current().unwrap().id,
+            text: "other".into(),
+        });
+        app.open("/b".into());
+        let id = app.current().unwrap().id;
+        let mut editors = Editors::default();
+        let ctrl_r = Event::Key(KeyEvent::new(Char('r'), KeyModifiers::CONTROL));
+        let hits = frame_hits(&mut app, 100, &mut runtime);
+        assert!(input::command(&app, &hits, &mut Default::default(), &ctrl_r).is_none());
+        let start = Event::Key(KeyEvent::from(Char('i')));
+        let insert = input::command(&app, &hits, &mut Default::default(), &start).unwrap();
+        runtime.update(&mut app, Msg::Command(insert));
+        let Some(Edit::Changed(edit)) = editors.edit(&app, &Event::Paste("café".into())) else {
+            panic!("expected text edit")
+        };
+        assert!(runtime.update(&mut app, Msg::Command(edit)).persist);
+        let hits = frame_hits(&mut app, 100, &mut runtime);
+        let prefix = input::command(&app, &hits, &mut Default::default(), &ctrl_r).unwrap();
+        let update = runtime.update(&mut app, Msg::Command(prefix));
+        assert!(update.persist);
+        assert_eq!(update.effect, Effect::None);
+        assert_eq!(app.current().unwrap().draft, "Review: café");
+        assert!(app.current().unwrap().turns.is_empty());
+        let hits = frame_hits(&mut app, 100, &mut runtime);
+        let enter = Event::Key(KeyEvent::from(Enter));
+        let send = input::command(&app, &hits, &mut Default::default(), &enter).unwrap();
+        let Effect::Agent(Action::Submit(submission)) =
+            runtime.update(&mut app, Msg::Command(send)).effect
+        else {
+            panic!("expected the Lua callback to submit the revised text")
+        };
+        assert_eq!(submission.run.session, id);
+        assert_eq!(submission.text, "Review: café");
+        assert_eq!(app.sessions()[0].draft, "other");
     }
 
     #[test]

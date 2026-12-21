@@ -26,6 +26,13 @@ pub struct Session {
     pub history: History,
 }
 
+impl Session {
+    /// Track edits made by action callbacks without cloning or comparing draft text.
+    pub fn draft_revision(&self) -> u64 {
+        self.draft_revision
+    }
+}
+
 /// Keep a short, single-line label independent of the current sidebar width.
 fn title_from_prompt(prompt: &str) -> Option<String> {
     let title: String = prompt

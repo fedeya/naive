@@ -5,7 +5,7 @@ use ratatui::{Frame, layout::Rect, style::Stylize, text::Line, widgets::Block};
 
 use crate::{
     input::{Hits, Scroll},
-    view::{AMBER, LINE, MINT, MUTED, PANEL, SELECTED, SKY, TEXT},
+    view::{LINE, MINT, PANEL, SELECTED, SKY, TEXT, span_color},
 };
 
 pub fn draw(
@@ -68,16 +68,9 @@ pub fn draw(
         };
         frame.render_widget(Block::new().bg(bg), area);
         for (line, rect) in row.lines.iter().zip(area.rows()) {
-            let spans = line.iter().map(|span| {
-                let color = match span.style.as_str() {
-                    "muted" => MUTED,
-                    "accent" => MINT,
-                    "info" => SKY,
-                    "warning" => AMBER,
-                    _ => TEXT,
-                };
-                span.text.as_str().fg(color)
-            });
+            let spans = line
+                .iter()
+                .map(|span| span.text.as_str().fg(span_color(&span.style)));
             frame.render_widget(Line::from_iter(spans).bg(bg), rect);
         }
         hits.targets.push((area, activate(&row.key)));

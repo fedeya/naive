@@ -1,0 +1,98 @@
+# Sessions, resources and views
+
+**Design direction.** A session groups work. A resource keeps its identity while the UI changes. A window shows a resource. Lua components decide how to present it.
+
+The [Lua composer](../runtime/lua/naive/components/composer.lua) is the first implementation of this separation. See the [working API](ui.md#draft-inputs) for the supported subset. The resource registry, general window API, reference routing, terminal splits and daemon below are proposals.
+
+## What survives closing a view?
+
+Imagine working on authentication. An agent is streaming a response, Neovim has unsaved changes, a shell is running tests, and a draft contains a follow-up. Zoom Neovim, switch to a dotfiles session, then return. The agent should have made progress, the follow-up should still be there, and the review should reopen at the same hunk.
+
+| Concept | Responsibility | Example |
+|---|---|---|
+| Workspace | Track projects, worktrees, sessions and live resources across repositories. | One running Naive workspace for the whole machine. |
+| Session | Group resources around a task, including its working directory, metadata and optional agent conversations. | Authentication and checkout can share a repository. Dotfiles can contain just a shell and an editor. |
+| Resource | Give a piece of content or a running process an identity, lifecycle and supported operations. | A conversation, draft, file, PR, diff, artifact or PTY. |
+| Window | Display a resource, remember navigation history and hold view-specific interaction state. | Two views of a conversation can read different turns. |
+| Component | Compose UI through the public Lua API. | A sidebar can derive rows from sessions. A status label needs no resource or window. |
+| Client | Own the live window tree, focus, mode, selections, key resolution and UI runtime. | A TUI and a future desktop client can show different parts of the same workspace. |
+
+The analogy with a Neovim buffer is about lifetime. A session can stay alive while hidden. Within a session, reserve **text buffer** for editable text. Conversations retain structured messages, tool calls, approvals and artifacts. A terminal keeps a process and emulator. A session ID remains stable across provider changes. The backend owns conversation history and Naive stores a [reference to it](persistence.md).
+
+## Identity and lifetime
+
+Associate resources with sessions by reference. A shell running a shared service can be useful to two tasks. A draft has one destination session. A session switch must never retarget a queued edit, approval or send. Resolve a file relative to the originating worktree, even if a different project has since taken focus.
+
+Keep these operations distinct.
+
+- **Hide or zoom** changes visibility. Preserve the window and its history.
+- **Close a window** releases its view state. The resource can stay open in another window or continue in the background.
+- **Detach from a session** removes a relationship. Show other references before offering to stop a shared process.
+- **Stop or dispose** acts on the resource. Handle unsaved content, running processes and pending requests explicitly.
+
+Use client-local window IDs independent of screen coordinates. A Lua key identifies a view across successive layout passes. When an instance is destroyed, retire its ID so stale actions cannot affect its replacement. Today a keyed panel removed from the root is retired. Keeping a hidden window alive across layouts is a separate, future operation.
+
+### State belongs to the right pair
+
+Keep a navigation history per window. Remember cursor, selection, scroll anchor, folds and follow mode for each **window and resource** pair, according to the resource's capabilities. Layout caches also depend on width. For a conversation use a stable item and offset, so wrapping or a streamed update does not move a reader to another turn.
+
+For example, show the plan in the left window and live output in the right. Open a file on the left. Going back should restore the plan while the right side continues to follow the agent. Today the [client](../crates/naive-client/src/lib.rs) stores one transcript anchor per session. [Helix](https://github.com/helix-editor/helix/blob/master/helix-view/src/document.rs) tracks selections by view within a document. [Emacs window history](https://github.com/emacs-mirror/emacs/blob/master/doc/lispref/windows.texi) remembers the positions of previously displayed buffers. [Neovim](https://github.com/neovim/neovim/blob/master/runtime/doc/windows.txt) separates loaded content from window visibility.
+
+### Capabilities vary by resource
+
+| Resource | Shared state | View policy to validate | After restart |
+|---|---|---|---|
+| Text buffer | Text, revision and eventually undo history | Independent cursors over shared text | Restore session drafts from SQLite. Scratch buffers can be ephemeral. |
+| Conversation | Turns, requests, live output and provider reference | Multiple readers with independent anchors | Ask the backend to resume or replay when supported. |
+| Terminal | PTY, process, emulator and scrollback | Start with one interactive size owner. Additional mirrors would need a resize and input policy. | Reattach to a surviving process when a daemon exists. |
+| File, diff or PR | Source reference and revision | Open excerpts or a review without losing the source version | Resolve again and detect stale revisions. |
+| Plugin resource | Plugin-defined model and identity | Declare support for duplication, editing and activation | Restore only when a provider can resolve it. |
+
+[Zed items](https://github.com/zed-industries/zed/blob/main/crates/workspace/src/item.rs) expose operations such as splitting and saving. [VS Code custom editors](https://code.visualstudio.com/api/extension-guides/custom-editors) separate a shared document from its editors and let providers opt into multiple views. Start with concrete types and add shared capabilities as real use cases require them.
+
+## Lua composition and actions
+
+Rust owns identity, input mechanics, layout, virtualization, persistence and I/O. The official Lua modules use the same API as user plugins. They choose content, layout, actions and keymaps. Keep layout functions free of side effects. A resize or re-render must never spawn another process or send a prompt.
+
+For dynamic splits, store the window tree in the client. A Lua root can place that tree alongside a sidebar or status line. Opening a split changes the tree once in an action callback. Rendering reads it. A saved layout preference can seed a client without moving another client's focus.
+
+Resolve mappings from the most specific applicable context. A proposed order is window, resource instance, resource kind, then global, filtered by mode. The current input supports local insert-mode control chords. Embedded programs retain [their own input rules](terminal.md). A plugin can offer a motion for failed tests that works with existing operators and registers if it returns stable objects with provenance.
+
+### Opening a reference
+
+A click and a motion such as `gd` should use the same path.
+
+1. Capture the reference, source session, worktree, range and revision where available.
+2. Resolve the reference through a provider. A file can go to the running Neovim in that worktree. A PR can resolve to a GitHub resource. An HTML artifact can use a preview provider.
+3. Apply the user's display rules. Reuse a window, open a split, show a floating preview or delegate externally. Let plugins supply defaults.
+4. Preserve a return location and reject stale actions if the target changed.
+
+The following Lua sketches describe the intended boundary. These functions are not registered today.
+
+```lua
+naive.open("github://fedeya/naive/pull/42")
+
+naive.display.register("github.pull_request", function(resource)
+  return { split = "right", width = "45%", reuse = true }
+end)
+```
+
+[Plan 9 plumbing](https://9fans.github.io/plan9port/man/man7/plumb.html) carries context such as the working directory when dispatching a reference. [Emacs display rules](https://github.com/emacs-mirror/emacs/blob/master/doc/lispref/windows.texi) let users decide which window receives a buffer.
+
+### Views across sessions
+
+An attention view could collect approvals, questions or failed commands from every project. Each row would reference its original session, run and request. Reordering rows must preserve selection by identity. Before acting, verify that the referenced request is still pending. Following a row should open the source turn. [Zed multibuffers](https://zed.dev/docs/multibuffers) demonstrate navigation from combined excerpts back to their sources.
+
+## Client and process lifetime
+
+Today Naive runs in one process. A hidden [terminal](terminal.md) keeps running until it exits or Naive quits. SQLite holds durable metadata and drafts. A future local daemon would own live resources, backend connections and process supervision. Each attached client would have its own layout, focus, mode and Lua UI. Resource events must name their targets even when no client shows them.
+
+Distinguish reconnecting to a living PTY from reconstructing a layout after process loss. Restoring a command description should require an explicit decision to run it again. [tmux](https://man.openbsd.org/tmux.1) links windows across sessions, [WezTerm](https://wezterm.org/multiplexing.html) separates multiplexing from display, and [Zellij](https://zellij.dev/documentation/session-resurrection.html) describes how it restores layouts and gates command replay.
+
+## Experiments in order
+
+1. **Lua composer, first slice implemented.** Mount a session draft through a generic input. Customize its presentation, shortcut and submission policy from Lua. Switch sessions, remount the field, and type while the previous send is acknowledged. Preserve unsent edits and reject stale actions. Single-line editing and one visible draft remain the current limits.
+2. **Two views of one conversation.** Split a transcript, scroll one view back while the other follows output, resize, open a file and return. Verify independent anchors, width-specific wrapping and a single backend stream. This is the next test for a general window abstraction.
+3. **Neovim beside a conversation.** Move the current full-screen terminal into a split. Verify PTY resize, mouse input, modal focus transfer, zoom and restoration with unsaved edits. Switching sessions must leave the process alive.
+
+Use these experiments to decide which operations belong in a shared resource interface before committing to a universal registry or daemon protocol.

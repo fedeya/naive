@@ -1,4 +1,5 @@
 //! Panel identity belongs to one client. A frame supplies geometry separately.
+use crate::SessionId;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -17,10 +18,16 @@ pub enum ItemId {
     Text(String),
 }
 
+/// A local field owns its text. A draft view borrows the session's existing buffer.
+pub enum InputBuffer {
+    Local(String),
+    Draft(SessionId),
+}
+
 pub struct Panel {
     pub title: String,
     pub key: Option<String>,
-    pub input: Option<String>,
+    pub input: Option<InputBuffer>,
     pub scrollable: bool,
     pub lines: Option<Vec<String>>,
     pub offset: usize,
@@ -68,6 +75,7 @@ pub struct Panels {
     statusline: PanelId,
     transcript: PanelId,
     prompt: PanelId,
+    draft_view: Option<PanelId>,
     focused: PanelId,
 }
 
@@ -82,6 +90,7 @@ impl Default for Panels {
             registry,
             transcript,
             prompt,
+            draft_view: None,
             focused: transcript,
         }
     }
@@ -105,6 +114,10 @@ impl Panels {
     }
 
     pub fn prompt(&self) -> PanelId {
+        self.draft_view.unwrap_or(self.prompt)
+    }
+
+    pub fn native_prompt(&self) -> PanelId {
         self.prompt
     }
 
@@ -157,13 +170,25 @@ impl Panels {
     }
 
     pub fn input(&mut self, key: &str, title: String, initial: String) -> PanelId {
-        let (id, panel) = self.view(key, title, |p| p.input.is_some());
-        panel.input.get_or_insert(initial);
+        let (id, panel) = self.view(key, title, |p| {
+            matches!(p.input, Some(InputBuffer::Local(_)))
+        });
+        panel.input.get_or_insert(InputBuffer::Local(initial));
+        id
+    }
+
+    pub fn draft(&mut self, key: &str, title: String, session: SessionId) -> PanelId {
+        let (id, panel) = self.view(
+            key,
+            title,
+            |p| matches!(p.input, Some(InputBuffer::Draft(bound)) if bound == session),
+        );
+        panel.input = Some(InputBuffer::Draft(session));
         id
     }
 
     pub(crate) fn edit(&mut self, id: PanelId, text: String) {
-        if let Some(value) = self
+        if let Some(InputBuffer::Local(value)) = self
             .registry
             .entries
             .get_mut(&id)
@@ -195,6 +220,7 @@ impl Panels {
     }
 
     pub fn retain_views(&mut self, keep: impl Fn(PanelId) -> bool) {
+        let was_prompt = self.focused == self.prompt();
         let removed: Vec<_> = self
             .iter()
             .filter(|(id, p)| p.key.is_some() && !keep(*id))
@@ -202,6 +228,14 @@ impl Panels {
             .collect();
         for id in removed {
             self.remove(id);
+        }
+        let draft_view = self
+            .iter()
+            .find_map(|(id, p)| matches!(p.input, Some(InputBuffer::Draft(_))).then_some(id));
+        self.draft_view = draft_view;
+        // New sessions enter insert mode before Lua has mounted their draft view.
+        if was_prompt {
+            self.focused = self.prompt();
         }
     }
 
@@ -224,6 +258,9 @@ impl Panels {
         }
         if self.registry.entries.remove(&id).is_none() {
             return false;
+        }
+        if self.draft_view == Some(id) {
+            self.draft_view = None;
         }
         if self.focused == id {
             self.focused = self.transcript;

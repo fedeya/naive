@@ -88,13 +88,17 @@ impl Keymap {
         keys.replace("<leader>", &self.leader.to_string())
     }
 
-    fn keys(&self, keys: &str) -> Keys {
+    pub fn control_chord(keys: &str) -> Option<char> {
         if let [b'<', b'C' | b'c', b'-', letter, b'>'] = keys.as_bytes()
             && letter.is_ascii_alphabetic()
         {
-            return Keys::Ctrl(letter.to_ascii_lowercase() as char);
+            return Some(letter.to_ascii_lowercase() as char);
         }
-        Keys::Text(self.expand(keys))
+        None
+    }
+
+    fn keys(&self, keys: &str) -> Keys {
+        Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
     }
 
     fn bind(&mut self, keys: &str, action: Binding) {
@@ -170,6 +174,12 @@ impl Keymap {
 
     pub fn hints(&self) -> impl Iterator<Item = (Binding, &str)> {
         self.bindings.iter().map(|m| (m.action, m.hint.as_str()))
+    }
+
+    pub fn command_hints(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        DEFAULTS
+            .iter()
+            .filter_map(|&(_, name, action)| self.hint(action).map(|hint| (name, hint)))
     }
 
     pub fn hint(&self, action: Binding) -> Option<&str> {

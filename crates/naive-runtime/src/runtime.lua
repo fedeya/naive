@@ -28,9 +28,22 @@ function naive.terminals.open(opts)
 end
 
 naive.sessions = {}
-function naive.sessions.focus(id)
+local function session_id(id)
   assert(math.type(id) == "integer" and id > 0, "expected a positive session ID")
-  request("focus", id)
+  return id
+end
+
+function naive.sessions.submit(id)
+  request("draft", { id = session_id(id), submit = true })
+end
+
+function naive.sessions.set_draft(id, text)
+  assert(type(text) == "string", "expected draft text")
+  request("draft", { id = session_id(id), text = text })
+end
+
+function naive.sessions.focus(id)
+  request("focus", session_id(id))
 end
 function naive.sessions.create(opts)
   request("open", { path = opts.cwd, create = true })

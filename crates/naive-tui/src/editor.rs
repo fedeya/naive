@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use crossterm::event::Event;
-use naive_client::{App, Command, Mode, PanelId, SessionId};
+use naive_client::{App, Command, InputBuffer, Mode, PanelId, SessionId};
 use tui_input::{Input, backend::crossterm::to_input_request};
 
 #[derive(Default)]
@@ -40,12 +40,20 @@ impl Editors {
         field
     }
 
+    pub fn input(&mut self, app: &App, id: PanelId) -> Option<&mut Input> {
+        match app.panels.get(id)?.input.as_ref()? {
+            InputBuffer::Local(value) => Some(self.field(id, value)),
+            InputBuffer::Draft(bound) if app.current()?.id == *bound => Some(self.visible(app)),
+            InputBuffer::Draft(_) => None,
+        }
+    }
+
     pub fn edit(&mut self, app: &App, event: &Event) -> Option<Edit> {
         if app.picker().is_none() && app.mode() != Mode::Insert {
             return None;
         }
         let input = if app.picker().is_none() && app.field_focused() {
-            self.field(app.panel(), app.panels.get(app.panel())?.input.as_deref()?)
+            self.input(app, app.panel())?
         } else {
             self.visible(app)
         };
@@ -58,16 +66,23 @@ impl Editors {
             }
         }
         let text = input.value().to_owned();
-        Some(Edit::Changed(if app.picker().is_some() {
+        let command = if app.picker().is_some() {
             Command::Filter(text)
-        } else if app.field_focused() {
-            Command::SetField(app.panel(), text)
         } else {
-            Command::SetDraft {
-                session: app.current()?.id,
-                text,
+            match app.panels.get(app.panel())?.input.as_ref() {
+                Some(InputBuffer::Local(_)) => Command::SetField(app.panel(), text),
+                Some(InputBuffer::Draft(session)) => Command::SetDraft {
+                    session: *session,
+                    text,
+                },
+                None if app.panel() == app.panels.native_prompt() => Command::SetDraft {
+                    session: app.current()?.id,
+                    text,
+                },
+                None => return None,
             }
-        }))
+        };
+        Some(Edit::Changed(command))
     }
 }
 

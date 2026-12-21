@@ -4,8 +4,8 @@ use std::{collections::HashSet, path::PathBuf};
 use crate::workspace::Scene;
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
-    App, Binding, Choice, Effect, Msg, OpenIntent, Panels, Picker, TerminalSpec, UiEvent, Update,
-    project_name,
+    App, Binding, Choice, Command, Effect, InputBuffer, Msg, OpenIntent, Panels, Picker,
+    TerminalSpec, UiEvent, Update, project_name,
 };
 
 pub struct Runtime {
@@ -115,17 +115,22 @@ impl Runtime {
             };
             hints.set(function, hint)?;
         }
+        for (name, hint) in map.command_hints() {
+            hints.set(name, hint)?;
+        }
         let api: Table = self.lua.globals().get("naive")?;
         api.get::<Table>("keymap")?.set(
             "hint",
-            self.lua
-                .create_function(move |_, action: Function| hints.get::<Option<String>>(action))?,
+            self.lua.create_function(move |_, action: mlua::Value| {
+                hints.get::<Option<String>>(action)
+            })?,
         )
     }
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
-        self.scene.invalidate(&msg);
-        let previous = app.current().map(|s| s.id);
+        self.scene.invalidate(app, &msg);
+        let version = |app: &App| app.current().map(|s| (s.id, s.draft_revision()));
+        let previous = version(app);
         let mut update = app.update(msg);
         while let Effect::Ui(event) = update.effect {
             update.effect = self.handle(app, event).unwrap_or_else(|err| {
@@ -138,19 +143,30 @@ impl Runtime {
             self.picker = None;
             self.discovery = None;
         }
-        update.persist |= previous != app.current().map(|s| s.id);
+        update.persist |= previous != version(app);
         update
     }
 
     fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
         match event {
-            UiEvent::Activate(panel, key) => {
-                if key.is_none()
-                    && let Some(handler) = self.scene.input_handler(panel)
-                    && let Some(value) = app.panels.get(panel).and_then(|p| p.input.clone())
+            UiEvent::Input(panel, action) => {
+                if let Some(handler) = self.scene.input_handler(panel, action)
+                    && let Some(buffer) = app.panels.get(panel).and_then(|p| p.input.as_ref())
                 {
-                    return self.call(app, handler, value);
+                    let text = match buffer {
+                        InputBuffer::Local(value) => value,
+                        InputBuffer::Draft(id) => {
+                            let Some(session) = app.current().filter(|s| s.id == *id) else {
+                                return Ok(Effect::None);
+                            };
+                            &session.draft
+                        }
+                    };
+                    return self.call(app, handler, text.clone());
                 }
+                Ok(Effect::None)
+            }
+            UiEvent::Activate(panel, key) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };
@@ -221,7 +237,29 @@ impl Runtime {
         let discover = pending.get::<Option<Function>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
         let notice = pending.get::<Option<String>>("notice")?;
-        let effect = if let Some(id) = pending.get::<Option<usize>>("focus")? {
+        let focus = pending.get::<Option<usize>>("focus")?;
+        let effect = if let Some(draft) = pending.get::<Option<Table>>("draft")? {
+            if focus.is_some() || open.is_some() || picker.is_some() || discover.is_some() {
+                return Err(mlua::Error::runtime(
+                    "Cannot edit or submit a draft and navigate together",
+                ));
+            }
+            let id = draft.get::<usize>("id")?;
+            let session = app
+                .current()
+                .filter(|s| s.id.index() + 1 == id)
+                .ok_or_else(|| mlua::Error::runtime("Draft requires the active session"))?
+                .id;
+            if draft.get::<bool>("submit")? {
+                app.dispatch(Command::SubmitDraft(session))
+            } else {
+                let text = draft
+                    .get::<String>("text")?
+                    .replace("\r\n", " ")
+                    .replace(char::is_control, " ");
+                app.dispatch(Command::SetDraft { session, text })
+            }
+        } else if let Some(id) = focus {
             if open.is_some() || picker.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
                     "Cannot focus a session and open another view together",

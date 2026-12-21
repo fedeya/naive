@@ -27,6 +27,18 @@ pub struct Pane {
     pub id: PanelId,
     pub bounds: Bounds,
     pub list: Option<List>,
+    pub input: Option<InputView>,
+}
+
+#[derive(Clone, Default)]
+pub struct InputView {
+    pub placeholder: String,
+    pub border: bool,
+    pub label: String,
+    pub badge: Option<Span>,
+    pub hint: String,
+    pub submit_label: String,
+    pub controls: Vec<char>,
 }
 
 pub struct List {
@@ -43,6 +55,7 @@ pub struct Row {
     pub active: bool,
 }
 
+#[derive(Clone)]
 pub struct Span {
     pub text: String,
     pub style: String,

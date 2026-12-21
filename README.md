@@ -126,6 +126,8 @@ The [default layout](runtime/lua/naive/defaults/layout.lua) composes reusable [L
 require("naive.defaults").setup { sidebar = false }
 ```
 
+The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same [draft input API](docs/ui.md#draft-inputs) as plugins. Try `cargo run --locked -- --config examples/composer.lua`. Open a session, press `i`, type a draft and press `Ctrl-r` to add a review prefix. Only `Enter` sends it to your configured backend.
+
 Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 
 - The [session browser](examples/browser.lua) uses a search field and a list. Press `i`, type a query, and press `Enter` to filter. Use `Ctrl-j` to focus the results and `Enter` to open a session.
@@ -193,6 +195,6 @@ To test just the shared logic, run `cargo test --locked -p naive-core -p naive-c
 
 Session types live in the core. We'll extract `naive-model` when another component needs those types independently of workspace state. Bundled Lua adapters live in [the runtime](runtime/lua/naive/backends/).
 
-The [design notes](idea.md), [roadmap](roadmap.md), and [interactive mockup](docs/mockup.html) describe the experience we're exploring. [Application state and rendering](docs/state.md) explains how the client handles input while agents stream output. The [plugin UI design](docs/ui.md) shows how Lua plugins could compose anything from a line of text to an entire screen.
+The [design notes](idea.md), [roadmap](roadmap.md), and [interactive mockup](docs/mockup.html) describe the experience we're exploring. [Application state and rendering](docs/state.md) explains how the client handles input while agents stream output. The [plugin UI guide](docs/ui.md) shows how to compose a screen in Lua. [Sessions, resources and views](docs/resources.md) explains what survives a layout change and which experiments come next.
 
 Experiments under `spikes/` stay outside the workspace. The [HTML viewer](spikes/html/README.md) has its own tests.

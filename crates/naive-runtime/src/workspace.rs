@@ -3,13 +3,15 @@ use std::collections::{HashMap, HashSet};
 
 use mlua::{Error, Function, Lua, Result, Table};
 
-use naive_client::{AgentEvent, App, Change, Command, ItemId, Msg, PanelId};
-use naive_ui::{Activity, Bounds, Node, Pane, View, Workspace};
+use naive_client::{AgentEvent, App, Change, Command, InputAction, ItemId, Msg, PanelId};
+use naive_ui::{Activity, Bounds, InputView, Node, Pane, View, Workspace};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Runtime;
 
+mod input;
 mod list;
+use input::{DraftBuffer, InputActions, InputSpec};
 use list::ListSpec;
 
 #[derive(Default)]
@@ -25,19 +27,20 @@ struct Source {
     id: PanelId,
     bounds: Bounds,
     list: Option<ListSpec>,
-    on_submit: Option<Function>,
+    actions: Option<InputActions>,
+    input: Option<InputView>,
 }
 
 impl Scene {
-    pub fn invalidate(&mut self, msg: &Msg) {
+    pub fn invalidate(&mut self, app: &App, msg: &Msg) {
         match msg {
+            Msg::Command(Command::Read { session, anchor })
+                if app.anchor(*session).is_some() == anchor.is_some() => {}
             Msg::Agent(AgentEvent::Turn {
                 change: Change::Delta { .. } | Change::Final { .. },
                 ..
             })
-            | Msg::Command(
-                Command::Read { .. } | Command::ScrollPanel { .. } | Command::SetField(..),
-            )
+            | Msg::Command(Command::ScrollPanel { .. } | Command::SetField(..))
             | Msg::StorageFailed => {}
             Msg::Command(Command::SelectItem(..) | Command::FocusPanel(_)) => {
                 self.rows_dirty = true
@@ -46,8 +49,12 @@ impl Scene {
         }
     }
 
-    pub fn input_handler(&self, id: PanelId) -> Option<Function> {
-        self.sources.iter().find(|s| s.id == id)?.on_submit.clone()
+    pub fn input_handler(&self, id: PanelId, action: InputAction) -> Option<Function> {
+        let handlers = self.sources.iter().find(|s| s.id == id)?.actions.as_ref()?;
+        match action {
+            InputAction::Submit => Some(handlers.submit.clone()),
+            InputAction::Control(ch) => handlers.controls.get(&ch).cloned(),
+        }
     }
 
     pub fn action(
@@ -81,7 +88,7 @@ impl Scene {
             .panels
             .iter()
             .filter(|(id, p)| {
-                p.key.is_none() && (*id != app.panels.prompt() || app.current().is_some())
+                p.key.is_none() && (*id != app.panels.native_prompt() || app.current().is_some())
             })
             .map(|(id, _)| (id.get(), id))
             .collect();
@@ -94,12 +101,13 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
-            let (id, list, on_submit) = match leaf {
+            let mut input = None;
+            let (id, list, actions) = match leaf {
                 Leaf::Surface(handle) => {
                     let id = surfaces
                         .remove(&handle)
                         .ok_or_else(|| Error::runtime("Unknown or repeated workspace surface"))?;
-                    if id == app.panels.prompt() && (bounds.height < 3 || bounds.width < 5) {
+                    if id == app.panels.native_prompt() && (bounds.height < 3 || bounds.width < 5) {
                         return Err(Error::runtime(
                             "The prompt needs at least five columns and three rows",
                         ));
@@ -121,22 +129,34 @@ impl Scene {
                     text,
                     scroll,
                 } => (app.panels.text(&key, title, &text, scroll), None, None),
-                Leaf::Input {
-                    key,
-                    title,
-                    initial,
-                    on_submit,
-                } => (
-                    app.panels.input(&key, title, initial),
-                    None,
-                    Some(on_submit),
-                ),
+                Leaf::Input(spec) => {
+                    if spec.view.border && (bounds.height < 3 || bounds.width < 5) {
+                        return Err(Error::runtime(
+                            "A bordered input needs five columns and three rows",
+                        ));
+                    }
+                    let id = if let Some(session) = spec.draft {
+                        if app.current().map(|s| s.id) != Some(session) {
+                            return Err(Error::runtime("Draft belongs to another session"));
+                        }
+                        // Both the legacy surface and a bound input display the same resource.
+                        if surfaces.remove(&app.panels.native_prompt().get()).is_none() {
+                            return Err(Error::runtime("Only one draft view can be mounted"));
+                        }
+                        app.panels.draft(&spec.key, spec.title, session)
+                    } else {
+                        app.panels.input(&spec.key, spec.title, spec.initial)
+                    };
+                    input = Some(spec.view);
+                    (id, None, Some(spec.actions))
+                }
             };
             sources.push(Source {
                 id,
                 bounds,
                 list,
-                on_submit,
+                actions,
+                input,
             });
         }
         if !sources.iter().any(|s| app.panels.focusable(s.id)) {
@@ -159,7 +179,12 @@ impl Scene {
                 .as_ref()
                 .map(|spec| spec.visible(lua, app, id, bounds))
                 .transpose()?;
-            self.panes.push(Pane { id, bounds, list });
+            self.panes.push(Pane {
+                id,
+                bounds,
+                list,
+                input: source.input.clone(),
+            });
         }
         Ok(())
     }
@@ -192,6 +217,7 @@ impl Workspace for Runtime {
                         height,
                     },
                     list: None,
+                    input: None,
                 };
                 let status = height.saturating_sub(1);
                 let prompt = if app.current().is_some() {
@@ -203,7 +229,7 @@ impl Workspace for Runtime {
                 if prompt < status {
                     scene
                         .panes
-                        .push(pane(app.panels.prompt(), prompt, status - prompt));
+                        .push(pane(app.panels.native_prompt(), prompt, status - prompt));
                 }
                 scene
                     .panes
@@ -226,6 +252,9 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         let item = lua.create_table()?;
         item.set("id", s.id.index() + 1)?;
         item.set("active", Some(s.id) == active)?;
+        if Some(s.id) == active {
+            ctx.set("session", item.clone())?;
+        }
         item.set("title", s.title.as_deref())?;
         item.set("project", project.as_str())?;
         item.set("cwd", s.directory.as_path())?;
@@ -248,8 +277,10 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     surfaces.set("header", app.panels.header().get())?;
     surfaces.set("statusline", app.panels.statusline().get())?;
     surfaces.set("transcript", app.panels.transcript().get())?;
-    if active.is_some() {
-        surfaces.set("prompt", app.panels.prompt().get())?;
+    if let Some(session) = active {
+        ctx.set("draft", DraftBuffer(session))?;
+        ctx.set("following", app.anchor(session).is_none())?;
+        surfaces.set("prompt", app.panels.native_prompt().get())?;
     }
     ctx.set("surfaces", surfaces)?;
     let panels = lua.create_table()?;
@@ -277,12 +308,7 @@ enum Leaf {
         text: String,
         scroll: bool,
     },
-    Input {
-        key: String,
-        title: String,
-        initial: String,
-        on_submit: Function,
-    },
+    Input(Box<InputSpec>),
 }
 
 fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
@@ -325,15 +351,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 .replace(char::is_control, " ");
             View::Leaf(match kind.as_str() {
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
-                "input" => Leaf::Input {
-                    key,
-                    title,
-                    initial: node
-                        .get::<Option<String>>("initial")?
-                        .unwrap_or_default()
-                        .replace(char::is_control, " "),
-                    on_submit: node.get("on_submit")?,
-                },
+                "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title)?)),
                 _ => Leaf::Text {
                     key,
                     title,

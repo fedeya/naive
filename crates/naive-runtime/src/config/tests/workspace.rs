@@ -184,6 +184,9 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
     for broken in [
         "error('bad sidebar')",
         "return naive.ui.surface(ctx.surfaces.prompt)",
+        "return naive.ui.input { key = 'extra', buffer = ctx.draft, on_submit = print }",
+        "return naive.ui.input { key = 'bad', initial = 'x', buffer = ctx.draft, on_submit = print }",
+        "return naive.ui.input { key = 'bad', insert_keys = { ['<C-c>'] = print }, on_submit = print }",
         "return naive.ui.column { naive.ui.text('a', { key = 'same' }), naive.ui.text('b', { key = 'same' }) }",
         "local view = sidebar(ctx); view.items[2] = view.items[1]; return view",
         "local view = sidebar(ctx); view.render = function() error('bad row') end; return view",
@@ -318,7 +321,11 @@ fn resizing_a_custom_root_retires_the_field_without_touching_drafts() {
     assert_eq!(app.mode(), Mode::Normal);
     assert_eq!(app.panel(), log);
     assert!(app.panels.get(input).is_none());
-    run(&mut runtime, &mut app, Command::Activate(input, None));
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Input(input, naive_client::InputAction::Submit),
+    );
     assert!(app.notice().is_none());
     run(
         &mut runtime,
@@ -331,4 +338,142 @@ fn resizing_a_custom_root_retires_the_field_without_touching_drafts() {
     );
     assert_eq!(app.panels.get(log).unwrap().offset, 1);
     assert_eq!(before, app.saved_state());
+}
+
+#[test]
+fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
+    let mut runtime = parse("").unwrap().runtime;
+    let mut app = App::default();
+    let open = app.resolve("/project".into(), naive_client::OpenIntent::Create);
+    let Effect::Open(token, _) = open else {
+        panic!()
+    };
+    runtime.update(&mut app, Msg::Resolved(token, Ok("/project".into())));
+    let session = app.current().unwrap().id;
+    let panes = runtime.compose(&mut app, 100, 16);
+    let prompt = app.panels.prompt();
+    assert_ne!(prompt, app.panels.native_prompt());
+    assert_eq!((app.panel(), app.mode()), (prompt, Mode::Insert));
+    let view = panes
+        .iter()
+        .find(|p| p.id == prompt)
+        .unwrap()
+        .input
+        .as_ref()
+        .unwrap();
+    assert!(view.border);
+    assert_eq!(view.placeholder, "Write a message…");
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "first".into(),
+        },
+    );
+    runtime.compose(&mut app, 100, 16);
+    let Effect::Agent(Action::Submit(submission)) = run(&mut runtime, &mut app, Command::Submit)
+    else {
+        panic!("expected one submission")
+    };
+    assert_eq!(submission.run.session, session);
+    assert_eq!(submission.text, "first");
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "second".into(),
+        },
+    );
+    assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: submission.run,
+            change: Change::Started(naive_client::ConversationRef {
+                provider: "test".into(),
+                native_id: "a".into(),
+            }),
+        }),
+    );
+    assert_eq!(app.current().unwrap().draft, "second");
+    assert_eq!(app.current().unwrap().turns.len(), 1);
+}
+
+#[test]
+fn stale_composer_actions_cannot_submit_another_sessions_draft() {
+    use naive_client::InputAction;
+    let mut runtime = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let a = app.current().unwrap().id;
+    app.open("/b".into());
+    let b = app.current().unwrap().id;
+    for session in [a, b] {
+        run(
+            &mut runtime,
+            &mut app,
+            Command::SetDraft {
+                session,
+                text: "unsent".into(),
+            },
+        );
+    }
+    runtime.compose(&mut app, 100, 16);
+    run(&mut runtime, &mut app, Command::Insert);
+    let old = app.panel();
+    run(&mut runtime, &mut app, Command::Focus(a));
+    run(&mut runtime, &mut app, Command::Insert);
+    let stale = Command::Input(old, InputAction::Submit);
+    assert_eq!(run(&mut runtime, &mut app, stale.clone()), Effect::None);
+    runtime.compose(&mut app, 100, 16);
+    assert_ne!(old, app.panel());
+    assert_eq!(run(&mut runtime, &mut app, stale), Effect::None);
+    assert!(
+        app.sessions()
+            .iter()
+            .all(|s| s.turns.is_empty() && s.draft == "unsent")
+    );
+}
+
+#[test]
+fn draft_callbacks_are_explicit_and_fail_without_mutating_the_session() {
+    for body in [
+        "naive.sessions.submit(id); error('cancel')",
+        "naive.sessions.submit(id); naive.sessions.focus(id)",
+        "naive.sessions.submit(id + 1)",
+        "naive.sessions.set_draft(id, 'changed'); naive.sessions.submit(id)",
+    ] {
+        let mut runtime = parse(&format!(
+            r#"
+            naive.ui.root(function(ctx)
+              local id = ctx.active
+              return naive.ui.input {{
+                key = "draft", buffer = ctx.draft,
+                on_submit = function(text) assert(text == "unsent"); {body} end,
+              }}
+            end)
+        "#
+        ))
+        .unwrap()
+        .runtime;
+        let mut app = App::default();
+        app.open("/a".into());
+        let session = app.current().unwrap().id;
+        run(
+            &mut runtime,
+            &mut app,
+            Command::SetDraft {
+                session,
+                text: "unsent".into(),
+            },
+        );
+        runtime.compose(&mut app, 70, 12);
+        run(&mut runtime, &mut app, Command::Insert);
+        assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
+        assert!(app.notice().unwrap().contains("Lua"));
+        assert!(app.current().unwrap().turns.is_empty());
+        assert_eq!(app.current().unwrap().draft, "unsent");
+    }
 }
