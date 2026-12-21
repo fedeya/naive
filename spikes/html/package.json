@@ -1,0 +1,11 @@
+{
+  "name": "naive-html-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node demo.mjs",
+    "test": "node --test *.test.mjs && python3 pty_test.py"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": { "playwright-core": "1.66.1" }
+}
