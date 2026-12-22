@@ -107,6 +107,22 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         ));
     };
     let mut map = Keymap::new(leader);
+    map.prefix = match settings.get::<Option<String>>("prefix")? {
+        None => None,
+        Some(keys) => match Keymap::control_chord(&keys) {
+            Some('c' | 'i' | 'm') => {
+                return Err(mlua::Error::runtime(
+                    "naive.g.prefix cannot use Ctrl-c, Tab or Enter",
+                ));
+            }
+            Some(ch) => Some(ch),
+            None => {
+                return Err(mlua::Error::runtime(
+                    "naive.g.prefix must be a Ctrl chord like <C-a>",
+                ));
+            }
+        },
+    };
     for edit in edits.sequence_values::<Table>() {
         let edit = edit?;
         let keys = edit.get::<String>(1)?;

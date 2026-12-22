@@ -122,6 +122,7 @@
 
 ---@class Naive.KeyContext
 ---@field prefix string
+---@field global boolean
 ---@field matches {keys: string, desc?: string}[]
 ---@field width integer
 ---@field height integer

@@ -76,6 +76,8 @@ struct Mapping {
 }
 
 pub struct Keymap {
+    /// Control chord that substitutes for the leader in any input mode.
+    pub prefix: Option<char>,
     leader: char,
     bindings: Vec<Mapping>,
 }
@@ -89,6 +91,7 @@ impl Default for Keymap {
 impl Keymap {
     pub fn new(leader: char) -> Self {
         let mut map = Self {
+            prefix: Some('a'),
             leader,
             bindings: Vec::new(),
         };

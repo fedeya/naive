@@ -340,6 +340,7 @@ fn key_preview(
     lua: &Lua,
     app: &App,
     prefix: &str,
+    global: bool,
     width: u16,
     height: u16,
 ) -> Result<Option<Overlay>> {
@@ -356,6 +357,7 @@ fn key_preview(
     }
     let ctx = lua.create_table()?;
     ctx.set("prefix", prefix)?;
+    ctx.set("global", global)?;
     ctx.set("matches", matches)?;
     ctx.set("width", width)?;
     ctx.set("height", height)?;
@@ -426,8 +428,15 @@ impl Workspace for Runtime {
             })
     }
 
-    fn key_preview(&self, app: &App, prefix: &str, width: u16, height: u16) -> Option<Overlay> {
-        key_preview(&self.lua, app, prefix, width, height).unwrap_or_else(|error| {
+    fn key_preview(
+        &self,
+        app: &App,
+        prefix: &str,
+        global: bool,
+        width: u16,
+        height: u16,
+    ) -> Option<Overlay> {
+        key_preview(&self.lua, app, prefix, global, width, height).unwrap_or_else(|error| {
             Some(Overlay {
                 title: "Lua".into(),
                 lines: vec![vec![Span {

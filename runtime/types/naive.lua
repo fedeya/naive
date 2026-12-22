@@ -10,6 +10,7 @@
 
 ---@class Naive.Settings
 ---@field mapleader string
+---@field prefix? string Global Ctrl chord, or nil to disable.
 ---@field backend string
 ---@field title_model? string
 ---@field inactive_dim? number

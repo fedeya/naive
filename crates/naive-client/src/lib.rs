@@ -955,6 +955,7 @@ impl App {
         let Some(session) = self.workspace.get(id) else {
             return Effect::None;
         };
+        self.terminal_fullscreen = false;
         self.last_focused.insert(session.project().to_owned(), id);
         self.close_float();
         if self.active != Some(id) {

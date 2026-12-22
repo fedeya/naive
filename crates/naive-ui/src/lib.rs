@@ -47,7 +47,14 @@ pub trait Workspace {
     fn transcript_format(&self, kind: &str) -> TextFormat;
 
     /// A transient, non-focusable view above the workspace.
-    fn key_preview(&self, app: &App, prefix: &str, width: u16, height: u16) -> Option<Overlay>;
+    fn key_preview(
+        &self,
+        app: &App,
+        prefix: &str,
+        global: bool,
+        width: u16,
+        height: u16,
+    ) -> Option<Overlay>;
 }
 
 pub struct Overlay {

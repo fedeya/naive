@@ -36,6 +36,8 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     let file = dir.path().join("init.lua");
     let mut pending = PendingKeys::default();
     let defaults = Source::Default(file.clone()).load().unwrap();
+    assert_eq!(defaults.keymap.prefix, Some('a'));
+    assert_eq!(parse("naive.g.prefix = nil").unwrap().keymap.prefix, None);
     assert_eq!(defaults.title_model.as_deref(), Some("gpt-6-luna"));
     let local = parse("naive.g.title_model = nil").unwrap();
     assert!(local.title_model.is_none());
@@ -137,6 +139,10 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
     for bad in [
         r#"naive.g.mapleader = """#,
         r#"naive.g.mapleader = "xx""#,
+        r#"naive.g.prefix = "a""#,
+        r#"naive.g.prefix = "<C-i>""#,
+        r#"naive.g.prefix = "<C-c>""#,
+        r#"naive.g.prefix = "<C-m>""#,
         r#"naive.keymap.set("n", "p", "unknown")"#,
         r#"naive.keymap.set("i", "p", "projects.pick")"#,
         r#"naive.g.title_model = "" "#,
@@ -716,6 +722,7 @@ fn which_key_uses_live_mappings_at_each_prefix() {
     let config = parse(
         r#"
         naive.g.mapleader = ","
+        naive.g.prefix = "<C-g>"
         naive.keymap.del("n", "<leader>n")
         naive.keymap.set("n", "<leader>p", function() end, { desc = "Pin session" })
         naive.keymap.set("n", "<leader>g界", function() end, { desc = "Open board" })
@@ -730,7 +737,10 @@ fn which_key_uses_live_mappings_at_each_prefix() {
     let mut app = App::default();
     app.keymap = config.keymap;
     let preview = |prefix| {
-        let popup = config.runtime.key_preview(&app, prefix, 90, 16).unwrap();
+        let popup = config
+            .runtime
+            .key_preview(&app, prefix, false, 90, 16)
+            .unwrap();
         let rows: String = popup.lines.into_iter().flatten().map(|s| s.text).collect();
         (popup.title, rows)
     };
@@ -743,11 +753,31 @@ fn which_key_uses_live_mappings_at_each_prefix() {
     let (title, windows) = preview(",w");
     assert_eq!(title, ", w · Windows");
     assert!(windows.contains("My split") && !windows.contains("Split down"));
+    assert_eq!(app.keymap.prefix, Some('g'));
+    let global = config
+        .runtime
+        .key_preview(&app, ",w", true, 90, 16)
+        .unwrap();
+    assert_eq!(global.title, "Ctrl-g w · Windows");
+    assert_eq!(
+        global
+            .lines
+            .into_iter()
+            .flatten()
+            .map(|s| s.text)
+            .collect::<String>(),
+        windows
+    );
     let (_, nested) = preview(",g");
     assert!(nested.contains("界  Open board") && nested.contains("Open issues"));
     assert!(preview("g").1.contains("Pending requests"));
     assert!(preview("]").1.contains("Next turn"));
-    assert!(config.runtime.key_preview(&app, " ", 90, 16).is_none());
+    assert!(
+        config
+            .runtime
+            .key_preview(&app, " ", false, 90, 16)
+            .is_none()
+    );
 }
 
 #[test]
@@ -767,10 +797,10 @@ fn key_preview_can_be_replaced_or_disabled_in_lua() {
     assert!(config.appearance.key_preview_delay.is_zero());
     let mut app = App::default();
     app.keymap = config.keymap;
-    let overlay = config.runtime.key_preview(&app, "[", 40, 6).unwrap();
+    let overlay = config.runtime.key_preview(&app, "[", false, 40, 6).unwrap();
     assert_eq!(overlay.title, "Custom");
     assert_eq!(overlay.lines[0][0].text, "[i");
     let off = parse("require('naive.defaults').setup { which_key = false }").unwrap();
-    assert!(off.runtime.key_preview(&app, "[", 40, 6).is_none());
+    assert!(off.runtime.key_preview(&app, "[", false, 40, 6).is_none());
     assert!(parse("naive.g.which_key_delay = -1").is_err());
 }

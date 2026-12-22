@@ -70,6 +70,10 @@ return function(ctx)
   end)
 
   local title = display(ctx.prefix)
+  if ctx.global and naive.g.prefix then
+    local rest = display(ctx.prefix:sub(#naive.g.mapleader + 1))
+    title = "Ctrl-" .. naive.g.prefix:sub(4, 4):lower() .. (rest == "" and "" or " " .. rest)
+  end
   if groups[ctx.prefix] then title = title .. " · " .. groups[ctx.prefix] end
   ---@type Naive.Span[][]
   local lines = {}
