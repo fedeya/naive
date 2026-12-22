@@ -136,6 +136,12 @@ pub enum UiEvent {
     Process(u64, ProcessEvent),
 }
 
+/// Events for sessions still waiting for a working directory.
+pub enum SetupEvent {
+    Created(SessionId),
+    Submitted(SessionId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenIntent {
     Resume,
@@ -144,7 +150,7 @@ pub enum OpenIntent {
         project: Option<PathBuf>,
         /// Use the default backend unless another one is named.
         backend: Option<String>,
-        /// Open the session now and find its directory meanwhile.
+        /// Leave the working directory for Lua to assign.
         prepare: bool,
     },
     Terminal(Vec<String>, Option<TerminalSplit>),
@@ -213,8 +219,7 @@ pub struct App {
     prefetching: Option<SessionId>,
     serial: u64,
     opening: Option<(u64, OpenIntent)>,
-    /// Sessions whose directory Lua has to prepare.
-    setups: Vec<SessionId>,
+    setup_events: Vec<SetupEvent>,
     /// Finished setups whose directory the host is resolving.
     placing: HashMap<u64, (SessionId, Option<PathBuf>)>,
     terminals: Vec<LiveTerminal>,
@@ -417,6 +422,9 @@ impl App {
                                 ..Record::new()
                             },
                         );
+                        if prepare {
+                            self.setup_events.push(SetupEvent::Created(session));
+                        }
                         let effect = self.focus(session);
                         self.focus_panel(self.panels.prompt());
                         self.mode = Mode::Insert;
@@ -769,9 +777,14 @@ impl App {
         Effect::Open(self.serial, path)
     }
 
-    /// Setups to start after an update.
-    pub fn take_setups(&mut self) -> Vec<SessionId> {
-        std::mem::take(&mut self.setups)
+    pub fn take_setup_events(&mut self) -> Vec<SetupEvent> {
+        std::mem::take(&mut self.setup_events)
+    }
+
+    pub fn begin_setup(&mut self, id: SessionId) -> bool {
+        self.workspace.get(id).is_some_and(|s| s.setup.is_some())
+            && self.claim(id)
+            && self.workspace.begin_setup(id)
     }
 
     pub fn report_setup(&mut self, id: SessionId, step: String) {
@@ -1168,8 +1181,8 @@ impl App {
                         return Effect::None;
                     }
                     if self.current().is_some_and(|s| s.setup.is_some()) {
-                        if self.workspace.queue_for_setup(id) {
-                            self.setups.push(id);
+                        if self.workspace.queue(id) {
+                            self.setup_events.push(SetupEvent::Submitted(id));
                         }
                         return Effect::None;
                     }

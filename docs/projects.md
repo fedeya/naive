@@ -70,7 +70,15 @@ Naive then fetches the remote's default branch, or the one in `opts.base`, and s
 
 Uncommitted changes stay in the project. Set `opts.base` to start from another revision, `opts.env` to add variables and `opts.timeout` to wait longer than ten minutes. Each worktree gets a branch such as `naive/4167aabe`. Replace `checkouts.branch` to choose other names. A directory that Git does not track, or a repository without commits, is used as it is.
 
-Naive creates the worktree when you send the first nonempty prompt. Opening a session, writing a draft or restoring it after a restart leaves Git untouched. To work in the project directory without creating a worktree, run `:here` before sending. This also lets you open a shell there right away.
+By default, Naive creates the worktree when you send the first nonempty prompt. Opening a session, writing a draft or restoring it after a restart leaves Git untouched. To work in the project directory without creating a worktree, run `:here` before sending. This also lets you open a shell there right away.
+
+To start the checkout as soon as you open a new session, add this to `init.lua` after choosing a source.
+
+```lua
+checkouts.on_create = naive.sessions.prepare
+```
+
+Both `checkouts.on_create` and `checkouts.on_submit` receive the session ID. By default, `on_create` is unset and `on_submit` is `naive.sessions.prepare`. Keep `on_submit` for retries and restored drafts. Once setup starts, further submissions update the queued draft without starting another checkout.
 
 While the worktree is being prepared, the conversation shows the current step and elapsed time. You can switch sessions. Naive sends the prompt as soon as the directory is ready. Editing the draft cancels the queued message and leaves the setup running. Press `Enter` to send the revised draft.
 

@@ -23,7 +23,6 @@ fn choose(source: &str) -> (Runtime, App) {
     let effect = resolve(&mut runtime, &mut app, effect);
     assert!(matches!(effect, Effect::Connect(_)));
     assert!(app.float().is_none());
-    assert!(runtime.process_requests().is_empty());
     (runtime, app)
 }
 
@@ -118,8 +117,55 @@ fn here_before_the_first_prompt_allows_a_shell_without_a_checkout() {
 }
 
 #[test]
+fn lua_can_prepare_on_creation_and_queue_the_first_prompt_while_running() {
+    let (mut runtime, mut app) = choose(
+        r#"
+        checkouts.create = checkouts.git()
+        checkouts.on_create = naive.sessions.prepare
+        "#,
+    );
+    let (id, spec) = started(&mut runtime);
+    assert_eq!(spec.argv[..2], ["git", "rev-parse"]);
+    assert!(!app.current().unwrap().queued());
+    submit(&mut runtime, &mut app);
+    assert!(runtime.process_requests().is_empty());
+    let effect = finish(&mut runtime, &mut app, id, 128, "", "not a repository");
+    let Effect::Agent(Action::Submit(prompt)) = resolve(&mut runtime, &mut app, effect) else {
+        panic!("expected the queued prompt")
+    };
+    assert_eq!(prompt.text, "fix it");
+}
+
+#[test]
+fn the_composer_queues_the_draft_but_lua_decides_when_to_prepare() {
+    let (mut runtime, mut app) = choose(
+        r#"
+        checkouts.create = checkouts.git()
+        checkouts.on_submit = function(id)
+          naive.notify("Queued for " .. id)
+        end
+        "#,
+    );
+    runtime.compose(&mut app, 100, 16);
+    assert_ne!(app.panel(), app.panels.native_prompt());
+    submit(&mut runtime, &mut app);
+    assert_eq!(app.notice(), Some("Queued for 1"));
+    assert_eq!(step(&app), "deferred");
+    assert!(runtime.process_requests().is_empty());
+
+    let effect = run(&mut runtime, &mut app, here());
+    let Effect::Agent(Action::Submit(prompt)) = resolve(&mut runtime, &mut app, effect) else {
+        panic!("expected the queued prompt")
+    };
+    assert_eq!(prompt.directory, Path::new("/work/app"));
+    assert_eq!(prompt.text, "fix it");
+}
+
+#[test]
 fn drafts_wait_for_a_nonempty_submission_even_after_restart() {
     let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
+    assert_eq!(step(&app), "deferred");
+    assert!(runtime.process_requests().is_empty());
     write(&mut app, "   ");
     assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
     write(&mut app, "later");

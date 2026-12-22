@@ -31,7 +31,7 @@ impl SessionId {
 /// A session can open before the directory for its work exists.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Setup {
-    /// Wait for the first prompt, including after a restart.
+    /// No setup is running, including after a restart.
     Deferred,
     Running {
         since: Instant,
@@ -271,8 +271,8 @@ impl Workspace {
         }
     }
 
-    /// Queue the current draft. Return true only when a setup must start.
-    pub fn queue_for_setup(&mut self, id: SessionId) -> bool {
+    /// Queue the draft. Only notify Lua if no setup is already in progress.
+    pub fn queue(&mut self, id: SessionId) -> bool {
         let Some(session) = self.sessions.get_mut(id.0) else {
             return false;
         };
@@ -280,13 +280,18 @@ impl Workspace {
             return false;
         }
         session.queued = Some(session.draft_revision);
-        if matches!(session.setup, Some(Setup::Running { .. })) {
+        !matches!(session.setup, Some(Setup::Running { .. }))
+    }
+
+    /// An existing directory is final. Only one setup may run at a time.
+    pub fn begin_setup(&mut self, id: SessionId) -> bool {
+        let Some(setup @ (Setup::Deferred | Setup::Failed(_))) = self.setup_mut(id) else {
             return false;
-        }
-        session.setup = Some(Setup::Running {
+        };
+        *setup = Setup::Running {
             since: Instant::now(),
             step: None,
-        });
+        };
         true
     }
 

@@ -205,7 +205,13 @@ end
 ---@type Naive.CheckoutSource
 M.create = M.directory
 
----The host calls this for each session that waits for its directory.
+---When a session needs a directory, wait until it has a prompt by default.
+---@type fun(id: Naive.SessionId)?
+M.on_create = nil
+---@type fun(id: Naive.SessionId)?
+M.on_submit = naive.sessions.prepare
+
+---The host calls this once it has reserved the session for setup.
 ---@param id Naive.SessionId
 ---@param path string
 function M.prepare(id, path)

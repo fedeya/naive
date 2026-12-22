@@ -603,7 +603,12 @@ fn input_area(
 fn setup_lines<'a>(palette: &Palette, session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
     let (title, color, detail, hint) = match setup {
         Setup::Deferred => (
-            "Naive will prepare the working directory when you send your first message.".into(),
+            if session.queued() {
+                "Your message is queued until the working directory is ready."
+            } else {
+                "This session has no working directory yet."
+            }
+            .into(),
             palette.fg("muted"),
             None,
             "Run :here to work in the project directory instead.",
