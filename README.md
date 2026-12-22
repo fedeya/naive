@@ -256,7 +256,7 @@ A session follows these defaults until you choose a value for it. Without a defa
 
 ### AI session titles
 
-Naive saves a local title from the first accepted prompt, then asks the same agent for a short English title in the background. Codex uses `gpt-6-luna` by default. Claude Code uses Haiku for titles even when the conversation uses Opus. If generation fails, the local title stays in place.
+Naive saves a local title from the first accepted prompt, then asks the same agent for a short title in the language of that prompt. This runs in the background. Codex uses `gpt-6-luna` by default. Claude Code uses Haiku for titles even when the conversation uses Opus. If generation fails, the local title stays in place.
 
 Each new conversation makes an [extra request](docs/persistence.md#session-titles) with the project name and up to 8,000 characters of the first prompt. This can consume account quota. Codex skips user configuration, including custom provider settings.
 
