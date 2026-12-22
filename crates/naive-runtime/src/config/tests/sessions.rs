@@ -794,7 +794,7 @@ fn side_question_uses_a_fresh_conversation_without_steering_the_parent() {
     command_line(&mut rt, &mut app, "parent");
     assert_eq!(active(&app), 1);
     command_line(&mut rt, &mut app, "children");
-    assert_eq!(shown(&mut rt, &mut app).rows.len(), 1);
+    assert_eq!(titles(&mut rt, &mut app).len(), 1);
     press(&mut rt, &mut app, "<CR>");
     assert_eq!(active(&app), 2);
     command_line(&mut rt, &mut app, "promote");
