@@ -8,9 +8,10 @@ use naive_client::{
     Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Status,
 };
 use naive_ui::{
-    Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, View, Workspace,
+    Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, TextFormat, View, Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::Runtime;
 
@@ -399,6 +400,18 @@ impl Workspace for Runtime {
             .filter(|spans| spans.iter().any(|s| !s.text.is_empty()))
     }
 
+    fn transcript_format(&self, kind: &str) -> TextFormat {
+        let format = || -> Result<Option<String>> {
+            let api: Table = self.lua.globals().get("naive")?;
+            let transcript: Table = api.get("transcript")?;
+            transcript.get::<Table>("formats")?.get(kind)
+        };
+        let format = format().ok().flatten();
+        format
+            .and_then(|name| TextFormat::parse(&name))
+            .unwrap_or_default()
+    }
+
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
         spec.compose(&self.lua, &self.lent, app, width, height)
@@ -416,7 +429,7 @@ impl Workspace for Runtime {
                 lines: vec![vec![Span {
                     text: error.to_string().replace(char::is_control, " "),
                     style: "warning".into(),
-                    bold: false,
+                    ..Default::default()
                 }]],
             })
         })
@@ -516,6 +529,38 @@ pub(super) fn option_list<'a>(
         items.raw_push(item)?;
     }
     Ok(items)
+}
+
+/// Rows that fit the width, for Lua to place in a dialog.
+pub(super) fn text_rows(lua: &Lua, format: TextFormat, text: &str, width: usize) -> Result<Table> {
+    let lines = lua.create_table()?;
+    for row in format.rows(text, width) {
+        let line = lua.create_table()?;
+        for (text, style) in row.spans() {
+            let span = lua.create_table()?;
+            span.set("text", text)?;
+            if !style.tone.is_empty() {
+                span.set("style", style.tone)?;
+            }
+            if style.bold {
+                span.set("bold", true)?;
+            }
+            if style.italic {
+                span.set("italic", true)?;
+            }
+            line.raw_push(span)?;
+        }
+        if let Some(background) = row.background {
+            line.set("background", background)?;
+            // Wrapped text only paints behind its characters.
+            let space = width.saturating_sub(row.text.width());
+            let span = lua.create_table()?;
+            span.set("text", " ".repeat(space))?;
+            line.raw_push(span)?;
+        }
+        lines.raw_push(line)?;
+    }
+    Ok(lines)
 }
 
 fn transcript_item(lua: &Lua, item: &Item) -> Result<Table> {

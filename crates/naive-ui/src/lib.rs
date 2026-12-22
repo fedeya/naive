@@ -3,8 +3,10 @@ use naive_client::{App, ItemId, PanelId};
 
 mod activity;
 mod layout;
+mod text;
 pub use activity::Activity;
 pub use layout::{Bounds, Node, View};
+pub use text::{TextFormat, TextRow, TextStyle};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {
@@ -36,6 +38,9 @@ pub trait Workspace {
         expanded: bool,
         width: u16,
     ) -> Option<Vec<Span>>;
+
+    /// How to display the text of an item. Read once per revision.
+    fn transcript_format(&self, kind: &str) -> TextFormat;
 
     /// A transient, non-focusable view above the workspace.
     fn key_preview(&self, app: &App, prefix: &str, width: u16, height: u16) -> Option<Overlay>;
@@ -112,11 +117,12 @@ pub struct Row {
     pub active: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Span {
     pub text: String,
     pub style: String,
     pub bold: bool,
+    pub italic: bool,
 }
 
 /// These are keys in the displayed order, never indices into application data.

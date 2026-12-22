@@ -53,7 +53,7 @@ run:item({ id = "a", kind = "command", status = "completed",
   title = "cargo test", text = "running 2 tests\n2 passed\n" })
 ```
 
-In `init.lua`, register a renderer by kind. It receives `id`, `kind`, `title`, `status` and optional `data`. The view supplies `width` and `expanded`. Return a summary string or a line of spans. Regular messages and tool output stay native. Registration returns the previous function so extensions can wrap it.
+In `init.lua`, register a renderer by kind. It receives `id`, `kind`, `title`, `status` and optional `data`. The view supplies `width` and `expanded`. Return a summary string or a line of spans. The host formats messages and tool output according to their [text format](#text-formats). Registration returns the previous function so extensions can wrap it.
 
 ```lua
 naive.transcript.register("command", function(item, view)
@@ -67,9 +67,22 @@ naive.transcript.register("command", function(item, view)
 end)
 ```
 
+## Text formats
+
+Replies render as Markdown while they arrive. Headings, emphasis, lists, tasks, quotes, tables and code blocks have their own look, and `diff` blocks get colors. Words wrap under their list marker, and tables shrink their widest columns to fit. Line breaks stay where the agent put them. A web link shows its address, while a link to a file only shows its label. Code has no syntax highlighting yet.
+
+`naive.transcript.formats` maps each item kind to `"markdown"`, `"diff"` or `"text"`. Kinds without an entry show their text unchanged. Use the kind `prompt` for your own messages. Set these in `init.lua`.
+
+```lua
+naive.transcript.formats.prompt = "markdown"
+naive.transcript.formats.message = "text" -- See exactly what the agent wrote.
+```
+
+The [formatters](../crates/naive-ui/src/text.rs) keep the source position of every row. Changing the width or the format preserves your reading position. Dialogs can use them through [`naive.ui.markdown` and `naive.ui.diff`](ui.md#build-your-own-dialog).
+
 ## File edits
 
-The Codex adapter turns each `fileChange` into one item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff. While an edit waits for approval, a preview of the diff stays above the request. The [decoder](../runtime/lua/naive/backends/codex/edit.lua) also serves history. Diffs have no colors yet.
+The Codex adapter turns each `fileChange` into one item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff, with line numbers and colors. While an edit waits for approval, up to 16 rows of the diff stay above the request. New and deleted files appear as a diff of all their lines. The [decoder](../runtime/lua/naive/backends/codex/edit.lua) also serves history.
 
 ## Verification and remaining work
 

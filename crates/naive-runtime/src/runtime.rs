@@ -6,13 +6,14 @@ use std::{
 };
 
 use crate::float::FloatSpec;
-use crate::workspace::{RequestTarget, Resource, Scene, lend};
+use crate::workspace::{RequestTarget, Resource, Scene, lend, text_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, LiveTerminal, Msg,
     OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId,
     Response, SessionId, Stream, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
+use naive_ui::TextFormat;
 
 /// Lent to action callbacks with the current values of the active session.
 struct SessionOptions(Vec<(OptionSpec, String)>);
@@ -82,6 +83,17 @@ impl Runtime {
                 Ok(panels.add_text(title, text).get())
             })?,
         )?;
+        for (name, format) in [
+            ("markdown", TextFormat::Markdown),
+            ("diff", TextFormat::Diff),
+        ] {
+            ui.set(
+                name,
+                lua.create_function(move |lua, (text, width): (String, usize)| {
+                    text_rows(lua, format, &text, width)
+                })?,
+            )?;
+        }
         api.set("ui", ui)?;
         let terminals = lua.create_table()?;
         terminals.set(

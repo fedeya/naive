@@ -1,6 +1,8 @@
 ---@meta
 
----@alias Naive.Style "text"|"muted"|"accent"|"info"|"warning"|"special"
+---@alias Naive.Style "text"|"muted"|"accent"|"info"|"warning"|"special"|"removed"
+---@alias Naive.Background "selected"|"code"|"added"|"removed"
+---@alias Naive.TextFormat "text"|"markdown"|"diff"
 ---@alias Naive.Id string|integer
 ---@alias Naive.Line string|Naive.Span[]|Naive.StyledLine
 ---@alias Naive.Lines string|Naive.Line[]
@@ -12,11 +14,12 @@
 ---@field text string
 ---@field style? Naive.Style
 ---@field bold? boolean
+---@field italic? boolean
 
 ---Backgrounds only apply inside a float.
 ---@class Naive.StyledLine
 ---@field [integer] Naive.Span
----@field background? "selected"
+---@field background? Naive.Background
 
 ---@class Naive.Size
 ---@field width? integer
@@ -161,6 +164,10 @@
 ---@class Naive.Field: Naive.Size
 ---@field placeholder? string
 
+---@class Naive.PreviewSize
+---@field width integer
+---@field height integer
+
 ---@class Naive.SelectOptions<T>
 ---@field header? string
 ---@field prompt? string
@@ -171,7 +178,7 @@
 ---@field search_detail? boolean Match the detail as well as the label.
 ---@field on_move? fun(item: T) The cursor reached another item.
 ---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
----@field preview? fun(item: T): Naive.Lines
+---@field preview? fun(item: T, size: Naive.PreviewSize): Naive.Lines
 ---@field preview_end? boolean Show the end of the preview first.
 ---@field start_on_marked? boolean Without a filter, select the marked row instead of the first one.
 ---@field keep_open? boolean Stay until the action succeeds, so a failed one can be corrected.
@@ -201,6 +208,8 @@
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines, opts?: Naive.TextOptions): Naive.Node
+---@field markdown fun(text: string, width: integer): Naive.StyledLine[] Rows that fit the width.
+---@field diff fun(text: string, width: integer): Naive.StyledLine[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
 ---@field input fun(spec: Naive.Input): Naive.Node
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
@@ -241,3 +250,4 @@ function ui.select(items, opts, choose) end
 ---@class Naive.Transcript
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>
+---@field formats table<string, Naive.TextFormat> By kind. Prompts use `prompt`.

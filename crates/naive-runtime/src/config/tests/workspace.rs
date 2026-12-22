@@ -913,6 +913,41 @@ fn transcript_renderers_receive_only_metadata_and_fail_locally() {
 }
 
 #[test]
+fn lua_chooses_formats_and_can_use_them_in_dialogs() {
+    use naive_ui::TextFormat;
+    let config = parse(
+        r#"
+        naive.transcript.formats.build = "diff"
+        naive.transcript.formats.message = nil
+        naive.transcript.formats.edit = "unknown"
+        naive.keymap.set("n", "P", function()
+          naive.ui.float({ render = function()
+            local lines = naive.ui.markdown("a **b**\n```\nx\n```", 6)
+            return { width = 6, height = 5, view = naive.ui.text(lines) }
+          end })
+        end)"#,
+    )
+    .unwrap();
+    let key = window_key(&config.keymap, "P");
+    let (mut runtime, mut app) = (config.runtime, App::default());
+    assert_eq!(runtime.transcript_format("build"), TextFormat::Diff);
+    for kind in ["message", "edit", "command"] {
+        assert_eq!(runtime.transcript_format(kind), TextFormat::Plain);
+    }
+    run(&mut runtime, &mut app, key);
+    let view = runtime.float(&mut app, 80, 24).unwrap();
+    let FloatNode::Text { lines, .. } = &view.views[0].1 else {
+        panic!()
+    };
+    assert!(lines[0].spans[1].bold && lines[0].spans[1].text == "b");
+    // The background reaches the edge even if the text later wraps.
+    let code = lines.last().unwrap();
+    assert_eq!(code.background.as_deref(), Some("code"));
+    let text: String = code.spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(text, " x    ");
+}
+
+#[test]
 fn modal_composer_grows_at_actual_width_and_caps_visible_rows() {
     let mut runtime = parse("").unwrap().runtime;
     let mut app = App::default();

@@ -39,4 +39,8 @@ end
 register("command", tool)
 register("edit", tool)
 
-return { register = register, renderers = renderers }
+-- How to display the text of each kind. The others show it unchanged.
+---@type table<string, Naive.TextFormat>
+local formats = { message = "markdown", edit = "diff" }
+
+return { register = register, renderers = renderers, formats = formats }

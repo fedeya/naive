@@ -233,8 +233,7 @@ fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {
             .map(|text| Line {
                 spans: vec![Span {
                     text: text.replace(char::is_control, " "),
-                    style: "text".into(),
-                    bold: false,
+                    ..Default::default()
                 }],
                 background: None,
             })

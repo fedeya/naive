@@ -24,6 +24,20 @@ local function count(diff, kind)
   return added, removed
 end
 
+-- Turn the content of a new or deleted file into a diff of all its lines.
+---@param content string
+---@param kind string
+---@return string
+local function whole(content, kind)
+  ---@type string[]
+  local lines = {}
+  local sign = kind == "add" and "+" or "-"
+  if content:sub(-1) ~= "\n" then content = content .. "\n" end
+  for line in content:gmatch("(.-)\n") do lines[#lines + 1] = sign .. line end
+  local range = kind == "add" and "@@ -0,0 +1,%d @@\n" or "@@ -1,%d +0,0 @@\n"
+  return range:format(#lines) .. table.concat(lines, "\n")
+end
+
 -- Paths arrive absolute. The full one stays in the expanded output.
 ---@param path string
 ---@return string
@@ -49,7 +63,9 @@ return function(item)
       added, removed = added + plus, removed + minus
       paths[#paths + 1] = change.path
       files[#files + 1] = { path = change.path, kind = kind, added = plus, removed = minus }
-      body[#body + 1] = change.path .. "\n" .. change.diff
+      local diff = change.diff:gsub("\n$", "")
+      if kind ~= "update" and change.diff ~= "" then diff = whole(change.diff, kind) end
+      body[#body + 1] = change.path .. "\n" .. diff
       local this = verbs[kind] or verbs.update
       verb = (verb == nil or verb == this) and this or verbs.update
     end

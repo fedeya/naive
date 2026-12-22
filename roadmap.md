@@ -72,7 +72,7 @@ The [editor round trip](./docs/terminal.md#return-to-a-full-screen-editor) works
 - Extend the [shared background workspace](./docs/server.md), which already keeps agents and terminals running between windows. Let each terminal navigate independently, and define a public protocol for other frontends.
 - Support sessions with just a shell. Choose a worktree when creating a session.
 - Provide [global navigation](./docs/projects.md#modal-navigation) across projects, sessions, requests that need attention, and the previous session. Remember recent projects and the last view in each one.
-- Render Markdown, code, and diffs in the transcript. Navigate by turn, item, and reference.
+- Highlight code by language in the [formatted transcript](./docs/transcript.md#text-formats). Navigate by turn, item, and reference.
 - Support Vim-style prompt editing, opening the draft in `$EDITOR`, and steering active turns when the agent supports it.
 - Answer agent questions and MCP forms with fields. [Approvals](./docs/render.md#control-and-recovery) already work, along with [model, reasoning and permission choices](./README.md#model-reasoning-and-permissions) per session.
 - Create, resume, and close sessions.

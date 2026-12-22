@@ -3,13 +3,12 @@
 use std::collections::{BTreeSet, HashMap};
 
 use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
+use naive_ui::{TextFormat, TextRow, Workspace};
 use ratatui::{Frame, layout::Rect, style::Stylize, text::Line};
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::{
     input::{Hits, Scroll},
-    view::{AMBER, LILAC, MINT, SELECTED, TEXT, span_color},
+    view::{AMBER, LILAC, MINT, SELECTED, background_color, span_color, text_span},
 };
 
 #[derive(Default)]
@@ -32,11 +31,31 @@ struct Layout {
 
 struct Row {
     anchor: Anchor,
-    text: String,
+    line: TextRow,
+}
+
+impl Row {
+    fn plain(anchor: Anchor, text: String) -> Self {
+        Self {
+            anchor,
+            line: TextRow::plain(anchor.offset, text),
+        }
+    }
+}
+
+/// Place formatted text inside an item.
+fn body(at: Anchor, text: &str, format: TextFormat, width: usize) -> impl Iterator<Item = Row> {
+    format.rows(text, width).into_iter().map(move |line| Row {
+        anchor: Anchor {
+            offset: line.offset,
+            ..at
+        },
+        line,
+    })
 }
 
 impl Layout {
-    fn refresh(&mut self, session: &Session, width: usize) {
+    fn refresh(&mut self, session: &Session, width: usize, ui: &impl Workspace) {
         if self.history != session.history_revision {
             *self = Self {
                 history: session.history_revision,
@@ -51,11 +70,15 @@ impl Layout {
                     item: 0,
                     offset: 0,
                 };
-                self.rows.push(Row {
-                    anchor,
-                    text: "You".into(),
-                });
-                wrap(&mut self.rows, anchor, &turn.prompt, width);
+                // The space between turns belongs to the end of the previous one.
+                if let Some(last) = self.rows.last().map(|row| row.anchor) {
+                    let offset = last.offset + 1;
+                    let gap = Anchor { offset, ..last };
+                    self.rows.push(Row::plain(gap, String::new()));
+                }
+                self.rows.push(Row::plain(anchor, "You".into()));
+                let format = ui.transcript_format("prompt");
+                self.rows.extend(body(anchor, &turn.prompt, format, width));
                 self.rows.len()
             });
             for (index, item) in turn.items.iter().enumerate() {
@@ -70,11 +93,11 @@ impl Layout {
                     self.tools.insert(anchor);
                 }
                 if index == self.active.len() {
-                    append_item(&mut self.rows, anchor, item, session, width);
+                    append_item(&mut self.rows, anchor, item, session, width, ui);
                     self.active.push((item.revision, self.rows.len() - start));
                 } else if self.active[index].0 != item.revision {
                     let mut replacement = Vec::new();
-                    append_item(&mut replacement, anchor, item, session, width);
+                    append_item(&mut replacement, anchor, item, session, width, ui);
                     let end = start + self.active[index].1;
                     self.active[index] = (item.revision, replacement.len());
                     self.rows.splice(start..end, replacement);
@@ -90,14 +113,23 @@ impl Layout {
     }
 }
 
+/// Enough of a pending change to judge it without expanding the item.
+const DIFF_PREVIEW: usize = 16;
+
 // Cache a plain fallback and a bounded preview. Lua only styles visible headers.
-fn append_item(rows: &mut Vec<Row>, anchor: Anchor, item: &Item, session: &Session, width: usize) {
+fn append_item(
+    rows: &mut Vec<Row>,
+    anchor: Anchor,
+    item: &Item,
+    session: &Session,
+    width: usize,
+    ui: &impl Workspace,
+) {
+    let format = ui.transcript_format(&item.info.kind);
     if item.info.kind == "message" {
-        rows.push(Row {
-            anchor,
-            text: crate::view::backend_label(session.provider_or("Agent")),
-        });
-        wrap(rows, anchor, &item.text, width);
+        let label = crate::view::backend_label(session.provider_or("Agent"));
+        rows.push(Row::plain(anchor, label));
+        rows.extend(body(anchor, &item.text, format, width));
         return;
     }
     let (icon, status) = match item.info.status {
@@ -116,11 +148,23 @@ fn append_item(rows: &mut Vec<Row>, anchor: Anchor, item: &Item, session: &Sessi
         .map(|code| format!(" · exit {code}"))
         .unwrap_or_default();
     let title = single_line(&item.info.title, width);
-    rows.push(Row {
-        anchor,
-        text: format!("{icon} {title}{status}{exit}"),
-    });
-    if matches!(
+    rows.push(Row::plain(anchor, format!("{icon} {title}{status}{exit}")));
+    if format == TextFormat::Diff && item.info.status == ItemStatus::Running {
+        if item.text.is_empty() {
+            return;
+        }
+        let mut diff: Vec<_> = body(anchor, &item.text, format, width).collect();
+        let hidden = diff.len().saturating_sub(DIFF_PREVIEW);
+        if hidden > 1 {
+            diff.truncate(DIFF_PREVIEW);
+            let offset = diff.last().map_or(1, |row| row.anchor.offset + 1);
+            diff.push(Row {
+                anchor: Anchor { offset, ..anchor },
+                line: TextRow::muted(offset, format!("… {hidden} more lines")),
+            });
+        }
+        rows.extend(diff);
+    } else if matches!(
         item.info.status,
         ItemStatus::Running | ItemStatus::Failed | ItemStatus::Interrupted
     ) {
@@ -131,10 +175,10 @@ fn append_item(rows: &mut Vec<Row>, anchor: Anchor, item: &Item, session: &Sessi
         let mut offset = 1 + start + from;
         for line in tail[from..].split('\n') {
             if !line.is_empty() {
-                rows.push(Row {
-                    anchor: Anchor { offset, ..anchor },
-                    text: format!("  {}", single_line(line, width)),
-                });
+                rows.push(Row::plain(
+                    Anchor { offset, ..anchor },
+                    format!("  {}", single_line(line, width)),
+                ));
             }
             offset += line.len() + 1;
         }
@@ -146,42 +190,6 @@ fn single_line(text: &str, width: usize) -> String {
         .take(width.saturating_mul(4))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
-}
-
-// Keep terminal control sequences out of the buffer. Wrap whole graphemes, and
-// keep byte positions in the original string even when a tab expands.
-fn wrap(rows: &mut Vec<Row>, mut anchor: Anchor, text: &str, width: usize) {
-    let mut line = String::new();
-    let mut cells = 0;
-    anchor.offset = 1;
-    for (byte, glyph) in text.grapheme_indices(true) {
-        if matches!(glyph, "\n" | "\r\n") {
-            rows.push(Row {
-                anchor,
-                text: std::mem::take(&mut line),
-            });
-            anchor.offset = byte + glyph.len() + 1;
-            cells = 0;
-            continue;
-        }
-        let glyph = match glyph {
-            "\t" => "    ",
-            s if s.chars().any(char::is_control) => "�",
-            s => s,
-        };
-        let size = glyph.width();
-        if cells + size > width && cells != 0 {
-            rows.push(Row {
-                anchor,
-                text: std::mem::take(&mut line),
-            });
-            anchor.offset = byte + 1;
-            cells = 0;
-        }
-        cells += size;
-        line.push_str(glyph);
-    }
-    rows.push(Row { anchor, text: line });
 }
 
 #[derive(Default)]
@@ -227,21 +235,22 @@ impl Layout {
         session: &Session,
         width: usize,
         expanded: &BTreeSet<Anchor>,
+        ui: &impl Workspace,
     ) -> Rows<'_> {
         for &header in expanded {
             let item = &session.turns[header.turn].items[header.item - 1];
-            let body = self.bodies.entry(header).or_default();
-            body.used = true;
-            if body.revision != item.revision {
-                body.rows.clear();
+            let cached = self.bodies.entry(header).or_default();
+            cached.used = true;
+            if cached.revision != item.revision {
                 let output = item.text.strip_suffix('\n').unwrap_or(&item.text);
                 let text = if output.is_empty() {
                     "No output"
                 } else {
                     output
                 };
-                wrap(&mut body.rows, header, text, width);
-                body.revision = item.revision;
+                let format = ui.transcript_format(&item.info.kind);
+                cached.rows = body(header, text, format, width).collect();
+                cached.revision = item.revision;
             }
         }
         let mut rows = Rows::default();
@@ -277,7 +286,7 @@ impl Transcripts {
         app: &App,
         window: WindowId,
         hits: &mut Hits,
-        ui: &impl naive_ui::Workspace,
+        ui: &impl Workspace,
     ) -> Option<Scroll> {
         if area.is_empty() {
             return None;
@@ -285,7 +294,7 @@ impl Transcripts {
         let session = app.current()?;
         let layout = self.0.entry((session.id, area.width)).or_default();
         if !layout.used {
-            layout.refresh(session, area.width.into());
+            layout.refresh(session, area.width.into(), ui);
         }
         if layout.rows.is_empty() {
             return None;
@@ -293,7 +302,7 @@ impl Transcripts {
         let state = app.panels.window(window);
         let empty = BTreeSet::new();
         let expanded = state.map_or(&empty, |v| &v.expanded);
-        let rows = layout.project(session, area.width.into(), expanded);
+        let rows = layout.project(session, area.width.into(), expanded, ui);
         let bottom = rows.len.saturating_sub(area.height.into());
         let position = app.view_anchor(window, session.id);
         let top = position.map_or(bottom, |p| rows.position(p).min(bottom));
@@ -355,7 +364,7 @@ impl Transcripts {
                 break;
             }
             let row = rows.get(top + index);
-            let label = row.text.as_str();
+            let label = row.line.text.as_str();
             let mut line = match (row.anchor.item, row.anchor.offset) {
                 (0, 0) => Line::from(label.fg(MINT).bold()),
                 (i, 0) => {
@@ -378,7 +387,13 @@ impl Transcripts {
                         }
                     }
                 }
-                _ => Line::from(label.fg(TEXT)),
+                _ => {
+                    let line = Line::from_iter(row.line.spans().map(text_span));
+                    match row.line.background {
+                        Some(name) => line.bg(background_color(name)),
+                        None => line,
+                    }
+                }
             };
             if state.is_some_and(|v| v.selected(row.anchor.turn))
                 || (app.panel() == window && selected == Some(row.anchor))
@@ -414,24 +429,9 @@ mod tests {
     use naive_client::{Action, AgentEvent, Change, Effect, Msg};
     use ratatui::{Terminal, backend::TestBackend};
 
-    #[test]
-    fn wrapping_preserves_graphemes_and_original_offsets() {
-        let mut rows = vec![];
-        wrap(
-            &mut rows,
-            Anchor {
-                turn: 0,
-                item: 0,
-                offset: 0,
-            },
-            "e\u{301}🍊a\r\nb\x1b",
-            3,
-        );
-        assert_eq!(rows[0].text, "e\u{301}🍊");
-        assert_eq!(rows[1].text, "a");
-        assert_eq!(rows[1].anchor.offset, 8);
-        assert_eq!(rows[2].text, "b�");
-        assert_eq!(rows[2].anchor.offset, 11);
+    fn bundled() -> naive_runtime::Runtime {
+        let source = naive_runtime::config::Source::Bundled;
+        source.load().unwrap().runtime
     }
 
     #[test]
@@ -459,10 +459,7 @@ mod tests {
         app.update(delta(
             "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight".into(),
         ));
-        let ui = naive_runtime::config::Source::Bundled
-            .load()
-            .unwrap()
-            .runtime;
+        let ui = bundled();
         let mut render = |app: &App, width| {
             let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
             let mut scroll = None;
@@ -532,19 +529,20 @@ mod tests {
             item: "reply".into(),
             text: "response".into(),
         }));
+        let ui = bundled();
         let mut layout = Layout::default();
-        layout.refresh(app.current().unwrap(), 40);
+        layout.refresh(app.current().unwrap(), 40, &ui);
         assert_eq!(layout.rows.len(), 5);
-        let reply = layout.rows.last().unwrap().text.as_ptr();
+        let reply = layout.rows.last().unwrap().line.text.as_ptr();
         app.update(event(Change::Delta {
             item: "call".into(),
             text: "🍊".repeat(10000) + "\nfirst\nsecond\x1b\n",
         }));
-        layout.refresh(app.current().unwrap(), 40);
+        layout.refresh(app.current().unwrap(), 40, &ui);
         assert_eq!(layout.rows.len(), 7);
-        assert_eq!(layout.rows[3].text, "  first");
-        assert_eq!(layout.rows[4].text, "  second ");
-        assert!(layout.rows.iter().all(|r| !r.text.contains('\x1b')));
+        assert_eq!(layout.rows[3].line.text, "  first");
+        assert_eq!(layout.rows[4].line.text, "  second ");
+        assert!(layout.rows.iter().all(|r| !r.line.text.contains('\x1b')));
         assert!(
             layout
                 .rows
@@ -552,11 +550,70 @@ mod tests {
                 .all(|pair| pair[0].anchor < pair[1].anchor)
         );
         app.update(tool(ItemStatus::Failed, Some("error".into())));
-        layout.refresh(app.current().unwrap(), 40);
+        layout.refresh(app.current().unwrap(), 40, &ui);
         assert_eq!(layout.rows.len(), 6);
-        assert!(layout.rows[2].text.contains("failed"));
-        assert_eq!(layout.rows[3].text, "  error");
-        assert_eq!(layout.rows[5].text, "response");
-        assert_eq!(layout.rows[5].text.as_ptr(), reply);
+        assert!(layout.rows[2].line.text.contains("failed"));
+        assert_eq!(layout.rows[3].line.text, "  error");
+        assert_eq!(layout.rows[5].line.text, "response");
+        assert_eq!(layout.rows[5].line.text.as_ptr(), reply);
+    }
+
+    #[test]
+    fn replies_and_pending_edits_are_formatted_with_ordered_positions() {
+        use naive_client::{ItemInfo, ItemSnapshot};
+        let mut app = App::default();
+        app.open("/app".into());
+        let session = app.current().unwrap().id;
+        let text = "keep *this* as typed".into();
+        app.dispatch(Command::SetDraft { session, text });
+        let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+            panic!()
+        };
+        let event = |change| {
+            Msg::Agent(AgentEvent::Turn {
+                run: submission.run,
+                change,
+            })
+        };
+        let added: String = (0..40).map(|n| format!("+line {n}\n")).collect();
+        let edit = |status| {
+            event(Change::Item(ItemSnapshot {
+                id: "edit".into(),
+                info: ItemInfo {
+                    kind: "edit".into(),
+                    title: "Create  a.rs".into(),
+                    status,
+                    data: Default::default(),
+                },
+                text: Some(format!("/app/a.rs\n@@ -0,0 +1,40 @@\n{added}")),
+            }))
+        };
+        app.update(edit(ItemStatus::Running));
+        app.update(event(Change::Delta {
+            item: "reply".into(),
+            text: "## Done\n- **one**\n".into(),
+        }));
+        let ui = bundled();
+        let mut layout = Layout::default();
+        let mut texts = |app: &App| -> Vec<String> {
+            layout.refresh(app.current().unwrap(), 40, &ui);
+            let rows = &layout.rows;
+            assert!(rows.windows(2).all(|w| w[0].anchor < w[1].anchor));
+            rows.iter().map(|r| r.line.text.clone()).collect()
+        };
+        let rows = texts(&app);
+        assert_eq!(rows[1], "keep *this* as typed");
+        assert_eq!(rows[3], "/app/a.rs");
+        assert_eq!(rows[5], " 1 +line 0");
+        assert_eq!(rows[3 + DIFF_PREVIEW], "… 26 more lines");
+        assert_eq!(rows[rows.len() - 2..], ["Done", "• one"]);
+        // An accepted change folds into its header.
+        app.update(edit(ItemStatus::Completed));
+        assert_eq!(texts(&app).len(), 6);
+        app.update(event(Change::Finished(naive_client::Outcome::Completed)));
+        let text = "next".into();
+        app.dispatch(Command::SetDraft { session, text });
+        app.dispatch(Command::Submit);
+        assert_eq!(texts(&app)[5..], ["• one", "", "You", "next"]);
     }
 }

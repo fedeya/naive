@@ -95,7 +95,7 @@ A shortcut for the next session needing attention (`ga`) is planned.
 
 `<leader>s` lists every session with its status, title and project. Type words from the title or the project in any order. Sessions waiting for an answer come first, then the ones you used most recently. The current session goes last, so `<leader>s` and `Enter` switch to another one.
 
-The preview shows the last turns of the highlighted conversation, starting from the end. Tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
+The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 
 After a restart, conversations stay with their agent until you need them. The picker reads the highlighted one without opening it, one at a time, so moving quickly through the list skips the ones in between. Reading never starts a turn. If a conversation cannot be read, the preview shows why and you can still open its session.
 

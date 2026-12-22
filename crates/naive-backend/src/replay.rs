@@ -287,9 +287,11 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
     // The model can revise a patch while streaming it.
     let changes = json!([{"path":"/a","kind":{"type":"add"},"diff":"one\ntwo\n"},
         {"path":"/b","kind":{"type":"delete"},"diff":"gone\n"}]);
-    let (title, _) = item(&p.receive(json!({"method":"item/fileChange/patchUpdated",
+    let (title, text) = item(&p.receive(json!({"method":"item/fileChange/patchUpdated",
         "params":params(json!({"itemId":"patch","changes":changes}))})));
     assert_eq!(title, "Edit    /a and 1 more  +2 -1");
+    let files = "/a\n@@ -0,0 +1,2 @@\n+one\n+two\n/b\n@@ -1,1 +0,0 @@\n-gone";
+    assert_eq!(text, files);
 
     let (mut ws, session, mut p) = restored();
     let output = p.receive(json!({"id":1,"result":{"nextCursor":null,"data":[

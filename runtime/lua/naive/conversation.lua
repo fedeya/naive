@@ -40,8 +40,9 @@ end
 
 -- The end of a conversation, with each tool on one line.
 ---@param session Naive.Session
+---@param size Naive.PreviewSize
 ---@return Naive.Lines
-function M.preview(session)
+function M.preview(session, size)
   ---@type Naive.Line[]
   local lines = {}
   ---@param text string
@@ -75,7 +76,12 @@ function M.preview(session)
         lines[#lines + 1] = summary(item)
       elseif item.text and item.text:find("%S") then
         block("message")
-        add(item.text, "text")
+        if naive.transcript.formats.message == "markdown" then
+          local rows = ui.markdown(item.text, size.width)
+          table.move(rows, 1, #rows, #lines + 1, lines)
+        else
+          add(item.text, "text")
+        end
       end
     end
     for _, request in ipairs(turn.requests or {}) do

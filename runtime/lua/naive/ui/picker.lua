@@ -355,7 +355,7 @@ function Picker:render(ctx)
     local item = self:current()
     local inner = math.max(1, (side and size or bounds.width) - 4)
     self.preview_page = math.max(1, (side and bounds.height or size) - 2)
-    local lines = item ~= nil and opts.preview and opts.preview(item) or ""
+    local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
     self.preview_top = math.min(self.preview_top, M.overflow(lines, inner, self.preview_page))
     local preview = ui.frame {
       ui.row {

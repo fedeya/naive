@@ -2,17 +2,17 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton};
 use crossterm::event::{MouseEvent, MouseEventKind};
 use naive_client::{Bounds, Command, Float, FloatAction, FloatId, KeyMatch, Mode, key_name};
-use naive_ui::{FloatNode, FloatView, Span};
+use naive_ui::{FloatNode, FloatView, Line, Span};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
-    style::Stylize,
+    style::{Style, Stylize},
     widgets::{Block, BorderType, Clear, Paragraph, Wrap},
 };
 
 use crate::{
     editor::{Edit, Editors},
-    view::{PANEL, SELECTED, span_color, span_line},
+    view::{PANEL, background_color, span_color, span_line},
 };
 
 /// The views that react to the mouse in the frame on screen.
@@ -64,7 +64,12 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
                 clickable,
                 scrollable,
             } => {
-                let text: Vec<_> = lines.iter().map(|line| span_line(&line.spans)).collect();
+                let background = |line: &Line| line.background.as_deref().map(background_color);
+                let text = lines.iter().map(|line| match background(line) {
+                    Some(color) => span_line(&line.spans).bg(color),
+                    None => span_line(&line.spans),
+                });
+                let text: Vec<_> = text.collect();
                 let text = Paragraph::new(text);
                 if *wrap {
                     let text = text.wrap(Wrap { trim: false });
@@ -79,8 +84,8 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
                     frame.render_widget(text.scroll((*offset, 0)), area);
                     let visible = lines.iter().skip(usize::from(*offset));
                     for (line, row) in visible.zip(area.rows()) {
-                        if line.background.as_deref() == Some("selected") {
-                            frame.buffer_mut().set_style(row, SELECTED_ROW);
+                        if let Some(color) = background(line) {
+                            frame.buffer_mut().set_style(row, Style::new().bg(color));
                         }
                     }
                 }
@@ -105,8 +110,6 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
     }
     dialog
 }
-
-const SELECTED_ROW: ratatui::style::Style = ratatui::style::Style::new().bg(SELECTED);
 
 fn border<'a>(
     area: Rect,
@@ -270,7 +273,6 @@ fn pointer(dialog: &Dialog, mouse: &MouseEvent) -> Option<FloatAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use naive_ui::Line;
     use ratatui::{Terminal, backend::TestBackend};
 
     /// Paint wrapped text in a view of 6 columns and 2 rows.
@@ -285,8 +287,7 @@ mod tests {
         let text = "aaaa bbbb cccc dddd";
         let span = Span {
             text: text.into(),
-            style: "text".into(),
-            bold: false,
+            ..Default::default()
         };
         let node = FloatNode::Text {
             lines: vec![Line {

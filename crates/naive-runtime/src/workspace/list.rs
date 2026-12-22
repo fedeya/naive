@@ -125,8 +125,7 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
     match value {
         Value::String(text) => Ok(vec![Span {
             text: clean(text.to_string_lossy()),
-            style: "text".into(),
-            bold: false,
+            ..Default::default()
         }]),
         Value::Table(spans) => spans
             .sequence_values::<Table>()
@@ -136,6 +135,7 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
                     text: clean(span.get("text")?),
                     style: span.get::<Option<String>>("style")?.unwrap_or_default(),
                     bold: span.get("bold")?,
+                    italic: span.get("italic")?,
                 })
             })
             .collect(),

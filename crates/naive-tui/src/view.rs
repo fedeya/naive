@@ -30,6 +30,10 @@ pub(crate) const MINT: Color = Color::Rgb(107, 229, 187);
 pub(crate) const LILAC: Color = Color::Rgb(193, 163, 255);
 pub(crate) const SKY: Color = Color::Rgb(133, 198, 255);
 pub(crate) const SELECTED: Color = Color::Rgb(32, 55, 54);
+const CORAL: Color = Color::Rgb(255, 135, 145);
+const CODE: Color = Color::Rgb(37, 40, 52);
+const ADDED: Color = Color::Rgb(24, 51, 43);
+const REMOVED: Color = Color::Rgb(62, 33, 42);
 
 pub fn render(
     frame: &mut Frame,
@@ -453,10 +457,31 @@ fn transcript(
 }
 
 pub(super) fn span_line(spans: &[naive_ui::Span]) -> Line<'_> {
-    Line::from_iter(spans.iter().map(|span| {
-        let text = span.text.as_str().fg(span_color(&span.style));
-        if span.bold { text.bold() } else { text }
-    }))
+    Line::from_iter(
+        spans
+            .iter()
+            .map(|span| styled(&span.text, &span.style, span.bold, span.italic)),
+    )
+}
+
+pub(super) fn text_span((text, style): (&str, naive_ui::TextStyle)) -> ratatui::text::Span<'_> {
+    styled(text, style.tone, style.bold, style.italic)
+}
+
+fn styled<'a>(text: &'a str, tone: &str, bold: bool, italic: bool) -> ratatui::text::Span<'a> {
+    let text = text.fg(span_color(tone));
+    let text = if bold { text.bold() } else { text };
+    if italic { text.italic() } else { text }
+}
+
+pub(super) fn background_color(name: &str) -> Color {
+    match name {
+        "selected" => SELECTED,
+        "code" => CODE,
+        "added" => ADDED,
+        "removed" => REMOVED,
+        _ => Color::Reset,
+    }
 }
 
 pub(super) fn span_color(style: &str) -> Color {
@@ -466,6 +491,7 @@ pub(super) fn span_color(style: &str) -> Color {
         "info" => SKY,
         "warning" => AMBER,
         "special" => LILAC,
+        "removed" => CORAL,
         _ => TEXT,
     }
 }
