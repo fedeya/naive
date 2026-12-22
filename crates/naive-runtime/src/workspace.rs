@@ -589,6 +589,10 @@ pub(super) fn lend<R>(
     app: &App,
     call: impl FnOnce() -> Result<R>,
 ) -> Result<R> {
+    let session = |id: usize| {
+        let session = id.checked_sub(1).and_then(|i| app.sessions().get(i));
+        session.ok_or_else(|| Error::runtime("Unknown session"))
+    };
     lua.scope(|scope| {
         let sessions = scope.create_function(|lua, ()| {
             let sessions = app.sessions().iter();
@@ -599,24 +603,30 @@ pub(super) fn lend<R>(
         lent.set("sessions", sessions)?;
         lent.set(
             "turns",
-            scope.create_function(|lua, (id, last, output): (usize, usize, bool)| {
-                let session = id.checked_sub(1).and_then(|i| app.sessions().get(i));
-                let session = session.ok_or_else(|| Error::runtime("Unknown session"))?;
-                turns(lua, session, last, output)
-            })?,
+            scope.create_function(
+                |lua, (id, last, items, output): (usize, usize, usize, bool)| {
+                    turns(lua, session(id)?, last, items, output)
+                },
+            )?,
+        )?;
+        lent.set(
+            "revision",
+            scope.create_function(|_, id: usize| Ok(session(id)?.revision))?,
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
+        lent.set("revision", Value::Nil)?;
         result
     })
 }
 
-/// The latest turns, or the reason why there are none yet.
+/// The latest turns with their latest items, or the reason why there are none yet.
 fn turns(
     lua: &Lua,
     session: &Session,
     last: usize,
+    items: usize,
     output: bool,
 ) -> Result<(Option<Table>, Option<String>)> {
     if session.turns.is_empty() {
@@ -628,7 +638,10 @@ fn turns(
         }
     }
     let list = lua.create_table()?;
-    for turn in &session.turns[session.turns.len().saturating_sub(last)..] {
+    let latest = &session.turns[session.turns.len().saturating_sub(last)..];
+    let total: usize = latest.iter().map(|turn| turn.items.len()).sum();
+    let mut skip = total.saturating_sub(items);
+    for turn in latest {
         let spec = lua.create_table()?;
         spec.set("index", turn.id.index + 1)?;
         spec.set("prompt", turn.prompt.as_str())?;
@@ -642,7 +655,9 @@ fn turns(
         spec.set("status", status)?;
         spec.set("error", error)?;
         let items = lua.create_table()?;
-        for item in &turn.items {
+        let skipped = skip.min(turn.items.len());
+        skip -= skipped;
+        for item in &turn.items[skipped..] {
             let entry = transcript_item(lua, item)?;
             // The output of a tool can be far longer than the conversation.
             if output || !item.info.is_tool() {

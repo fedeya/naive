@@ -37,3 +37,58 @@ unicode-width = "0.2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 tui-input = { version = "0.15", default-features = false, features = ["crossterm"] }
 which = "8"
+
+# `cargo run` is how people use Naive, and it draws up to 60 frames per second.
+# Unoptimized Lua, Markdown and layout code cannot keep up with that. Debug
+# assertions stay on. Optimize what runs in every frame and leave the rest
+# alone, because each new worktree starts with a full build.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 0
+
+[profile.dev.package.crossterm]
+opt-level = 3
+
+[profile.dev.package.ghostty-vt]
+opt-level = 3
+
+[profile.dev.package.mlua]
+opt-level = 3
+
+[profile.dev.package.mlua-sys]
+opt-level = 3
+
+[profile.dev.package.pulldown-cmark]
+opt-level = 3
+
+[profile.dev.package.ratatui]
+opt-level = 3
+
+[profile.dev.package.ratatui-core]
+opt-level = 3
+
+[profile.dev.package.ratatui-crossterm]
+opt-level = 3
+
+[profile.dev.package.ratatui-widgets]
+opt-level = 3
+
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.dev.package.serde_core]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.taffy]
+opt-level = 3
+
+[profile.dev.package.unicode-segmentation]
+opt-level = 3
+
+[profile.dev.package.unicode-width]
+opt-level = 3

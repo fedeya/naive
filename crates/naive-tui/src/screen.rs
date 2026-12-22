@@ -142,6 +142,10 @@ impl Screen {
         self.views.last().map(|(_, view)| view)
     }
 
+    pub fn is_latest(&self, id: ClientId) -> bool {
+        self.views.last().is_some_and(|(latest, _)| *latest == id)
+    }
+
     pub fn attach(&mut self, id: ClientId, view: View) {
         self.views.push((id, view));
         self.fit();

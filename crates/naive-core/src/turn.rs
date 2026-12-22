@@ -269,6 +269,7 @@ impl Session {
         };
         self.turns
             .push(Turn::new(run, self.draft.clone(), self.draft_revision));
+        self.revision += 1;
         Some(Submission {
             conversation: self.conversation.clone(),
             run,
@@ -367,6 +368,7 @@ impl Session {
                 turn.finish(outcome);
             }
         }
+        self.revision += 1;
         true
     }
 }

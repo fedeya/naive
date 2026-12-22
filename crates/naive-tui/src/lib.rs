@@ -34,6 +34,8 @@ pub struct Tui {
     inputs: mpsc::Receiver<Input>,
     // Input that arrived with a new layout waits until that layout is drawn.
     deferred: Option<Event>,
+    /// Read while looking for more steps of the wheel.
+    next_input: Option<Input>,
     hits: Hits,
     children: HashMap<TerminalSpec, terminal::Terminal>,
     pending: PendingKeys,
@@ -50,6 +52,7 @@ impl Tui {
             screen: screen::Screen::new(),
             inputs,
             deferred: None,
+            next_input: None,
             hits: Hits::default(),
             children: HashMap::new(),
             pending: PendingKeys::default(),
@@ -197,6 +200,24 @@ impl Tui {
         self.hits.navigate(app, direction)
     }
 
+    /// Take the wheel events that wait behind this one, so that a slow frame
+    /// never leaves a line of them scrolling after the hand has stopped.
+    fn wheel(&mut self, event: &Event) -> Option<Command> {
+        let commands = self.hits.wheel(event)?;
+        let mut steps = 1;
+        while steps < commands.len() && self.next_input.is_none() {
+            match self.inputs.try_recv() {
+                // The same position also means the same view.
+                Ok(Input::Event(id, next)) if next == *event && self.screen.is_latest(id) => {
+                    steps += 1;
+                }
+                Ok(other) => self.next_input = Some(other),
+                Err(_) => break,
+            }
+        }
+        commands.get(steps - 1).cloned()
+    }
+
     /// None requests a redraw for a local change (another size or cursor movement).
     pub async fn next_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
@@ -208,17 +229,21 @@ impl Tui {
             let mut event = if let Some(event) = self.deferred.take() {
                 event
             } else {
-                let input = tokio::select! {
-                    biased;
-                    input = self.inputs.recv() => match input {
-                        Some(input) => input,
-                        None => pending().await, // Nobody else can attach.
-                    },
-                    _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
-                        if self.preview_at.is_some() =>
-                    {
-                        self.preview_at = None;
-                        return None;
+                let input = if let Some(input) = self.next_input.take() {
+                    input
+                } else {
+                    tokio::select! {
+                        biased;
+                        input = self.inputs.recv() => match input {
+                            Some(input) => input,
+                            None => pending().await, // Nobody else can attach.
+                        },
+                        _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
+                            if self.preview_at.is_some() =>
+                        {
+                            self.preview_at = None;
+                            return None;
+                        }
                     }
                 };
                 match input {
@@ -306,6 +331,7 @@ impl Tui {
             }
             let previous = self.pending.prefix().len();
             let cmd = input::command(app, &self.hits, &mut self.pending, &event);
+            let cmd = self.wheel(&event).or(cmd);
             let current = self.pending.prefix().len();
             if current == 0 {
                 self.preview_at = None;

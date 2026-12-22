@@ -64,6 +64,8 @@ pub struct Session {
     seen_activity: usize,
     /// Each load replaces the turns, including finished ones.
     pub history_revision: u64,
+    /// Advances with any change to the turns or to the state of their history.
+    pub revision: u64,
     /// Choices made for this session. The rest follow the defaults.
     pub options: Settings,
     pub options_revision: u64,
@@ -203,6 +205,7 @@ impl Workspace {
             updated_at,
             seen_activity: activity,
             history_revision: 0,
+            revision: 0,
             options,
             options_revision: 0,
             backend,
@@ -302,6 +305,7 @@ impl Workspace {
             s.conversation = conversation;
             s.turns.clear();
             s.history_revision += 1;
+            s.revision += 1;
         }
         s.title = title;
         s.activity = activity;
@@ -378,11 +382,8 @@ impl Workspace {
 
     /// Reserve a single reply until the provider resolves it or dispatch fails.
     pub fn respond(&mut self, response: Response) -> Option<Action> {
-        let turn = self
-            .sessions
-            .get_mut(response.run.session.0)?
-            .turns
-            .last_mut()?;
+        let session = self.sessions.get_mut(response.run.session.0)?;
+        let turn = session.turns.last_mut()?;
         if turn.id != response.run || !turn.active() {
             return None;
         }
@@ -394,6 +395,7 @@ impl Workspace {
             return None;
         }
         request.responding = true;
+        session.revision += 1;
         Some(Action::Respond(response))
     }
 
@@ -404,6 +406,7 @@ impl Workspace {
         }
         let conversation = session.conversation.clone()?;
         session.history = History::Loading;
+        session.revision += 1;
         session.seen_activity = session.activity;
         Some(Action::LoadHistory {
             session: id,
@@ -445,6 +448,7 @@ impl Workspace {
                     }
                     Err(reason) => s.history = History::Failed(reason),
                 }
+                s.revision += 1;
                 true
             }
         }
@@ -457,6 +461,7 @@ impl Workspace {
             }
             if session.history == History::Loading {
                 session.history = History::Failed(reason.into());
+                session.revision += 1;
             }
             if let Some(run) = session.active_turn().map(|t| t.id) {
                 session.apply(run, Change::Finished(Outcome::Failed(reason.into())));

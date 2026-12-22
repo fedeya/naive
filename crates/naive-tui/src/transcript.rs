@@ -7,7 +7,7 @@ use naive_ui::{TextFormat, TextRow, Workspace};
 use ratatui::{Frame, layout::Rect, style::Stylize, text::Line};
 
 use crate::{
-    input::{Hits, Scroll},
+    input::{Hits, Scroll, WHEEL, wheel_steps},
     view::{AMBER, LILAC, MINT, SELECTED, background_color, span_color, text_span},
 };
 
@@ -335,8 +335,12 @@ impl Transcripts {
             area,
             up: read(top.saturating_sub(1)),
             down: read(top + 1),
-            wheel_up: read(top.saturating_sub(3)),
-            wheel_down: read(top + 3),
+            wheel_up: wheel_steps(area.height)
+                .map(|n| read(top.saturating_sub(n * WHEEL)))
+                .collect(),
+            wheel_down: wheel_steps(area.height)
+                .map(|n| read(top + n * WHEEL))
+                .collect(),
             end: read(bottom),
         };
         // Find the keyboard target in the displayed viewport, even when the
@@ -488,7 +492,7 @@ mod tests {
             (scroll.unwrap(), first)
         };
         let (scroll, _) = render(&app, 20);
-        app.dispatch(scroll.wheel_up);
+        app.dispatch(scroll.wheel_up[0].clone());
         let (_, first) = render(&app, 20);
         assert_eq!(first, "t"); // two
         app.open("/b".into());

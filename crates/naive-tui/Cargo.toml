@@ -19,4 +19,5 @@ tokio.workspace = true
 
 [dev-dependencies]
 naive-runtime.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true

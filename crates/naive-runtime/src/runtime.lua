@@ -1,7 +1,8 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
 ---@field sessions? fun(): Naive.Session[]
----@field turns? fun(id: integer, last: integer, output: boolean): Naive.Turn[]?, string?
+---@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
+---@field revision? fun(id: integer): integer
 ---@type Naive.Lent
 local lent = ...
 
@@ -170,13 +171,21 @@ local function session_id(id)
 end
 
 ---@param id Naive.SessionId
----@param opts? {last?: integer, output?: boolean}
+---@param opts? {last?: integer, items?: integer, output?: boolean}
 ---@return Naive.Turn[]? turns
 ---@return string? reason
 function naive.sessions.turns(id, opts)
   opts = opts or {}
   local turns = assert(lent.turns, "sessions are only available while a callback runs")
-  return turns(session_id(id), opts.last or math.maxinteger, opts.output == true)
+  return turns(session_id(id), opts.last or math.maxinteger, opts.items or math.maxinteger,
+    opts.output == true)
+end
+
+---@param id Naive.SessionId
+---@return integer
+function naive.sessions.revision(id)
+  local revision = assert(lent.revision, "sessions are only available while a callback runs")
+  return revision(session_id(id))
 end
 
 ---@param id Naive.SessionId
