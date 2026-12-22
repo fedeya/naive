@@ -243,7 +243,7 @@ naive.g.backend = "claude"
 
 ### Model, reasoning and permissions
 
-In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
+The composer shows the agent and settings for the next prompt, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
 
 Codex and Claude Code share the same names for permissions.
 

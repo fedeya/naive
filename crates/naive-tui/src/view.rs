@@ -932,13 +932,14 @@ pub(super) mod tests {
                 .iter()
                 .find(|(id, _)| *id == app.panel())
                 .unwrap();
-            assert_eq!(area.height, 3);
+            assert_eq!(area.height, 4);
             assert_eq!(buffer[(area.x, area.y)].bg, palette.bg("base"));
             let area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
             let cell = |dy: u16| &buffer[(area.x + 2, area.y + dy)];
             for x in area.left()..area.right() {
                 assert_eq!(buffer[(x, area.y)].symbol(), " ");
                 assert_eq!(buffer[(x, area.y)].bg, palette.bg("composer"));
+                assert_eq!(buffer[(x, area.bottom() - 1)].bg, palette.bg("composer"));
             }
             assert_eq!(cell(1).symbol(), "x");
             assert_eq!(buffer[(0, 15)].bg, expected);

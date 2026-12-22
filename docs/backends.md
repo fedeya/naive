@@ -73,7 +73,7 @@ History is an ordered list of `{ prompt, items, status, error }` records. Each e
 
 ### Session options
 
-A backend can offer settings such as a model or a permission level. Naive shows them in the pickers, saves the choices and sends them with each prompt. It gives no option ID a special meaning.
+A backend can offer settings such as a model or a permission level. Naive shows them in the composer and the pickers, saves the choices and sends them with each prompt. It gives no option ID a special meaning.
 
 ```lua
 function api.options(publish)
