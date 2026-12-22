@@ -14,11 +14,11 @@ The [default Lua sidebar](ui.md#lua-workspace) shows the most recently updated s
 
 Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.
 
-A settled session loses nothing. Find it with `<leader>s` and continue whenever you like. Editing its draft or sending a prompt brings it back to the list, and so does pressing `<leader>d` again. Reading it does not.
+A settled session loses nothing. Find it with `<leader>s` and continue whenever you like. Sending a prompt brings it back to the list, and so does pressing `<leader>d` again. Reading it or editing its draft does not.
 
 Press `<leader>D` or run `:delete` to remove a session for good. Naive asks first, then forgets its title, draft, options and link to the conversation. The files stay where they are, including [its worktree](#where-new-sessions-run), and Codex or Claude Code keep their own copy of the conversation. Interrupt a turn in progress before settling or deleting its session.
 
-The [sessions module](../runtime/lua/naive/sessions.lua) decides what settled means. The rest of Naive only stores the [name of a stage](ui.md#session-stages) and when it was set.
+Settled is just the name of a [stage](ui.md#session-stages). The [sidebar](../runtime/lua/naive/components/sidebar.lua), the [shortcuts](../runtime/lua/naive/sessions.lua) and the [composer](../runtime/lua/naive/components/composer.lua) give it a meaning, all in Lua.
 
 ## Project sources
 

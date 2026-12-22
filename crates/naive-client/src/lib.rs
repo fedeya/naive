@@ -18,7 +18,7 @@ pub use windows::{Bounds, ViewState, WindowAction};
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
     ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
-    ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Stage, Status, Turn,
+    ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Status, Turn,
 };
 use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};

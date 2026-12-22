@@ -163,7 +163,7 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 
 ### Session stages
 
-A stage is any name you choose. The host saves it as `stage` with the time in `staged_at` and gives it no meaning. The bundled sidebar folds sessions whose stage is `settled` and whose `updated_at` is not newer, so new activity brings them back. This shortcut marks the current session for review.
+A stage is any name you choose. The host saves it as `stage` and gives it no meaning. The bundled sidebar folds sessions whose stage is `settled`, and the bundled composer clears that stage when you send a prompt. A custom composer can do the same by calling `set_stage(id)` before `submit(id)`. This shortcut marks the current session for review.
 
 ```lua
 naive.keymap.set("n", "gr", function()

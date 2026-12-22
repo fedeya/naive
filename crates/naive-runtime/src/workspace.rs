@@ -701,10 +701,7 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("status", Activity::of(s).name())?;
     item.set("ready", s.setup.is_none())?;
     item.set("saved", s.conversation.is_some())?;
-    if let Some(stage) = &s.stage {
-        item.set("stage", stage.name.as_str())?;
-        item.set("staged_at", stage.since)?;
-    }
+    item.set("stage", s.stage.as_deref())?;
     let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);
     let preview: String = text
         .graphemes(true)

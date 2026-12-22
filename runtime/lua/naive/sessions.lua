@@ -3,13 +3,6 @@ local conversation = require("naive.conversation")
 
 local M = {}
 
----A settled session comes back on its own as soon as it has new activity.
----@param session Naive.Session
----@return boolean
-function M.is_settled(session)
-  return session.stage == "settled" and session.updated_at <= session.staged_at
-end
-
 ---Most recently updated first.
 ---@param a Naive.Session
 ---@param b Naive.Session
@@ -27,7 +20,7 @@ function M.split(sessions)
   ---@type Naive.Session[], Naive.Session[]
   local open, settled = {}, {}
   for _, session in ipairs(sessions) do
-    local list = M.is_settled(session) and settled or open
+    local list = session.stage == "settled" and settled or open
     list[#list + 1] = session
   end
   table.sort(open, M.by_activity)
@@ -80,7 +73,7 @@ function M.settle()
   local session = target()
   if not session then return end
   local title = naive.str.truncate(conversation.title(session), 40)
-  if M.is_settled(session) then
+  if session.stage == "settled" then
     naive.sessions.set_stage(session.id)
     return naive.notify("Reopened · " .. title)
   end
@@ -124,7 +117,7 @@ local function cycle(step)
   ---@type Naive.Session[], integer?
   local sessions, position = {}, nil
   for _, session in ipairs(naive.sessions.list()) do
-    if session.active or not M.is_settled(session) then
+    if session.active or session.stage ~= "settled" then
       sessions[#sessions + 1] = session
       if session.active then position = #sessions end
     end

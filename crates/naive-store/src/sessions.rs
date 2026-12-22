@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use naive_client::{Anchor, ConversationRef, SavedSession, SavedState, SessionLocks, Stage};
+use naive_client::{Anchor, ConversationRef, SavedSession, SavedState, SessionLocks};
 use sqlx::{Connection, SqliteConnection};
 
 use super::Store;
@@ -25,7 +25,6 @@ struct SessionRow {
     options: String,
     backend: Option<String>,
     stage: Option<String>,
-    staged_at: i64,
     deleted: bool,
 }
 
@@ -62,10 +61,7 @@ impl SessionRow {
             options: serde_json::from_str(&self.options)
                 .map_err(|e| sqlx::Error::Decode(e.into()))?,
             backend: self.backend,
-            stage: self.stage.map(|name| Stage {
-                name,
-                since: self.staged_at,
-            }),
+            stage: self.stage,
             deleted: self.deleted,
         })
     }
@@ -110,7 +106,7 @@ impl Store {
         sqlx::query_as::<_, SessionRow>(
             "SELECT s.id, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
                     s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
-                    s.stage, s.staged_at, s.deleted
+                    s.stage, s.deleted
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
         )
@@ -194,7 +190,7 @@ impl Store {
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
                     sqlx::query(
                         "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6, updated_at=?7,
-                           stage=?8, staged_at=?9 WHERE id=?1",
+                           stage=?8 WHERE id=?1",
                     )
                         .bind(id)
                         .bind(&record.draft)
@@ -203,8 +199,7 @@ impl Store {
                         .bind(options)
                         .bind(&record.backend)
                         .bind(record.updated_at)
-                        .bind(record.stage.as_ref().map(|s| &s.name))
-                        .bind(record.stage.as_ref().map_or(0, |s| s.since))
+                        .bind(&record.stage)
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -263,7 +258,7 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
         "UPDATE sessions SET deleted=1, directory=x'', project=NULL, pending=0, title=NULL,
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
-           backend=NULL, stage=NULL, staged_at=0 WHERE id=?1",
+           backend=NULL, stage=NULL WHERE id=?1",
         "DELETE FROM conversations WHERE session_id=?1",
     ] {
         sqlx::query(statement)

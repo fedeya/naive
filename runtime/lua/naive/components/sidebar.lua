@@ -19,7 +19,7 @@ local function render(session, state)
         state.selected and "accent" or "muted") },
     }
   end
-  local settled = organize.is_settled(session)
+  local settled = session.stage == "settled"
   local icon = conversation.icon(session)
   return {
     {

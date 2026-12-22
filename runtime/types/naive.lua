@@ -48,7 +48,6 @@
 ---@field updated_at integer Unix microseconds of last activity, or zero when unknown.
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
----@field staged_at? integer Unix microseconds when the stage was set.
 
 ---@class Naive.Turn
 ---@field index integer

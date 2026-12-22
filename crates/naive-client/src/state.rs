@@ -4,9 +4,7 @@ use std::path::PathBuf;
 
 use naive_core::Record;
 
-use super::{
-    Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings, Stage,
-};
+use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SavedState {
@@ -34,7 +32,7 @@ pub struct SavedSession {
     pub updated_at: i64,
     pub options: Settings,
     pub backend: Option<String>,
-    pub stage: Option<Stage>,
+    pub stage: Option<String>,
     pub deleted: bool,
 }
 

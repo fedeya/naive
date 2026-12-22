@@ -1,7 +1,7 @@
 use super::*;
 use naive_client::{
     Action, AgentEvent, Anchor, App, Change, Command, ConversationRef, Effect, HistoricalTurn, Msg,
-    Outcome, RunId, SavedSession, SavedState, Stage,
+    Outcome, RunId, SavedSession, SavedState,
 };
 
 fn reference(provider: &str, native_id: &str) -> ConversationRef {
@@ -31,10 +31,7 @@ fn two_projects() -> SavedState {
                 updated_at: 123456789,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: None,
-                stage: Some(Stage {
-                    name: "settled".into(),
-                    since: 123456790,
-                }),
+                stage: Some("settled".into()),
                 deleted: false,
             },
             SavedSession {
@@ -534,9 +531,7 @@ async fn a_stage_reaches_other_clients_but_only_its_owner_changes_it() {
     assert!(a.app.set_stage(id, Some("review".into())));
     a.save().await;
     b.sync().await;
-    let stage = b.app.sessions()[0].stage.as_ref().unwrap();
-    assert_eq!(stage.name, "review");
-    assert!(stage.since >= b.app.sessions()[0].updated_at);
+    assert_eq!(b.app.sessions()[0].stage.as_deref(), Some("review"));
 }
 
 #[tokio::test]

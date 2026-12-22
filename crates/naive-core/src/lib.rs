@@ -71,18 +71,11 @@ pub struct Session {
     pub options_revision: u64,
     /// Chosen before the first prompt. After that, the conversation decides.
     pub backend: Option<String>,
-    pub stage: Option<Stage>,
+    /// Where the session is in the user's workflow. Lua chooses the names and
+    /// what they mean.
+    pub stage: Option<String>,
     /// Only the empty slot is left.
     pub deleted: bool,
-}
-
-/// Where a session is in the user's workflow. Lua chooses the names and what
-/// they mean.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stage {
-    pub name: String,
-    /// Unix microseconds, comparable with the last activity.
-    pub since: i64,
 }
 
 impl Session {
@@ -184,7 +177,7 @@ pub struct Record {
     pub updated_at: i64,
     pub options: Settings,
     pub backend: Option<String>,
-    pub stage: Option<Stage>,
+    pub stage: Option<String>,
     pub deleted: bool,
 }
 
@@ -255,11 +248,9 @@ impl Workspace {
     }
 
     /// Record where a session is in the user's workflow. This is not activity.
-    pub fn set_stage(&mut self, id: SessionId, name: Option<String>) {
+    pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) {
         if let Some(session) = self.sessions.get_mut(id.0) {
-            // A clock that went back must not make the last activity look newer.
-            let since = now_micros().max(session.updated_at);
-            session.stage = name.map(|name| Stage { name, since });
+            session.stage = stage;
         }
     }
 

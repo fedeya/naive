@@ -383,7 +383,7 @@ fn organized() -> (Runtime, App, [Command; 3]) {
 }
 
 #[test]
-fn settled_sessions_fold_away_until_they_have_new_activity() {
+fn settled_sessions_fold_away_until_the_next_prompt() {
     let (mut runtime, mut app, [settle, _, next]) = organized();
     let update = runtime.update(&mut app, Msg::Command(settle.clone()));
     assert!(update.persist);
@@ -415,20 +415,31 @@ fn settled_sessions_fold_away_until_they_have_new_activity() {
     let mut fresh = parse("").unwrap().runtime;
     assert_eq!(ids(&mut fresh, &mut reopened), [4, 3, 1, 0, 2]);
 
-    // New activity brings it back, and so does the same key.
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    let draft = Command::SetDraft {
-        session: second,
-        text: "one more thing".into(),
-    };
-    run(&mut runtime, &mut app, draft);
-    assert_eq!(ids(&mut runtime, &mut app), [2, 4, 3, 1]);
+    // The same key brings it back, and so does a prompt, but not a draft.
     run(&mut runtime, &mut app, settle.clone());
-    run(&mut runtime, &mut app, Command::Focus(second));
-    assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
-    run(&mut runtime, &mut app, settle);
     assert_eq!(app.notice(), Some("Reopened · task 2"));
-    assert_eq!(ids(&mut runtime, &mut app), [2, 4, 3, 1]);
+    assert_eq!(ids(&mut runtime, &mut app), [4, 3, 2, 1]);
+    run(&mut runtime, &mut app, settle);
+    run(&mut runtime, &mut app, Command::Focus(second));
+    history(&mut runtime, &mut app, 2, "hello", "hi");
+    runtime.compose(&mut app, 100, 24);
+    run(&mut runtime, &mut app, Command::Insert);
+    let submit = Command::Input(app.panel(), naive_client::InputAction::Submit);
+    for (text, order) in [
+        (" ", vec![4, 3, 1, 0, 2]),
+        ("one more thing", vec![2, 4, 3, 1]),
+    ] {
+        let draft = Command::SetDraft {
+            session: second,
+            text: text.into(),
+        };
+        run(&mut runtime, &mut app, draft);
+        assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
+        let update = runtime.update(&mut app, Msg::Command(submit.clone()));
+        let sent = matches!(update.effect, Effect::Agent(Action::Submit(_)));
+        assert_eq!((sent, update.persist), (text != " ", text != " "));
+        assert_eq!(ids(&mut runtime, &mut app), order);
+    }
 }
 
 #[test]

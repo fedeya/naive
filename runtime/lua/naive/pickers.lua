@@ -1,6 +1,5 @@
 local checkouts = require("naive.checkouts")
 local conversation = require("naive.conversation")
-local organize = require("naive.sessions")
 
 ---@class Naive.Pickers
 local M = {}
@@ -67,7 +66,7 @@ function M.session_order(a, b)
   if a.active ~= b.active then return b.active end
   local waits, other = a.status == "needs_input", b.status == "needs_input"
   if waits ~= other then return waits end
-  local settled, done = organize.is_settled(a), organize.is_settled(b)
+  local settled, done = a.stage == "settled", b.stage == "settled"
   if settled ~= done then return done end
   if a.updated_at ~= b.updated_at then return a.updated_at > b.updated_at end
   if a.visited ~= b.visited then return a.visited > b.visited end
@@ -97,7 +96,7 @@ function M.sessions()
     search_detail = true,
     format_item = function(session)
       return conversation.title(session),
-        session.project .. (organize.is_settled(session) and " · settled" or "")
+        session.project .. (session.stage == "settled" and " · settled" or "")
           .. (session.active and " · current" or ""),
         conversation.icon(session)
     end,
