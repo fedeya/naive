@@ -243,6 +243,30 @@ fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
 }
 
 #[test]
+fn block_motion_reveals_a_prompt_when_only_its_padding_is_visible() {
+    let mut screen = Screen::new();
+    let run = screen.start("First");
+    for change in [
+        Change::Final {
+            item: "answer".into(),
+            text: ["line"; 7].join("\n"),
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+    }
+    screen.start("Second");
+    screen.keys("gg");
+    screen.keys("j");
+    assert!(!screen.render(120).1.join("").contains("› Second"));
+    screen.keys("j");
+    assert!(screen.render(120).1.join("").contains("› Second"));
+}
+
+#[test]
 fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
     let mut screen = Screen::new();
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/theme.lua");

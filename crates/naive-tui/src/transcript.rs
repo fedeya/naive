@@ -341,6 +341,14 @@ impl<'a> Rows<'a> {
         &chunk[index - start]
     }
 
+    // Every block has at least one content row after its optional spacing.
+    fn first_content(&self, mut index: usize) -> usize {
+        while matches!(self.get(index).part, Part::Padding | Part::Gap) {
+            index += 1;
+        }
+        index
+    }
+
     fn position(&self, at: Anchor) -> usize {
         let index = self
             .chunks
@@ -357,7 +365,7 @@ impl Layout {
         width: usize,
         expanded: &BTreeSet<Anchor>,
         ui: &impl Workspace,
-    ) -> Rows<'_> {
+    ) -> (Rows<'_>, &BTreeSet<Anchor>) {
         for &header in expanded {
             let item = &session.turns[header.turn].items[header.item - 1];
             let cached = self.bodies.entry(header).or_default();
@@ -386,7 +394,7 @@ impl Layout {
                 });
         }
         rows.push(&self.rows[from..]);
-        rows
+        (rows, &self.tools)
     }
 }
 
@@ -432,7 +440,7 @@ impl Transcripts {
         let state = app.panels.window(window);
         let empty = BTreeSet::new();
         let expanded = state.map_or(&empty, |v| &v.expanded);
-        let rows = layout.project(session, area.width.into(), expanded, ui);
+        let (rows, tools) = layout.project(session, area.width.into(), expanded, ui);
         let bottom = rows.len.saturating_sub(area.height.into());
         let position = app.view_anchor(window, session.id);
         let top = position.map_or(bottom, |p| rows.position(p).min(bottom));
@@ -441,16 +449,23 @@ impl Transcripts {
             .get((top + usize::from(area.height)).min(rows.len) - 1)
             .anchor;
         let header = |at: Anchor| Anchor { offset: 0, ..at };
-        let block = |target: Anchor, toggle: bool| Command::Block {
-            window,
-            session: session.id,
-            target,
-            toggle,
-            top: if target < first || target > last {
-                target
+        let page = usize::from(area.height);
+        let block = |target: Anchor, toggle: bool| {
+            let start = rows.position(target);
+            let focus = rows.first_content(start);
+            // A block can begin on screen while its first text is below it.
+            let top = if start < top || focus >= top + page {
+                rows.get(start.max((focus + 1).saturating_sub(page))).anchor
             } else {
                 first
-            },
+            };
+            Command::Block {
+                window,
+                session: session.id,
+                target,
+                toggle,
+                top,
+            }
         };
         let read = |start: usize| Command::Read {
             window,
@@ -469,7 +484,6 @@ impl Transcripts {
                 .collect(),
             end: read(bottom),
         };
-        let page = usize::from(area.height);
         if top > 0 {
             hits.transcript
                 .push((window, Binding::ScrollUp, scroll.up.clone()));
@@ -496,12 +510,8 @@ impl Transcripts {
             offset: usize::MAX,
             ..selected
         });
-        // Highlight text instead of the padding at the start of a block.
-        let mut highlight = start;
-        while highlight < end && matches!(rows.get(highlight).part, Part::Padding | Part::Gap) {
-            highlight += 1;
-        }
-        let previous = if start < top {
+        let highlight = rows.first_content(start);
+        let previous = if highlight < top {
             Some(start)
         } else {
             start.checked_sub(1)
@@ -582,12 +592,12 @@ impl Transcripts {
         }
         if state.is_some() {
             use std::ops::Bound::{Excluded, Unbounded};
-            if layout.tools.contains(&selected) {
+            if tools.contains(&selected) {
                 hits.transcript
                     .push((window, Binding::ToggleFold, block(selected, true)));
             }
-            let previous = layout.tools.range(..selected).next_back();
-            let next = layout.tools.range((Excluded(selected), Unbounded)).next();
+            let previous = tools.range(..selected).next_back();
+            let next = tools.range((Excluded(selected), Unbounded)).next();
             for (binding, at) in [(Binding::PreviousTool, previous), (Binding::NextTool, next)] {
                 if let Some(&at) = at {
                     hits.transcript.push((window, binding, block(at, false)));
@@ -797,7 +807,7 @@ mod tests {
             "▸ Thought for 12s"
         );
         let expanded = layout.tools.clone();
-        let rows = layout.project(session, 10, &expanded, &ui);
+        let (rows, _) = layout.project(session, 10, &expanded, &ui);
         assert_eq!(rows.get(5).line.text, "Done");
     }
 

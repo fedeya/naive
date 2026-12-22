@@ -194,8 +194,8 @@ fn dim_inactive(
     let line = palette.fg("line");
     let alert = palette.fg("warning");
     let bg = blend(original_bg, black, amount * 0.75);
-    let panel = blend(palette.bg("panel"), black, amount * 0.75);
-    let text = blend(palette.fg("text"), palette.fg("line"), amount);
+    let panel = blend(original_panel, black, amount * 0.75);
+    let text = blend(original_text, line, amount);
     let conversation = [registry.prompt(), registry.transcript()];
     for &(id, area) in panels {
         if id == focus || (conversation.contains(&focus) && conversation.contains(&id)) {
