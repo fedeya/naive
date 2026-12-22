@@ -26,7 +26,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
             x: 0,
             y: 10,
             width: 120,
-            height: 9
+            height: 10
         }
     );
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 2);
@@ -371,7 +371,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
         .as_ref()
         .unwrap();
     assert!(!view.border);
-    assert!(view.footer.is_some());
+    assert!(view.footer.is_none());
     assert_eq!(view.inset(), 2);
     assert_eq!(view.placeholder, "Write a message…");
     run(
@@ -978,9 +978,9 @@ fn modal_composer_grows_at_actual_width_and_caps_visible_rows() {
         assert!(prompt.input.as_ref().unwrap().vim);
         prompt.bounds.height - u16::from(prompt.input.as_ref().unwrap().margin_top)
     };
-    assert_eq!(height("", 100), 3);
-    assert_eq!(height("a\nb\n", 100), 5);
-    assert_eq!(height(&"🍊".repeat(34), 100), 4);
-    assert_eq!(height(&"🍊".repeat(34), 120), 3);
-    assert_eq!(height(&"x\n".repeat(25), 120), 8);
+    assert_eq!(height("", 100), 2);
+    assert_eq!(height("a\nb\n", 100), 4);
+    assert_eq!(height(&"🍊".repeat(34), 100), 3);
+    assert_eq!(height(&"🍊".repeat(34), 120), 2);
+    assert_eq!(height(&"x\n".repeat(25), 120), 7);
 }

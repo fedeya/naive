@@ -13,6 +13,7 @@ naive.transcript.blocks.prompt = {
 }
 
 -- Keep the bundled draft, keybindings and submission behavior.
+local conversation = require("naive.conversation")
 local composer = require("naive.components.composer")
 require("naive.defaults").setup {
   composer = function(ctx)
@@ -21,12 +22,14 @@ require("naive.defaults").setup {
     ---@cast input +Naive.Input
     input.height = 2
     input.padding, input.top, input.margin_top = 1, 0, 0
-    local footer = input.footer
-    if footer then
-      input.footer = function(width)
-        local fields = footer(width)
-        return { left = fields.right, right = fields.left }
+    local session = ctx.session
+    ---@cast session Naive.ActiveSession
+    input.footer = function()
+      local fields = { ui.span(conversation.agent(session.provider), "special") }
+      for _, option in ipairs(session.options) do
+        fields[#fields + 1] = ui.span(" · " .. option.label, "muted")
       end
+      return { left = fields }
     end
     return input
   end,
