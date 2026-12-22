@@ -1,0 +1,201 @@
+//! The daemon serves MCP on authenticated Unix streams. The adapter process
+//! forwards stdio so it never has to load Lua, open SQLite or look up focus.
+#![cfg(unix)]
+
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    net::Shutdown,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use naive_core::SessionId;
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
+use serde_json::{Value, json};
+use tokio::{
+    io::AsyncReadExt,
+    net::{UnixListener, UnixStream},
+    sync::{mpsc, oneshot},
+    task::JoinSet,
+    time::timeout,
+};
+
+const SOCKET: &str = "NAIVE_MCP_SOCKET";
+const TOKEN: &str = "NAIVE_MCP_TOKEN";
+
+pub fn proxy() -> io::Result<()> {
+    let missing = || io::Error::other("Start this MCP server from a Naive agent session");
+    let path = std::env::var_os(SOCKET).ok_or_else(missing)?;
+    let token = std::env::var(TOKEN).map_err(|_| missing())?;
+    if token.len() != 64 {
+        return Err(missing());
+    }
+    let mut socket = std::os::unix::net::UnixStream::connect(path)?;
+    socket.write_all(token.as_bytes())?;
+    let mut input = socket.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut input);
+        let _ = input.shutdown(Shutdown::Write);
+    });
+    io::copy(&mut socket, &mut io::stdout().lock())?;
+    Ok(())
+}
+
+pub struct Call {
+    pub session: SessionId,
+    pub name: String,
+    pub args: Value,
+    pub reply: oneshot::Sender<Result<Value, String>>,
+}
+
+#[derive(Clone)]
+struct Grant {
+    session: SessionId,
+    tools: Vec<Tool>,
+}
+
+type Grants = Arc<Mutex<HashMap<String, Grant>>>;
+
+pub struct Server {
+    path: PathBuf,
+    grants: Grants,
+    pub calls: mpsc::Receiver<Call>,
+}
+
+impl Server {
+    /// The workspace owns the private directory and removes it on shutdown.
+    pub fn start(dir: &Path) -> io::Result<Self> {
+        let path = dir.join("mcp.sock");
+        let listener = UnixListener::bind(&path)?;
+        let (tx, calls) = mpsc::channel(32);
+        let grants = Grants::default();
+        let active = grants.clone();
+        tokio::spawn(async move {
+            let mut clients = JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    Some(_) = clients.join_next(), if !clients.is_empty() => {}
+                    next = listener.accept(), if clients.len() < 256 => {
+                        let Ok((stream, _)) = next else { break };
+                        clients.spawn(serve(stream, active.clone(), tx.clone()));
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            path,
+            grants,
+            calls,
+        })
+    }
+
+    /// Keep the same credential across turns of a long-lived provider process.
+    pub fn configuration(&self, session: SessionId, tools: Vec<Value>) -> io::Result<Value> {
+        let tools: Vec<Tool> = serde_json::from_value(Value::Array(tools))?;
+        let mut grants = self.grants.lock().unwrap();
+        let token = if let Some((token, _)) = grants.iter().find(|(_, g)| g.session == session) {
+            token.clone()
+        } else {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        };
+        grants.insert(token.clone(), Grant { session, tools });
+        Ok(json!({
+            "command":std::env::current_exe()?,
+            "args":["mcp"],
+            "env":{(SOCKET):self.path,(TOKEN):token}
+        }))
+    }
+
+    pub fn retain(&self, live: impl Fn(SessionId) -> bool) {
+        self.grants
+            .lock()
+            .unwrap()
+            .retain(|_, grant| live(grant.session));
+    }
+}
+
+struct Bridge {
+    grant: Grant,
+    tx: mpsc::Sender<Call>,
+}
+
+async fn serve(mut stream: UnixStream, grants: Grants, tx: mpsc::Sender<Call>) {
+    let mut token = [0; 64];
+    let Ok(Ok(_)) = timeout(Duration::from_secs(5), stream.read_exact(&mut token)).await else {
+        return;
+    };
+    let Ok(key) = std::str::from_utf8(&token) else {
+        return;
+    };
+    let grant = grants.lock().unwrap().get(key).cloned();
+    let Some(grant) = grant else { return };
+    let bridge = Bridge { grant, tx };
+    if let Ok(Ok(service)) =
+        timeout(Duration::from_secs(15), bridge.serve(stream.into_split())).await
+    {
+        let _ = service.waiting().await;
+    }
+}
+
+impl ServerHandler for Bridge {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("naive", env!("CARGO_PKG_VERSION")))
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.grant.tools.clone()))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.grant
+            .tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if self.get_tool(&request.name).is_none() {
+            return Err(ErrorData::invalid_params("Unknown Naive tool", None));
+        }
+        let (reply, result) = oneshot::channel();
+        let call = Call {
+            session: self.grant.session,
+            name: request.name.into_owned(),
+            args: Value::Object(request.arguments.unwrap_or_default()),
+            reply,
+        };
+        self.tx
+            .try_send(call)
+            .map_err(|_| ErrorData::internal_error("Workspace unavailable", None))?;
+        let response = timeout(Duration::from_secs(30), result)
+            .await
+            .map_err(|_| ErrorData::internal_error("Naive tool timed out", None))?
+            .map_err(|_| ErrorData::internal_error("Naive tool cancelled", None))?;
+        Ok(match response {
+            Ok(value) if value.is_object() => CallToolResult::structured(value),
+            Ok(value) => CallToolResult::success(vec![ContentBlock::text(
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            )]),
+            Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
+        }
+        .into())
+    }
+}

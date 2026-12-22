@@ -33,6 +33,7 @@ struct SessionRow {
     options: String,
     backend: Option<String>,
     stage: Option<String>,
+    links: String,
     deleted: bool,
 }
 
@@ -84,6 +85,7 @@ impl SessionRow {
                 .map_err(|e| sqlx::Error::Decode(e.into()))?,
             backend: self.backend,
             stage: self.stage,
+            links: serde_json::from_str(&self.links).map_err(|e| sqlx::Error::Decode(e.into()))?,
             deleted: self.deleted,
         })
     }
@@ -128,7 +130,7 @@ impl Store {
         sqlx::query_as::<_, SessionRow>(
             "SELECT s.id, s.uuid, s.parent_uuid, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
                     s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
-                    s.stage, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
+                    s.stage, s.links, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
         )
@@ -241,6 +243,15 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                 }
+                if old.is_none_or(|o| o.links != record.links) {
+                    let links = serde_json::to_string(&record.links)
+                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                    sqlx::query("UPDATE sessions SET links=?2 WHERE id=?1")
+                        .bind(id)
+                        .bind(links)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let reference = record.conversation.as_ref();
                 if old.and_then(|s| s.conversation.as_ref()) != reference {
                     set_conversation(&mut tx, id, reference).await?;
@@ -312,7 +323,7 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
         "UPDATE sessions SET deleted=1, parent_uuid=NULL, directory=x'', project=NULL, pending=0, title=NULL,
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
-           backend=NULL, stage=NULL, last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
+           backend=NULL, stage=NULL, links='{}', last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
         "DELETE FROM conversations WHERE session_id=?1",
     ] {
         sqlx::query(statement)

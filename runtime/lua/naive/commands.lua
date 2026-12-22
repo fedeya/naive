@@ -1,3 +1,4 @@
+---@class Naive.Commands
 local M = {}
 
 ---@class Naive.Completion
@@ -13,8 +14,11 @@ local commands = {}
 ---Register a command independently of its shortcut.
 ---@param name string
 ---@param run fun()
----@param desc? string
-function M.add(name, run, desc)
+---@param opts? string|{desc?: string}
+function M.add(name, run, opts)
+  local desc = opts
+  if type(opts) == "table" then desc = opts.desc end
+  assert(desc == nil or type(desc) == "string", "expected a command description")
   assert(type(name) == "string" and name:match("^[%a][%w_-]*$"), "expected a command name")
   assert(type(run) == "function", "expected a command callback")
   assert(name ~= "set", "set is a built-in command")
@@ -22,6 +26,15 @@ function M.add(name, run, desc)
     assert(command.name ~= name, "duplicate command: " .. name)
   end
   commands[#commands + 1] = { name = name, run = run, desc = desc or "" }
+end
+
+---Use the first named command as a fallback label for a shortcut.
+---@param run fun()
+---@return string?
+function M.description(run)
+  for _, command in ipairs(commands) do
+    if command.run == run and command.desc ~= "" then return command.desc end
+  end
 end
 
 ---@param text string

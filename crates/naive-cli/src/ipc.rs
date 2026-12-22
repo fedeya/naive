@@ -90,7 +90,7 @@ pub struct Server {
     pub path: Option<PathBuf>,
     pub requests: mpsc::Receiver<Request>,
     #[cfg(unix)]
-    _dir: tempfile::TempDir,
+    pub directory: tempfile::TempDir,
 }
 
 #[cfg(not(unix))]
@@ -150,7 +150,7 @@ mod unix {
             Ok(Self {
                 path: Some(path),
                 requests,
-                _dir: dir,
+                directory: dir,
             })
         }
     }

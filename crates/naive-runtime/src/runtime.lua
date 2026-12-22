@@ -1,6 +1,6 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
----@field sessions? fun(): Naive.Session[]
+---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
 ---@field revision? fun(id: integer): integer
 ---@type Naive.Lent
@@ -24,9 +24,11 @@ local lent = ...
 ---@field backend? string
 ---@field draft? {id: integer, text?: string, submit?: boolean}
 ---@field focus? integer
+---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
 ---@field notice? string
+---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 ---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"
@@ -41,6 +43,9 @@ function naive.quit()
   request("quit", true)
 end
 
+naive.instructions = require("naive.instructions")
+naive.tools = require("naive.tools")
+naive.commands = require("naive.commands")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
 ---@param spec Naive.Float
@@ -143,10 +148,11 @@ function naive.requests.list()
   return displayed or {}
 end
 
+---@param opts? {writable?: boolean}
 ---@return Naive.Session[]
-function naive.sessions.list()
+function naive.sessions.list(opts)
   local list = assert(lent.sessions, "sessions are only available while a callback runs")
-  return list()
+  return list(opts and opts.writable or false)
 end
 
 ---@param item Naive.Request
@@ -238,6 +244,18 @@ function naive.sessions.set_stage(id, name)
   pending.stages = pending.stages or {}
   table.insert(pending.stages, { id = session_id(id), name = name })
 end
+
+---@param id Naive.SessionId
+---@param key string
+---@param state? string
+function naive.sessions.set_link(id, key, state)
+  assert(pending, "call this function from an action callback")
+  assert(type(key) == "string" and key ~= "", "expected a link key")
+  assert(state == nil or type(state) == "string" and state ~= "", "expected a link state")
+  pending.links = pending.links or {}
+  table.insert(pending.links, { id = session_id(id), key = key, state = state })
+end
+
 ---@param id Naive.SessionId
 function naive.sessions.promote(id)
   request("promote", session_id(id))
@@ -308,11 +326,24 @@ end
 ---@param float Naive.Float?
 ---@param ... unknown
 ---@return Naive.Pending
-return function(callback, requests, float, ...)
+local function invoke(callback, requests, float, ...)
   pending, displayed, shown = {}, requests, float
-  local ok, err = pcall(callback, ...)
+  local ok, value = pcall(callback, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
-  if not ok then error(err, 0) end
+  if not ok then error(value, 0) end
+  result.value = value
   return result
+end
+
+local finished = {}
+function naive.sessions.on_finish(callback)
+  assert(type(callback) == "function", "expected a turn callback")
+  finished[#finished + 1] = callback
+end
+
+return invoke, function(id)
+  for _, callback in ipairs(finished) do
+    naive.defer(0, function() callback(id) end, true)
+  end
 end

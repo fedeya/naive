@@ -39,6 +39,8 @@ pub struct Submission {
     pub directory: PathBuf,
     pub text: String,
     pub options: Settings,
+    /// Transient host settings for the provider. Never saved to a session.
+    pub integration: Option<Box<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +336,7 @@ impl Session {
             directory: self.directory.clone(),
             text,
             options: self.options.clone(),
+            integration: None,
         })
     }
 

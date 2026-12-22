@@ -37,6 +37,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve this agent session's Naive tools over MCP on stdio.
+    #[cfg(unix)]
+    Mcp,
     /// Control the focused Naive split from an embedded terminal.
     #[command(subcommand)]
     Window(crate::ipc::Window),
@@ -86,6 +89,8 @@ pub fn run() -> io::Result<()> {
         Source::discover()
     };
     match args.command {
+        #[cfg(unix)]
+        Some(Command::Mcp) => naive_mcp::proxy(),
         Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
         #[cfg(unix)]
         Some(Command::Stop { force }) => {

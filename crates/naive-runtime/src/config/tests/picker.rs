@@ -187,3 +187,43 @@ fn command_line_prefers_exact_names_and_quits_through_the_workspace() {
     assert_eq!(press(&mut rt, &mut app, "<CR>"), Effect::Quit);
     assert!(app.float().is_none());
 }
+
+#[test]
+fn default_commands_survive_deleted_keys_and_show_the_current_shortcut() {
+    let config = parse(
+        r#"
+        naive.keymap.del("n", "<leader>d")
+        naive.keymap.del("n", "<leader>ws")
+        naive.keymap.set("n", "gs", require("naive.windows").split_down)
+        "#,
+    )
+    .unwrap();
+    let mut app = App::default();
+    let mut rt = config.runtime;
+    run(&mut rt, &mut app, window_key(&config.keymap, ":"));
+    filter(&mut rt, &mut app, "split");
+    let row = &shown(&mut rt, &mut app).rows[0];
+    assert!(row.ends_with("Split down  gs"), "{row}");
+    filter(&mut rt, &mut app, "settle");
+    let row = &shown(&mut rt, &mut app).rows[0];
+    assert!(row.ends_with("Settle session"), "{row}");
+    press(&mut rt, &mut app, "<CR>");
+    assert_eq!(app.notice(), Some("Open a session first"));
+}
+
+#[test]
+fn command_descriptions_fill_missing_key_labels_in_either_order() {
+    let config = parse(
+        r#"
+        local function check() end
+        naive.keymap.set("n", "gc", check)
+        naive.commands.add("check", check, { desc = "Check project" })
+        naive.keymap.set("n", "gx", check, { desc = "My label" })
+        assert(naive.commands == require("naive.commands"))
+        "#,
+    )
+    .unwrap();
+    let labels: std::collections::HashMap<_, _> = config.keymap.continuations("g").collect();
+    assert_eq!(labels["c"], Some("Check project"));
+    assert_eq!(labels["x"], Some("My label"));
+}

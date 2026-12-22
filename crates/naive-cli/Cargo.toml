@@ -26,6 +26,7 @@ ratatui.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+naive-mcp.workspace = true
 
 [dev-dependencies]
 portable-pty.workspace = true

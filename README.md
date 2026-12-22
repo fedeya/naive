@@ -10,6 +10,10 @@ Run Codex and Claude Code in multiple projects from one terminal. Start a turn, 
 
 Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history.
 
+Codex and Claude Code can [use Naive tools and instructions](docs/agent-tools.md) configured in Lua. Type `:tools` or `:instructions` to inspect them.
+
+With GitHub CLI signed in, [track pull requests](docs/projects.md#track-github-pull-requests) from the sidebar. Run `:pr` in a session or let Naive find the PR for its worktree. When the last open PR merges, the session moves to **Settled**.
+
 Run `naive` in as many terminals as you like. They [show the same live workspace](docs/server.md), like tmux. Closing one leaves your agents and shells running. Run `naive` again to return.
 
 By default, the database is `~/.local/share/naive/naive.db` or `$XDG_DATA_HOME/naive/naive.db`. Drafts and [session titles](docs/persistence.md#session-titles) are stored in plain text. Set `NAIVE_DATA_DIR` to choose a different data directory.
@@ -66,7 +70,7 @@ To work without an agent, press `Esc` twice at the initial project picker. The f
 | `F12` | Toggle between Naive and the most recent terminal. |
 | `Ctrl-\` then `Ctrl-n` | Return to Naive from a terminal. Clicking its bottom bar also works. |
 
-The [Lua defaults](runtime/lua/naive/defaults/keymaps.lua) use your configured leader. Without a session, the shell and editor start in the directory where you launched Naive. The editor shortcuts require `nvim` on your `PATH`.
+The [Lua shortcuts](runtime/lua/naive/defaults/keymaps.lua) use your configured leader. The [commands](runtime/lua/naive/defaults/commands.lua) stay available through `:` when you change or remove their shortcuts. Without a session, the shell and editor start in the directory where you launched Naive. The editor shortcuts require `nvim` on your `PATH`.
 
 To navigate from Neovim straight to the agent, enable the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
 
@@ -318,8 +322,8 @@ local function dev()
     ]] },
   })
 end
-require("naive.commands").add("dev", dev, "Try this worktree")
-naive.keymap.set("n", "<leader>d", dev, { desc = "Try this worktree" })
+naive.commands.add("dev", dev, { desc = "Try this worktree" })
+naive.keymap.set("n", "<leader>d", dev)
 ```
 
 After a change, quit the inner Naive with `q` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.

@@ -1,4 +1,5 @@
 //! Lua configuration, view composition and callbacks for a single client.
+mod agent;
 pub mod config;
 mod float;
 mod runtime;

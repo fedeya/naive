@@ -189,6 +189,24 @@ impl Frames {
     }
 }
 
+#[cfg(unix)]
+fn agent_config(
+    runtime: &Runtime,
+    app: &App,
+    id: naive_client::SessionId,
+    server: &naive_mcp::Server,
+) -> Result<Box<serde_json::Value>, String> {
+    let (tools, instructions) = runtime.agent_config(app, id).map_err(|e| e.to_string())?;
+    let mut config = serde_json::json!({});
+    if let Some(text) = instructions {
+        config["instructions"] = text.into();
+    }
+    if !tools.is_empty() {
+        config["server"] = server.configuration(id, tools).map_err(|e| e.to_string())?;
+    }
+    Ok(Box::new(config))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn event_loop(
     tui: &mut Tui,
@@ -200,6 +218,8 @@ async fn event_loop(
     mut control: ipc::Server,
     connections: &mut server::Connections,
 ) -> io::Result<()> {
+    #[cfg(unix)]
+    let mut mcp = naive_mcp::Server::start(control.directory.path())?;
     let mut jobs = JoinSet::new();
     let mut processes = process::Processes::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
@@ -216,6 +236,8 @@ async fn event_loop(
         }
         let update = runtime.update(app, msg);
         if update.persist {
+            #[cfg(unix)]
+            mcp.retain(|id| app.sessions().get(id.index()).is_some_and(|s| !s.deleted));
             saves.send_replace(std::sync::Arc::new(app.saved_state()));
         }
         if update.redraw {
@@ -282,7 +304,24 @@ async fn event_loop(
                 // Sending a prompt reports the same failure without losing it.
                 let _ = host.connect(&name);
             }
-            Effect::Agent(action) => {
+            Effect::Agent(mut action) => {
+                #[cfg(unix)]
+                if let naive_client::Action::Submit(submit) = &mut action {
+                    match agent_config(&runtime, app, submit.run.session, &mcp) {
+                        Ok(config) => submit.integration = Some(config),
+                        Err(error) => {
+                            msg = Msg::Agent(naive_client::AgentEvent::Turn {
+                                run: submit.run,
+                                change: naive_client::Change::Finished(
+                                    naive_client::Outcome::Failed(format!(
+                                        "Agent configuration · {error}"
+                                    )),
+                                ),
+                            });
+                            continue;
+                        }
+                    }
+                }
                 // Never block the UI waiting for a full or disconnected transport.
                 if let Err(event) = host.send(app.backend(action.session()), action) {
                     msg = Msg::Agent(*event);
@@ -293,7 +332,9 @@ async fn event_loop(
             Effect::None => {}
         }
         msg = loop {
-            let idle = running(app, processes.len()).is_none() && jobs.is_empty();
+            let timer = runtime.next_timer().map(Instant::from_std);
+            let idle =
+                running(app, processes.len()).is_none() && jobs.is_empty() && !runtime.keep_alive();
             if connections.finished(tui.is_attached(), idle) {
                 return Ok(());
             }
@@ -305,6 +346,7 @@ async fn event_loop(
                 .current()
                 .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
             tokio::select! {
+                _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 // Keep the elapsed time of a visible setup moving.
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
@@ -327,6 +369,23 @@ async fn event_loop(
                     BackendEvent::Agent(event) => Msg::Agent(event),
                     BackendEvent::Disconnected(provider, reason) => Msg::Disconnected(provider, reason),
                 },
+                Some(call) = async {
+                    #[cfg(unix)]
+                    { mcp.calls.recv().await }
+                    #[cfg(not(unix))]
+                    { std::future::pending::<Option<()>>().await }
+                } => {
+                    #[cfg(unix)]
+                    if !call.reply.is_closed() {
+                        let before = app.organized();
+                        let result = runtime.call_tool(app, call.session, &call.name, call.args);
+                        if app.organized() != before {
+                            saves.send_replace(std::sync::Arc::new(app.saved_state()));
+                            frames.request(Instant::now(), true);
+                        }
+                        let _ = call.reply.send(result.map_err(|e| e.to_string()));
+                    }
+                }
                 Some(request) = control.requests.recv() => {
                     if let Some(cmd) = request.apply(tui, app, &mut runtime) {
                         break Msg::Command(cmd);

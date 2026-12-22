@@ -9,6 +9,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+naive-mcp = { path = "crates/naive-mcp" }
 naive-backend = { path = "crates/naive-backend" }
 naive-store = { path = "crates/naive-store" }
 naive-core = { path = "crates/naive-core" }

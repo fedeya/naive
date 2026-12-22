@@ -514,9 +514,18 @@ impl Protocol {
                     })]);
                 };
                 self.runs.insert(s.run, handle.clone());
-                self.api
-                    .get::<Function>("submit")?
-                    .call::<()>((handle, s.text, cwd, native_id, s.options))?;
+                let integration = s
+                    .integration
+                    .map(|data| self.lua.to_value(&data))
+                    .transpose()?;
+                self.api.get::<Function>("submit")?.call::<()>((
+                    handle,
+                    s.text,
+                    cwd,
+                    native_id,
+                    s.options,
+                    integration,
+                ))?;
             }
             Action::LoadHistory {
                 session,

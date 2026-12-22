@@ -1,0 +1,90 @@
+---@class Naive.Tools
+local M = {}
+local registry = {}
+
+---@param name string
+---@param spec Naive.Tool
+function M.register(name, spec)
+  assert(type(name) == "string" and #name <= 128 and name:match("^[%w_.-]+$"), "invalid tool name")
+  assert(type(spec.run) == "function" and type(spec.description) == "string", "expected a tool description and callback")
+  assert(not spec.input_schema or spec.input_schema.type == "object", "expected an object schema")
+  assert(not registry[name], "duplicate tool: " .. name)
+  if spec.instructions then
+    naive.instructions.add("tool." .. name, function(ctx)
+      if not ctx.tools[name] then return end
+      if type(spec.instructions) == "function" then return spec.instructions(ctx) end
+      return spec.instructions
+    end)
+  end
+  registry[name] = spec
+end
+
+function M.remove(name)
+  if registry[name] then
+    naive.instructions.remove("tool." .. name)
+    registry[name] = nil
+  end
+end
+
+function M.list()
+  local tools = {}
+  if naive.g.mcp == false then return tools end
+  for name, spec in pairs(registry) do
+    tools[#tools + 1] = {
+      name = name, description = spec.description,
+      inputSchema = spec.input_schema or { type = "object", properties = {}, additionalProperties = false },
+    }
+  end
+  table.sort(tools, function(a, b) return a.name < b.name end)
+  return tools
+end
+
+local function context(session, model)
+  local names = {}
+  for _, tool in ipairs(M.list()) do names[tool.name] = true end
+  return {
+    session = session.id, cwd = session.cwd, project = session.project, root = session.root,
+    backend = session.provider, model = model, links = session.links, tools = names,
+  }
+end
+
+function M.describe(session, model)
+  return M.list(), naive.instructions.resolve(context(session, model))
+end
+
+function M.call(session, model, name, args)
+  local spec = registry[name]
+  assert(naive.g.mcp ~= false and spec, "Unknown Naive tool")
+  local result = spec.run(context(session, model), args)
+  if result == nil then return "OK" end
+  return result
+end
+
+function M.show()
+  naive.ui.select(M.list(), {
+    header = "Naive MCP tools", empty = "No tools enabled", action = "close",
+    format_item = function(tool) return tool.name, tool.description end,
+    preview = function(tool) return tool.description end,
+  }, function() end)
+end
+
+function M.show_instructions()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then
+      local model
+      for _, option in ipairs(session.options or {}) do
+        if option.id == "model" then model = option.value end
+      end
+      local _, text = M.describe(session, model)
+      local lines = {}
+      for line in (text or ""):gmatch("[^\n]+") do lines[#lines + 1] = line end
+      return naive.ui.select(lines, {
+        header = "Naive instructions", empty = "No instructions", action = "close",
+        preview = function(line, size) return naive.ui.markdown(line, size.width) end,
+      }, function() end)
+    end
+  end
+  naive.notify("Open a session first")
+end
+
+return M

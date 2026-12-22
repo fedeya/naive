@@ -8,7 +8,7 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 
 | Owner | Durable data |
 |---|---|
-| SQLite `sessions` | UUIDv7, optional parent UUID, internal row ID, resolved working directory, project if it is another directory, title, draft, reading anchor and window size, finished turn count, last result and read marker, chosen agent and options, stage, and active conversation ID |
+| SQLite `sessions` | UUIDv7, optional parent UUID, internal row ID, resolved working directory, project if it is another directory, title, draft, reading anchor and window size, finished turn count, last result and read marker, chosen agent and options, stage, external links, and active conversation ID |
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `navigation` | Active and previous session IDs |
 | Codex or Claude Code | The conversation and its original turns and messages |
@@ -70,6 +70,8 @@ The [version 11 migration](../crates/naive-store/migrations/011_session_stage.sq
 The [version 12 migration](../crates/naive-store/migrations/012_session_result.sql) stores the last result, its completion time and the completion time of the last result the user saw. Opening a session acknowledges its result. Results that arrive in the current session are acknowledged immediately. Previewing a conversation leaves the marker alone. Sessions from older databases acquire their result on the first successful history read and start as read.
 
 The saved anchor counts turns from the start of the loaded window. Naive records its size when older pages remain, so reopening can restore the same window. An absolute anchor, including one from an older database, requires reading the full history.
+
+The [version 14 migration](../crates/naive-store/migrations/014_session_links.sql) adds a JSON object of [external links](ui.md#session-links-and-timers) to each session. Links and stage changes from one callback are saved in the same transaction. Deleting the session clears both.
 
 ## Restart behavior
 

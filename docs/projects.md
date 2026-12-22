@@ -34,6 +34,27 @@ Press `<leader>D` or run `:delete` to remove a session for good. Naive asks firs
 
 Settled is just the name of a [stage](ui.md#session-stages). The [sidebar](../runtime/lua/naive/components/sidebar.lua), the [shortcuts](../runtime/lua/naive/sessions.lua) and the [composer](../runtime/lua/naive/components/composer.lua) give it a meaning, all in Lua.
 
+## Track GitHub pull requests
+
+Codex and Claude Code can [link PRs through MCP](agent-tools.md#pull-requests) as soon as they create them.
+
+With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows their numbers and states, for example `#42 open`. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
+
+In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatically after a turn and checks saved sessions at startup and about every two minutes. Side chats share their parent's worktree, and sessions in the project directory can share a branch. In either case, use `:pr` or ask the agent to link the PR to choose which session tracks it. Automatic refreshes there only update existing links.
+
+The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. Keep the worktree on that branch until Naive sees the merge. If you remove the directory or switch branches, the sidebar can retain the last known state.
+
+A session moves to **Settled** when a linked PR changes from open to merged and no linked PR remains open. Closing without merging leaves the session active. So do a pending draft and a custom stage. Naive waits for the turn to finish, including any requests for approval. Opening an old branch with a merged PR or reopening a settled session cannot trigger the same merge again. Focus stays where it is.
+
+An open link keeps the [shared workspace](server.md) checking even after you detach. After three consecutive lookup failures, that session stops keeping the server up. Checks resume when you open Naive. Run `naive stop` to stop a detached workspace between checks.
+
+Use either setting in `init.lua` to change the defaults.
+
+```lua
+naive.g.auto_settle = false -- Show PR status and leave the stage alone.
+naive.g.github = false      -- Check only when you run :pr.
+```
+
 ## Project sources
 
 The [projects module](../runtime/lua/naive/projects.lua) has an ordered list of sources. By default, [zoxide](https://github.com/ajeetdsouza/zoxide) puts the directories you visit most at the top, and the directories under each `NAIVE_PROJECTS` root follow by name. Repeated paths appear once. Without zoxide, only the roots remain. Naive reads its ranking and never changes it.

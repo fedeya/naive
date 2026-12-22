@@ -36,6 +36,7 @@ fn two_projects() -> SavedState {
                 uuid: naive_client::Uuid::now_v7(),
                 parent_uuid: None,
                 stage: Some("settled".into()),
+                links: [("issue:42".into(), "done".into())].into(),
                 deleted: false,
             },
             SavedSession {
@@ -56,6 +57,7 @@ fn two_projects() -> SavedState {
                 uuid: naive_client::Uuid::now_v7(),
                 parent_uuid: None,
                 stage: None,
+                links: Default::default(),
                 deleted: false,
             },
         ],
@@ -544,12 +546,21 @@ async fn a_stage_reaches_other_clients_but_only_its_owner_changes_it() {
     let mut b = Client::open(dir.path()).await;
     let id = b.app.sessions()[0].id;
     assert!(!b.app.set_stage(id, Some("settled".into())));
+    assert!(!b.app.set_link(id, "issue:42".into(), Some("open".into())));
     assert!(!b.app.delete(id));
     assert!(b.app.notice().unwrap().contains("read only"));
     assert!(a.app.set_stage(id, Some("review".into())));
     a.save().await;
     b.sync().await;
     assert_eq!(b.app.sessions()[0].stage.as_deref(), Some("review"));
+    assert!(a.app.set_link(id, "issue:42".into(), Some("open".into())));
+    a.save().await;
+    b.sync().await;
+    assert_eq!(b.app.sessions()[0].links["issue:42"], "open");
+    assert!(a.app.set_link(id, "issue:42".into(), None));
+    a.save().await;
+    b.sync().await;
+    assert!(b.app.sessions()[0].links.is_empty());
 }
 
 #[tokio::test]
