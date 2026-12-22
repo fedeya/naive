@@ -597,6 +597,16 @@ end
 backend = {
   connect = connect,
   program = "claude",
+  title = function(_, project, prompt)
+    local title = require("naive.backends.title")
+    return {
+      command = {
+        "claude", "--print", "--safe-mode", "--no-session-persistence", "--tools", "",
+        "--model", "haiku", "--output-format", "json", "--json-schema", title.schema,
+      },
+      stdin = title.input(project, prompt),
+    }
+  end,
   capabilities = { history = true, interrupt = true, respond = true },
 }
 

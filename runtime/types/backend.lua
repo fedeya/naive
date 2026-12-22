@@ -96,7 +96,7 @@
 ---@field command string[]
 ---@field files? table<string, string>
 ---@field stdin string
----@field output string
+---@field output? string JSON file name. Omit to read JSON from stdout.
 
 ---@class Naive.WorkerExit
 ---@field code? integer Absent when a signal ended the program or it never started.

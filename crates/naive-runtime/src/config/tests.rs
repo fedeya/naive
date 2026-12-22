@@ -22,7 +22,7 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     let file = dir.path().join("init.lua");
     let mut pending = PendingKeys::default();
     let defaults = Source::Default(file.clone()).load().unwrap();
-    assert_eq!(defaults.title_model.as_deref(), Some("gpt-5.4-mini"));
+    assert_eq!(defaults.title_model.as_deref(), Some("gpt-6-luna"));
     let local = parse("naive.g.title_model = nil").unwrap();
     assert!(local.title_model.is_none());
     let defaults = defaults.keymap;

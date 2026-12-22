@@ -49,7 +49,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `program` | Optional executable for `naive doctor` to look for when there is no `command`. |
 | `capabilities` | Set `history`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
 | `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
-| `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state when the user enables titles. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
+| `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state by default. Set `output` to a JSON filename or omit it for JSON on stdout. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
 
 | Handler | Responsibility |
 |---|---|

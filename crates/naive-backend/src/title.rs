@@ -10,7 +10,7 @@ struct Job {
     command: Vec<String>,
     files: HashMap<String, String>,
     stdin: String,
-    output: String,
+    output: Option<String>,
 }
 
 impl Provider {
@@ -66,7 +66,7 @@ impl Job {
         for (name, text) in self.files {
             fs::write(dir.path().join(filename(&name)?), text).await?;
         }
-        let output = dir.path().join(filename(&self.output)?);
+        let output = self.output.as_deref().map(filename).transpose()?;
         let (program, args) = self
             .command
             .split_first()
@@ -75,22 +75,34 @@ impl Job {
             .current_dir(dir.path())
             .args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(if output.is_some() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         stdin.write_all(self.stdin.as_bytes()).await?;
         drop(stdin);
-        if !child.wait().await?.success() {
+        let result = child.wait_with_output().await?;
+        if !result.status.success() {
             return Err(io::Error::other("Title generation failed"));
         }
-        fs::read(output).await
+        match output {
+            Some(file) => fs::read(dir.path().join(file)).await,
+            None => Ok(result.stdout),
+        }
     }
 }
 
 fn parse_title(bytes: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
+    if value.get("is_error") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let value = value.get("structured_output").unwrap_or(&value);
     let title = value.get("title")?.as_str()?.trim();
     if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
         return None;
@@ -117,6 +129,41 @@ mod tests {
         }
         assert_eq!(parse_title(b"unstructured"), None);
         assert_eq!(parse_title(br#"{"title":true}"#), None);
+    }
+
+    #[tokio::test]
+    async fn claude_titles_use_an_isolated_haiku_request_and_read_structured_stdout() {
+        let provider = Provider {
+            name: "claude".into(),
+            module: "naive.backends.claude".into(),
+            path: String::new(),
+        };
+        let mut job = provider
+            .title_job("gpt-6-luna".into(), "proj".into(), "first message".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.command[..2], ["claude", "--print"]);
+        for flag in ["--safe-mode", "--no-session-persistence", "--json-schema"] {
+            assert!(job.command.iter().any(|arg| arg == flag));
+        }
+        for pair in [
+            ["--tools", ""],
+            ["--model", "haiku"],
+            ["--output-format", "json"],
+        ] {
+            assert!(job.command.windows(2).any(|args| args == pair));
+        }
+        let input: Value = serde_json::from_str(job.stdin.lines().last().unwrap()).unwrap();
+        assert_eq!(input["first_message"], "first message");
+        assert_eq!(input["project"], "proj");
+        job.command = vec!["cat".into()];
+        job.stdin = r#"{"is_error":false,"structured_output":{"title":"Session search"}}"#.into();
+        let result = job.run().await.unwrap();
+        assert_eq!(parse_title(&result).as_deref(), Some("Session search"));
+        assert_eq!(
+            parse_title(br#"{"is_error":true,"structured_output":{"title":"Error"}}"#),
+            None
+        );
     }
 
     #[test]
