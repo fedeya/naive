@@ -920,6 +920,36 @@ fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &st
 }
 
 #[test]
+fn idle_open_pr_settles_before_the_next_worktree_scan() {
+    use std::time::{Duration, Instant, SystemTime};
+
+    let (mut runtime, app, _) = restored(2);
+    let mut state = app.saved_state();
+    state.sessions[0].project = Some("/work/project".into());
+    state.sessions[0].updated_at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as i64;
+    let (mut app, _) = App::restore(state);
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    assert!(runtime.next_timer().unwrap() <= Instant::now() + Duration::from_secs(15));
+
+    // An older session with its own PR should wait for the regular scan.
+    app.set_link(
+        app.sessions()[1].id,
+        PR.replace("/42", "/43"),
+        Some("open".into()),
+    );
+    let merged = open.replace("OPEN", "MERGED");
+    assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
+    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+    assert!(runtime.process_requests().is_empty());
+    assert!(runtime.keep_alive());
+    assert!(runtime.next_timer().unwrap() > Instant::now() + Duration::from_secs(90));
+}
+
+#[test]
 fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
     let (mut runtime, mut app) = worktree();
     let open = format!("feature\t{PR}\tOPEN\n");

@@ -40,7 +40,7 @@ Codex and Claude Code can [link PRs through MCP](agent-tools.md#pull-requests) a
 
 With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows their numbers and states, for example `#42 open`. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
 
-In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatically after a turn and checks saved sessions at startup and about every two minutes. Side chats share their parent's worktree, and sessions in the project directory can share a branch. In either case, use `:pr` or ask the agent to link the PR to choose which session tracks it. Automatic refreshes there only update existing links.
+In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatically after a turn and checks saved sessions at startup and about every two minutes. For five minutes after session activity, Naive checks linked PRs about every 15 seconds while the session is idle. A failed lookup returns that session to the normal schedule. Side chats share their parent's worktree, and sessions in the project directory can share a branch. In either case, use `:pr` or ask the agent to link the PR to choose which session tracks it. Automatic refreshes there only update existing links.
 
 The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. Keep the worktree on that branch until Naive sees the merge. If you remove the directory or switch branches, the sidebar can retain the last known state.
 
