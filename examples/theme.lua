@@ -11,7 +11,6 @@ naive.transcript.blocks.prompt = {
   prefix = ui.span("You  ", "aqua", true),
   margin = 1, padding = 1, before = 1, after = 1,
 }
-naive.transcript.blocks.message = { margin = 2, before = 1 }
 
 -- Keep the bundled draft, keybindings and submission behavior.
 local composer = require("naive.components.composer")

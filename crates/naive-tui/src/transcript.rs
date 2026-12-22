@@ -359,6 +359,12 @@ impl<'a> Rows<'a> {
 }
 
 impl Layout {
+    // Keep the gap cached for the next block, but don't draw it above the composer.
+    fn visible_rows(&self) -> &[Row] {
+        let end = self.rows.len().saturating_sub(trailing_gap(&self.rows));
+        &self.rows[..end]
+    }
+
     fn project(
         &mut self,
         session: &Session,
@@ -393,7 +399,7 @@ impl Layout {
                     r.anchor.turn == header.turn && r.anchor.item == header.item
                 });
         }
-        rows.push(&self.rows[from..]);
+        rows.push(&self.visible_rows()[from..]);
         (rows, &self.tools)
     }
 }
@@ -717,14 +723,14 @@ mod tests {
         let ui = bundled();
         let mut layout = Layout::default();
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 7);
-        let reply = layout.rows.last().unwrap().line.text.as_ptr();
+        assert_eq!(layout.visible_rows().len(), 7);
+        let reply = layout.visible_rows().last().unwrap().line.text.as_ptr();
         app.update(event(Change::Delta {
             item: "call".into(),
             text: "🍊".repeat(10000) + "\nfirst\nsecond\x1b\n",
         }));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 9);
+        assert_eq!(layout.visible_rows().len(), 9);
         assert_eq!(layout.rows[5].line.text, "  first");
         assert_eq!(layout.rows[6].line.text, "  second ");
         assert!(layout.rows.iter().all(|r| !r.line.text.contains('\x1b')));
@@ -736,7 +742,7 @@ mod tests {
         );
         app.update(tool(ItemStatus::Failed, Some("error".into())));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 8);
+        assert_eq!(layout.visible_rows().len(), 8);
         assert!(layout.rows[4].line.text.contains("failed"));
         assert_eq!(layout.rows[5].line.text, "  error");
         assert_eq!(layout.rows[7].line.text, "response");
@@ -850,7 +856,7 @@ mod tests {
         let mut layout = Layout::default();
         let mut texts = |app: &App| -> Vec<String> {
             layout.refresh(app.current().unwrap(), 40, &ui);
-            let rows = &layout.rows;
+            let rows = layout.visible_rows();
             assert!(rows.windows(2).all(|w| w[0].anchor < w[1].anchor));
             rows.iter().map(|r| r.line.text.clone()).collect()
         };
@@ -867,6 +873,6 @@ mod tests {
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", "", ""]);
+        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", ""]);
     }
 }

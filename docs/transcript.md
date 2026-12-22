@@ -10,6 +10,7 @@ Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggl
 
 ```text
 I'll check how position is restored.
+
   ▸ Read    crates/naive-store/src/sessions.rs
   ▸ Search  anchor_item in crates/
   ▾ Shell   cargo test -p naive-store                  failed · exit 101

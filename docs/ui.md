@@ -403,7 +403,7 @@ prompt.top, prompt.bottom = 0, 0
 naive.transcript.blocks.message.before = 1
 ```
 
-The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and replies separately. Each block accepts a `background` name and a first-line `prefix` span. Wrapped lines align with the text after the prefix. The horizontal `margin` sits outside the background and `padding` sits inside it. Both are measured in columns per side. Use `top` and `bottom` for rows inside the background, and `before` and `after` for blank rows outside it. Adjacent gaps use the larger value. Set `naive.transcript.gutter` to change the horizontal margin of tool and thinking blocks.
+The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and replies separately. Each block accepts a `background` name and a first-line `prefix` span. Wrapped lines align with the text after the prefix. The horizontal `margin` sits outside the background and `padding` sits inside it. Both are measured in columns per side. Use `top` and `bottom` for rows inside the background, and `before` and `after` for blank rows outside it. Adjacent gaps use the larger value. Gaps only appear between blocks. Set `naive.transcript.gutter` to change the horizontal margin of tool and thinking blocks.
 
 Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that also moves the model to the left side of the composer.
 

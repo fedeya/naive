@@ -352,6 +352,56 @@ fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
 }
 
 #[test]
+fn a_single_gap_separates_replies_from_consecutive_tools() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    let read = |name: &str| {
+        Change::Item(ItemSnapshot {
+            id: name.into(),
+            info: ItemInfo {
+                kind: "command".into(),
+                status: ItemStatus::Completed,
+                title: format!("Read {name}"),
+                data: serde_json::json!({}),
+            },
+            text: None,
+        })
+    };
+    for change in [
+        Change::Final {
+            item: "intro".into(),
+            text: "Checking both files.".into(),
+        },
+        read("alpha"),
+        read("beta"),
+        Change::Final {
+            item: "reply".into(),
+            text: "Both match.".into(),
+        },
+    ] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+        screen.render(60);
+    }
+    let (_, lines) = screen.render(60);
+    let rows: Vec<_> = lines[4..10].iter().map(|s| s.trim()).collect();
+    assert_eq!(
+        rows,
+        [
+            "Checking both files.",
+            "",
+            "▸ Read alpha",
+            "▸ Read beta",
+            "",
+            "Both match."
+        ]
+    );
+}
+
+#[test]
 fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect the output");
