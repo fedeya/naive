@@ -9,6 +9,7 @@ local lent = ...
 ---@class Naive.Pending
 ---@field float? Naive.Float
 ---@field close? boolean
+---@field quit? boolean
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
@@ -21,7 +22,7 @@ local lent = ...
 ---@field notice? string
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -29,6 +30,11 @@ local function request(key, value)
   pending[key] = value
 end
 
+function naive.quit()
+  request("quit", true)
+end
+
+naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
 ---@param spec Naive.Float
 function naive.ui.float(spec)

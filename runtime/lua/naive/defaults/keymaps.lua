@@ -1,42 +1,55 @@
 ---@type Naive.Pickers
 local pickers = require("naive.pickers")
-naive.keymap.set("n", "<leader>p", pickers.projects, { desc = "Switch project" })
-naive.keymap.set("n", "<leader>s", pickers.sessions, { desc = "Find session" })
-naive.keymap.set("n", "<leader>n", pickers.new_session, { desc = "New session" })
-naive.keymap.set("n", "<leader>o", pickers.open, { desc = "Terminal / nvim" })
-naive.keymap.set("n", "<leader>t", pickers.shell, { desc = "Open shell" })
-naive.keymap.set("n", "<leader>e", pickers.editor, { desc = "Open Neovim" })
+local commands = require("naive.commands")
+local map = naive.keymap.set
+
+---@param id string
+---@param keys string
+---@param run fun()
+---@param name string
+local function command(id, keys, run, name)
+  map("n", keys, run, { desc = name })
+  commands.add(id, run, name)
+end
+
+map("n", ":", commands.open, { desc = "Commands" })
+command("new", "<leader>n", pickers.new_session, "New session")
+command("sessions", "<leader>s", pickers.sessions, "Find session")
+command("projects", "<leader>p", pickers.projects, "Switch project")
+command("open", "<leader>o", pickers.open, "Terminal / nvim")
+command("shell", "<leader>t", pickers.shell, "Open shell")
+command("edit", "<leader>e", pickers.editor, "Open Neovim")
 
 -- Vim owns plain keys while the prompt has text. These leader keys work there too.
-naive.keymap.set("n", "<leader>ay", naive.requests.approve, { desc = "Approve request" })
-naive.keymap.set("n", "<leader>an", naive.requests.decline, { desc = "Decline request" })
+map("n", "<leader>ay", naive.requests.approve, { desc = "Approve request" })
+map("n", "<leader>an", naive.requests.decline, { desc = "Decline request" })
 -- Hints show the last key of an action.
-naive.keymap.set("n", "y", naive.requests.approve, { desc = "Approve request" })
-naive.keymap.set("n", "n", naive.requests.decline, { desc = "Decline request" })
-naive.keymap.set("n", "<leader>r", pickers.requests, { desc = "Pending requests" })
+map("n", "y", naive.requests.approve, { desc = "Approve request" })
+map("n", "n", naive.requests.decline, { desc = "Decline request" })
+command("requests", "<leader>r", pickers.requests, "Pending requests")
 
 naive.g.which_key_groups = { ["<leader>w"] = "Windows", ["<leader>a"] = "Agent" }
 
 ---@type Naive.Windows
 local windows = naive.windows
-local map = naive.keymap.set
-map("n", "<leader>aa", function() pickers.options() end, { desc = "All options" })
+command("options", "<leader>aa", function() pickers.options() end, "All options")
 map("n", "<leader>am", function() pickers.options("model") end, { desc = "Model" })
 map("n", "<leader>ar", function() pickers.options("reasoning") end, { desc = "Reasoning" })
 map("n", "<leader>ap", function() pickers.options("permissions") end, { desc = "Permissions" })
-map("n", "<leader>wt", function()
+command("split", "<leader>ws", function() windows.split("down") end, "Split down")
+command("splitsh", "<leader>wt", function()
   naive.terminals.open({ split = "down" })
-end, { desc = "Shell below" })
-map("n", "<leader>we", function()
+end, "Shell below")
+command("splitedit", "<leader>we", function()
   naive.terminals.open({ command = { "nvim", "." }, split = "right" })
-end, { desc = "Neovim right" })
-map("n", "<leader>wv", function() windows.split("right") end, { desc = "Split right" })
-map("n", "<leader>ws", function() windows.split("down") end, { desc = "Split down" })
-map("n", "<leader>wc", windows.close, { desc = "Close window" })
-map("n", "<leader>wz", windows.zoom, { desc = "Toggle zoom" })
-map("n", "<leader>wx", windows.swap, { desc = "Swap windows" })
-map("n", "<leader>w+", function() windows.resize(10) end, { desc = "Grow window" })
-map("n", "<leader>w-", function() windows.resize(-10) end, { desc = "Shrink window" })
-map("n", "[t", windows.previous_turn, { desc = "Previous turn" })
-map("n", "]t", windows.next_turn, { desc = "Next turn" })
-map("n", "v", windows.select_turn, { desc = "Select turn" })
+end, "Neovim right")
+command("vsplit", "<leader>wv", function() windows.split("right") end, "Split right")
+command("close", "<leader>wc", windows.close, "Close window")
+command("zoom", "<leader>wz", windows.zoom, "Toggle zoom")
+command("swap", "<leader>wx", windows.swap, "Swap windows")
+command("grow", "<leader>w+", function() windows.resize(10) end, "Grow window")
+command("shrink", "<leader>w-", function() windows.resize(-10) end, "Shrink window")
+command("prevturn", "[t", windows.previous_turn, "Previous turn")
+command("nextturn", "]t", windows.next_turn, "Next turn")
+command("selectturn", "v", windows.select_turn, "Select turn")
+commands.add("quit", naive.quit, "Quit Naive")

@@ -431,6 +431,9 @@ impl Runtime {
         if pending.contains_key("close")? {
             app.close_float();
         }
+        if pending.contains_key("quit")? {
+            return Ok(app.dispatch(Command::Quit));
+        }
         let effect = if let Some(choices) = options {
             if window.is_some()
                 || draft.is_some()

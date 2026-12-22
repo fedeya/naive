@@ -49,6 +49,33 @@ require("naive.defaults").setup {
 
 The renderer receives the literal typed `ctx.prefix`, the available content size in cells (`ctx.width`, `ctx.height`), and `ctx.matches`. Each match has the remaining `keys` and an optional `desc`. Return `nil` to hide the preview or `{ title = "Actions", lines = { "First line", { naive.ui.span("Second line", "accent") } } }`. Use `naive.str.width(text)` to align text by terminal cells. The preview also works with a custom `ui.root`.
 
+## Command line
+
+Press `:` in normal mode to open the floating command line. Type a command and press `Enter`, or use the suggestions as you go.
+
+1. Type `:set ` with a trailing space to see the active session’s [backend options](backends.md#session-options) and their current values.
+2. Type `rea` and press `Tab` to complete `:set reasoning=`. A dot marks the current value.
+3. Choose a level with the arrow keys or `Ctrl-n` and `Ctrl-p`. Press `Enter` to apply it. You can also type `:set reasoning=high` or `:set reasoning high` if the model supports that level.
+
+`Tab` fills in the highlighted suggestion without running it. `Enter` or a click runs it, or fills in the next part if the command needs another argument. `Esc` cancels. An unknown command or value stays in the field for editing.
+
+Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. `:quit` behaves like `q` in normal mode.
+
+### Lua commands
+
+Register a function in `init.lua` to add a command. Binding the same function to a key is optional. The command line shows the configured shortcut when available.
+
+```lua
+local commands = require("naive.commands")
+local function edit_config()
+  require("naive.pickers").editor(os.getenv("HOME") .. "/.config/naive")
+end
+commands.add("config", edit_config, "Edit Naive config")
+naive.keymap.set("n", "<leader>fc", edit_config, { desc = "Edit Naive config" })
+```
+
+To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives `commands.complete`, a function that takes the text after the colon and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
+
 ## Lua pickers
 
 The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](../README.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project header and the **New session** button.
