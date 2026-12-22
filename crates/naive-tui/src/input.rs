@@ -62,6 +62,21 @@ impl Hits {
             .map(|(id, _)| *id)
     }
 
+    /// What each number of wheel steps does at the position of this event.
+    pub fn wheel(&self, event: &Event) -> Option<&[Command]> {
+        let Event::Mouse(mouse) = event else {
+            return None;
+        };
+        let point = Position::new(mouse.column, mouse.row);
+        let scroll = self.scroll(self.panel_at(point)?)?;
+        let steps = match mouse.kind {
+            MouseEventKind::ScrollUp => &scroll.wheel_up,
+            MouseEventKind::ScrollDown => &scroll.wheel_down,
+            _ => return None,
+        };
+        scroll.area.contains(point).then_some(steps)
+    }
+
     fn scroll(&self, panel: PanelId) -> Option<&Scroll> {
         self.scrolls
             .iter()
@@ -117,9 +132,19 @@ pub struct Scroll {
     pub area: Rect,
     pub up: Command,
     pub down: Command,
-    pub wheel_up: Command,
-    pub wheel_down: Command,
+    /// Where one, two or more steps of the wheel lead, up to about a page. Steps
+    /// that wait in line share a frame. There is always at least one.
+    pub wheel_up: Vec<Command>,
+    pub wheel_down: Vec<Command>,
     pub end: Command,
+}
+
+/// Rows per step of the mouse wheel.
+pub const WHEEL: usize = 3;
+
+/// How many steps of the wheel can share a frame in a view of this height.
+pub fn wheel_steps(height: u16) -> std::ops::RangeInclusive<usize> {
+    1..=(usize::from(height) / WHEEL).max(1)
 }
 
 pub fn command(
@@ -149,15 +174,7 @@ pub fn command(
                     hits.panel_at(point).map(Command::FocusPanel)
                 }),
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let point = Position::new(mouse.column, mouse.row);
-                let scroll = hits.scroll(hits.panel_at(point)?)?;
-                scroll.area.contains(point).then(|| {
-                    if mouse.kind == MouseEventKind::ScrollUp {
-                        scroll.wheel_up.clone()
-                    } else {
-                        scroll.wheel_down.clone()
-                    }
-                })
+                hits.wheel(event)?.first().cloned()
             }
             _ => None,
         },

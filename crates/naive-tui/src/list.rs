@@ -47,8 +47,8 @@ pub fn draw(
             area: Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
             up: select(&nav.up),
             down: select(&nav.down),
-            wheel_up: select(&nav.up),
-            wheel_down: select(&nav.down),
+            wheel_up: vec![select(&nav.up)],
+            wheel_down: vec![select(&nav.down)],
             end: select(&nav.last),
         },
     ));

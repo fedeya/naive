@@ -15,7 +15,7 @@ use tui_input::Input;
 use crate::{
     Appearance,
     editor::Editors,
-    input::{Hits, Scroll},
+    input::{Hits, Scroll, WHEEL, wheel_steps},
     transcript::Transcripts,
 };
 use naive_client::{
@@ -247,13 +247,15 @@ fn text_panel(
         step,
         height: usize::from(inner.height),
     };
+    let steps = || wheel_steps(inner.height);
+    let rows = |steps: usize| (steps * WHEEL) as isize;
     Scroll {
         area,
         up: scroll(-1),
         down: scroll(1),
         end: scroll(isize::MAX),
-        wheel_up: scroll(-3),
-        wheel_down: scroll(3),
+        wheel_up: steps().map(|n| scroll(-rows(n))).collect(),
+        wheel_down: steps().map(|n| scroll(rows(n))).collect(),
     }
 }
 

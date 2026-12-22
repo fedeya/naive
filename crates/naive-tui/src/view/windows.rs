@@ -158,6 +158,82 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     );
 }
 
+#[tokio::test]
+async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
+    use crate::{Input, Tui, View};
+    use futures_util::FutureExt;
+
+    let mut app = App::default();
+    app.open("/app".into());
+    let session = app.current().unwrap().id;
+    let text = (0..200).map(|n| format!("line {n}\n")).collect();
+    app.dispatch(Command::SetDraft { session, text });
+    app.dispatch(Command::Submit);
+    app.dispatch(Command::Normal);
+    let source = naive_runtime::config::Source::Bundled;
+    let mut runtime = source.load().unwrap().runtime;
+    let (inputs, rx) = tokio::sync::mpsc::channel(64);
+    let mut tui = Tui::new(rx);
+    let (close, _closed) = tokio::sync::oneshot::channel();
+    let view = View {
+        size: ratatui::layout::Size::new(80, 24),
+        directory: "/".into(),
+        notice: None,
+        close,
+    };
+    let send = |event| inputs.try_send(Input::Event(1, event)).ok().unwrap();
+    inputs.try_send(Input::Attach(1, view)).ok().unwrap();
+    let wheel = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 60,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    });
+    let mut next = |app: &mut App| {
+        let command = tui.next_command(app).now_or_never().flatten();
+        if let Some(command) = command.clone() {
+            app.dispatch(command);
+        }
+        tui.draw(app, &mut runtime);
+        command
+    };
+    let top = |app: &App| app.anchor(session).unwrap().offset;
+    next(&mut app);
+
+    // One at a time.
+    for _ in 0..4 {
+        send(wheel.clone());
+        next(&mut app);
+    }
+    let expected = top(&app);
+    app.dispatch(Command::Read {
+        window: app.panels.transcript(),
+        session,
+        anchor: None,
+    });
+    next(&mut app);
+
+    // Together, with a key right behind them.
+    for _ in 0..4 {
+        send(wheel.clone());
+    }
+    send(Event::Key(KeyCode::Char('i').into()));
+    next(&mut app);
+    assert_eq!(top(&app), expected);
+    assert_eq!(next(&mut app), Some(Command::Insert));
+
+    // A frame never skips more than a page.
+    for _ in 0..40 {
+        send(wheel.clone());
+    }
+    let before = top(&app);
+    next(&mut app);
+    let page = top(&app);
+    assert!(page < before && before - page <= 24 * "line 100\n".len());
+    next(&mut app);
+    assert!(top(&app) < page);
+}
+
 #[test]
 fn turn_cursor_and_selection_stay_with_the_window() {
     let mut screen = Screen::new();
