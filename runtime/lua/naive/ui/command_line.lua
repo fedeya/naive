@@ -97,7 +97,7 @@ return function(complete)
             ui.span("Enter ", "text"), ui.span(action .. "  ", "muted"),
             ui.span("Esc ", "text"), ui.span("close ", "muted"),
           },
-          style = "special",
+          style = ctx.mode == "insert" and "accent" or "info",
         },
       }
     end,

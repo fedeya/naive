@@ -2,7 +2,7 @@
 use super::Edit;
 use crate::{
     input::Hits,
-    view::{MINT, MUTED, TEXT},
+    view::{MUTED, NORMAL, TEXT, VISUAL},
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use naive_client::{App, Command, Float, FloatAction, Mode};
@@ -569,7 +569,7 @@ impl Vim {
                 frame.set_cursor_position(pos);
             } else {
                 frame.buffer_mut()[pos]
-                    .set_bg(MINT)
+                    .set_bg(if self.visual() { VISUAL } else { NORMAL })
                     .set_fg(ratatui::style::Color::Black);
             }
         }

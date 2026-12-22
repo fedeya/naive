@@ -1,4 +1,5 @@
 use super::Presentation;
+use crate::view;
 use ghostty_vt::{
     RenderState, Terminal,
     error::Result,
@@ -135,15 +136,19 @@ pub(super) fn bar(
         None => format!("{}   {}", program, spec.cwd.display()),
     }
     .replace(char::is_control, " ");
+    let color = match presentation {
+        Presentation::Normal => view::NORMAL,
+        Presentation::Captured | Presentation::Fullscreen => view::TERMINAL,
+    };
     let (label, hint) = match presentation {
         Presentation::Fullscreen => (" F12  Naive ", "  Ctrl-\\ Ctrl-n   "),
         Presentation::Captured => (" Terminal ", " Ctrl-\\ Ctrl-n   "),
         Presentation::Normal => (" Terminal ", " Enter to type   "),
     };
     let line = Line::from(vec![
-        label.fg(super::super::view::MINT).bold(),
-        hint.fg(super::super::view::LILAC),
-        detail.fg(super::super::view::TEXT),
+        label.fg(color).bold(),
+        hint.fg(view::LILAC),
+        detail.fg(view::TEXT),
     ])
     .bg(Color::Rgb(28, 30, 39));
     frame.render_widget(line, bar);

@@ -30,6 +30,10 @@ pub(crate) const MINT: Color = Color::Rgb(107, 229, 187);
 pub(crate) const LILAC: Color = Color::Rgb(193, 163, 255);
 pub(crate) const SKY: Color = Color::Rgb(133, 198, 255);
 pub(crate) const SELECTED: Color = Color::Rgb(32, 55, 54);
+pub(crate) const NORMAL: Color = SKY;
+pub(crate) const INSERT: Color = MINT;
+pub(crate) const VISUAL: Color = LILAC;
+pub(crate) const TERMINAL: Color = AMBER;
 const CORAL: Color = Color::Rgb(255, 135, 145);
 const CODE: Color = Color::Rgb(37, 40, 52);
 const ADDED: Color = Color::Rgb(24, 51, 43);
@@ -221,10 +225,10 @@ fn text_panel(
     let inner = if panel.key.is_some() {
         area
     } else {
-        let border = if id == focused { MINT } else { LINE };
+        let border = if id == focused { NORMAL } else { LINE };
         let block = Block::bordered()
             .border_style(border)
-            .title(format!(" {} ", panel.title).fg(if id == focused { MINT } else { TEXT }));
+            .title(format!(" {} ", panel.title).fg(if id == focused { NORMAL } else { TEXT }));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner
@@ -263,6 +267,7 @@ fn workspace(
     let panes = layout.compose(app, body.width, body.height);
     editors.prune(app);
     let mut status = None;
+    let mut visual = false;
     let mut conversations = Vec::new();
     for pane in panes {
         let id = pane.id;
@@ -297,7 +302,7 @@ fn workspace(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                let inner = input_area(frame, app, id, area, &view);
+                let inner = input_area(frame, app, id, area, &view, false);
                 field(frame, draft, inner, &view.placeholder, editing(app, id));
             }
             hits.targets.push((area, Command::Insert));
@@ -306,7 +311,10 @@ fn workspace(
             crate::list::draw(frame, id, list, id == app.panel(), area, hits);
         } else if let Some(panel) = app.panels.get(id) {
             if let Some(view) = &pane.input {
-                let inner = input_area(frame, app, id, area, view);
+                if view.vim && id == app.panel() && app.mode() == Mode::Normal {
+                    visual = editors.vim(app).is_some_and(|editor| editor.visual());
+                }
+                let inner = input_area(frame, app, id, area, view, visual);
                 if view.vim {
                     hits.vim = Some(id);
                     if let Some(editor) = editors.vim(app) {
@@ -352,7 +360,7 @@ fn workspace(
                 };
                 let zoom = if view.zoomed { " · zoom" } else { "" };
                 let label = format!("  {title} · {position}{zoom}");
-                let color = if id == app.panel() { MINT } else { TEXT };
+                let color = if id == app.panel() { NORMAL } else { TEXT };
                 frame.render_widget(Line::from(label).fg(color).bg(PANEL), heading);
                 content = rest;
             }
@@ -364,7 +372,6 @@ fn workspace(
     }
     transcripts.finish_frame();
     if let Some(status) = status {
-        let visual = hits.vim == Some(app.panel()) && editors.vim(app).is_some_and(|v| v.visual());
         status_line(frame, app, status, visual);
     }
 }
@@ -502,14 +509,18 @@ fn editing(app: &App, id: PanelId) -> bool {
     app.panel() == id && app.mode() == Mode::Insert && app.float().is_none()
 }
 
-fn input_area(frame: &mut Frame, app: &App, id: PanelId, area: Rect, view: &InputView) -> Rect {
+fn input_area(
+    frame: &mut Frame,
+    app: &App,
+    id: PanelId,
+    area: Rect,
+    view: &InputView,
+    visual: bool,
+) -> Rect {
     let focused = app.panel() == id;
-    let editing = editing(app, id);
     if view.border {
-        let border = if editing {
-            LILAC
-        } else if focused {
-            MINT
+        let border = if focused && app.float().is_none() {
+            mode_style(app.mode(), visual).1
         } else {
             MUTED
         };
@@ -564,14 +575,18 @@ fn field(frame: &mut Frame, input: &Input, area: Rect, hint: &str, focused: bool
     }
 }
 
+fn mode_style(mode: Mode, visual: bool) -> (&'static str, Color) {
+    match mode {
+        Mode::Normal if visual => (" VISUAL ", VISUAL),
+        Mode::Normal => (" NORMAL ", NORMAL),
+        Mode::Insert => (" INSERT ", INSERT),
+        Mode::Terminal => (" TERMINAL ", TERMINAL),
+    }
+}
+
 fn status_line(frame: &mut Frame, app: &App, area: Rect, visual: bool) {
     let mode = app.float().map_or(app.mode(), |float| float.mode);
-    let (mode, color) = match mode {
-        Mode::Normal if visual => (" VISUAL ", LILAC),
-        Mode::Normal => (" NORMAL ", SKY),
-        Mode::Insert => (" INSERT ", MINT),
-        Mode::Terminal => (" TERMINAL ", AMBER),
-    };
+    let (mode, color) = mode_style(mode, visual);
     let pending = app
         .sessions()
         .iter()
@@ -683,6 +698,53 @@ pub(super) mod tests {
             crate::float::event(float, hits.dialog.as_ref(), keys, editors, &event)
         {
             runtime.update(app, naive_client::Msg::Command(command));
+        }
+    }
+
+    #[test]
+    fn composer_matches_status_color_across_modes() {
+        let mut app = App::default();
+        app.open("/project".into());
+        let mut runtime = bundled();
+        let mut editors = Editors::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        app.dispatch(Command::Insert);
+        app.dispatch(Command::SetDraft {
+            session: app.current().unwrap().id,
+            text: "x".into(),
+        });
+        let mut hits = Hits::default();
+        for expected in [MINT, SKY, LILAC] {
+            if expected == SKY {
+                app.dispatch(Command::Normal);
+            } else if expected == LILAC {
+                let key = Event::Key(crossterm::event::KeyCode::Char('v').into());
+                editors.vim(&app).unwrap().handle(&app, &hits, &key);
+            }
+            terminal
+                .draw(|frame| {
+                    hits = render(
+                        frame,
+                        &mut app,
+                        &mut editors,
+                        &mut Transcripts::default(),
+                        Appearance::default(),
+                        &mut runtime,
+                        &mut Default::default(),
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let (_, area) = hits
+                .panels
+                .iter()
+                .find(|(id, _)| *id == app.panel())
+                .unwrap();
+            assert_eq!(buffer[(area.x, area.y)].fg, expected);
+            assert_eq!(buffer[(0, 15)].bg, expected);
+            if app.mode() == Mode::Normal {
+                assert_eq!(buffer[(area.x + 2, area.y + 1)].bg, expected);
+            }
         }
     }
 

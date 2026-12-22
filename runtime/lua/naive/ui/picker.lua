@@ -284,7 +284,7 @@ function Picker:render(ctx)
   ---@cast ctx Naive.PickerContext
   ctx.total, ctx.loading, ctx.preview = #self.items, self.loading, opts.preview ~= nil
   local bounds = M.layout(ctx)
-  local style = editing and "special" or "accent"
+  local style = editing and "accent" or "info"
   local side, below = bounds.preview == "right", bounds.preview == "below"
   local size = bounds.preview_size or 0
   local columns = bounds.width - (side and size or 0) - 2

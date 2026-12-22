@@ -5,7 +5,7 @@ use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 
 use crate::{
     input::{Hits, Scroll},
-    view::{LINE, MINT, PANEL, SELECTED, SKY, TEXT, span_line},
+    view::{LINE, NORMAL, PANEL, SELECTED, SKY, TEXT, span_line},
 };
 
 pub fn draw(
@@ -24,7 +24,7 @@ pub fn draw(
         frame.render_widget(
             heading
                 .as_str()
-                .fg(if focused { MINT } else { TEXT })
+                .fg(if focused { NORMAL } else { TEXT })
                 .bold(),
             line,
         );
