@@ -54,6 +54,7 @@
 ---@field grantRoot? string
 
 ---@class Naive.CodexConfig
+---@field developer? string
 ---@field workspace? table
 ---@field summary? string
 
@@ -357,7 +358,8 @@ local function connect(rpc)
   ---@param cwd string
   ---@param native_id? string
   ---@param chosen? table<string, string>
-  function api.submit(run, text, cwd, native_id, chosen)
+  ---@param integration? Naive.AgentIntegration
+  function api.submit(run, text, cwd, native_id, chosen, integration)
     chosen = chosen or {}
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
@@ -365,6 +367,15 @@ local function connect(rpc)
     if threads[session] then return start_turn(run, threads[session], text, chosen) end
     local params = options.thread(chosen)
     params.cwd = cwd
+    if integration then
+      -- A single app-server serves multiple threads. Scope the override to
+      -- this start/resume and leave the user's other MCP servers intact.
+      if integration.server then params.config = { ["mcp_servers.naive"] = integration.server } end
+      if integration.instructions then
+        params.developerInstructions = (config.developer and config.developer .. "\n\n" or "")
+          .. integration.instructions
+      end
+    end
     if native_id then
       params.threadId, params.excludeTurns = native_id, true
     else

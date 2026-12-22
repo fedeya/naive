@@ -36,6 +36,12 @@ naive = { g = settings, keymap = {
 } }
 return settings, function()
     local result = edits
+    -- Commands and mappings can be registered in either order.
+    for _, edit in ipairs(result) do
+        if not edit[3] and type(edit[2]) == "function" then
+            edit[3] = naive.commands.description(edit[2])
+        end
+    end
     edits, labels = nil, nil
     return result
 end

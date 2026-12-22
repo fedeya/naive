@@ -60,6 +60,7 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
                 uuid: Some(old.uuid),
                 parent: old.parent,
                 stage: None,
+                links: Default::default(),
                 deleted: false,
             },
         );

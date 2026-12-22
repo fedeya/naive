@@ -14,7 +14,7 @@ The first `naive` starts a background process and attaches to it. Later ones att
 | `naive stop --force` | Stop it anyway. **Unsaved edits in embedded editors are lost.** |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 
-The background process exits by itself when the last terminal leaves and nothing is running. The next `naive` starts a fresh one with your current `init.lua` and executable. An open shell or editor keeps the old process alive. If you rebuilt Naive in the meantime, attaching shows a notice.
+The background process exits by itself when the last terminal leaves and nothing is running. The next `naive` starts a fresh one with your current `init.lua` and executable. An open shell, an editor or a [tracked open PR](projects.md#track-github-pull-requests) keeps the old process alive. You can stop the workspace between PR checks. The next launch reads the saved links. If you rebuilt Naive in the meantime, attaching shows a notice.
 
 Processes inherit the environment of the terminal that started the workspace. Relative paths and new shells without a session start where you ran the `naive` you are typing in.
 

@@ -608,8 +608,9 @@ pub(super) fn lend<R>(
         session.ok_or_else(|| Error::runtime("Unknown session"))
     };
     lua.scope(|scope| {
-        let sessions = scope.create_function(|lua, ()| {
+        let sessions = scope.create_function(|lua, writable: bool| {
             app.live_sessions()
+                .filter(|s| !writable || !app.read_only(s.id))
                 .map(|s| session_item(lua, app, s, &app.label(s)))
                 .collect::<Result<Vec<_>>>()
         })?;
@@ -721,6 +722,12 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     )?;
     item.set("saved", s.conversation.is_some())?;
     item.set("stage", s.stage.as_deref())?;
+    item.set(
+        "links",
+        lua.create_table_from(s.links.iter().map(|(k, v)| (k.as_str(), v.as_str())))?,
+    )?;
+    item.set("busy", s.busy())?;
+    item.set("has_draft", !s.draft.is_empty())?;
     let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);
     let preview: String = text
         .graphemes(true)

@@ -2,7 +2,7 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::float::FloatSpec;
@@ -26,6 +26,12 @@ struct ProcessCallbacks {
     exit: Option<Function>,
 }
 
+struct Timer {
+    due: Instant,
+    callback: Function,
+    keep_alive: bool,
+}
+
 pub struct Runtime {
     pub(crate) theme: std::rc::Rc<naive_ui::Theme>,
     pub(crate) lua: Lua,
@@ -33,6 +39,7 @@ pub struct Runtime {
     /// Functions that read the sessions. Empty outside a call.
     pub(crate) lent: Table,
     run: Function,
+    finished: Function,
     pickers: Table,
     checkouts: Table,
     callbacks: Vec<Function>,
@@ -71,6 +78,27 @@ impl Runtime {
             })?,
         )?;
         api.set("str", strings)?;
+        lua.set_app_data(Vec::<Timer>::new());
+        api.set(
+            "defer",
+            lua.create_function(
+                |lua, (ms, callback, keep_alive): (u32, Function, Option<bool>)| {
+                    let due = Instant::now() + Duration::from_millis(ms.into());
+                    let mut timers = lua.app_data_mut::<Vec<Timer>>().unwrap();
+                    timers.retain(|t| t.callback != callback);
+                    let index = timers.partition_point(|t| t.due > due);
+                    timers.insert(
+                        index,
+                        Timer {
+                            due,
+                            callback,
+                            keep_alive: keep_alive.unwrap_or(false),
+                        },
+                    );
+                    Ok(())
+                },
+            )?,
+        )?;
         let ui = lua.create_table()?;
         ui.set(
             "panel",
@@ -136,7 +164,7 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
-        let run = lua
+        let (run, finished) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
@@ -185,6 +213,9 @@ impl Runtime {
         )?;
         let checkouts = lua.load("return require('naive.checkouts')").eval()?;
         let pickers = lua.load("return require('naive.pickers')").eval()?;
+        lua.load("require('naive.defaults.instructions')").exec()?;
+        lua.load("require('naive.defaults.tools')").exec()?;
+        lua.load("require('naive.defaults.commands')").exec()?;
         lua.load("require('naive.defaults.keymaps')").exec()?;
         lua.load("require('naive.defaults').setup()").exec()?;
         Ok(Self {
@@ -193,6 +224,7 @@ impl Runtime {
             lua,
             lent,
             run,
+            finished,
             pickers,
             checkouts,
             callbacks: vec![],
@@ -203,6 +235,22 @@ impl Runtime {
             deferred: VecDeque::new(),
             loads: vec![],
         })
+    }
+
+    pub fn next_timer(&self) -> Option<Instant> {
+        self.lua
+            .app_data_ref::<Vec<Timer>>()
+            .unwrap()
+            .last()
+            .map(|t| t.due)
+    }
+
+    pub fn keep_alive(&self) -> bool {
+        self.lua
+            .app_data_ref::<Vec<Timer>>()
+            .unwrap()
+            .iter()
+            .any(|t| t.keep_alive)
     }
 
     /// Processes to start or stop after an update.
@@ -274,12 +322,25 @@ impl Runtime {
             (current, app.organized())
         };
         let previous = version(app);
+        if let Msg::Agent(naive_client::AgentEvent::Turn {
+            run,
+            change: naive_client::Change::Finished(_),
+        }) = &msg
+            && app
+                .sessions()
+                .get(run.session.index())
+                .and_then(|s| s.active_turn())
+                .is_some_and(|t| t.id == *run)
+            && let Err(error) = self.finished.call::<()>(run.session.index() + 1)
+        {
+            app.notify(format!("Lua · {error}"));
+        }
         let mut update = app.update(msg);
         loop {
             // Work in the background has no claim on the dialog in use.
             let (result, background) = match update.effect {
                 Effect::Ui(event) => {
-                    let background = matches!(event, UiEvent::Process(..));
+                    let background = matches!(event, UiEvent::Process(..) | UiEvent::Timer);
                     (self.handle(app, event), background)
                 }
                 // One at a time, because each callback can request an effect.
@@ -392,6 +453,13 @@ impl Runtime {
                     (Some((callback, argument)), _) => self.call(app, callback, argument),
                 }
             }
+            UiEvent::Timer => {
+                let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
+                match timer {
+                    Some(timer) => self.call(app, timer.callback, ()),
+                    None => Ok(Effect::None),
+                }
+            }
             UiEvent::Process(id, event) => self.process(app, id, event),
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
@@ -431,7 +499,7 @@ impl Runtime {
     }
 
     // Lend the registry only to action callbacks. Building rows is read-only.
-    fn invoke(
+    pub(crate) fn invoke(
         &self,
         app: &mut App,
         callback: Function,
@@ -499,6 +567,18 @@ impl Runtime {
                 None => app.report_setup(id, setup.get("step")?),
             }
         }
+        let links = pending
+            .get::<Option<Vec<Table>>>("links")?
+            .unwrap_or_default()
+            .iter()
+            .map(|spec| {
+                Ok((
+                    session_id(app, spec.get("id")?)?,
+                    spec.get("key")?,
+                    spec.get("state")?,
+                ))
+            })
+            .collect::<mlua::Result<Vec<_>>>()?;
         let stages = pending
             .get::<Option<Vec<Table>>>("stages")?
             .unwrap_or_default()
@@ -525,12 +605,18 @@ impl Runtime {
         {
             return Ok(Effect::None);
         }
-        let organized = promote.is_some() || !stages.is_empty() || !deleted.is_empty();
+        let organized =
+            promote.is_some() || !links.is_empty() || !stages.is_empty() || !deleted.is_empty();
         if organized {
             self.scene.refresh();
         }
         // The rest of the callback assumes that these worked. A refusal has
         // already explained itself.
+        for (id, key, state) in links {
+            if !app.set_link(id, key, state) {
+                return Ok(Effect::None);
+            }
+        }
         for (id, stage) in stages {
             if !app.set_stage(id, stage) {
                 return Ok(Effect::None);

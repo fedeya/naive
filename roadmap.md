@@ -135,9 +135,9 @@ Publish `docs/api.md` and type definitions for editors.
 Keep automations running while the TUI is closed.
 
 - Run automation rules in the daemon introduced in phase 2.
-- Implement links, rules, and a plugin that marks sessions as settled. You can already [settle them by hand](docs/projects.md#clean-up-the-sidebar).
+- Extend the [GitHub PR workflow](docs/projects.md#track-github-pull-requests) to more link types and user-defined rules. [Persistent links, turn callbacks and timers](docs/ui.md#session-links-and-timers) already let the bundled plugin settle a session after a merge while the TUI is closed.
 - Support tags and write them to backends that support them.
-- Give each agent an MCP server where plugins can register tools.
+- Extend the [Lua MCP tools and instructions](docs/agent-tools.md) available to Codex and Claude Code with more automation actions.
 - Give the agent a tool to publish an artifact version in the current turn. Verify that the previous version remains available as the prototype evolves.
 
 **Exit criteria.** A session automatically becomes settled while the TUI is closed, and an agent can change Naive's configuration from inside a session.

@@ -1,6 +1,7 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local pickers = require("naive.pickers")
+local github = require("naive.github")
 local organize = require("naive.sessions")
 
 -- Session IDs start at one, so overrides can still sort every row by ID.
@@ -23,6 +24,7 @@ local function render(session, state)
   local icon = conversation.icon(session)
   local padding = string.rep("  ", math.min(3, session.depth or 0))
   local indent = session.parent and padding .. "↳ " or ""
+  local prs = github.label(session)
   return {
     {
       ui.span(state.selected and "▸ " or session.active and "› " or "  ", "accent"),
@@ -31,7 +33,7 @@ local function render(session, state)
       ui.span(conversation.title(session),
         session.active and "accent" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. session.project, "muted") },
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. session.project, "muted") },
   }
 end
 

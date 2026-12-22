@@ -88,6 +88,7 @@ pub struct Session {
     /// what they mean.
     pub stage: Option<String>,
     pub parent: Option<SessionId>,
+    pub links: std::collections::BTreeMap<String, String>,
     /// Only the empty slot is left.
     pub deleted: bool,
 }
@@ -108,6 +109,7 @@ impl Session {
             backend,
             stage,
             parent,
+            links,
             deleted,
         } = record;
         Self {
@@ -141,6 +143,7 @@ impl Session {
             backend,
             stage,
             parent,
+            links,
             deleted,
         }
     }
@@ -205,6 +208,7 @@ pub struct Record {
     pub backend: Option<String>,
     pub stage: Option<String>,
     pub parent: Option<SessionId>,
+    pub links: std::collections::BTreeMap<String, String>,
     pub deleted: bool,
 }
 
@@ -295,6 +299,16 @@ impl Workspace {
         }
     }
 
+    pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            if let Some(state) = state {
+                session.links.insert(key, state);
+            } else {
+                session.links.remove(&key);
+            }
+        }
+    }
+
     /// Queue the draft. Only notify Lua if no setup is already in progress.
     pub fn queue(&mut self, id: SessionId) -> bool {
         let Some(session) = self.sessions.get_mut(id.0) else {
@@ -373,6 +387,7 @@ impl Workspace {
             backend,
             stage,
             parent,
+            links,
             deleted: _,
         } = record;
         let placed = !pending && self.place(id, directory, project);
@@ -384,6 +399,7 @@ impl Workspace {
                 == (&draft, &conversation, &title, &options)
                 && s.parent == parent
                 && s.summary == summary
+                && s.links == links
                 && (s.activity, s.updated_at, &s.backend, &s.stage)
                     == (activity, updated_at, &backend, &stage)
         {
@@ -418,6 +434,7 @@ impl Workspace {
         s.backend = backend;
         s.parent = parent;
         s.stage = stage;
+        s.links = links;
         true
     }
 

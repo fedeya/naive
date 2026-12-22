@@ -83,9 +83,13 @@
 ---@field status Naive.Outcome
 ---@field error? string
 
+---@class Naive.AgentIntegration
+---@field server? { command: string, args: string[], env: table<string,string> } Private to the provider process.
+---@field instructions? string
+
 ---@class Naive.Handlers
 ---@field initialize? fun(ready: fun())
----@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>)
+---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>, integration?: Naive.AgentIntegration)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
 ---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer)
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))

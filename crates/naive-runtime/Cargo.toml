@@ -5,7 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-mlua.workspace = true
+mlua = { workspace = true, features = ["serde"] }
+serde_json.workspace = true
 naive-backend.workspace = true
 naive-client.workspace = true
 naive-ui.workspace = true

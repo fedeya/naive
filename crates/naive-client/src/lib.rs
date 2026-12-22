@@ -134,6 +134,7 @@ pub enum UiEvent {
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
     Process(u64, ProcessEvent),
+    Timer,
 }
 
 /// Events for sessions still waiting for a working directory.
@@ -181,6 +182,7 @@ pub enum Msg {
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
+    Timer,
     Resolved(u64, Result<PathBuf, String>),
     TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
@@ -377,6 +379,7 @@ impl App {
                 self.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
+            Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Resolved(id, result) if self.placing.contains_key(&id) => {
                 let (session, project) = self.placing.remove(&id).unwrap();
@@ -675,6 +678,21 @@ impl App {
         true
     }
 
+    pub fn read_only(&self, id: SessionId) -> bool {
+        self.locks
+            .as_ref()
+            .is_some_and(|locks| locks.busy(id.index()))
+    }
+
+    pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) -> bool {
+        if self.workspace.get(id).is_none() || !self.claim(id) {
+            return false;
+        }
+        self.workspace.set_link(id, key, state);
+        self.organized += 1;
+        true
+    }
+
     /// Return false and explain why if another client owns the session.
     pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) -> bool {
         if self.workspace.get(id).is_none() || !self.claim(id) {
@@ -753,7 +771,7 @@ impl App {
 
     /// What to send with a prompt. Pass on values that the backend has not
     /// listed, so that it can apply or reject them.
-    fn settings(&self, id: SessionId) -> Settings {
+    pub fn settings(&self, id: SessionId) -> Settings {
         let backend = self.backend(id);
         let defaults = self.option_defaults.get(backend);
         let mut settings = defaults.cloned().unwrap_or_default();
@@ -1036,11 +1054,7 @@ impl App {
                 .unwrap_or(self.panels.transcript()),
         );
         self.mode = Mode::Normal;
-        self.notice = self
-            .locks
-            .as_ref()
-            .is_some_and(|locks| locks.busy(id.index()))
-            .then(|| state::IN_USE.into());
+        self.notice = self.read_only(id).then(|| state::IN_USE.into());
         if let Some(error) = self
             .active
             .and_then(|id| self.offline.get(self.backend(id)))

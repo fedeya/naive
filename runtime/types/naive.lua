@@ -9,6 +9,9 @@
 ---@alias Naive.Mapping (fun())|Naive.Command
 
 ---@class Naive.Settings
+---@field mcp? boolean Expose Naive tools to agent sessions.
+---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
+---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string
 ---@field prefix? string Global Ctrl chord, or nil to disable.
 ---@field backend string
@@ -53,6 +56,9 @@
 ---@field saved boolean
 ---@field updated_at integer Unix microseconds of last activity, or zero when unknown.
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
+---@field links table<string, string> Plugin-defined link keys and states.
+---@field busy boolean
+---@field has_draft boolean
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
@@ -88,7 +94,8 @@
 ---@field consume? string Clear this exact active parent draft on creation.
 
 ---@class Naive.Sessions
----@field list fun(): Naive.Session[] In creation order.
+---@field list fun(opts?: {writable?: boolean}): Naive.Session[] In creation order.
+---@field on_finish fun(callback: fun(id: Naive.SessionId)) After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
@@ -101,6 +108,7 @@
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string) Choose who answers the active session. Only before its first prompt.
 ---@field focus fun(id: Naive.SessionId)
+---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
 ---@field submit fun(id: Naive.SessionId)
@@ -188,9 +196,28 @@
 ---@field width fun(text: string): integer Terminal cells.
 ---@field truncate fun(text: string, width: integer, from?: "start"|"end"): string Cut the end by default.
 
+---@class Naive.AgentContext
+---@field session Naive.SessionId
+---@field cwd string
+---@field project string
+---@field root string
+---@field backend string
+---@field model? string
+---@field links table<string, string>
+---@field tools table<string, boolean>
+
+---@class Naive.Tool
+---@field description string
+---@field input_schema? table JSON Schema for the tool arguments.
+---@field instructions? string|fun(ctx: Naive.AgentContext): string?
+---@field run fun(ctx: Naive.AgentContext, args: table): unknown
+
 ---@class Naive.Host
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap
+---@field commands Naive.Commands
+---@field tools Naive.Tools
+---@field instructions Naive.Instructions
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
 ---@field windows Naive.Windows
@@ -202,6 +229,7 @@
 ---@field transcript Naive.Transcript
 ---@field quit fun() Leave the workspace as with the normal quit key.
 ---@field notify fun(message: string)
+---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
 ---@field system fun(command: string[], opts?: Naive.ProcessOptions, on_exit?: fun(result: Naive.ProcessResult)): Naive.Process Run a program without a shell or a terminal.
 
 ---Backend workers have their own Lua state with only these fields.

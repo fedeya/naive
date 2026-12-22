@@ -86,6 +86,7 @@
 ---@field requests table<string, Naive.ClaudePending>
 
 ---@class Naive.ClaudeConversation
+---@field integration? Naive.AgentIntegration
 ---@field id? string
 ---@field cwd string
 ---@field process? Naive.WorkerProcess
@@ -556,6 +557,22 @@ local function connect()
       program, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
     }
+    local integration = conversation.integration
+    local env
+    if integration and integration.server then
+      local server = integration.server
+      -- Expand the credential in the child instead of exposing it in argv.
+      env = server.env
+      local entry = { command = server.command, args = server.args, env = {
+        NAIVE_MCP_SOCKET = "${NAIVE_MCP_SOCKET}", NAIVE_MCP_TOKEN = "${NAIVE_MCP_TOKEN}",
+      } }
+      table.insert(command, "--mcp-config")
+      table.insert(command, worker.json.encode({ mcpServers = { naive = entry } }))
+    end
+    if integration and integration.instructions then
+      table.insert(command, "--append-system-prompt")
+      table.insert(command, integration.instructions)
+    end
     table.move(launch.args, 1, #launch.args, #command + 1, command)
     if conversation.id then table.move({ "--resume", conversation.id }, 1, 2, #command + 1, command) end
     conversation.launch, conversation.mode, conversation.fresh = launch, launch.mode, true
@@ -563,7 +580,7 @@ local function connect()
     ---@type Naive.WorkerProcess
     local process
     process = worker.spawn(command, {
-      cwd = conversation.cwd,
+      cwd = conversation.cwd, env = env,
       on_message = function(message)
         if conversation.process == process then receive(conversation, message) end
       end,
@@ -633,7 +650,8 @@ local function connect()
   ---@param cwd string
   ---@param native_id? string
   ---@param chosen? table<string, string>
-  function api.submit(run, text, cwd, native_id, chosen)
+  ---@param integration? Naive.AgentIntegration
+  function api.submit(run, text, cwd, native_id, chosen, integration)
     chosen = chosen or {}
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
@@ -641,6 +659,7 @@ local function connect()
     if not conversation or conversation.id ~= native_id then
       if conversation and conversation.process then conversation.process:kill() end
       conversation = { id = native_id, cwd = cwd, tasks = 0, used = 0, controls = {} }
+      conversation.integration = integration
       conversations[run.session] = conversation
     end
     clock = clock + 1

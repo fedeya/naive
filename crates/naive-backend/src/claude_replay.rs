@@ -658,3 +658,29 @@ fn cancelled_steer_preserves_the_draft_and_releases_the_previous_result() {
     assert_eq!(agent.outcome(), &Outcome::Completed);
     assert_eq!(agent.workspace.get(agent.session).unwrap().draft, "two");
 }
+
+#[test]
+fn claude_mcp_credentials_stay_out_of_the_command_line() {
+    let mut a = Agent::new();
+    a.workspace.set_draft(a.session, "work".into()).unwrap();
+    let mut submission = a.workspace.submit(a.session).unwrap();
+    submission.integration = Some(Box::new(json!({
+        "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"secret-token","NAIVE_MCP_SOCKET":"/tmp/test"}},
+        "instructions":"Session rules"
+    })));
+    a.act(Action::Submit(submission));
+    let launch = &a.started[0];
+    assert_eq!(
+        pair(launch, "--append-system-prompt"),
+        Some("Session rules")
+    );
+    let config: Value = serde_json::from_str(pair(launch, "--mcp-config").unwrap()).unwrap();
+    assert_eq!(config["mcpServers"]["naive"]["args"], json!(["mcp"]));
+    assert_eq!(
+        config["mcpServers"]["naive"]["env"]["NAIVE_MCP_TOKEN"],
+        "${NAIVE_MCP_TOKEN}"
+    );
+    assert_eq!(launch.env["NAIVE_MCP_TOKEN"], "secret-token");
+    assert!(!launch.argv.join(" ").contains("secret-token"));
+    assert!(pair(launch, "--strict-mcp-config").is_none());
+}

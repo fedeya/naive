@@ -37,6 +37,7 @@ pub struct SavedSession {
     pub options: Settings,
     pub backend: Option<String>,
     pub stage: Option<String>,
+    pub links: std::collections::BTreeMap<String, String>,
     pub deleted: bool,
 }
 
@@ -101,6 +102,7 @@ impl App {
                 backend: record.backend,
                 parent,
                 stage: record.stage,
+                links: record.links,
                 deleted: record.deleted,
             },
         );
@@ -158,6 +160,7 @@ impl App {
                             .parent_uuid
                             .and_then(|uuid| self.session_by_uuid(uuid)),
                         stage: record.stage,
+                        links: record.links,
                         deleted: false,
                     },
                 ) {
@@ -310,6 +313,7 @@ impl App {
                     uuid: s.uuid,
                     parent_uuid: s.parent.map(|id| self.sessions()[id.index()].uuid),
                     stage: s.stage.clone(),
+                    links: s.links.clone(),
                     deleted: s.deleted,
                     anchor: self.anchor(s.id),
                     anchor_item_id: self.anchor(s.id).and_then(|a| {
@@ -366,6 +370,7 @@ mod tests {
                     uuid: Uuid::now_v7(),
                     parent_uuid: None,
                     stage: None,
+                    links: Default::default(),
                     deleted: false,
                 }],
                 active: Some(0),

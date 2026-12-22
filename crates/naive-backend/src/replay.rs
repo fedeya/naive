@@ -948,3 +948,32 @@ fn recent_codex_turns_are_available_before_requesting_older_pages() {
     assert_eq!(ws.get(session).unwrap().turns[50].prompt, "50");
     assert!(ws.load_older(session).is_none());
 }
+
+#[test]
+fn codex_injects_the_session_server_on_start_and_resume() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    for (i, method) in ["thread/start", "thread/resume"].into_iter().enumerate() {
+        let id = ws.open(format!("/project/{i}").into());
+        ws.set_draft(id, "test".into()).unwrap();
+        let mut submission = ws.submit(id).unwrap();
+        if i == 1 {
+            submission.conversation = Some(ConversationRef {
+                provider: "codex".into(),
+                native_id: "saved".into(),
+            });
+        }
+        let server =
+            json!({"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":i.to_string()}});
+        submission.integration = Some(Box::new(
+            json!({"server":server,"instructions":"Session rules"}),
+        ));
+        let output = p.command(Action::Submit(submission));
+        let [Output::Send(req)] = &output[..] else {
+            panic!()
+        };
+        assert_eq!(req["method"], method);
+        assert_eq!(req["params"]["config"]["mcp_servers.naive"], server);
+        assert_eq!(req["params"]["developerInstructions"], "Session rules");
+    }
+}

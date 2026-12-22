@@ -100,6 +100,7 @@ impl Bench {
             uuid: naive_client::Uuid::now_v7(),
             parent_uuid: None,
             stage: None,
+            links: Default::default(),
             deleted: false,
         });
         let (mut app, first) = App::restore(SavedState {

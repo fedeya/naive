@@ -63,18 +63,19 @@ Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a term
 
 ### Lua commands
 
-Register a function in `init.lua` to add a command. Binding the same function to a key is optional. The command line shows the configured shortcut when available.
+Register a function in `init.lua` to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d")` keeps `:settle` working.
 
 ```lua
-local commands = require("naive.commands")
 local function edit_config()
   require("naive.pickers").editor(os.getenv("HOME") .. "/.config/naive")
 end
-commands.add("config", edit_config, "Edit Naive config")
-naive.keymap.set("n", "<leader>fc", edit_config, { desc = "Edit Naive config" })
+naive.commands.add("config", edit_config, { desc = "Edit Naive config" })
+naive.keymap.set("n", "<leader>fc", edit_config) -- Optional
 ```
 
-To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives `commands.complete`, a function that takes the text after the colon and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
+Use the same function for both registrations so the command line can show the current shortcut. The key preview uses the first command description for that function as a fallback. Give the mapping its own `desc` to override it. You can still use `require("naive.commands")` and pass the description as a string.
+
+To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives `naive.commands.complete`, a function that takes the text after the colon and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
 ## Lua pickers
 
@@ -179,6 +180,14 @@ end, { desc = "Mark for review" })
 ```
 
 Call `set_stage(id)` without a name to clear it. A session has one stage at a time.
+
+### Session links and timers
+
+`session.links` maps a string key to its last recorded state. In an action callback, call `naive.sessions.set_link(id, key, state)` to add or update a link. Omit the state to remove it. The host saves the strings unchanged. The [GitHub module](../runtime/lua/naive/github.lua) uses PR URLs as keys and `open`, `merged` and `closed` as states. A plugin can use its own keys and states.
+
+`naive.sessions.on_finish(callback)` runs the callback with the session ID after a turn ends. The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
+
+`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
 
 ### Build your own dialog
 

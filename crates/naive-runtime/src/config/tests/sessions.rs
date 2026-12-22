@@ -26,6 +26,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         uuid: naive_client::Uuid::now_v7(),
         parent_uuid: None,
         stage: None,
+        links: Default::default(),
         deleted: false,
     });
     let (mut app, first) = App::restore(SavedState {
@@ -855,4 +856,301 @@ fn side_context_keeps_the_latest_unicode_characters_and_inherits_the_checkout() 
         app.current().unwrap().project(),
         std::path::Path::new("/work/root")
     );
+}
+
+const PR: &str = "https://github.com/owner/project/pull/42";
+
+fn worktree() -> (Runtime, App) {
+    let (_, app, _) = restored(1);
+    let mut state = app.saved_state();
+    state.sessions[0].project = Some("/work/project".into());
+    let (mut app, first) = App::restore(state);
+    let mut runtime = parse("").unwrap().runtime;
+    run(&mut runtime, &mut app, first);
+    history(&mut runtime, &mut app, 1, "hello", "hi");
+    (runtime, app)
+}
+
+fn lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> bool {
+    runtime.update(app, Msg::Timer);
+    finish_lookup(runtime, app, output, branch)
+}
+
+fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> bool {
+    let mut persisted = false;
+    for (program, text) in [
+        ("git", "git@github.com:Owner/Project.git\n"),
+        ("git", "feature\n"),
+        ("gh", output),
+        ("git", branch),
+    ] {
+        let requests = runtime.process_requests();
+        let [ProcessRequest::Start(id, spec)] = &requests[..] else {
+            panic!("{requests:?} {:?}", app.notice());
+        };
+        assert_eq!(spec.argv[0], program);
+        assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/project-1")));
+        if program == "gh" {
+            assert_eq!(
+                &spec.argv[1..6],
+                [
+                    "pr",
+                    "list",
+                    "--repo",
+                    "github.com/owner/project",
+                    "--head=feature"
+                ]
+            );
+            assert!(
+                spec.argv
+                    .last()
+                    .unwrap()
+                    .contains("isCrossRepository == false")
+            );
+        }
+        let exit = ProcessEvent::Exited(ProcessResult {
+            code: Some(0),
+            stdout: text.into(),
+            ..Default::default()
+        });
+        persisted |= runtime.update(app, Msg::Process(*id, exit)).persist;
+    }
+    runtime.update(app, Msg::Timer);
+    persisted
+}
+
+#[test]
+fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
+    let (mut runtime, mut app) = worktree();
+    let open = format!("feature\t{PR}\tOPEN\n");
+    let merged = open.replace("OPEN", "MERGED");
+    assert!(!lookup(&mut runtime, &mut app, &merged, "feature"));
+    assert!(!runtime.keep_alive());
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    assert!(runtime.keep_alive());
+    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42 open"));
+    let (mut app, first) = App::restore(app.saved_state());
+    let mut runtime = parse("").unwrap().runtime;
+    run(&mut runtime, &mut app, first);
+    assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
+    assert!(!runtime.keep_alive());
+    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+    assert_eq!(app.sessions()[0].links[PR], "merged");
+    app.set_stage(app.sessions()[0].id, None);
+    assert!(!lookup(&mut runtime, &mut app, &merged, "feature"));
+    assert!(app.sessions()[0].stage.is_none());
+}
+
+#[test]
+fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
+    let (mut runtime, mut app) = worktree();
+    let open = format!("feature\t{PR}\tOPEN\n");
+    let merged = open.replace("OPEN", "MERGED");
+    let other = open.replace("/42", "/43");
+    let unrelated = open.replace("feature", "fix") + &open.replace("owner/", "fork/");
+    assert!(!lookup(&mut runtime, &mut app, &unrelated, "feature"));
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    assert!(!lookup(&mut runtime, &mut app, &merged, "different"));
+    assert!(!lookup(&mut runtime, &mut app, "", "feature"));
+    assert!(lookup(
+        &mut runtime,
+        &mut app,
+        &(merged + &other),
+        "feature"
+    ));
+    assert!(app.sessions()[0].stage.is_none());
+    assert!(runtime.keep_alive());
+    assert!(lookup(
+        &mut runtime,
+        &mut app,
+        &other.replace("OPEN", "CLOSED"),
+        "feature"
+    ));
+    assert!(app.sessions()[0].stage.is_none());
+    assert!(!runtime.keep_alive());
+}
+
+#[test]
+fn detached_turn_completion_checks_its_worktree_and_protects_drafts() {
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "next".into(),
+    });
+    let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+        panic!()
+    };
+    runtime.update(&mut app, Msg::Timer);
+    assert!(runtime.process_requests().is_empty());
+    for change in [
+        Change::Started(conversation(1)),
+        Change::Finished(Outcome::Completed),
+    ] {
+        runtime.update(
+            &mut app,
+            Msg::Agent(AgentEvent::Turn {
+                run: submission.run,
+                change,
+            }),
+        );
+    }
+    assert!(runtime.keep_alive());
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "unfinished".into(),
+    });
+    assert!(lookup(
+        &mut runtime,
+        &mut app,
+        &open.replace("OPEN", "MERGED"),
+        "feature"
+    ));
+    assert_eq!(app.sessions()[0].draft, "unfinished");
+    assert!(app.sessions()[0].stage.is_none());
+}
+
+#[test]
+fn side_chats_do_not_discover_the_parent_worktree_pr() {
+    let (_, app, _) = restored(2);
+    let mut state = app.saved_state();
+    for session in &mut state.sessions {
+        session.directory = "/work/project-1".into();
+        session.project = Some("/work/project".into());
+    }
+    state.sessions[1].parent_uuid = Some(state.sessions[0].uuid);
+    let (mut app, _) = App::restore(state);
+    let mut runtime = parse("").unwrap().runtime;
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    assert_eq!(app.sessions()[0].links[PR], "open");
+    assert!(app.sessions()[1].links.is_empty());
+    assert!(runtime.process_requests().is_empty());
+}
+
+#[test]
+fn shared_checkout_requires_an_explicit_pr_command() {
+    let (mut runtime, mut app, _) = restored(1);
+    runtime.update(&mut app, Msg::Timer);
+    assert!(runtime.process_requests().is_empty());
+    let colon = window_key(&parse("").unwrap().keymap, ":");
+    run(&mut runtime, &mut app, colon);
+    filter(&mut runtime, &mut app, "pr");
+    press(&mut runtime, &mut app, "<CR>");
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(finish_lookup(&mut runtime, &mut app, &open, "feature"));
+    assert_eq!(app.notice(), Some("#42 open"));
+    assert!(runtime.keep_alive());
+    let other = open.replace("/42", "/43");
+    assert!(!lookup(&mut runtime, &mut app, &other, "feature"));
+    assert_eq!(app.sessions()[0].links.len(), 1);
+    assert!(lookup(
+        &mut runtime,
+        &mut app,
+        &open.replace("OPEN", "MERGED"),
+        "feature"
+    ));
+    assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+}
+
+#[test]
+fn github_settings_and_failed_lookups_leave_sessions_active() {
+    let (_, mut app) = worktree();
+    let mut disabled = parse("naive.g.github = false").unwrap().runtime;
+    disabled.update(&mut app, Msg::Timer);
+    assert!(disabled.process_requests().is_empty());
+    assert!(disabled.next_timer().is_none());
+
+    let mut runtime = parse("naive.g.auto_settle = false").unwrap().runtime;
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    for attempt in 1..=3 {
+        runtime.update(&mut app, Msg::Timer);
+        let requests = runtime.process_requests();
+        let [ProcessRequest::Start(id, _)] = &requests[..] else {
+            panic!()
+        };
+        let failure = ProcessEvent::Exited(ProcessResult {
+            error: Some("directory unavailable".into()),
+            ..Default::default()
+        });
+        runtime.update(&mut app, Msg::Process(*id, failure));
+        runtime.update(&mut app, Msg::Timer);
+        assert_eq!(runtime.keep_alive(), attempt < 3);
+        assert_eq!(app.sessions()[0].links[PR], "open");
+    }
+    assert!(lookup(
+        &mut runtime,
+        &mut app,
+        &open.replace("OPEN", "MERGED"),
+        "feature"
+    ));
+    assert_eq!(app.sessions()[0].links[PR], "merged");
+    assert!(app.sessions()[0].stage.is_none());
+}
+
+#[test]
+fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "create a PR".into(),
+    });
+    let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+        panic!()
+    };
+    let turn = |change| {
+        Msg::Agent(AgentEvent::Turn {
+            run: submission.run,
+            change,
+        })
+    };
+    runtime.update(&mut app, turn(Change::Started(conversation(1))));
+    let args = serde_json::json!({"url":PR});
+    let open = format!("feature\t{PR}\tOPEN\n");
+    runtime
+        .call_tool(&mut app, session, "link_pull_request", args.clone())
+        .unwrap();
+    assert_eq!(app.sessions()[0].links[PR], "linked");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    assert_eq!(app.sessions()[0].links[PR], "open");
+    runtime
+        .call_tool(&mut app, session, "unlink_pull_request", args)
+        .unwrap();
+    runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
+    assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
+    assert!(!runtime.keep_alive());
+    assert!(!sidebar(&mut runtime, &mut app)[0].1.contains("#42"));
+    assert!(!lookup(
+        &mut runtime,
+        &mut app,
+        &open.replace("OPEN", "MERGED"),
+        "feature"
+    ));
+    assert!(app.sessions()[0].stage.is_none());
+}
+
+#[test]
+fn the_agent_inspectors_show_the_bundled_tools_and_instruction_text() {
+    let (mut runtime, mut app, _) = restored(1);
+    let colon = window_key(&parse("").unwrap().keymap, ":");
+    for (command, expected) in [
+        ("tools", "link_pull_request"),
+        ("instructions", "You are running in Naive"),
+    ] {
+        run(&mut runtime, &mut app, colon.clone());
+        filter(&mut runtime, &mut app, command);
+        press(&mut runtime, &mut app, "<CR>");
+        let view = shown(&mut runtime, &mut app);
+        assert!(
+            view.rows.iter().any(|row| row.contains(expected)),
+            "{:?}",
+            view.rows
+        );
+        press(&mut runtime, &mut app, "<CR>");
+    }
 }
