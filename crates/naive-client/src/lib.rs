@@ -1367,7 +1367,7 @@ mod async_tests {
     }
 
     #[test]
-    fn steer_keeps_the_turn_and_only_clears_the_acknowledged_draft() {
+    fn steer_shows_delivery_in_place_and_preserves_newer_edits() {
         let mut app = App::default();
         app.open("/a".into());
         let run = send(&mut app, "start");
@@ -1396,6 +1396,8 @@ mod async_tests {
             text: "more".into(),
         });
         assert_eq!(app.dispatch(Command::Submit), steer);
+        assert!(app.current().unwrap().draft.is_empty());
+        assert_eq!(app.saved_state().sessions[0].draft, "more");
         assert_eq!(app.dispatch(Command::Submit), Effect::None);
         event(&mut app, run, Change::Steered(Err("rejected".into())));
         assert_eq!(app.current().unwrap().draft, "more");
@@ -1406,8 +1408,10 @@ mod async_tests {
         assert_eq!(session.draft, "next");
         let turn = session.active_turn().unwrap();
         assert_eq!(turn.id, run);
-        assert_eq!(turn.items.len(), 1);
-        assert_eq!(turn.items[0].text, "more");
+        assert_eq!(turn.items.len(), 2);
+        assert_eq!(turn.items[0].info.status, ItemStatus::Failed);
+        assert_eq!(turn.items[1].info.status, ItemStatus::Completed);
+        assert_eq!(turn.items[1].text, "more");
         assert!(!turn.items[0].info.is_tool());
         assert!(matches!(
             app.dispatch(Command::Submit),
@@ -1829,6 +1833,27 @@ mod async_tests {
         assert_eq!(app.notice(), None);
         event(&mut app, b, Change::Finished(Outcome::Completed));
         send(&mut app, "still connected");
+    }
+
+    #[test]
+    fn interruption_before_confirmation_restores_only_an_untouched_prompt() {
+        let mut app = App::default();
+        app.open("/a".into());
+        for edited in [false, true] {
+            let run = send(&mut app, "prompt");
+            if edited {
+                edit(&mut app, "next");
+            }
+            let expected = if edited { "next" } else { "prompt" };
+            assert_eq!(app.saved_state().sessions[0].draft, expected);
+            event(&mut app, run, Change::Finished(Outcome::Interrupted));
+            let session = app.current().unwrap();
+            assert_eq!(session.draft, expected);
+            assert_eq!(
+                session.latest().unwrap().prompt_status,
+                ItemStatus::Interrupted
+            );
+        }
     }
 
     #[test]
