@@ -10,6 +10,7 @@ use naive_client::{
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
 pub struct Hits {
+    pub redraw_at: Option<tokio::time::Instant>,
     pub overlay: Option<Rect>,
     pub dialog: Option<crate::float::Dialog>,
     pub panels: Vec<(PanelId, Rect)>,

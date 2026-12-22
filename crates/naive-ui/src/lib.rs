@@ -8,7 +8,7 @@ mod theme;
 pub use activity::Activity;
 pub use layout::{Bounds, Node, View};
 pub use text::{TextFormat, TextRow, TextStyle};
-pub use theme::{MessageStyle, Paint, Theme};
+pub use theme::{MessageStyle, Paint, Spinner, Theme};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {

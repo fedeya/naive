@@ -2,7 +2,9 @@
 //! item, so wrapping at a different width never changes what the user selected.
 use std::collections::{BTreeSet, HashMap};
 
-use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
+use naive_client::{
+    Anchor, App, Binding, Command, Item, ItemStatus, RunId, Session, SessionId, WindowId,
+};
 use naive_ui::{MessageStyle, TextFormat, TextRow, Workspace};
 use ratatui::{
     Frame,
@@ -10,6 +12,7 @@ use ratatui::{
     style::Stylize,
     text::Line,
 };
+use tokio::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -18,7 +21,10 @@ use crate::{
 };
 
 #[derive(Default)]
-pub struct Transcripts(HashMap<(SessionId, u16), Layout>);
+pub struct Transcripts {
+    layouts: HashMap<(SessionId, u16), Layout>,
+    animation: Option<(RunId, Instant)>,
+}
 
 #[derive(Default)]
 struct Layout {
@@ -409,8 +415,31 @@ fn gutter(theme: &naive_ui::Theme, width: u16) -> u16 {
 }
 
 impl Transcripts {
+    // Use elapsed time so incoming tokens never speed up or postpone the spinner.
+    pub fn spinner_frame(
+        &mut self,
+        run: RunId,
+        spinner: &naive_ui::Spinner,
+        hits: &mut Hits,
+    ) -> usize {
+        if spinner.frames.len() == 1 {
+            return 0;
+        }
+        let now = Instant::now();
+        let (active, start) = self.animation.get_or_insert((run, now));
+        if *active != run {
+            *active = run;
+            *start = now;
+        }
+        let interval = spinner.interval.as_millis();
+        let elapsed = (now - *start).as_millis();
+        let remaining = interval - elapsed % interval;
+        hits.redraw_at = Some(now + std::time::Duration::from_millis(remaining as u64));
+        ((elapsed / interval) % spinner.frames.len() as u128) as usize
+    }
+
     pub fn finish_frame(&mut self) {
-        self.0.retain(|_, layout| {
+        self.layouts.retain(|_, layout| {
             layout
                 .bodies
                 .retain(|_, body| std::mem::take(&mut body.used));
@@ -436,7 +465,7 @@ impl Transcripts {
             return None;
         }
         let session = app.current()?;
-        let layout = self.0.entry((session.id, outer.width)).or_default();
+        let layout = self.layouts.entry((session.id, outer.width)).or_default();
         if !layout.used {
             layout.refresh(session, outer.width, ui);
         }

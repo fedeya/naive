@@ -280,7 +280,12 @@ function ui.select(items, opts, choose) end
 ---@field before? integer Rows before the block.
 ---@field after? integer Rows after the block.
 
+---@class Naive.Spinner
+---@field interval integer Milliseconds per frame, at least 16.
+---@field frames Naive.Line[] A single frame stays still.
+
 ---@class Naive.Transcript
+---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.
 ---@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?

@@ -438,7 +438,12 @@ fn transcript(
     let Some(current) = app.current() else { return };
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
-        let can_interrupt = caps.is_none_or(|c| c.interrupt);
+        let can_interrupt = turn.active() && caps.is_none_or(|c| c.interrupt);
+        let spinner = palette
+            .0
+            .spinner
+            .as_ref()
+            .filter(|_| turn.active() && turn.requests.is_empty());
         let alert = match &turn.status {
             Status::Finished(Outcome::Failed(reason)) => Some(reason.as_str()),
             _ => turn.notice.as_deref(),
@@ -450,7 +455,7 @@ fn transcript(
             } else {
                 0
             }),
-            Length(u16::from(turn.active() && can_interrupt)),
+            Length(u16::from(can_interrupt || spinner.is_some())),
         ])
         .areas(content);
         if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
@@ -465,7 +470,8 @@ fn transcript(
                 message_area,
             );
         }
-        if turn.active() && can_interrupt {
+        let mut activity = buttons.inner(Margin::new(2, 0));
+        if can_interrupt {
             let label = if buttons.width < 40 {
                 "stop"
             } else {
@@ -480,12 +486,22 @@ fn transcript(
             let width = Line::from(label.as_str())
                 .width()
                 .min(usize::from(buttons.width)) as u16;
-            let [_, right] = Layout::horizontal([Fill(1), Length(width)])
-                .areas(buttons.inner(Margin::new(1, 0)));
+            let [left, right] = Layout::horizontal([Fill(1), Length(width)]).areas(activity);
+            activity = left;
+            activity.width = activity.width.saturating_sub(1);
             let stop = Command::Interrupt(turn.id);
             hits.interrupt = Some(stop.clone());
             hits.targets.push((right, stop));
             frame.render_widget(label.fg(palette.fg("muted")), right);
+        }
+        if let Some(spinner) = spinner
+            && !activity.is_empty()
+        {
+            let index = transcripts.spinner_frame(turn.id, spinner, hits);
+            frame.render_widget(
+                palette.line(&spinner.frames[index]).right_aligned(),
+                activity,
+            );
         }
     } else if let Some(setup) = &current.setup {
         if matches!(setup, Setup::Failed(_)) {

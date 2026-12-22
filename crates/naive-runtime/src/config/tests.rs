@@ -12,6 +12,8 @@ fn invalid_theme_values_fail_before_entering_the_workspace() {
         r#"naive.ui.theme.styles.insert.color = "missing""#,
         "naive.transcript.blocks.prompt.padding = -1",
         "naive.transcript.blocks.message.top = 256",
+        "naive.transcript.spinner.interval = 0",
+        "naive.transcript.spinner.frames = {}",
     ] {
         assert!(parse(setting).is_err(), "{setting}");
     }
