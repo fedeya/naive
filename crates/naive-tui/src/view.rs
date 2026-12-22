@@ -129,20 +129,11 @@ fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
         Some(session) => session.directory.to_string_lossy(),
         None => "Home".into(),
     };
-    let badge = match app.current() {
-        Some(session) => format!("  #{}  ", session.id.index() + 1),
-        None => "   /   ".to_owned(),
-    };
-    let [brand, title] =
-        Layout::horizontal([Length(7 + badge.len() as u16), Fill(1)]).areas(header);
+    let brand = "  naive".fg(palette.fg("accent")).bold();
+    let [label, title] =
+        Layout::horizontal([Length(brand.width() as u16 + 2), Fill(1)]).areas(header);
     frame.render_widget(Block::new().bg(palette.bg("panel")), header);
-    frame.render_widget(
-        Line::from(vec![
-            "  naive".fg(palette.fg("accent")).bold(),
-            badge.fg(palette.fg("muted")),
-        ]),
-        brand,
-    );
+    frame.render_widget(brand, label);
     path_line(
         palette,
         frame,
@@ -759,15 +750,13 @@ fn status_line(
     let [badge, rest] = Layout::horizontal([Length(mode.len() as u16), Fill(1)]).areas(area);
     frame.render_widget(mode.fg(palette.bg("base")).bg(color).bold(), badge);
 
-    let project = match app.current() {
-        _ if has_header || app.notice().is_some() => Line::default(),
-        Some(session) => Line::from(format!("  #{}  ", session.id.index() + 1))
-            .fg(color)
-            .bold(),
-        None => Line::from("  Home").fg(palette.fg("text")),
+    // Reserve a gap after the mode and keep the end of the directory visible.
+    let gap = if has_header || app.notice().is_some() {
+        0
+    } else {
+        2
     };
-    // Keep the end of the directory visible before adding optional details.
-    let available = usize::from(rest.width).saturating_sub(project.width() + 6);
+    let available = usize::from(rest.width.saturating_sub(gap + 6));
     let right = status_details(palette, app, position, color, available);
     let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(rest);
     frame.render_widget(right, details);
@@ -781,21 +770,14 @@ fn status_line(
     if has_header {
         return None;
     }
-    let [session, directory] =
-        Layout::horizontal([Length(project.width() as u16), Fill(1)]).areas(left);
-    frame.render_widget(project, session);
-    let path = app
-        .current()
-        .map(|s| project_path(palette, &s.directory))
-        .unwrap_or_default();
+    let [_, directory] = Layout::horizontal([Length(gap), Fill(1)]).areas(left);
+    let path = match app.current() {
+        Some(session) => project_path(palette, &session.directory),
+        None => Line::from("Home").fg(palette.fg("text")),
+    };
     let width = path.width().min(usize::from(directory.width)) as u16;
     path_line(palette, frame, path, directory);
-    Some(Rect::new(
-        left.x,
-        left.y,
-        session.width + width,
-        left.height,
-    ))
+    Some(Rect { width, ..directory })
 }
 
 #[cfg(test)]
@@ -1455,6 +1437,8 @@ pub(super) mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(text.contains("Review the API"));
+        assert!(text.contains("    app"));
+        assert!(!text.contains("#1"));
     }
 
     #[test]
@@ -1485,7 +1469,7 @@ pub(super) mod tests {
                     .chars()
                     .skip(usize::from(width) * usize::from(height - 1))
                     .collect();
-                assert_eq!(status.trim(), "NORMAL   #1  /a");
+                assert_eq!(status.trim(), "NORMAL   /a");
                 (hits, text)
             };
             let (base, _) = screen("");
@@ -1549,7 +1533,7 @@ pub(super) mod tests {
         let mut runtime = show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app, &mut runtime);
         // The mode shown is the one that receives the keys.
-        assert!(dialog.trim_end().ends_with("INSERT   #1  /app"));
+        assert!(dialog.trim_end().ends_with("INSERT   /app"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
         assert!(!dialog.contains("PICKER"));
