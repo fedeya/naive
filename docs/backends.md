@@ -1,6 +1,6 @@
 # Lua backends
 
-The bundled [Codex](../runtime/lua/naive/backends/codex/init.lua) and [Claude Code](../runtime/lua/naive/backends/claude/init.lua) adapters use the same interface as a user module. A backend can share one JSON-RPC subprocess between its sessions or [start its own processes](#processes). Both speak newline-delimited JSON over stdio. The interface is experimental. HTTP and WebSocket are still future work.
+The bundled [Codex](../runtime/lua/naive/backends/codex/init.lua), [Claude Code](../runtime/lua/naive/backends/claude/init.lua) and [OpenCode](../runtime/lua/naive/backends/opencode/init.lua) adapters use the same interface as a user module. A backend can share one JSON-RPC subprocess between its sessions or [start its own processes](#processes). Both speak newline-delimited JSON over stdio. The interface is experimental. HTTP and WebSocket are still future work.
 
 ## Try a backend without an agent
 
@@ -56,7 +56,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `initialize(ready)` | Optional handshake. Call `ready()` on success. The host queues actions until then. |
 | `submit(run, text, cwd, native_id, options, integration)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
-| `history(native_id, done, cursor, limit)` | Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
+| `history(native_id, done, cursor, limit, cwd)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
 | `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive shows the pending message immediately and updates its status in place. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
@@ -98,7 +98,7 @@ For each option, Naive uses the first value the backend offers from this list.
 4. The option's `default`.
 5. The first choice.
 
-Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. Both use `model`, `reasoning` and `permissions`, with the levels `read-only`, `workspace` and `full`.
+Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. All three use `model` and `reasoning`. Codex and Claude Code also use `permissions` with the levels `read-only`, `workspace` and `full`.
 
 The connection opens when a session without a conversation gets focus, so the options are ready before the first prompt. If a prompt leaves before the backend publishes them, `submit` receives the saved and configured values unchecked. Validate any value that grants permissions and fail the turn if it is unknown.
 
@@ -109,6 +109,7 @@ The [Codex options](../runtime/lua/naive/backends/codex/options.lua) read `confi
 Store the run handle with its corresponding remote turn. The host binds the handle to one local session and turn. `run.session` is a numeric local ID. Keep different sessions independent while responses interleave.
 
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment removes the pending label from the prompt. The editor is already available for the next draft.
+- If the agent generates a title itself, omit the module’s `title` job. When `run.wants_title` is true, call `run:title(text)` after `run:started`. The first valid suggestion can replace the initial local title even after `run:finish`.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
 - Publish a [transcript item](#transcript-items) with `run:item(snapshot)`.
 - Use [interactive requests](#interactive-requests) to offer a choice during a turn.
@@ -172,15 +173,15 @@ local process = naive.spawn({ "my-agent", "--json" }, {
 process:send({ type = "prompt", text = text })
 ```
 
-`send` never waits for the program. `close` ends its input and lets it exit. `kill` asks it to stop, along with its descendants, and forces it after two seconds. `on_exit` runs once in every case, including when the program could not start, which sets `error`. `stderr` holds the last 4 KB. Lines that are not JSON objects are ignored. Naive stops every process when the workspace ends.
+`send` never waits for the program. `close` ends its input and lets it exit. `close_after(ms)` schedules the end of input while allowing the program to send late events. Calling `close` ends the wait early. `kill` asks it to stop, along with its descendants, and forces it after two seconds. `on_exit` runs once in every case, including when the program could not start, which sets `error`. `stderr` holds the last 4 KB. By default, lines that are not JSON objects are ignored. For plain text output, supply `on_line = function(line) end` in place of `on_message`. Naive stops every process when the workspace ends.
 
 ### RPC and lifetime
 
-The [dispatcher](../runtime/lua/naive/rpc.lua) pairs numeric request IDs with callbacks. `rpc:request(method, params, function(result, err) ... end)` schedules a request. `rpc:notify(method, params)` sends a notification. `rpc:on(method, function(params, id, method) ... end)` handles incoming traffic. The wildcard `"*"` handles unmatched methods. Use `rpc:reply(id, result)` or `rpc:reject(id, code, message)` to answer a request.
+The [dispatcher](../runtime/lua/naive/rpc.lua) pairs request IDs with callbacks. Set `rpc.jsonrpc = "2.0"` to include the version field on outgoing messages. `rpc:request(method, params, function(result, err) ... end)` schedules a request. `rpc:notify(method, params)` sends a notification. `rpc:on(method, function(params, id, method) ... end)` handles incoming traffic. The wildcard `"*"` handles unmatched methods. Use `rpc:reply(id, result)` or `rpc:reject(id, code, message)` to answer a request.
 
 Use `naive.json.null` for explicit JSON null, `naive.json.is_array(value)` to identify arrays in decoded input, `naive.json.encode(value)` for JSON text and `naive.json.decode(text)` to read it. Empty Lua tables encode as objects. The host supplies `naive.version`.
 
-The [Rust transport](../crates/naive-backend/src/transport.rs) owns the subprocess, bounded channels and 60-second RPC deadlines. Streaming turns have no overall deadline. A fatal Lua or transport error disconnects that provider and fails its outstanding turns and history reads. Other providers keep running. Restart Naive to reconnect. Prompts are never retried automatically.
+The [Rust transport](../crates/naive-backend/src/transport.rs) owns the subprocess, bounded channels and 60-second RPC deadlines. Streaming turns have no overall deadline. For a process launched with `naive.spawn`, `require("naive.rpc")(send)` returns a dispatcher and its receive function. These requests have no host deadline. A fatal Lua or transport error disconnects that provider and fails its outstanding turns and history reads. Other providers keep running. Restart Naive to reconnect. Prompts are never retried automatically.
 
 Modules run as trusted local code with the user's privileges. A separate Lua state provides independent execution and globals. It does not sandbox the module. Keep callbacks short and avoid blocking I/O because all sessions on that provider share a worker.
 
@@ -196,6 +197,17 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 
 **Not yet available.** You cannot type your own answer to a question or choose several options. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The work of subagents shows as one item.
 
+## OpenCode
+
+Select **OpenCode** in `:agent` before sending a prompt. The [adapter](../runtime/lua/naive/backends/opencode/init.lua) runs `opencode acp` on your `PATH`. It uses OpenCode's account, project configuration and tools. Run `naive doctor` to check the executable.
+
+- **Model and mode.** Naive runs `opencode models --standalone` to populate `:set model=` before the first prompt. Once a session opens, OpenCode supplies the choices for `model`, `mode` and, when available, `reasoning`. A **Current** choice leaves that setting as it is in the OpenCode session.
+- **Permissions.** OpenCode decides when to ask. Choose an action in Naive, or use `y` to allow once and `n` to reject when offered. Configure `permissions` defaults separately for Codex and Claude Code. A shared `full` default leaves OpenCode’s own checks in place. Other shared permission levels block submission because the adapter cannot enforce those restrictions.
+- **Titles.** Naive saves OpenCode’s [background title](persistence.md#session-titles) for new conversations. OpenCode selects the model using its own settings.
+- **History.** OpenCode replays the conversation in the original project directory. Naive restores the full transcript, including text, thinking and tools. A prompt with no assistant message appears as interrupted.
+- **Follow-ups.** Press `Enter` while OpenCode is working. Naive uses `_session/steering` when OpenCode advertises it. If the turn has already ended and OpenCode asks for a new prompt, or if the CLI lacks steering, Naive sends the follow-up after the current answer. It never resubmits an acknowledged message.
+- **Tools and instructions.** Each turn starts a private [ACP process](https://opencode.ai/docs/acp/) with the session’s [Naive MCP server](agent-tools.md). This isolates tools even when several conversations share a directory. Naive supplies instructions as assistant-only context. History reads use a separate process without Naive tools or instructions.
+
 ## Verification
 
-Run `cargo test --locked -p naive-backend -p naive-cli -p naive-runtime -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [Claude Code replay](../crates/naive-backend/src/claude_replay.rs) follows messages recorded from the CLI, and its [process test](../crates/naive-backend/tests/claude.rs) runs a stand-in for it. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-runtime/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.
+Run `cargo test --locked -p naive-backend -p naive-cli -p naive-runtime -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [Claude Code replay](../crates/naive-backend/src/claude_replay.rs) follows messages recorded from the CLI, and its [process test](../crates/naive-backend/tests/claude.rs) runs a stand-in for it. The [OpenCode replay](../crates/naive-backend/src/opencode_replay.rs) checks ACP options, streaming, approvals, cancellation, history, follow-up delivery and MCP isolation. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-runtime/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.

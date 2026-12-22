@@ -18,6 +18,7 @@
 ---@field data? unknown
 
 ---@class Naive.RpcMessage
+---@field jsonrpc? string
 ---@field id? Naive.RpcId
 ---@field method? string
 ---@field params? table
@@ -25,6 +26,7 @@
 ---@field error? Naive.RpcError
 
 ---@class Naive.Rpc
+---@field jsonrpc? string Version field to include in outgoing messages.
 ---@field request fun(self: Naive.Rpc, method: string, params: table, callback: Naive.RpcCallback)
 ---@field notify fun(self: Naive.Rpc, method: string, params: table)
 ---@field reply fun(self: Naive.Rpc, id: Naive.RpcId, result: table)
@@ -65,6 +67,8 @@
 ---@field text? string Replace output when present, preserve it when omitted.
 
 ---@class Naive.Run
+---@field wants_title boolean Whether the first prompt can receive a native title.
+---@field title fun(self: Naive.Run, text: string) Suggest a title after started, even after finish.
 ---@field item fun(self: Naive.Run, snapshot: Naive.ItemSnapshot)
 ---@field session integer Zero-based worker session index.
 ---@field started fun(self: Naive.Run, native_id: string)
@@ -91,7 +95,7 @@
 ---@field initialize? fun(ready: fun())
 ---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>, integration?: Naive.AgentIntegration)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
----@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer)
+---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?)
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string)
@@ -111,11 +115,13 @@
 ---@class Naive.WorkerProcessOptions
 ---@field cwd? string
 ---@field env? table<string, string> Added to the inherited environment.
----@field on_message fun(message: table) Each line of its output that holds a JSON object.
+---@field on_message? fun(message: table) Each line of its output that holds a JSON object.
+---@field on_line? fun(line: string) Receive plain text lines instead of JSON objects.
 ---@field on_exit fun(exit: Naive.WorkerExit)
 
 ---@class Naive.WorkerProcess
 ---@field send fun(self: Naive.WorkerProcess, message: table) Write one JSON object and a line break.
+---@field close_after fun(self: Naive.WorkerProcess, ms: integer) Close stdin after a delay unless closed earlier.
 ---@field close fun(self: Naive.WorkerProcess) End its input and let it exit.
 ---@field kill fun(self: Naive.WorkerProcess) Stop it with its descendants. `on_exit` still runs.
 

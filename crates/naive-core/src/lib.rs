@@ -178,7 +178,7 @@ impl Session {
 }
 
 /// Keep a short, single-line label independent of the current sidebar width.
-fn title_from_prompt(prompt: &str) -> Option<String> {
+pub fn title_from_prompt(prompt: &str) -> Option<String> {
     let title: String = prompt
         .trim_start()
         .chars()
@@ -556,6 +556,7 @@ impl Workspace {
         s.loading_older = true;
         Some(Action::LoadHistory {
             session: id,
+            directory: s.directory.clone(),
             conversation,
             cursor: Some(cursor),
             limit: HISTORY_PAGE,
@@ -583,6 +584,7 @@ impl Workspace {
         session.seen_activity = session.activity;
         Some(Action::LoadHistory {
             session: id,
+            directory: session.directory.clone(),
             conversation,
             cursor: None,
             limit,
@@ -591,6 +593,12 @@ impl Workspace {
 
     pub fn apply(&mut self, event: AgentEvent) -> bool {
         match event {
+            AgentEvent::Title {
+                session,
+                conversation,
+                seed,
+                title,
+            } => self.replace_title(session, &conversation, &seed, title),
             AgentEvent::Turn { run, change } => self
                 .sessions
                 .get_mut(run.session.0)

@@ -196,6 +196,10 @@ impl Provider {
         let preload = package.get::<Table>("preload")?;
         for (name, source) in [
             (
+                "naive.rpc",
+                include_str!("../../../runtime/lua/naive/rpc.lua"),
+            ),
+            (
                 "naive.backends.codex",
                 include_str!("../../../runtime/lua/naive/backends/codex/init.lua"),
             ),
@@ -242,6 +246,14 @@ impl Provider {
             (
                 "naive.backends.claude.tools",
                 include_str!("../../../runtime/lua/naive/backends/claude/tools.lua"),
+            ),
+            (
+                "naive.backends.opencode",
+                include_str!("../../../runtime/lua/naive/backends/opencode/init.lua"),
+            ),
+            (
+                "naive.backends.opencode.transcript",
+                include_str!("../../../runtime/lua/naive/backends/opencode/transcript.lua"),
             ),
             (
                 "naive.backends.thinking",

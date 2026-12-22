@@ -41,6 +41,8 @@ By default, the client also requests a [short title](../README.md#ai-session-tit
 
 The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) sends the same input to Haiku through `claude --print` in a temporary directory. It uses safe mode, disables built-in tools and session persistence, and reads structured JSON from stdout. This uses Claude Code authentication and can consume quota.
 
+The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) listens for the native title in ACP’s `session_info_update`. OpenCode handles model selection, including its `small_model` setting. It can generate the title before the first token or after the answer. Naive finishes the turn immediately and keeps the process available for a late title for up to 45 seconds from the first prompt. Setting `naive.g.title_model = nil` makes Naive ignore the suggestion. It does not change OpenCode’s own title generation.
+
 The client accepts a suggestion only if the original session still points to the same conversation and has the same provisional title. A successful replacement updates SQLite and the sidebar, even when another session is active. Failure, invalid output, or a 45-second timeout leaves the local title intact. Restoring a session never triggers generation.
 
 The [version 2 migration](../crates/naive-store/migrations/002_titles.sql) adds an optional title to each session. Older sessions show **Saved session** until the first page containing their original prompt loads. Naive then derives the title from the earliest available prompt and saves it for future launches. This keeps startup independent of the number of remote histories.

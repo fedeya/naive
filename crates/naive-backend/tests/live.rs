@@ -16,6 +16,12 @@ async fn claude_two_projects_and_followup() {
     two_projects_and_followup("claude", &[("model", "haiku"), ("reasoning", "low")]).await;
 }
 
+#[tokio::test]
+#[ignore = "runs three model turns and saves two sessions in the current OpenCode profile"]
+async fn opencode_two_projects_and_followup() {
+    two_projects_and_followup("opencode", &[]).await;
+}
+
 async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
     let root = tempfile::tempdir().unwrap();
     let mut workspace = Workspace::default();

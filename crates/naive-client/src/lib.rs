@@ -457,6 +457,14 @@ impl App {
             }
             Msg::Agent(event) => {
                 let (session, content) = match &event {
+                    AgentEvent::Title { .. } => {
+                        let changed = self.title_model.is_some() && self.workspace.apply(event);
+                        return Update {
+                            effect: Effect::None,
+                            redraw: changed,
+                            persist: changed,
+                        };
+                    }
                     AgentEvent::Turn { run, change } => (
                         run.session,
                         matches!(
@@ -469,18 +477,14 @@ impl App {
                 // A dialog can display any session.
                 let visible = self.float.is_some()
                     || self.active == Some(session) && self.terminal().is_none();
-                let initial = self.title_model.is_some()
-                    && matches!(
-                        &event,
-                        AgentEvent::Turn {
-                            change: Change::Started(_),
-                            ..
-                        }
-                    )
-                    && self
-                        .workspace
-                        .get(session)
-                        .is_some_and(|s| s.conversation.is_none() && s.title.is_none());
+                let initial = matches!(
+                    &event,
+                    AgentEvent::Turn {
+                        change: Change::Started(_),
+                        ..
+                    }
+                ) && self.needs_title(session)
+                    && self.capabilities(session).is_none_or(|caps| caps.title_job);
                 let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
                 let mut prepended = 0;
                 if let AgentEvent::History { result, .. } = &event {
@@ -594,6 +598,14 @@ impl App {
             redraw,
             persist,
         }
+    }
+
+    fn needs_title(&self, id: SessionId) -> bool {
+        self.title_model.is_some()
+            && self
+                .workspace
+                .get(id)
+                .is_some_and(|s| s.conversation.is_none() && s.title.is_none())
     }
 
     fn title_request(&self, id: SessionId) -> Option<Effect> {
@@ -903,6 +915,10 @@ impl App {
         let Some(mut submission) = self.workspace.submit(id) else {
             return Effect::None;
         };
+        // The first prompt can leave before the backend describes its capabilities.
+        if self.needs_title(id) && self.capabilities(id).is_none_or(|caps| !caps.title_job) {
+            submission.title_seed = naive_core::title_from_prompt(&submission.text);
+        }
         submission.options = self.settings(id);
         Effect::Agent(Action::Submit(submission))
     }
@@ -1458,6 +1474,7 @@ mod async_tests {
         app.update(Msg::BackendCapabilities(
             provider,
             Capabilities {
+                title_job: true,
                 history: true,
                 interrupt: true,
                 respond: true,
@@ -1552,6 +1569,78 @@ mod async_tests {
         app.dispatch(Command::Alternate);
         let followup = send(&mut app, "Another question");
         assert_eq!(app.update(started(followup)).effect, Effect::None);
+    }
+
+    #[test]
+    fn native_titles_follow_the_setting_and_preserve_manual_renames() {
+        for enabled in [true, false] {
+            let mut app = App {
+                title_model: enabled.then(|| "small".into()),
+                default_backend: "opencode".into(),
+                ..App::default()
+            };
+            app.open("/a".into());
+            edit(&mut app, "Original\nMore");
+            let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+                panic!()
+            };
+            assert_eq!(
+                submission.title_seed.as_deref(),
+                enabled.then_some("Original")
+            );
+            let run = submission.run;
+            let conversation = ConversationRef {
+                provider: "opencode".into(),
+                native_id: "first".into(),
+            };
+            app.update(Msg::BackendCapabilities(
+                "opencode".into(),
+                Capabilities {
+                    title_job: false,
+                    history: true,
+                    steer: true,
+                    interrupt: true,
+                    respond: true,
+                },
+            ));
+            let started = app.update(Msg::Agent(AgentEvent::Turn {
+                run,
+                change: Change::Started(conversation.clone()),
+            }));
+            assert_eq!(started.effect, Effect::None);
+            event(&mut app, run, Change::Finished(Outcome::Completed));
+            app.open("/b".into());
+            let suggest = || {
+                Msg::Agent(AgentEvent::Title {
+                    session: run.session,
+                    conversation: conversation.clone(),
+                    seed: "Original".into(),
+                    title: "Generated".into(),
+                })
+            };
+            let update = app.update(suggest());
+            assert_eq!((update.redraw, update.persist), (enabled, enabled));
+            let expected = if enabled { "Generated" } else { "Original" };
+            assert_eq!(
+                app.saved_state().sessions[0].title.as_deref(),
+                Some(expected)
+            );
+            assert!(app.current().unwrap().title.is_none());
+            assert!(app.workspace.replace_title(
+                run.session,
+                &conversation,
+                expected,
+                "Manual".into()
+            ));
+            assert!(!app.update(suggest()).persist);
+            assert_eq!(app.sessions()[0].title.as_deref(), Some("Manual"));
+            app.dispatch(Command::Alternate);
+            edit(&mut app, "Next");
+            let Effect::Agent(Action::Submit(next)) = app.dispatch(Command::Submit) else {
+                panic!()
+            };
+            assert!(next.title_seed.is_none());
+        }
     }
 
     #[test]

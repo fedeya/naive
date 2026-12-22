@@ -1,0 +1,532 @@
+//! Replay ACP messages from OpenCode without starting the CLI or using an account.
+use super::{Output, Protocol};
+use crate::{Provider, process};
+use naive_core::{
+    Action, ConversationRef, ItemStatus, Outcome, Record, Response, Status, Workspace,
+};
+use serde_json::{Value, json};
+
+fn connect() -> Protocol {
+    let p = Protocol::new(&Provider {
+        name: "opencode".into(),
+        module: "naive.backends.opencode".into(),
+        path: String::new(),
+    })
+    .unwrap();
+    assert!(p.ready() && p.command.is_none() && p.capabilities.steer);
+    p
+}
+
+struct Agent {
+    protocol: Protocol,
+    process: u64,
+}
+
+impl Agent {
+    fn new() -> Self {
+        Self {
+            protocol: connect(),
+            process: 0,
+        }
+    }
+
+    fn begin(&mut self, action: Action, steering: bool) -> Value {
+        let output = self.protocol.command(action).unwrap();
+        let [
+            Output::Process(process::Request::Start(id, spec)),
+            Output::Process(process::Request::Send(target, init)),
+        ] = &output[..]
+        else {
+            panic!("{output:?}")
+        };
+        assert_eq!(spec.argv, ["opencode", "acp"]);
+        assert!(spec.env.is_empty());
+        assert_eq!(id, target);
+        self.process = *id;
+        assert_eq!(init["jsonrpc"], "2.0");
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(init["params"]["protocolVersion"], 1);
+        send(
+            self.receive(json!({"id":init["id"],"result":{
+                "protocolVersion":1, "_meta":{"steering":{"supported":steering}},
+                "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}
+            }}))
+            .unwrap(),
+        )
+    }
+
+    fn command(&mut self, action: Action) -> mlua::Result<Vec<Output>> {
+        self.protocol.command(action)
+    }
+
+    fn receive(&mut self, message: Value) -> mlua::Result<Vec<Output>> {
+        self.protocol
+            .process(self.process, process::Event::Message(message))
+    }
+}
+
+fn send(output: Vec<Output>) -> Value {
+    let [Output::Process(process::Request::Send(_, message))] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!(message["jsonrpc"], "2.0");
+    message.clone()
+}
+
+fn apply(ws: &mut Workspace, output: Vec<Output>) -> Vec<Value> {
+    let mut messages = vec![];
+    for item in output {
+        match item {
+            Output::Event(event) => assert!(ws.apply(event)),
+            Output::Process(process::Request::Send(_, message)) => messages.push(message),
+            Output::Process(
+                process::Request::Close(_)
+                | process::Request::CloseAfter(..)
+                | process::Request::Kill(_),
+            ) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    messages
+}
+
+fn update(p: &mut Agent, ws: &mut Workspace, update: Value) {
+    let output = p
+        .receive(json!({"method":"session/update","params":{"sessionId":"s","update":update}}))
+        .unwrap();
+    assert!(apply(ws, output).is_empty());
+}
+
+#[test]
+fn discover_models_without_opening_a_session() {
+    let mut p = connect();
+    let output = p.describe().unwrap();
+    let [
+        Output::Process(process::Request::Start(id, spec)),
+        Output::Process(process::Request::Close(_)),
+    ] = &output[..]
+    else {
+        panic!("{output:?}")
+    };
+    assert!(spec.plain_text);
+    assert_eq!(spec.argv, ["opencode", "models", "--standalone"]);
+    for line in ["warning", "provider/model"] {
+        p.process(*id, process::Event::Message(json!(line)))
+            .unwrap();
+    }
+    let result = p
+        .process(
+            *id,
+            process::Event::Exited(process::Exit {
+                code: Some(0),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let [Output::Options(specs)] = &result[..] else {
+        panic!("{result:?}")
+    };
+    assert_eq!(specs[0].choices.len(), 2);
+    assert_eq!(specs[0].choices[1].id, "provider/model");
+}
+
+#[test]
+fn configure_stream_approve_and_cancel() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "hello".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission
+        .options
+        .insert("model".into(), "provider/model".into());
+    submission
+        .options
+        .insert("permissions".into(), "full".into());
+    submission.options.insert("reasoning".into(), "high".into());
+    let run = submission.run;
+    let new = p.begin(Action::Submit(submission), true);
+    assert_eq!(new["method"], "session/new");
+    assert_eq!(new["params"], json!({"cwd":"/project","mcpServers":[]}));
+    let set = send(
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    assert_eq!(set["method"], "session/set_config_option");
+    assert_eq!(
+        set["params"],
+        json!({"sessionId":"s","configId":"model","value":"provider/model"})
+    );
+    let output = p.receive(json!({"id":set["id"],"result":{"configOptions":[{"id":"model","currentValue":"provider/model"}]}})).unwrap();
+    let prompt = &apply(&mut ws, output)[0];
+    assert_eq!(prompt["method"], "session/prompt");
+    assert!(prompt["id"].is_number());
+    assert_eq!(
+        prompt["params"]["prompt"],
+        json!([{"type":"text","text":"hello"}])
+    );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking"}}),
+    );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"tool_call","toolCallId":"shell","kind":"execute","title":"pwd","status":"pending"}),
+    );
+    let permission = json!({"id":0,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"title":"pwd"},
+        "options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}});
+    apply(&mut ws, p.receive(permission).unwrap());
+    let request = &ws.get(id).unwrap().latest().unwrap().requests[0];
+    assert_eq!(request.actions[1].id, "decline");
+    let response = ws
+        .respond(Response {
+            run,
+            request: request.id.clone(),
+            action: "approve".into(),
+        })
+        .unwrap();
+    let reply = apply(&mut ws, p.command(response).unwrap());
+    assert_eq!(
+        reply[0],
+        json!({"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"once"}}})
+    );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"shell","status":"completed","content":[{"type":"content","content":{"type":"text","text":"/project"}}]}),
+    );
+    for text in ["a", "b"] {
+        update(
+            &mut p,
+            &mut ws,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+        );
+    }
+    let cancel = send(p.command(Action::Interrupt(run)).unwrap());
+    assert_eq!(
+        cancel,
+        json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}})
+    );
+    apply(
+        &mut ws,
+        p.receive(json!({"id":prompt["id"],"result":{"stopReason":"cancelled"}}))
+            .unwrap(),
+    );
+    let turn = ws.get(id).unwrap().latest().unwrap();
+    assert_eq!(turn.status, Status::Finished(Outcome::Interrupted));
+    assert_eq!(turn.items[0].info.status, ItemStatus::Completed);
+    assert_eq!(turn.items[1].info.kind, "command");
+    assert_eq!(turn.items[1].text, "/project");
+    assert_eq!(turn.items[2].text, "ab");
+    assert!(turn.requests.is_empty());
+}
+
+#[test]
+fn load_in_original_directory_and_resume_without_replaying_twice() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.restore(
+        "/other".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "opencode".into(),
+                native_id: "s".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    let load = p.begin(ws.load_history(id).unwrap(), true);
+    assert_eq!(load["method"], "session/load");
+    assert_eq!(
+        load["params"],
+        json!({"cwd":"/other","sessionId":"s","mcpServers":[]})
+    );
+    for (event, message, text) in [
+        ("user_message_chunk", "q", "one"),
+        ("agent_message_chunk", "a", "yes"),
+        ("agent_message_chunk", "a", "!"),
+        ("user_message_chunk", "q2", "two"),
+    ] {
+        update(
+            &mut p,
+            &mut ws,
+            json!({"sessionUpdate":event,"messageId":message,"content":{"type":"text","text":text}}),
+        );
+    }
+    apply(
+        &mut ws,
+        p.receive(json!({"id":load["id"],"result":{}})).unwrap(),
+    );
+    let turns = &ws.get(id).unwrap().turns;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].items[0].text, "yes!");
+    assert_eq!(turns[1].status, Status::Finished(Outcome::Interrupted));
+    ws.set_draft(id, "three".into());
+    let submission = ws.submit(id).unwrap();
+    let resume = p.begin(Action::Submit(submission), true);
+    assert_eq!(resume["method"], "session/resume");
+    assert_eq!(resume["params"]["sessionId"], "s");
+    let output = p.receive(json!({"id":resume["id"],"result":{}})).unwrap();
+    let prompt = &apply(&mut ws, output)[0];
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["params"]["sessionId"], "s");
+    apply(
+        &mut ws,
+        p.receive(json!({"id":prompt["id"],"error":{"code":-32000,"message":"Sign in"}}))
+            .unwrap(),
+    );
+    assert_eq!(ws.get(id).unwrap().draft, "three");
+}
+
+#[test]
+fn interrupt_before_session_creation_never_sends_the_prompt() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.open("/app".into());
+    ws.set_draft(id, "draft".into());
+    let submission = ws.submit(id).unwrap();
+    let run = submission.run;
+    let new = p.begin(Action::Submit(submission), true);
+    let interrupted = p.command(Action::Interrupt(run)).unwrap();
+    assert!(matches!(
+        &interrupted[0],
+        Output::Process(process::Request::Kill(_))
+    ));
+    assert!(apply(&mut ws, interrupted).is_empty());
+    let output = p
+        .receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+        .unwrap();
+    assert!(apply(&mut ws, output).is_empty());
+    let session = ws.get(id).unwrap();
+    assert!(session.conversation.is_none());
+    assert_eq!(session.draft, "draft");
+}
+
+#[test]
+fn never_ignore_a_restrictive_permission_default() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.open("/project".into());
+    ws.set_draft(id, "draft".into());
+    ws.set_option(id, "permissions".into(), "read-only".into());
+    let output = p.command(Action::Submit(ws.submit(id).unwrap())).unwrap();
+    assert!(apply(&mut ws, output).is_empty());
+    let session = ws.get(id).unwrap();
+    assert!(matches!(
+        session.latest().unwrap().status,
+        Status::Finished(Outcome::Failed(_))
+    ));
+    assert_eq!(session.draft, "draft");
+}
+
+fn steering(supported: bool) -> (Agent, Workspace, naive_core::SessionId, Value, Vec<Output>) {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "first".into());
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), supported);
+    let prompt = send(
+        p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+            .unwrap(),
+    );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}),
+    );
+    ws.set_draft(id, "follow-up".into());
+    let output = p.command(ws.steer(id).unwrap()).unwrap();
+    (p, ws, id, prompt, output)
+}
+
+#[test]
+fn steer_joins_the_running_prompt_without_a_second_submission() {
+    let (mut p, mut ws, id, prompt, output) = steering(true);
+    let steer = send(output);
+    assert_eq!(steer["method"], "_session/steering");
+    assert_eq!(
+        steer["params"],
+        json!({"sessionId":"s","prompt":[{"type":"text","text":"follow-up"}]})
+    );
+    assert_eq!(ws.get(id).unwrap().draft_for_save(), "follow-up");
+    let ack = p
+        .receive(json!({"id":steer["id"],"result":{"outcome":"injected"}}))
+        .unwrap();
+    assert!(apply(&mut ws, ack).is_empty());
+    assert!(ws.get(id).unwrap().draft_for_save().is_empty());
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after"}}),
+    );
+    let end = p
+        .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    assert!(apply(&mut ws, end).is_empty());
+    let turn = ws.get(id).unwrap().latest().unwrap();
+    assert_eq!(turn.status, Status::Finished(Outcome::Completed));
+    assert_eq!(
+        turn.items
+            .iter()
+            .map(|i| i.text.as_str())
+            .collect::<Vec<_>>(),
+        ["before", "follow-up", "after"]
+    );
+}
+
+#[test]
+fn follow_up_waits_for_the_turn_to_end_and_for_explicit_redirection() {
+    for supported in [true, false] {
+        let (mut p, mut ws, id, prompt, output) = steering(supported);
+        let ended = p
+            .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap();
+        let next = if supported {
+            assert!(ended.is_empty());
+            let steer = send(output);
+            send(p.receive(json!({"id":steer["id"],"result":{"outcome":"promptRequired","reason":"noRunningTurn"}})).unwrap())
+        } else {
+            assert!(output.is_empty());
+            send(ended)
+        };
+        assert_eq!(next["method"], "session/prompt");
+        assert_eq!(next["params"]["prompt"][0]["text"], "follow-up");
+        assert_eq!(ws.get(id).unwrap().draft_for_save(), "follow-up");
+        let end = p
+            .receive(json!({"id":next["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap();
+        assert!(apply(&mut ws, end).is_empty());
+        let session = ws.get(id).unwrap();
+        assert!(session.draft.is_empty());
+        assert_eq!(
+            session.latest().unwrap().items[1].info.status,
+            ItemStatus::Completed
+        );
+    }
+}
+
+#[test]
+fn rejected_steering_restores_the_draft_without_retrying() {
+    let (mut p, mut ws, id, prompt, output) = steering(true);
+    let steer = send(output);
+    let rejected = p
+        .receive(json!({"id":steer["id"],"error":{"code":-32602,"message":"Rejected"}}))
+        .unwrap();
+    assert!(apply(&mut ws, rejected).is_empty());
+    let session = ws.get(id).unwrap();
+    assert_eq!(session.draft, "follow-up");
+    assert_eq!(
+        session.active_turn().unwrap().notice.as_deref(),
+        Some("Rejected")
+    );
+    let end = p
+        .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+        .unwrap();
+    assert!(apply(&mut ws, end).is_empty());
+}
+
+#[test]
+fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let mut processes = vec![];
+    for name in ["a", "b"] {
+        let id = ws.create("/app".into());
+        ws.set_draft(id, "work".into());
+        let mut submission = ws.submit(id).unwrap();
+        let token = format!("private-{name}");
+        submission.integration = Some(Box::new(json!({
+            "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":token}},
+            "instructions":format!("instructions-{name}")
+        })));
+        let new = p.begin(Action::Submit(submission), true);
+        assert!(!processes.contains(&p.process));
+        processes.push(p.process);
+        assert_eq!(
+            new["params"]["mcpServers"],
+            json!([{
+                "name":"naive","command":"/bin/naive","args":["mcp"],
+                "env":[{"name":"NAIVE_MCP_TOKEN","value":token}]
+            }])
+        );
+        let prompt = send(
+            p.receive(json!({"id":new["id"],"result":{"sessionId":name}}))
+                .unwrap(),
+        );
+        assert_eq!(
+            prompt["params"],
+            json!({"sessionId":name,"prompt":[
+                {"type":"text","text":"work"},
+                {"type":"text","text":format!("instructions-{name}"),"annotations":{"audience":["assistant"]}}
+            ]})
+        );
+    }
+}
+
+#[test]
+fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn() {
+    for late in [false, true] {
+        let mut p = Agent::new();
+        let mut ws = Workspace::default();
+        let id = ws.open("/project".into());
+        ws.set_draft(id, "Revisá las vistas\nDetalles".into());
+        let mut submission = ws.submit(id).unwrap();
+        submission.title_seed = Some("Revisá las vistas".into());
+        let new = p.begin(Action::Submit(submission), true);
+        let prompt = send(
+            p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+                .unwrap(),
+        );
+        let title = json!({"sessionUpdate":"session_info_update","title":"  Arreglar vistas  "});
+        if !late {
+            update(&mut p, &mut ws, title.clone());
+            assert!(ws.get(id).unwrap().title.is_none());
+        }
+        update(
+            &mut p,
+            &mut ws,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OK"}}),
+        );
+        let end = p
+            .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap();
+        assert_eq!(
+            end.iter()
+                .any(|o| matches!(o, Output::Process(process::Request::CloseAfter(..)))),
+            late
+        );
+        apply(&mut ws, end);
+        assert!(ws.get(id).unwrap().active_turn().is_none());
+        if late {
+            assert_eq!(
+                ws.get(id).unwrap().title.as_deref(),
+                Some("Revisá las vistas")
+            );
+            update(
+                &mut p,
+                &mut ws,
+                json!({"sessionUpdate":"session_info_update","title":"bad\ntitle"}),
+            );
+            assert_eq!(
+                ws.get(id).unwrap().title.as_deref(),
+                Some("Revisá las vistas")
+            );
+            update(&mut p, &mut ws, title);
+        }
+        assert_eq!(
+            ws.get(id).unwrap().title.as_deref(),
+            Some("Arreglar vistas")
+        );
+        update(
+            &mut p,
+            &mut ws,
+            json!({"sessionUpdate":"session_info_update","title":"Another title"}),
+        );
+        assert_eq!(
+            ws.get(id).unwrap().title.as_deref(),
+            Some("Arreglar vistas")
+        );
+    }
+}

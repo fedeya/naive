@@ -8,6 +8,11 @@ return function(send)
   local next_id, pending, handlers = 0, {}, {}
   local rpc = {}
 
+  local function write(message)
+    message.jsonrpc = rpc.jsonrpc
+    send(message)
+  end
+
   ---@param method string
   ---@param params table
   ---@param callback Naive.RpcCallback
@@ -16,26 +21,26 @@ return function(send)
     local id = next_id
     next_id = id + 1
     pending[id] = callback
-    send({ id = id, method = method, params = params })
+    write({ id = id, method = method, params = params })
   end
 
   ---@param method string
   ---@param params table
   function rpc:notify(method, params)
-    send({ method = method, params = params })
+    write({ method = method, params = params })
   end
 
   ---@param id Naive.RpcId
   ---@param result table
   function rpc:reply(id, result)
-    send({ id = id, result = result })
+    write({ id = id, result = result })
   end
 
   ---@param id Naive.RpcId
   ---@param code integer
   ---@param message string
   function rpc:reject(id, code, message)
-    send({ id = id, error = { code = code, message = message } })
+    write({ id = id, error = { code = code, message = message } })
   end
 
   ---@param method string

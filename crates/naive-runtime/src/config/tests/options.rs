@@ -157,7 +157,8 @@ fn shared_defaults_cover_every_backend_and_its_own_values_win() {
     assert_eq!(value("codex", "reasoning"), "low");
     assert_eq!(value("claude", "permissions"), "plan");
     assert_eq!(value("claude", "reasoning"), "high");
-    assert_eq!(config.backends.options.len(), 2);
+    assert_eq!(value("opencode", "reasoning"), "high");
+    assert_eq!(config.backends.options.len(), 3);
 }
 
 #[test]
@@ -306,7 +307,9 @@ fn a_new_session_can_use_another_agent_until_its_first_prompt() {
     let agent = window_key(&config.keymap, " ag");
     run(&mut rt, &mut app, agent.clone());
     let rows = shown(&mut rt, &mut app).rows;
-    assert!(rows.len() == 2 && rows[0].contains("Claude") && rows[1].contains("● Codex"));
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].contains("Claude") && rows[1].contains("● Codex"));
+    assert!(rows[2].contains("OpenCode"));
     filter(&mut rt, &mut app, "claude");
     let enter = FloatAction::Key("<CR>".into());
     let command = Command::Float(app.float().unwrap().id(), enter);

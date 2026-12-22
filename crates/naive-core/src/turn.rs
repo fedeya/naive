@@ -39,12 +39,16 @@ pub struct Submission {
     pub directory: PathBuf,
     pub text: String,
     pub options: Settings,
+    /// The local title a native suggestion may replace on a new conversation.
+    pub title_seed: Option<String>,
     /// Transient host settings for the provider. Never saved to a session.
     pub integration: Option<Box<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
+    /// The provider defines a separate background job for session titles.
+    pub title_job: bool,
     pub history: bool,
     pub interrupt: bool,
     pub steer: bool,
@@ -55,6 +59,7 @@ pub struct Capabilities {
 pub enum Action {
     LoadHistory {
         session: SessionId,
+        directory: PathBuf,
         conversation: ConversationRef,
         cursor: Option<String>,
         /// Number of newest turns to read. Zero restores an absolute anchor.
@@ -71,6 +76,13 @@ pub enum Action {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AgentEvent {
+    /// Native title generation can finish after the turn that requested it.
+    Title {
+        session: SessionId,
+        conversation: ConversationRef,
+        seed: String,
+        title: String,
+    },
     Turn {
         run: RunId,
         change: Change,
@@ -336,6 +348,7 @@ impl Session {
             directory: self.directory.clone(),
             text,
             options: self.options.clone(),
+            title_seed: None,
             integration: None,
         })
     }

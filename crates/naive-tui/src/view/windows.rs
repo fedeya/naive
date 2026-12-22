@@ -599,6 +599,7 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
     screen.app.update(Msg::BackendCapabilities(
         "codex".into(),
         naive_client::Capabilities {
+            title_job: true,
             history: true,
             interrupt: true,
             steer: true,

@@ -34,6 +34,7 @@ end
 ---@param backend string
 ---@return string
 function M.agent(backend)
+  if backend == "opencode" then return "OpenCode" end
   return backend ~= "" and (backend:gsub("^%l", string.upper)) or "Agent"
 end
 

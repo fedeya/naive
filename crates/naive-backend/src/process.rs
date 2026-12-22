@@ -1,4 +1,4 @@
-//! Programs started by a backend. They exchange one JSON value per line, and
+//! Programs started by a backend. They stream JSON or plain text lines, and
 //! the worker never waits for their pipes.
 use std::{collections::HashMap, io, pin::pin, process::Stdio};
 
@@ -19,6 +19,7 @@ const STDERR: usize = 4 << 10;
 #[derive(Debug)]
 pub(crate) struct Spec {
     pub argv: Vec<String>,
+    pub plain_text: bool,
     pub cwd: Option<String>,
     pub env: HashMap<String, String>,
 }
@@ -29,6 +30,7 @@ pub(crate) enum Request {
     Send(u64, Value),
     /// End its input. The program decides when to exit.
     Close(u64),
+    CloseAfter(u64, Duration),
     Kill(u64),
 }
 
@@ -47,6 +49,7 @@ pub(crate) enum Event {
 
 struct Handle {
     input: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    close_at: Option<Instant>,
     /// Dropping the sender stops the program.
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
@@ -84,6 +87,7 @@ impl Processes {
                 });
                 let handle = Handle {
                     input: Some(input),
+                    close_at: None,
                     stop: Some(stop),
                     task,
                 };
@@ -100,6 +104,12 @@ impl Processes {
             Request::Close(id) => {
                 if let Some(process) = self.live.get_mut(&id) {
                     process.input = None;
+                    process.close_at = None;
+                }
+            }
+            Request::CloseAfter(id, delay) => {
+                if let Some(process) = self.live.get_mut(&id) {
+                    process.close_at = Some(Instant::now() + delay);
                 }
             }
             Request::Kill(id) => {
@@ -113,7 +123,24 @@ impl Processes {
 
     pub async fn next(&mut self) -> (u64, Event) {
         // This struct holds a sender, so the channel cannot close.
-        let (id, event) = self.received.recv().await.unwrap();
+        let (id, event) = loop {
+            let next = self
+                .live
+                .iter()
+                .filter_map(|(&id, process)| Some((process.close_at?, id)))
+                .min();
+            let Some((deadline, id)) = next else {
+                break self.received.recv().await.unwrap();
+            };
+            tokio::select! {
+                event = self.received.recv() => break event.unwrap(),
+                () = sleep_until(deadline) => {
+                    let process = self.live.get_mut(&id).unwrap();
+                    process.input = None;
+                    process.close_at = None;
+                }
+            }
+        };
         if matches!(event, Event::Exited(_)) {
             self.live.remove(&id);
         }
@@ -200,13 +227,16 @@ async fn execute(
     let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
     let read = async {
         while let Some(line) = lines.next_line().await? {
-            // Some programs also print plain text.
-            if line.starts_with('{') {
-                let message = serde_json::from_str(&line)
-                    .map_err(|e| io::Error::other(format!("Invalid message · {e}")))?;
-                if events.send((id, Event::Message(message))).await.is_err() {
-                    break;
-                }
+            let message = if spec.plain_text {
+                Value::String(line)
+            } else if line.starts_with('{') {
+                serde_json::from_str(&line)
+                    .map_err(|e| io::Error::other(format!("Invalid message · {e}")))?
+            } else {
+                continue;
+            };
+            if events.send((id, Event::Message(message))).await.is_err() {
+                break;
             }
         }
         io::Result::Ok(())
@@ -253,4 +283,26 @@ async fn execute(
         stderr: tail,
         error: None,
     })
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn delayed_close_ends_input_even_without_more_output() {
+    let mut processes = Processes::new();
+    let spec = Spec {
+        argv: vec!["cat".into()],
+        plain_text: true,
+        cwd: None,
+        env: HashMap::new(),
+    };
+    processes.apply(Request::Start(1, spec)).unwrap();
+    processes
+        .apply(Request::CloseAfter(1, Duration::from_millis(10)))
+        .unwrap();
+    let (id, event) = timeout(Duration::from_secs(3), processes.next())
+        .await
+        .unwrap();
+    assert_eq!(id, 1);
+    assert!(matches!(event, Event::Exited(Exit { code: Some(0), .. })));
+    processes.shutdown().await;
 }
