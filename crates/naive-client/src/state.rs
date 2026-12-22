@@ -29,6 +29,8 @@ pub struct SavedSession {
     pub anchor_item_id: Option<String>,
     /// Finished turns across every client.
     pub activity: usize,
+    pub summary: super::Summary,
+    pub anchor_window: Option<usize>,
     pub updated_at: i64,
     pub options: Settings,
     pub backend: Option<String>,
@@ -83,6 +85,7 @@ impl App {
                 conversation: record.conversation,
                 title: record.title,
                 activity: record.activity,
+                summary: record.summary,
                 updated_at: record.updated_at,
                 options: record.options,
                 backend: record.backend,
@@ -91,6 +94,8 @@ impl App {
             },
         );
         if let Some(anchor) = record.anchor {
+            self.workspace
+                .restore_window(id, record.anchor_window.unwrap_or_default());
             self.anchors.insert(id, anchor);
             if let Some(item_id) = record.anchor_item_id {
                 self.pending_anchor_ids.insert(id, item_id);
@@ -108,10 +113,18 @@ impl App {
         let mut changed = false;
         for (key, record) in rows {
             if let Some(index) = locks.find(key) {
-                let id = self.sessions().get(index).filter(|s| !s.deleted);
-                let Some(id) = id.map(|s| s.id).filter(|_| !locks.owned(index)) else {
+                let Some(s) = self.sessions().get(index).filter(|s| !s.deleted) else {
                     continue;
                 };
+                let id = s.id;
+                if locks.owned(index) {
+                    // A read-only viewer can acknowledge our latest result.
+                    if record.summary.read_at > s.summary.read_at {
+                        self.workspace.mark_read(id, record.summary.read_at);
+                        changed = true;
+                    }
+                    continue;
+                }
                 if record.deleted {
                     self.forget(id);
                     changed = true;
@@ -125,6 +138,7 @@ impl App {
                         conversation: record.conversation,
                         title: record.title,
                         activity: record.activity,
+                        summary: record.summary,
                         updated_at: record.updated_at,
                         options: record.options,
                         backend: record.backend,
@@ -195,6 +209,26 @@ impl App {
         }
     }
 
+    // Prepending a page shifts all positions, including independent split views.
+    pub(super) fn prepend_positions(&mut self, session: SessionId, count: usize) {
+        let shift = |a: Anchor| Anchor {
+            turn: a.turn + count,
+            ..a
+        };
+        if let Some(a) = self.anchors.get_mut(&session) {
+            *a = shift(*a);
+        }
+        for view in self.panels.views_mut() {
+            if view.resource == ResourceId::Conversation(session) {
+                view.anchor = view.anchor.map(shift);
+                view.block = view.block.map(shift);
+                view.expanded = view.expanded.iter().copied().map(shift).collect();
+                view.cursor = view.cursor.map(|i| i + count);
+                view.selection = view.selection.map(|i| i + count);
+            }
+        }
+    }
+
     pub(super) fn resolve_anchor(&mut self, session: SessionId) {
         let id = self.pending_anchor_ids.remove(&session);
         let Some(anchor) = self.anchors.get_mut(&session) else {
@@ -247,6 +281,14 @@ impl App {
                     draft: s.draft.clone(),
                     conversation: s.conversation.clone(),
                     activity: s.activity,
+                    summary: s.summary,
+                    anchor_window: self.anchor(s.id).and_then(|_| {
+                        if s.older.is_some() {
+                            Some(s.turns.len())
+                        } else {
+                            s.restore_limit.filter(|&n| n > 0)
+                        }
+                    }),
                     updated_at: s.updated_at,
                     options: s.options.clone(),
                     backend: s.backend.clone(),
@@ -299,6 +341,8 @@ mod tests {
                     anchor: Some(old),
                     anchor_item_id: saved_id.map(String::from),
                     activity: 0,
+                    summary: Default::default(),
+                    anchor_window: None,
                     updated_at: 0,
                     options: Settings::new(),
                     backend: None,
@@ -344,6 +388,7 @@ mod tests {
             })
             .collect();
             app.update(Msg::Agent(AgentEvent::History {
+                older: None,
                 session,
                 conversation,
                 result: Ok(vec![HistoricalTurn {

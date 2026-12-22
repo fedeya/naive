@@ -196,6 +196,11 @@ function naive.sessions.load(id, done)
   request("load", { id = session_id(id), done = done or function() end })
 end
 
+---@param id Naive.SessionId?
+function naive.sessions.prefetch(id)
+  request("prefetch", id and session_id(id) or 0)
+end
+
 ---@param id Naive.SessionId
 function naive.sessions.submit(id)
   request("draft", { id = session_id(id), submit = true })

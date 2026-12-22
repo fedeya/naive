@@ -177,6 +177,7 @@
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
 ---@field on_move? fun(item: T) The cursor reached another item.
+---@field on_empty? fun() Filtering removed the last match.
 ---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
 ---@field preview? fun(item: T, size: Naive.PreviewSize): Naive.Lines
 ---@field preview_end? boolean Show the end of the preview first.

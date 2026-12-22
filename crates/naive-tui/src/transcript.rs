@@ -63,10 +63,10 @@ impl Layout {
             };
         }
         self.used = true;
-        for turn in &session.turns[self.finished..] {
+        for (turn_index, turn) in session.turns.iter().enumerate().skip(self.finished) {
             let mut start = *self.prompt_end.get_or_insert_with(|| {
                 let anchor = Anchor {
-                    turn: turn.id.index,
+                    turn: turn_index,
                     item: 0,
                     offset: 0,
                 };
@@ -83,7 +83,7 @@ impl Layout {
             });
             for (index, item) in turn.items.iter().enumerate() {
                 let anchor = Anchor {
-                    turn: turn.id.index,
+                    turn: turn_index,
                     item: index + 1,
                     offset: 0,
                 };

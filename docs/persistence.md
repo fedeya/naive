@@ -8,7 +8,7 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 
 | Owner | Durable data |
 |---|---|
-| SQLite `sessions` | Durable ID, resolved working directory, project if it is another directory, title, draft, reading anchor, finished turn count, chosen agent and options, stage, and active conversation ID |
+| SQLite `sessions` | Durable ID, resolved working directory, project if it is another directory, title, draft, reading anchor and window size, finished turn count, last result and read marker, chosen agent and options, stage, and active conversation ID |
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `navigation` | Active and previous session IDs |
 | Codex or Claude Code | The conversation and its original turns and messages |
@@ -43,7 +43,7 @@ The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) sends t
 
 The client accepts a suggestion only if the original session still points to the same conversation and has the same provisional title. A successful replacement updates SQLite and the sidebar, even when another session is active. Failure, invalid output, or a 45-second timeout leaves the local title intact. Restoring a session never triggers generation.
 
-The [version 2 migration](../crates/naive-store/migrations/002_titles.sql) adds an optional title to each session. Older sessions show **Saved session** until their history first loads successfully. Naive then derives the title from the earliest available prompt and saves it for future launches. This keeps startup independent of the number of remote histories.
+The [version 2 migration](../crates/naive-store/migrations/002_titles.sql) adds an optional title to each session. Older sessions show **Saved session** until the first page containing their original prompt loads. Naive then derives the title from the earliest available prompt and saves it for future launches. This keeps startup independent of the number of remote histories.
 
 ## How IDs relate
 
@@ -63,10 +63,14 @@ The [version 8 migration](../crates/naive-store/migrations/008_session_pending.s
 
 The [version 11 migration](../crates/naive-store/migrations/011_session_stage.sql) adds the [stage of a session](ui.md#session-stages) and marks deleted sessions. Deleting one clears its row, including the directory, and removes its conversation links. The empty row stays, so other workspaces notice the deletion and the ID never refers to another session.
 
+The [version 12 migration](../crates/naive-store/migrations/012_session_result.sql) stores the last result, its completion time and the completion time of the last result the user saw. Opening a session acknowledges its result. Results that arrive in the current session are acknowledged immediately. Previewing a conversation leaves the marker alone. Sessions from older databases acquire their result on the first successful history read and start as read.
+
+The saved anchor counts turns from the start of the loaded window. Naive records its size when older pages remain, so reopening can restore the same window. An absolute anchor, including one from an older database, requires reading the full history.
+
 ## Restart behavior
 
 1. The [client](../crates/naive-client/src/state.rs) restores the last active session in normal mode. With an empty database it opens the picker. Drafts and navigation work without an agent.
-2. The first time a linked session receives focus, the [adapter](../runtime/lua/naive/backends/codex/history.lua) reads its history using `thread/turns/list` in ascending pages of 50 turns. The TUI displays user text, agent messages, command records and file edits. Other sessions load when selected, even within the same project. Loading history never submits a prompt.
+2. The sidebar reads results from SQLite. Naive loads the active conversation and [previews](projects.md#find-a-session) on demand. The [Codex adapter](../runtime/lua/naive/backends/codex/history.lua) requests the newest 50 turns first using `thread/turns/list`. The [Claude adapter](../runtime/lua/naive/backends/claude/history.lua) scans backwards to a prompt boundary in the local transcript. Scrolling up near the first loaded turn requests earlier turns. Loading history never submits a prompt.
 3. The next explicit submission calls [`thread/resume`](https://learn.chatgpt.com/docs/app-server) with the saved native ID, project directory, model and permissions. The [router](../runtime/lua/naive/backends/codex/init.lua) checks the returned ID before sending `turn/start`. A missing or mismatched thread leaves the draft and reference intact. A failed history read can be retried with `Enter`.
 4. The [writer](../crates/naive-cli/src/storage.rs) batches edits in 75 ms windows. A transaction saves the changed fields, conversation links, and navigation together. Streamed text stays out of SQLite. On normal exit the host waits for the last snapshot. A crash can lose uncommitted edits. A write failure displays a warning and produces an error on exit.
 

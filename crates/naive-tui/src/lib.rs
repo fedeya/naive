@@ -54,6 +54,7 @@ pub struct Tui {
     float_keys: float::Pending,
     preview_at: Option<Instant>,
     motion: Option<ScrollMotion>,
+    prefetch: Option<(naive_client::SessionId, Instant)>,
     editors: Editors,
     transcripts: transcript::Transcripts,
 }
@@ -72,6 +73,7 @@ impl Tui {
             float_keys: float::Pending::default(),
             preview_at: None,
             motion: None,
+            prefetch: None,
             editors: Editors::default(),
             transcripts: transcript::Transcripts::default(),
         }
@@ -259,6 +261,11 @@ impl Tui {
             if self.hits.overlay.is_some() && self.pending.prefix().is_empty() {
                 return None;
             }
+            let target = self.is_attached().then(|| app.prefetch_target()).flatten();
+            if self.prefetch.map(|(id, _)| id) != target {
+                self.prefetch =
+                    target.map(|id| (id, Instant::now() + std::time::Duration::from_millis(150)));
+            }
             let mut event = if let Some(event) = self.deferred.take() {
                 event
             } else {
@@ -273,6 +280,11 @@ impl Tui {
                         },
                         _ = sleep_until(self.motion.as_ref().map_or_else(Instant::now, |m| m.due)),
                             if self.motion.is_some() => return self.scroll_step(app),
+                        _ = sleep_until(self.prefetch.map_or_else(Instant::now, |(_, at)| at)),
+                            if self.prefetch.is_some() =>
+                        {
+                            return Some(Command::Prefetch(self.prefetch.take().unwrap().0));
+                        }
                         _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
                             if self.preview_at.is_some() =>
                         {
@@ -403,5 +415,57 @@ impl Tui {
                 None => continue,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod prefetch_tests {
+    use super::*;
+    use naive_client::{ConversationRef, ItemId, SavedState};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn only_the_session_under_a_resting_cursor_is_requested() {
+        let mut app = App::default();
+        for path in ["/one", "/two", "/three"] {
+            app.open(path.into());
+        }
+        let mut state: SavedState = app.saved_state();
+        for (i, session) in state.sessions.iter_mut().enumerate() {
+            session.conversation = Some(ConversationRef {
+                provider: "test".into(),
+                native_id: i.to_string(),
+            });
+        }
+        let (mut app, _) = App::restore(state);
+        let panel = app.panels.list("sessions", "Sessions".into(), None, false);
+        app.dispatch(Command::FocusPanel(panel));
+        let (tx, rx) = mpsc::channel(1);
+        let mut tui = Tui::new(rx);
+        let (close, _closed) = tokio::sync::oneshot::channel();
+        tx.try_send(Input::Attach(
+            1,
+            View {
+                size: ratatui::layout::Size::new(100, 30),
+                directory: "/".into(),
+                notice: None,
+                close,
+            },
+        ))
+        .ok()
+        .unwrap();
+        assert_eq!(tui.next_command(&mut app).await, None);
+        for i in [1, 2] {
+            app.dispatch(Command::SelectItem(panel, ItemId::Integer(i)));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(15), tui.next_command(&mut app))
+                    .await
+                    .is_err()
+            );
+        }
+        let command = tokio::time::timeout(Duration::from_secs(2), tui.next_command(&mut app))
+            .await
+            .unwrap();
+        assert_eq!(command, Some(Command::Prefetch(app.sessions()[1].id)));
     }
 }

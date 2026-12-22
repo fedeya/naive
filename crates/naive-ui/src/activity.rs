@@ -1,5 +1,5 @@
 //! Shared session state for the composer and plugin views.
-use naive_client::{History, Outcome, Session, Setup, Status};
+use naive_client::{History, LastResult, Outcome, Session, Setup, Status};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
@@ -22,6 +22,18 @@ impl Activity {
             Some(Setup::Running { .. }) => return Self::Preparing,
             Some(Setup::Failed(_)) => return Self::Error,
             None => {}
+        }
+        if matches!(s.history, History::Failed(_)) {
+            return Self::Error;
+        }
+        if s.active_turn().is_none()
+            && let Some(result) = s.summary.result
+        {
+            return match result {
+                LastResult::Completed => Self::Done,
+                LastResult::Interrupted => Self::Interrupted,
+                LastResult::Failed => Self::Error,
+            };
         }
         let Some(turn) = s.latest() else {
             return match s.history {

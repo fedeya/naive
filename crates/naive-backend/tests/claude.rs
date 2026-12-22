@@ -228,3 +228,53 @@ async fn history_reads_what_claude_code_saved() {
     drop(events);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn claude_history_pages_across_blocks_at_human_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projects/-app");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut file = String::new();
+    for n in 0..107 {
+        file.push_str(&format!(r#"{{"type":"user","uuid":"u{n}","message":{{"content":"prompt {n}"}}}}
+{{"type":"assistant","uuid":"a{n}","message":{{"id":"m{n}","content":[{{"type":"text","text":"{n}{}"}}]}}}}
+{{"type":"user","uuid":"s{n}","promptSource":"system","message":{{"content":"notice"}}}}
+"#, "x".repeat(1500)));
+    }
+    std::fs::write(project.join(format!("{SAVED}.jsonl")), file).unwrap();
+    let (mut host, mut events) = start(dir.path());
+    let mut ws = Workspace::default();
+    let id = ws.restore(
+        "/app".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "claude".into(),
+                native_id: SAVED.into(),
+            }),
+            ..Default::default()
+        },
+    );
+    for count in [50, 100, 107] {
+        let action = if count == 50 {
+            ws.load_history(id)
+        } else {
+            ws.load_older(id)
+        };
+        host.send("claude", action.unwrap()).unwrap();
+        loop {
+            if let Event::Agent(event @ AgentEvent::History { .. }) = next(&mut events).await {
+                assert!(ws.apply(event));
+                break;
+            }
+        }
+        let turns = &ws.get(id).unwrap().turns;
+        assert_eq!(turns.len(), count);
+        for (i, turn) in turns.iter().enumerate() {
+            assert_eq!(turn.prompt, format!("prompt {}", 107 - count + i));
+            assert_eq!(turn.items.len(), 1);
+        }
+    }
+    assert!(ws.load_older(id).is_none());
+    drop(events);
+    host.shutdown().await;
+}
