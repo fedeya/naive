@@ -21,6 +21,7 @@ struct SessionRow {
     provider: Option<String>,
     native_id: Option<String>,
     activity: i64,
+    updated_at: i64,
     options: String,
     backend: Option<String>,
 }
@@ -54,6 +55,7 @@ impl SessionRow {
             anchor_item_id: self.anchor_item_id,
             conversation,
             activity: index(self.activity)?,
+            updated_at: self.updated_at,
             options: serde_json::from_str(&self.options)
                 .map_err(|e| sqlx::Error::Decode(e.into()))?,
             backend: self.backend,
@@ -99,7 +101,7 @@ impl Store {
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
         sqlx::query_as::<_, SessionRow>(
             "SELECT s.id, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
-                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.options, s.backend
+                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
         )
@@ -160,19 +162,17 @@ impl Store {
                     .await?;
                 }
                 if old.is_none_or(|o| {
-                    (&o.draft, &o.title, o.activity, &o.options, &o.backend)
-                        != (
-                            &record.draft,
-                            &record.title,
-                            record.activity,
-                            &record.options,
-                            &record.backend,
-                        )
+                    o.updated_at != record.updated_at
+                        || o.activity != record.activity
+                        || o.draft != record.draft
+                        || o.title != record.title
+                        || o.options != record.options
+                        || o.backend != record.backend
                 }) {
                     let options = serde_json::to_string(&record.options)
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
                     sqlx::query(
-                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6 WHERE id=?1",
+                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6, updated_at=?7 WHERE id=?1",
                     )
                         .bind(id)
                         .bind(&record.draft)
@@ -180,6 +180,7 @@ impl Store {
                         .bind(integer(record.activity)?)
                         .bind(options)
                         .bind(&record.backend)
+                        .bind(record.updated_at)
                         .execute(&mut *tx)
                         .await?;
                 }

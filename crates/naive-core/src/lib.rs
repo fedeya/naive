@@ -5,7 +5,7 @@ mod turn;
 pub use item::*;
 pub use options::*;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub use turn::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,6 +58,8 @@ pub struct Session {
     /// Finished turns across every client. It tells a client that only displays
     /// this session when the provider has more to read.
     pub activity: usize,
+    /// Last session activity in Unix microseconds, or zero for legacy sessions.
+    pub updated_at: i64,
     // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
     /// Each load replaces the turns, including finished ones.
@@ -116,8 +118,26 @@ pub struct Record {
     pub conversation: Option<ConversationRef>,
     pub title: Option<String>,
     pub activity: usize,
+    /// Last session activity in Unix microseconds, or zero for legacy sessions.
+    pub updated_at: i64,
     pub options: Settings,
     pub backend: Option<String>,
+}
+
+fn now_micros() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as i64
+}
+
+impl Record {
+    pub fn new() -> Self {
+        Self {
+            updated_at: now_micros(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -146,7 +166,7 @@ impl Workspace {
     }
 
     pub fn create(&mut self, directory: PathBuf) -> SessionId {
-        self.restore(directory, Record::default())
+        self.restore(directory, Record::new())
     }
 
     /// Restore in durable ID order. No directory lookup or agent request here.
@@ -158,6 +178,7 @@ impl Workspace {
             conversation,
             title,
             activity,
+            updated_at,
             options,
             backend,
         } = record;
@@ -179,6 +200,7 @@ impl Workspace {
             draft_revision: 0,
             turns: Vec::new(),
             activity,
+            updated_at,
             seen_activity: activity,
             history_revision: 0,
             options,
@@ -252,6 +274,7 @@ impl Workspace {
             conversation,
             title,
             activity,
+            updated_at,
             options,
             backend,
         } = record;
@@ -262,7 +285,7 @@ impl Workspace {
         if s.active_turn().is_some()
             || (&s.draft, &s.conversation, &s.title, &s.options)
                 == (&draft, &conversation, &title, &options)
-                && (s.activity, &s.backend) == (activity, &backend)
+                && (s.activity, s.updated_at, &s.backend) == (activity, updated_at, &backend)
         {
             return placed;
         }
@@ -282,6 +305,7 @@ impl Workspace {
         }
         s.title = title;
         s.activity = activity;
+        s.updated_at = updated_at;
         s.options = options;
         s.backend = backend;
         true
@@ -290,7 +314,10 @@ impl Workspace {
     pub fn set_draft(&mut self, id: SessionId, text: String) -> Option<()> {
         let session = self.sessions.get_mut(id.0)?;
         session.draft_revision += 1;
-        session.draft = text;
+        if session.draft != text {
+            session.updated_at = now_micros();
+            session.draft = text;
+        }
         Some(())
     }
 

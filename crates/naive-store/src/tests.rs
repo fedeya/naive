@@ -28,6 +28,7 @@ fn two_projects() -> SavedState {
                     offset: 35,
                 }),
                 activity: 3,
+                updated_at: 123456789,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: None,
             },
@@ -41,6 +42,7 @@ fn two_projects() -> SavedState {
                 anchor_item_id: None,
                 anchor: None,
                 activity: 0,
+                updated_at: 0,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: Some("other".into()),
             },
@@ -125,6 +127,7 @@ async fn version_one_migrates_in_place_and_can_save_a_title_without_changing_the
     let before = db.load().await.unwrap();
     assert_eq!(before.active, Some(0));
     assert_eq!(before.sessions[0].title, None);
+    assert_eq!(before.sessions[0].updated_at, 0);
     assert_eq!(before.sessions[0].draft, "next draft");
     assert_eq!(before.sessions[0].anchor.unwrap().offset, 3);
     assert_eq!(
@@ -462,6 +465,10 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     a.agent(submission.run, Change::Finished(Outcome::Completed));
     a.save().await;
     assert_eq!(b.sync().await, Effect::None);
+    assert_eq!(
+        b.app.sessions()[0].updated_at,
+        a.app.sessions()[0].updated_at
+    );
     let history = |b: &mut Client, turns: usize| {
         b.app
             .update(Msg::Agent(AgentEvent::History {

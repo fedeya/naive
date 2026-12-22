@@ -18,6 +18,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         anchor: None,
         anchor_item_id: None,
         activity: 1,
+        updated_at: 0,
         options: Default::default(),
         backend: None,
     });
@@ -153,6 +154,42 @@ fn a_failed_load_shows_the_reason_and_does_not_retry_by_itself() {
 }
 
 #[test]
+fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
+    use naive_client::ItemId::Integer;
+
+    let order = |runtime: &mut Runtime, app: &mut App| {
+        let panes = runtime.compose(app, 100, 20);
+        let sidebar = panes[1].list.as_ref().unwrap();
+        sidebar
+            .rows
+            .iter()
+            .map(|row| row.key.clone())
+            .collect::<Vec<_>>()
+    };
+    let (mut runtime, mut app, _) = restored(3);
+    let first = app.sessions()[0].id;
+    let second = app.sessions()[1].id;
+    run(&mut runtime, &mut app, Command::Focus(first));
+    assert_eq!(order(&mut runtime, &mut app), [3, 2, 1].map(Integer));
+
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SetDraft {
+            session: first,
+            text: "new".into(),
+        },
+    );
+    run(&mut runtime, &mut app, Command::Focus(second));
+    assert_eq!(order(&mut runtime, &mut app), [1, 3, 2].map(Integer));
+    let (mut reopened, _) = App::restore(app.saved_state());
+    assert_eq!(
+        order(&mut parse("").unwrap().runtime, &mut reopened),
+        [1, 3, 2].map(Integer)
+    );
+}
+
+#[test]
 fn sessions_are_ordered_by_attention_and_use_and_found_by_project() {
     let (mut runtime, mut app, key) = restored(4);
     let focus = |runtime: &mut Runtime, app: &mut App, n: usize| {
@@ -167,6 +204,23 @@ fn sessions_are_ordered_by_attention_and_use_and_found_by_project() {
     assert_eq!(order, ["task 1", "task 4", "task 3", "task 2"]);
     filter(&mut runtime, &mut app, "project-3");
     assert_eq!(titles(&mut runtime, &mut app), ["task 3"]);
+    press(&mut runtime, &mut app, "<C-c>");
+
+    // An edit takes precedence over a more recent visit.
+    let session = app.sessions()[2].id;
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "draft".into(),
+        },
+    );
+    run(&mut runtime, &mut app, key.clone());
+    assert_eq!(
+        titles(&mut runtime, &mut app),
+        ["task 3", "task 1", "task 4", "task 2"]
+    );
     press(&mut runtime, &mut app, "<C-c>");
 
     // A hidden session asks for a decision while another one is in use.

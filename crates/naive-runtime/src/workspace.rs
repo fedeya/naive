@@ -666,6 +666,7 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("id", s.id.index() + 1)?;
     item.set("active", active)?;
     item.set("visited", app.visited(s.id))?;
+    item.set("updated_at", s.updated_at)?;
     if active {
         item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
         item.set("requests", request_list(lua, s)?)?;
