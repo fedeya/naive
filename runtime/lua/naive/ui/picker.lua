@@ -10,6 +10,7 @@ local M = {}
 ---@field label string
 ---@field detail string
 ---@field marked boolean
+---@field icon Naive.Span
 ---@field text Naive.FuzzyText
 ---@field positions table<integer, true>
 
@@ -27,7 +28,9 @@ local M = {}
 ---@field loading boolean
 ---@field confirm_on_load boolean
 ---@field label_width integer
----@field preview_top integer
+---@field detail_width integer
+---@field moved_to any Last item reported to on_move.
+---@field preview_top integer Rows scrolled from the edge that shows first.
 ---@field preview_page integer
 local Picker = {}
 Picker.__index = Picker
@@ -106,7 +109,9 @@ function Picker:entry(item)
     local label, detail, marked = (self.opts.format_item or tostring)(item)
     entry = {
       item = item, label = label, detail = detail or "", marked = marked == true,
-      text = fuzzy.prepare(label), positions = {},
+      icon = type(marked) == "table" and marked or ui.span(marked and "●" or " ", "info"),
+      text = fuzzy.prepare(self.opts.search_detail and detail and label .. " " .. detail or label),
+      positions = {},
     }
     self.entries[item] = entry
   end
@@ -153,9 +158,11 @@ function Picker:load(items)
   -- The list can arrive after another dialog replaced this one.
   if not naive.ui.is_open(self.float) then return end
   self.items, self.entries, self.loading = items, {}, false
-  self.label_width = 0
+  self.label_width, self.detail_width = 0, 0
   for _, item in ipairs(items) do
-    self.label_width = math.max(self.label_width, width(self:entry(item).label))
+    local entry = self:entry(item)
+    self.label_width = math.max(self.label_width, width(entry.label))
+    self.detail_width = math.max(self.detail_width, width(entry.detail))
   end
   self:filter()
   if self.confirm_on_load then self:confirm() end
@@ -171,6 +178,11 @@ end
 function Picker:select(index)
   self.selected = math.max(1, math.min(index, #self.matches))
   self.preview_top = 0
+  local item = self:current()
+  if item ~= nil and item ~= self.moved_to then
+    self.moved_to = item
+    if self.opts.on_move then self.opts.on_move(item) end
+  end
 end
 
 ---@param step integer
@@ -181,6 +193,7 @@ end
 
 ---@param step integer
 function Picker:scroll_preview(step)
+  if self.opts.preview_end then step = -step end
   self.preview_top = math.max(0, self.preview_top + step)
 end
 
@@ -210,6 +223,31 @@ function Picker:mapping(mode, keys)
   return M.keys[mode][keys]
 end
 
+-- Append text to a line, with the matched characters in bold.
+---@param line Naive.StyledLine
+---@param text string
+---@param entry Naive.PickerEntry
+---@param offset integer Characters before this text in the searched one.
+---@param style Naive.Style
+---@param bold boolean
+local function highlight(line, text, entry, offset, style, bold)
+  local run, matched = "", false
+  local function flush()
+    if run ~= "" then
+      line[#line + 1] = ui.span(run, matched and "accent" or style, matched or bold)
+    end
+  end
+  for i, char in ipairs(fuzzy.chars(text)) do
+    local hit = entry.positions[offset + i] == true
+    if hit ~= matched then
+      flush()
+      run = ""
+    end
+    run, matched = run .. char, hit
+  end
+  flush()
+end
+
 ---@param entry Naive.PickerEntry
 ---@param selected boolean
 ---@param columns integer
@@ -219,27 +257,22 @@ function M.row(entry, selected, columns, label_width)
   ---@type Naive.StyledLine
   local line = {
     ui.span(selected and "▌" or " ", "accent"),
-    ui.span(entry.marked and "● " or "  ", "info"),
+    entry.icon, ui.span(" "),
   }
   line.background = selected and "selected" or nil
   local room = math.max(0, columns - 3)
   local shows_detail = entry.detail ~= "" and room >= 42
   local label = naive.str.truncate(entry.label, shows_detail and label_width or room)
-  local run, matched = "", false
-  for i, char in ipairs(fuzzy.chars(label)) do
-    local hit = entry.positions[i] == true
-    if hit ~= matched and run ~= "" then
-      line[#line + 1] = ui.span(run, matched and "accent" or "text", matched or selected)
-      run = ""
-    end
-    run, matched = run .. char, hit
-  end
-  line[#line + 1] = ui.span(run, matched and "accent" or "text", matched or selected)
+  highlight(line, label, entry, 0, "text", selected)
   if shows_detail then
     line[#line + 1] = ui.span(string.rep(" ", label_width - width(label) + 2))
     -- The end of a path identifies it. Other text reads from its start.
     local from = entry.detail:find("^[~/]") and "start" or "end"
-    line[#line + 1] = ui.span(naive.str.truncate(entry.detail, room - label_width - 2, from), "muted")
+    local detail = naive.str.truncate(entry.detail, room - label_width - 2, from)
+    -- Positions no longer line up once the start is gone.
+    local offset = detail:sub(1, 1) == entry.detail:sub(1, 1)
+      and #fuzzy.chars(entry.label) + 1 or math.maxinteger // 2
+    highlight(line, detail, entry, offset, "muted", false)
   end
   return line
 end
@@ -261,7 +294,9 @@ function Picker:render(ctx)
 
   ---@type Naive.Lines
   local rows = {}
-  local label_width = math.min(self.label_width, (columns - 3) * 9 // 20)
+  -- Leave the label whatever a short detail does not need.
+  local share = math.max((columns - 3) * 9 // 20, columns - 5 - self.detail_width)
+  local label_width = math.min(self.label_width, share)
   for i = self.top, math.min(#self.matches, self.top + self.page - 1) do
     rows[#rows + 1] = M.row(self.matches[i], i == self.selected, columns, label_width)
   end
@@ -326,7 +361,7 @@ function Picker:render(ctx)
       ui.row {
         ui.text("", { width = 1 }),
         ui.text(lines, {
-          wrap = true, offset = self.preview_top,
+          wrap = true, offset = self.preview_top, from_end = opts.preview_end,
           on_scroll = function(step) self:scroll_preview(step * 3) end,
         }),
         ui.text("", { width = 1 }),
@@ -344,13 +379,15 @@ function Picker:render(ctx)
   return { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height, view = view }
 end
 
----Rows that do not fit in the preview, from an estimate of the wrapped text.
+---At most this many rows do not fit in the preview. Wrapping by words wastes
+---some cells, and the host stops at the exact edge.
 ---@param lines Naive.Lines
 ---@param columns integer
 ---@param page integer
 ---@return integer
 function M.overflow(lines, columns, page)
   local rows = 0
+  columns = math.max(1, columns * 2 // 3)
   ---@param cells integer
   local function add(cells) rows = rows + math.max(1, (cells + columns - 1) // columns) end
   if type(lines) == "string" then
@@ -399,7 +436,7 @@ function M.open(items, opts, on_choice)
     opts = opts or {}, on_choice = on_choice,
     items = {}, entries = {}, matches = {}, query = "",
     selected = 1, top = 1, page = 1, preview_top = 0, preview_page = 1,
-    label_width = 0, loading = true, confirm_on_load = false,
+    label_width = 0, detail_width = 0, loading = true, confirm_on_load = false,
   }, Picker)
   picker.float = {
     render = function(ctx) return picker:render(ctx) end,

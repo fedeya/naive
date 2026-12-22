@@ -47,6 +47,7 @@
 ---@field scroll? boolean
 ---@field wrap? boolean Floats only.
 ---@field offset? integer Rows hidden above the view. Floats only.
+---@field from_end? boolean Start at the last row and count `offset` from there. Needs `wrap`. Floats only.
 ---@field on_click? fun(row: integer) One-based row. Floats only.
 ---@field on_scroll? fun(step: integer) Floats only.
 
@@ -166,9 +167,12 @@
 ---@field placeholder? string
 ---@field action? string What Enter does.
 ---@field empty? string
----@field format_item? fun(item: T): string, string?, boolean? Label, detail and marker.
+---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
+---@field search_detail? boolean Match the detail as well as the label.
+---@field on_move? fun(item: T) The cursor reached another item.
 ---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
 ---@field preview? fun(item: T): Naive.Lines
+---@field preview_end? boolean Show the end of the preview first.
 ---@field start_on_marked? boolean Without a filter, select the marked row instead of the first one.
 ---@field keep_open? boolean Stay until the action succeeds, so a failed one can be corrected.
 ---@field keys? Naive.PickerKeys Added to the defaults. False removes a key.

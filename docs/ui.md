@@ -118,14 +118,17 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 ### Selection API
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
-- `opts.format_item(item)` returns a label and optionally a detail string and a boolean marker. It defaults to `tostring`. The fuzzy matcher searches the label. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
-- `opts.preview(item)` returns text or styled lines for a second pane. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it.
+- `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
+- `opts.preview(item)` returns text or styled lines for a second pane. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
+- `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
 - Set `opts.keep_open = true` to stay open until the action succeeds. Project pickers use it so you can correct a path.
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
 - `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Both resolve the path asynchronously.
-- `naive.sessions.list()` returns the open sessions in creation order.
+- `naive.sessions.list()` returns every session in creation order. A higher `visited` means it was focused more recently.
+- `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
+- `naive.sessions.load(id, done)` reads a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.notify(text)` shows a message in the status line.
 
 ### Build your own dialog
@@ -159,10 +162,10 @@ return function()
 end
 ```
 
-`render(ctx)` runs for every frame. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return the size in cells and a `view`. The dialog is centered unless you also return `x` and `y`. Build the view from `ui.row`, `ui.column` and these nodes.
+`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return the size in cells and a `view`. The dialog is centered unless you also return `x` and `y`. Build the view from `ui.row`, `ui.column` and these nodes.
 
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
-- `ui.text(lines, opts)` takes text or lines of spans. Set `background = "selected"` on a line to highlight it. `wrap` and `offset` help with long text. `on_click(row)` and `on_scroll(step)` receive the mouse.
+- `ui.text(lines, opts)` takes text or lines of spans. Set `background = "selected"` on a line to highlight it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
 - `ui.rule()` draws a line that joins the frame around it.
 

@@ -43,6 +43,18 @@
 ---@field provider string
 ---@field status Naive.Status
 ---@field saved boolean
+---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
+
+---@class Naive.Turn
+---@field index integer
+---@field prompt string
+---@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field error? string
+---@field items Naive.TurnItem[]
+---@field requests? Naive.Request[] Only for a turn in progress.
+
+---@class Naive.TurnItem: Naive.TranscriptItem
+---@field text? string Always present for messages.
 
 ---@class Naive.SessionOption
 ---@field id string
@@ -58,6 +70,8 @@
 
 ---@class Naive.Sessions
 ---@field list fun(): Naive.Session[] In creation order.
+---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set output for the text of tools.
+---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
 ---@field create fun(opts: {cwd: string})
 ---@field focus fun(id: Naive.SessionId)
 ---@field submit fun(id: Naive.SessionId)

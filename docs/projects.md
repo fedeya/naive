@@ -44,6 +44,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `<leader>o` | `pickers.open` | Resume a live terminal or choose a directory for Neovim. |
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
 | `<leader>e` | `pickers.editor` | Open Neovim in the current project. |
+| `<leader>s` | `pickers.sessions` | [Find a session](#find-a-session) and preview its conversation. |
 | `<leader>n` | `pickers.new_session` | Choose a project, create a fresh session there, and focus its prompt. |
 | `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
 | `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
@@ -88,7 +89,22 @@ naive.keymap.del("n", "<C-h>")
 naive.keymap.set("n", "<C-b>", "panels.left")
 ```
 
-A global session picker (`<leader>s`) and a shortcut for the next session needing attention (`ga`) are planned.
+A shortcut for the next session needing attention (`ga`) is planned.
+
+## Find a session
+
+`<leader>s` lists every session with its status, title and project. Type words from the title or the project in any order. Sessions waiting for an answer come first, then the ones you used most recently. The current session goes last, so `<leader>s` and `Enter` switch to another one.
+
+The preview shows the last turns of the highlighted conversation, starting from the end. Tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
+
+After a restart, conversations stay with their agent until you need them. The picker reads the highlighted one without opening it, one at a time, so moving quickly through the list skips the ones in between. Reading never starts a turn. If a conversation cannot be read, the preview shows why and you can still open its session.
+
+The [picker](../runtime/lua/naive/pickers.lua) and the [preview](../runtime/lua/naive/conversation.lua) are Lua. Replace `session_order` to sort differently.
+
+```lua
+-- Keep the sidebar order.
+require("naive.pickers").session_order = function(a, b) return a.id < b.id end
+```
 
 ## What changes when you switch projects
 

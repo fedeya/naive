@@ -1,31 +1,16 @@
 local ui = require("naive.ui")
+local conversation = require("naive.conversation")
 local pickers = require("naive.pickers")
-
----@type table<Naive.Status, { [1]: string, [2]: Naive.Style }>
-local activity = {
-  saved = { "·", "muted" },
-  loading = { "◌", "info" },
-  new = { "·", "muted" },
-  error = { "!", "warning" },
-  needs_input = { "!", "warning" },
-  sending = { "◌", "info" },
-  working = { "●", "info" },
-  done = { "✓", "accent" },
-  interrupted = { "■", "muted" },
-}
 
 ---@param session Naive.Session
 ---@param state Naive.RowState
 ---@return Naive.Line[]
 local function render(session, state)
-  local icon = activity[session.status]
-  local title = session.title or (session.saved and "Saved session")
-    or session.preview or "New session"
   return {
     {
       ui.span(state.selected and "▸ " or session.active and "› " or "  ", "accent"),
-      ui.span(icon[1] .. " ", icon[2]),
-      ui.span(title, session.active and "accent" or "text"),
+      conversation.icon(session), ui.span(" "),
+      ui.span(conversation.title(session), session.active and "accent" or "text"),
     },
     { ui.span(("    #%d  %s"):format(session.id, session.project), "muted") },
   }

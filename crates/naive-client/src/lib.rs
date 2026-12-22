@@ -193,6 +193,8 @@ pub struct App {
     workspace: Workspace,
     active: Option<SessionId>,
     previous: Option<SessionId>,
+    /// When each session last had focus, as a count of visits.
+    visits: HashMap<SessionId, u64>,
     serial: u64,
     opening: Option<(u64, OpenIntent)>,
     terminals: Vec<LiveTerminal>,
@@ -402,7 +404,9 @@ impl App {
                     ),
                     AgentEvent::History { session, .. } => (*session, false),
                 };
-                let visible = self.active == Some(session) && self.terminal().is_none();
+                // A dialog can display any session.
+                let visible = self.float.is_some()
+                    || self.active == Some(session) && self.terminal().is_none();
                 let initial = self.title_model.is_some()
                     && matches!(
                         &event,
@@ -625,6 +629,26 @@ impl App {
         self.focus(id)
     }
 
+    pub(crate) fn visit(&mut self, id: SessionId) {
+        let latest = self.visits.values().max().map_or(1, |n| n + 1);
+        self.visits.insert(id, latest);
+    }
+
+    /// Higher for sessions used more recently. Zero before the first visit.
+    pub fn visited(&self, id: SessionId) -> u64 {
+        self.visits.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Read a conversation without focusing its session.
+    pub fn load_history(&mut self, id: SessionId) -> Effect {
+        if self.offline.contains_key(self.backend(id)) {
+            return Effect::None;
+        }
+        self.workspace
+            .load_history(id)
+            .map_or(Effect::None, Effect::Agent)
+    }
+
     fn focus(&mut self, id: SessionId) -> Effect {
         let Some(session) = self.workspace.get(id) else {
             return Effect::None;
@@ -635,6 +659,7 @@ impl App {
             self.previous = self.active.replace(id);
             self.windows.visible.clear();
         }
+        self.visit(id);
         self.panels
             .set_transcript(self.windows.last.get(&id).copied());
         self.focus_panel(

@@ -1,3 +1,5 @@
+local conversation = require("naive.conversation")
+
 ---@class Naive.Pickers
 local M = {}
 
@@ -48,6 +50,57 @@ function M.new_session()
     header = "New session", prompt = "Choose project", action = "create",
   }, function(project)
     naive.sessions.create({ cwd = project.path })
+  end)
+end
+
+-- Waiting sessions first, then the ones used most recently. The current one
+-- goes last, so Enter always leads somewhere else.
+---@param a Naive.Session
+---@param b Naive.Session
+---@return boolean
+function M.session_order(a, b)
+  if a.active ~= b.active then return b.active end
+  local waits, other = a.status == "needs_input", b.status == "needs_input"
+  if waits ~= other then return waits end
+  if a.visited ~= b.visited then return a.visited > b.visited end
+  return a.id > b.id
+end
+
+function M.sessions()
+  local sessions = naive.sessions.list()
+  if #sessions == 0 then return naive.notify("No sessions yet") end
+  table.sort(sessions, M.session_order)
+
+  -- Read one saved conversation at a time. Moving on skips the ones in between.
+  ---@type Naive.Session?, boolean, table<Naive.SessionId, true>
+  local wanted, loading, tried = nil, false, {}
+  local function load()
+    if not wanted or loading or not wanted.saved or tried[wanted.id] then return end
+    tried[wanted.id], loading = true, true
+    naive.sessions.load(wanted.id, function()
+      loading = false
+      load()
+    end)
+  end
+
+  naive.ui.select(sessions, {
+    header = "Sessions", prompt = "Switch session", action = "open",
+    placeholder = "Title or project…", empty = "No matching session.",
+    search_detail = true,
+    format_item = function(session)
+      return conversation.title(session),
+        session.project .. (session.active and " · current" or ""),
+        conversation.icon(session)
+    end,
+    preview = conversation.preview,
+    preview_end = true,
+    on_move = function(session)
+      wanted = session
+      load()
+    end,
+  }, function(session)
+    wanted = nil
+    if session then naive.sessions.focus(session.id) end
   end)
 end
 

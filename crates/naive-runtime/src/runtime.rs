@@ -6,12 +6,12 @@ use std::{
 };
 
 use crate::float::FloatSpec;
-use crate::workspace::{RequestTarget, Resource, Scene, session_item};
+use crate::workspace::{RequestTarget, Resource, Scene, lend};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
-    App, Binding, Command, Effect, FloatAction, InputBuffer, LiveTerminal, Msg, OpenIntent,
-    OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId, Response, Stream,
-    TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    App, Binding, Command, Effect, FloatAction, History, InputBuffer, LiveTerminal, Msg,
+    OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId,
+    Response, SessionId, Stream, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 
 /// Lent to action callbacks with the current values of the active session.
@@ -27,6 +27,8 @@ struct ProcessCallbacks {
 pub struct Runtime {
     pub(crate) lua: Lua,
     pub(crate) scene: Scene,
+    /// Functions that read the sessions. Empty outside a call.
+    pub(crate) lent: Table,
     run: Function,
     pickers: Table,
     callbacks: Vec<Function>,
@@ -34,6 +36,8 @@ pub struct Runtime {
     discovery: Option<Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
+    /// Callbacks waiting for a conversation to load.
+    loads: Vec<(SessionId, Function)>,
 }
 
 impl Runtime {
@@ -92,10 +96,11 @@ impl Runtime {
         for namespace in ["projects", "windows", "requests", "sessions"] {
             api.set(namespace, lua.create_table()?)?;
         }
+        let lent = lua.create_table()?;
         let run = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
-            .eval()?;
+            .call(&lent)?;
         api.get::<Table>("projects")?.set(
             "current",
             lua.create_function(|lua, ()| {
@@ -145,6 +150,7 @@ impl Runtime {
         Ok(Self {
             scene: Scene::default(),
             lua,
+            lent,
             run,
             pickers,
             callbacks: vec![],
@@ -152,6 +158,7 @@ impl Runtime {
             discovery: None,
             processes: HashMap::new(),
             requested: vec![],
+            loads: vec![],
         })
     }
 
@@ -224,10 +231,21 @@ impl Runtime {
         };
         let previous = version(app);
         let mut update = app.update(msg);
-        while let Effect::Ui(event) = update.effect {
-            // A process in the background has no claim on the dialog in use.
-            let background = matches!(event, UiEvent::Process(..));
-            update.effect = self.handle(app, event).unwrap_or_else(|err| {
+        loop {
+            // Work in the background has no claim on the dialog in use.
+            let (result, background) = match update.effect {
+                Effect::Ui(event) => {
+                    let background = matches!(event, UiEvent::Process(..));
+                    (self.handle(app, event), background)
+                }
+                // One at a time, because each callback can request an effect.
+                Effect::None => match self.loaded(app) {
+                    Some(done) => (self.call(app, done, ()), true),
+                    None => break,
+                },
+                _ => break,
+            };
+            update.effect = result.unwrap_or_else(|err| {
                 if !background {
                     app.close_float();
                 }
@@ -240,6 +258,16 @@ impl Runtime {
         }
         update.persist |= previous != version(app);
         update
+    }
+
+    /// The next callback whose conversation finished loading, or could not.
+    fn loaded(&mut self, app: &App) -> Option<Function> {
+        let settled = |(id, _): &(SessionId, Function)| {
+            let session = app.sessions().get(id.index());
+            session.is_none_or(|s| s.history != History::Loading)
+        };
+        let index = self.loads.iter().position(settled)?;
+        Some(self.loads.remove(index).1)
     }
 
     fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
@@ -344,20 +372,11 @@ impl Runtime {
         }
         self.lua.set_app_data(app.terminals().to_vec());
         self.lua.set_app_data(std::mem::take(&mut app.panels));
-        let result = self.lua.scope(|scope| {
-            let host = self.lua.create_table()?;
-            host.set("requests", self.scene.requests.clone())?;
-            if let Some(float) = self.float.as_ref().filter(|_| app.float().is_some()) {
-                host.set("float", &float.spec)?;
-            }
-            let sessions = scope.create_function(|lua, ()| {
-                let sessions = app.sessions().iter();
-                sessions
-                    .map(|s| session_item(lua, app, s, &app.label(s)))
-                    .collect::<mlua::Result<Vec<_>>>()
-            })?;
-            host.set("sessions", sessions)?;
-            self.run.call((callback, host, args))
+        let float = self.float.as_ref().filter(|_| app.float().is_some());
+        let float = float.map(|float| float.spec.clone());
+        let result = lend(&self.lua, &self.lent, app, || {
+            let requests = self.scene.requests.clone();
+            self.run.call((callback, requests, float, args))
         });
         self.lua.remove_app_data::<PathBuf>();
         self.lua.remove_app_data::<SessionOptions>();
@@ -386,6 +405,10 @@ impl Runtime {
         let window = pending.get::<Option<Table>>("window")?;
         let options = pending.get::<Option<Vec<Table>>>("options")?;
         let float = float.map(|spec| FloatSpec::parse(&spec)).transpose()?;
+        let load = pending
+            .get::<Option<Table>>("load")?
+            .map(|spec| mlua::Result::Ok((session_id(app, spec.get("id")?)?, spec.get("done")?)))
+            .transpose()?;
         let processes = pending
             .get::<Option<Vec<Table>>>("processes")?
             .unwrap_or_default()
@@ -495,11 +518,7 @@ impl Runtime {
                     "Cannot focus a session and open another view together",
                 ));
             }
-            let session = id
-                .checked_sub(1)
-                .and_then(|i| app.sessions().get(i))
-                .ok_or_else(|| mlua::Error::runtime("Unknown session"))?;
-            app.dispatch(naive_client::Command::Focus(session.id))
+            app.dispatch(Command::Focus(session_id(app, id)?))
         } else if let Some(open) = open {
             if float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
@@ -542,7 +561,17 @@ impl Runtime {
                 self.discovery = Some(done);
                 app.discover()
             }
-            None => effect,
+            None => match load {
+                Some((session, done)) => {
+                    self.loads.push((session, done));
+                    if matches!(effect, Effect::None) {
+                        app.load_history(session)
+                    } else {
+                        effect
+                    }
+                }
+                None => effect,
+            },
         };
         for (request, callbacks) in processes {
             if let ProcessRequest::Start(id, _) = request {
@@ -555,6 +584,14 @@ impl Runtime {
         }
         Ok(effect)
     }
+}
+
+/// Lua counts sessions from one.
+fn session_id(app: &App, id: usize) -> mlua::Result<SessionId> {
+    id.checked_sub(1)
+        .and_then(|i| app.sessions().get(i))
+        .map(|session| session.id)
+        .ok_or_else(|| mlua::Error::runtime("Unknown session"))
 }
 
 fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks)> {

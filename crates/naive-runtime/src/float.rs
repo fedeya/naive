@@ -6,7 +6,7 @@ use mlua::{Error, Function, Lua, Result, Table, Value};
 use naive_client::{App, Bounds, Float, FloatAction, Mode, parse_keys};
 use naive_ui::{FloatNode, FloatView, Line, Node, Span, View};
 
-use crate::workspace::{line, lines};
+use crate::workspace::{lend, line, lines};
 
 pub(crate) struct FloatSpec {
     /// Identifies the dialog in Lua.
@@ -91,6 +91,7 @@ impl FloatSpec {
     pub fn compose(
         &mut self,
         lua: &Lua,
+        lent: &Table,
         app: &App,
         width: u16,
         height: u16,
@@ -103,7 +104,7 @@ impl FloatSpec {
         ctx.set("height", height)?;
         ctx.set("text", float.text.as_str())?;
         ctx.set("mode", mode_name(float.mode))?;
-        let spec: Table = self.render.call(ctx)?;
+        let spec: Table = lend(lua, lent, app, || self.render.call(ctx))?;
         let size =
             |key, limit: u16| -> Result<u16> { Ok(spec.get::<u16>(key)?.clamp(3, limit.max(3))) };
         let (columns, rows) = (size("width", width)?, size("height", height)?);
@@ -202,6 +203,7 @@ fn parse(
                 lines: text_lines(node.get("text")?, rows)?,
                 wrap: node.get("wrap")?,
                 offset: node.get::<Option<u16>>("offset")?.unwrap_or(0),
+                from_end: node.get("from_end")?,
                 clickable: target.click.is_some(),
                 scrollable: target.scroll.is_some(),
             };

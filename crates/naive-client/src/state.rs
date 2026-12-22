@@ -51,6 +51,9 @@ impl App {
         let previous = state.previous.and_then(id_at);
         app.active = state.active.and_then(id_at);
         app.previous = previous;
+        if let Some(id) = previous {
+            app.visit(id);
+        }
         let first = app.active.map_or(Command::NewSession, Command::Focus);
         (app, first)
     }

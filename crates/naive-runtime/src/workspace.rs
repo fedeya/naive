@@ -1,11 +1,11 @@
 //! Lua owns layout and content. Only visible rows and stable action keys reach the frontend.
 use std::collections::{HashMap, HashSet};
 
-use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserData};
+use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserData, Value};
 
 use naive_client::{
-    AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, OptionSpec, PanelId,
-    ResourceId, RunId, Session,
+    AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LiveTerminal,
+    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Status,
 };
 use naive_ui::{
     Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, View, Workspace,
@@ -378,28 +378,13 @@ impl Workspace for Runtime {
         expanded: bool,
         width: u16,
     ) -> Option<Vec<Span>> {
-        use naive_client::ItemStatus;
         let render = || -> Result<Vec<Span>> {
             let lua = &self.lua;
             let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
             let renderer = api
                 .get::<Table>("renderers")?
                 .get::<Function>(item.info.kind.as_str())?;
-            let spec = lua.create_table()?;
-            spec.set("id", item.id.as_str())?;
-            spec.set("kind", item.info.kind.as_str())?;
-            spec.set("title", item.info.title.as_str())?;
-            spec.set("data", lua.to_value(&item.info.data)?)?;
-            spec.set(
-                "status",
-                match item.info.status {
-                    ItemStatus::Running => "running",
-                    ItemStatus::Completed => "completed",
-                    ItemStatus::Failed => "failed",
-                    ItemStatus::Declined => "declined",
-                    ItemStatus::Interrupted => "interrupted",
-                },
-            )?;
+            let spec = transcript_item(lua, item)?;
             let view = lua.create_table()?;
             view.set("expanded", expanded)?;
             view.set("width", width)?;
@@ -416,7 +401,7 @@ impl Workspace for Runtime {
 
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
-        spec.compose(&self.lua, app, width, height)
+        spec.compose(&self.lua, &self.lent, app, width, height)
             .unwrap_or_else(|error| {
                 app.close_float();
                 app.notify(format!("Lua · {error}"));
@@ -533,12 +518,109 @@ pub(super) fn option_list<'a>(
     Ok(items)
 }
 
+fn transcript_item(lua: &Lua, item: &Item) -> Result<Table> {
+    let spec = lua.create_table()?;
+    spec.set("id", item.id.as_str())?;
+    spec.set("kind", item.info.kind.as_str())?;
+    spec.set("title", item.info.title.as_str())?;
+    spec.set("data", lua.to_value(&item.info.data)?)?;
+    spec.set(
+        "status",
+        match item.info.status {
+            ItemStatus::Running => "running",
+            ItemStatus::Completed => "completed",
+            ItemStatus::Failed => "failed",
+            ItemStatus::Declined => "declined",
+            ItemStatus::Interrupted => "interrupted",
+        },
+    )?;
+    Ok(spec)
+}
+
+/// Let Lua read any session during a call. Nothing is copied until it asks.
+pub(super) fn lend<R>(
+    lua: &Lua,
+    lent: &Table,
+    app: &App,
+    call: impl FnOnce() -> Result<R>,
+) -> Result<R> {
+    lua.scope(|scope| {
+        let sessions = scope.create_function(|lua, ()| {
+            let sessions = app.sessions().iter();
+            sessions
+                .map(|s| session_item(lua, app, s, &app.label(s)))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        lent.set("sessions", sessions)?;
+        lent.set(
+            "turns",
+            scope.create_function(|lua, (id, last, output): (usize, usize, bool)| {
+                let session = id.checked_sub(1).and_then(|i| app.sessions().get(i));
+                let session = session.ok_or_else(|| Error::runtime("Unknown session"))?;
+                turns(lua, session, last, output)
+            })?,
+        )?;
+        let result = call();
+        lent.set("sessions", Value::Nil)?;
+        lent.set("turns", Value::Nil)?;
+        result
+    })
+}
+
+/// The latest turns, or the reason why there are none yet.
+fn turns(
+    lua: &Lua,
+    session: &Session,
+    last: usize,
+    output: bool,
+) -> Result<(Option<Table>, Option<String>)> {
+    if session.turns.is_empty() {
+        match &session.history {
+            History::Ready => {}
+            History::Unloaded => return Ok((None, None)),
+            History::Loading => return Ok((None, Some("loading".into()))),
+            History::Failed(reason) => return Ok((None, Some(reason.clone()))),
+        }
+    }
+    let list = lua.create_table()?;
+    for turn in &session.turns[session.turns.len().saturating_sub(last)..] {
+        let spec = lua.create_table()?;
+        spec.set("index", turn.id.index + 1)?;
+        spec.set("prompt", turn.prompt.as_str())?;
+        let (status, error) = match &turn.status {
+            Status::Sending => ("sending", None),
+            Status::Running => ("working", None),
+            Status::Finished(Outcome::Completed) => ("done", None),
+            Status::Finished(Outcome::Interrupted) => ("interrupted", None),
+            Status::Finished(Outcome::Failed(reason)) => ("error", Some(reason.as_str())),
+        };
+        spec.set("status", status)?;
+        spec.set("error", error)?;
+        let items = lua.create_table()?;
+        for item in &turn.items {
+            let entry = transcript_item(lua, item)?;
+            // The output of a tool can be far longer than the conversation.
+            if output || item.info.kind == "message" {
+                entry.set("text", item.text.as_str())?;
+            }
+            items.raw_push(entry)?;
+        }
+        spec.set("items", items)?;
+        if turn.active() {
+            spec.set("requests", request_list(lua, session)?)?;
+        }
+        list.raw_push(spec)?;
+    }
+    Ok((Some(list), None))
+}
+
 /// Outlives a frame in Lua, so it only has plain values and stable handles.
 pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Table> {
     let active = app.current().is_some_and(|current| current.id == s.id);
     let item = lua.create_table()?;
     item.set("id", s.id.index() + 1)?;
     item.set("active", active)?;
+    item.set("visited", app.visited(s.id))?;
     if active {
         item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
         item.set("requests", request_list(lua, s)?)?;

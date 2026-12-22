@@ -691,6 +691,7 @@ mod options;
 mod picker;
 mod process;
 mod requests;
+mod sessions;
 mod workspace;
 
 #[test]

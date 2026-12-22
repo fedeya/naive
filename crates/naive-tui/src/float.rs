@@ -60,15 +60,23 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
                 lines,
                 wrap,
                 offset,
+                from_end,
                 clickable,
                 scrollable,
             } => {
                 let text: Vec<_> = lines.iter().map(|line| span_line(&line.spans)).collect();
-                let text = Paragraph::new(text).scroll((*offset, 0));
+                let text = Paragraph::new(text);
                 if *wrap {
-                    frame.render_widget(text.wrap(Wrap { trim: false }), area);
+                    let text = text.wrap(Wrap { trim: false });
+                    // Only the wrapped text tells how far it can scroll.
+                    let rows = text.line_count(area.width);
+                    let last = rows.saturating_sub(area.height.into());
+                    let offset = usize::from(*offset).min(last);
+                    let top = if *from_end { last - offset } else { offset };
+                    let top = u16::try_from(top).unwrap_or(u16::MAX);
+                    frame.render_widget(text.scroll((top, 0)), area);
                 } else {
-                    frame.render_widget(text, area);
+                    frame.render_widget(text.scroll((*offset, 0)), area);
                     let visible = lines.iter().skip(usize::from(*offset));
                     for (line, row) in visible.zip(area.rows()) {
                         if line.background.as_deref() == Some("selected") {
@@ -257,4 +265,61 @@ fn pointer(dialog: &Dialog, mouse: &MouseEvent) -> Option<FloatAction> {
     };
     let (view, _) = under(&dialog.scrolls)?;
     Some(FloatAction::Scroll { view, step })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use naive_ui::Line;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    /// Paint wrapped text in a view of 6 columns and 2 rows.
+    fn painted(offset: u16, from_end: bool) -> String {
+        let bounds = Bounds {
+            x: 0,
+            y: 0,
+            width: 6,
+            height: 2,
+        };
+        // Words leave gaps, so counting cells would predict fewer rows.
+        let text = "aaaa bbbb cccc dddd";
+        let span = Span {
+            text: text.into(),
+            style: "text".into(),
+            bold: false,
+        };
+        let node = FloatNode::Text {
+            lines: vec![Line {
+                spans: vec![span],
+                background: None,
+            }],
+            wrap: true,
+            offset,
+            from_end,
+            clickable: false,
+            scrollable: false,
+        };
+        let view = FloatView {
+            bounds,
+            views: vec![(bounds, node)],
+        };
+        let float = Float::new(Mode::Normal, String::new(), vec![]);
+        let mut terminal = Terminal::new(TestBackend::new(6, 2)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, &float, &view, &mut Editors::default());
+            })
+            .unwrap();
+        let cells = terminal.backend().buffer().content().iter();
+        cells.map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn wrapped_text_scrolls_from_either_end_and_stops_at_the_other() {
+        assert_eq!(painted(0, false), "aaaa  bbbb  ");
+        assert_eq!(painted(99, false), "cccc  dddd  ");
+        assert_eq!(painted(0, true), "cccc  dddd  ");
+        assert_eq!(painted(1, true), "bbbb  cccc  ");
+        assert_eq!(painted(99, true), "aaaa  bbbb  ");
+    }
 }

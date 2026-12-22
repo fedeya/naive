@@ -1183,7 +1183,7 @@ pub(super) mod tests {
             if width >= 54 {
                 assert!(text.contains("+ Windows") && text.contains("Switch project"));
             } else {
-                assert!(text.contains("+ Agent") && text.contains("… e n o p r t w"));
+                assert!(text.contains("+ Agent") && text.contains("… e n o p r s t w"));
             }
             let (nested, text) = screen(" w");
             assert_eq!(nested.panels, base.panels);

@@ -93,6 +93,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | Normal mode | Action |
 |---|---|
 | `<leader>n` | Choose a project and start a new session in insert mode. You can also click **+ New session**. |
+| `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Clicking the header also opens this picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `[s` / `]s` | Move to the previous or next session in creation order. |

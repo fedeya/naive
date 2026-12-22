@@ -65,8 +65,9 @@ pub enum FloatNode {
     Text {
         lines: Vec<Line>,
         wrap: bool,
-        /// Rows hidden above the view.
+        /// Rows hidden above the view, or below it with `from_end`.
         offset: u16,
+        from_end: bool,
         clickable: bool,
         scrollable: bool,
     },

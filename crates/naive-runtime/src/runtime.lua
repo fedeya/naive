@@ -1,9 +1,17 @@
+-- What the host lends during a call.
+---@class Naive.Lent
+---@field sessions? fun(): Naive.Session[]
+---@field turns? fun(id: integer, last: integer, output: boolean): Naive.Turn[]?, string?
+---@type Naive.Lent
+local lent = ...
+
 -- Stage a callback's requests until it returns successfully.
 ---@class Naive.Pending
 ---@field float? Naive.Float
 ---@field close? boolean
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
+---@field load? {id: integer, done: fun()}
 ---@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean}
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
@@ -11,14 +19,9 @@
 ---@field draft? {id: integer, text?: string, submit?: boolean}
 ---@field focus? integer
 ---@field notice? string
--- What the host lends to a callback.
----@class Naive.Lent
----@field requests? Naive.Request[]
----@field float? Naive.Float
----@field sessions fun(): Naive.Session[]
----@type Naive.Pending?, Naive.Lent?
-local pending, lent
----@param key "float"|"close"|"discover"|"open"|"window"|"response"|"draft"|"focus"|"notice"
+---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
+local pending, displayed, shown
+---@param key "float"|"close"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -39,9 +42,9 @@ end
 ---@param spec Naive.Float
 ---@return boolean
 function naive.ui.is_open(spec)
-  assert(pending and lent, "call this function from an action callback")
+  assert(pending, "call this function from an action callback")
   if pending.float then return pending.float == spec end
-  return not pending.close and lent.float == spec
+  return not pending.close and shown == spec
 end
 
 ---@param spec table
@@ -114,13 +117,13 @@ end
 ---@return Naive.Request[]
 function naive.requests.list()
   assert(pending, "call this function from an action callback")
-  return lent and lent.requests or {}
+  return displayed or {}
 end
 
 ---@return Naive.Session[]
 function naive.sessions.list()
-  assert(lent, "call this function from an action callback")
-  return lent.sessions()
+  local list = assert(lent.sessions, "sessions are only available while a callback runs")
+  return list()
 end
 
 ---@param item Naive.Request
@@ -148,6 +151,22 @@ function naive.requests.decline() answer_first("decline") end
 local function session_id(id)
   assert(math.type(id) == "integer" and id > 0, "expected a positive session ID")
   return id
+end
+
+---@param id Naive.SessionId
+---@param opts? {last?: integer, output?: boolean}
+---@return Naive.Turn[]? turns
+---@return string? reason
+function naive.sessions.turns(id, opts)
+  opts = opts or {}
+  local turns = assert(lent.turns, "sessions are only available while a callback runs")
+  return turns(session_id(id), opts.last or math.maxinteger, opts.output == true)
+end
+
+---@param id Naive.SessionId
+---@param done? fun()
+function naive.sessions.load(id, done)
+  request("load", { id = session_id(id), done = done or function() end })
 end
 
 ---@param id Naive.SessionId
@@ -186,14 +205,15 @@ function naive.notify(message)
 end
 
 ---@param callback function
----@param host Naive.Lent
+---@param requests Naive.Request[]?
+---@param float Naive.Float?
 ---@param ... unknown
 ---@return Naive.Pending
-return function(callback, host, ...)
-  pending, lent = {}, host
+return function(callback, requests, float, ...)
+  pending, displayed, shown = {}, requests, float
   local ok, err = pcall(callback, ...)
   local result = pending
-  pending, lent = nil, nil
+  pending, displayed, shown = nil, nil, nil
   if not ok then error(err, 0) end
   return result
 end
