@@ -38,4 +38,18 @@ Run the offline suite with `cargo test --locked --workspace`. The following opt-
 cargo test --locked -p naive-backend --test live codex -- --ignored --nocapture
 ```
 
-The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws six times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency and the [long transcript workload](ui.md#tests-before-stabilizing-the-api) remains open.
+The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws six times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency in a real terminal remains open.
+
+## Keeping frames short
+
+Every command draws a frame, so a slow frame makes input wait in line. Three rules keep that line short.
+
+- **Wheel events share a frame.** The [TUI](../crates/naive-tui/src/lib.rs) takes the steps that are already waiting and moves up to a page at once.
+- **The session picker formats a conversation once.** It reads the turns again when their [revision](ui.md#lua-pickers) changes. While an agent writes, only the reply that changed is formatted again.
+- **Development builds optimize what runs in every frame.** The [workspace manifest](../Cargo.toml) lists those dependencies. Add a new one there if it takes part in drawing.
+
+The [latency benchmark](../crates/naive-tui/examples/latency.rs) times scrolling, the session picker and streaming with 20 long synthetic conversations. It does not start an agent.
+
+```sh
+cargo run --locked -p naive-tui --example latency
+```
