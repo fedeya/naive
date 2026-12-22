@@ -24,7 +24,7 @@ Run `lua-language-server --check=. --checklevel=Hint` from the repository root t
 
 ## Key preview
 
-Pause after a partial normal-mode mapping to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
+Pause after a partial normal-mode mapping or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
 
 The resolver applies the configured leader, remaps and deletions before Lua receives matches. Give callbacks a `desc` and name shared prefixes in `naive.g.which_key_groups`. Group labels only appear for matching sequences.
 
@@ -47,7 +47,7 @@ require("naive.defaults").setup {
 }
 ```
 
-The renderer receives the literal typed `ctx.prefix`, the available content size in cells (`ctx.width`, `ctx.height`), and `ctx.matches`. Each match has the remaining `keys` and an optional `desc`. Return `nil` to hide the preview or `{ title = "Actions", lines = { "First line", { naive.ui.span("Second line", "accent") } } }`. Use `naive.str.width(text)` to align text by terminal cells. The preview also works with a custom `ui.root`.
+The renderer receives the resolved `ctx.prefix` (the global prefix expands to the configured leader), a boolean `ctx.global` indicating whether the global prefix started the sequence, the available content size in cells (`ctx.width`, `ctx.height`), and `ctx.matches`. Each match has the remaining `keys` and an optional `desc`. Return `nil` to hide the preview or `{ title = "Actions", lines = { "First line", { naive.ui.span("Second line", "accent") } } }`. Use `naive.str.width(text)` to align text by terminal cells. The preview also works with a custom `ui.root`.
 
 ## Command line
 

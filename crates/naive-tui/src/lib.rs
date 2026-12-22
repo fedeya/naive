@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crossterm::event::{Event, KeyCode, KeyEventKind, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use naive_client::{
     App, Binding, Command, Direction, Mode, PendingKeys, ResourceId, SessionId, TerminalSpec,
     TerminalSplit, WindowId,
@@ -41,6 +41,13 @@ struct ScrollMotion {
 
 const SCROLL_FRAME: Duration = Duration::from_millis(16);
 
+enum PrefixInput {
+    Forward,
+    Consumed,
+    Redraw,
+    Run(Binding),
+}
+
 pub struct Tui {
     pub appearance: Appearance,
     screen: screen::Screen,
@@ -52,6 +59,7 @@ pub struct Tui {
     hits: Hits,
     children: HashMap<TerminalSpec, terminal::Terminal>,
     pending: PendingKeys,
+    global_prefix: bool,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
     motion: Option<ScrollMotion>,
@@ -71,6 +79,7 @@ impl Tui {
             hits: Hits::default(),
             children: HashMap::new(),
             pending: PendingKeys::default(),
+            global_prefix: false,
             float_keys: float::Pending::default(),
             preview_at: None,
             motion: None,
@@ -156,8 +165,74 @@ impl Tui {
     }
 
     fn cancel_prefix(&mut self) {
+        self.global_prefix = false;
         self.pending.clear();
         self.preview_at = None;
+    }
+
+    fn update_preview(&mut self, previous: usize) -> bool {
+        let current = self.pending.prefix().len();
+        if current == 0 {
+            self.cancel_prefix();
+            return self.hits.overlay.is_some();
+        }
+        if previous == 0 && !self.appearance.key_preview_delay.is_zero() {
+            self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
+        }
+        current != previous && self.preview_at.is_none()
+    }
+
+    /// Resolve before dialogs, editors and terminals. The original recipient
+    /// keeps focus until the action itself changes it.
+    fn global_input(&mut self, app: &App, event: &Event) -> PrefixInput {
+        use PrefixInput::*;
+        let key = match event {
+            Event::Key(key) if key.kind == KeyEventKind::Release => return Consumed,
+            Event::Key(key) => key,
+            Event::Mouse(m) if self.global_prefix && m.kind == MouseEventKind::Moved => {
+                return Consumed;
+            }
+            _ => {
+                if self.global_prefix {
+                    self.cancel_prefix();
+                }
+                return Forward;
+            }
+        };
+        let chord = key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char(c) if Some(c) == app.keymap.prefix);
+        let ch = if !self.global_prefix {
+            if !chord {
+                return Forward;
+            }
+            self.cancel_prefix();
+            self.float_keys = float::Pending::default();
+            for child in self.children.values_mut() {
+                child.reset_prefix();
+            }
+            self.global_prefix = true;
+            app.keymap.leader()
+        } else if chord && self.pending.prefix().chars().count() == 1 {
+            // A doubled chord passes through exactly once.
+            self.cancel_prefix();
+            return Forward;
+        } else if let KeyCode::Char(ch) = key.code
+            && (key.modifiers - KeyModifiers::SHIFT).is_empty()
+        {
+            ch
+        } else {
+            self.cancel_prefix();
+            return Consumed;
+        };
+
+        let previous = self.pending.prefix().len();
+        let binding = self.pending.push(&app.keymap, ch);
+        let redraw = self.update_preview(previous);
+        match binding {
+            Some(action) => Run(action),
+            None if redraw => Redraw,
+            None => Consumed,
+        }
     }
 
     pub fn draw(&mut self, app: &mut App, workspace: &mut impl naive_ui::Workspace) {
@@ -168,24 +243,11 @@ impl Tui {
             self.hits.overlay = None;
             return;
         }
-        if app.mode() != Mode::Normal || app.float().is_some() || app.terminal().is_some() {
+        if !self.global_prefix
+            && (app.mode() != Mode::Normal || app.float().is_some() || app.terminal().is_some())
+        {
             self.cancel_prefix();
             self.hits.overlay = None;
-        }
-        if let Some(spec) = app.terminal()
-            && let Some(child) = self.children.get_mut(spec)
-        {
-            self.screen.draw(|frame| {
-                child.draw(
-                    frame,
-                    frame.area(),
-                    spec,
-                    terminal::Presentation::Fullscreen,
-                    &palette::Palette(workspace.theme()),
-                );
-                true
-            });
-            return;
         }
         self.screen.draw(|frame| {
             self.hits = view::render(
@@ -198,14 +260,28 @@ impl Tui {
                 &mut self.children,
             );
             if self.preview_at.is_none() && !self.pending.prefix().is_empty() {
-                self.hits.overlay = view::key_preview(frame, app, workspace, self.pending.prefix());
+                self.hits.overlay = view::key_preview(
+                    frame,
+                    app,
+                    workspace,
+                    self.pending.prefix(),
+                    self.global_prefix,
+                );
             }
             // Rendering can move the focus away from a panel that disappeared.
-            app.mode() == Mode::Terminal && app.float().is_none()
+            (app.terminal().is_some() || app.mode() == Mode::Terminal) && app.float().is_none()
         });
-        let captured = app.mode() == Mode::Terminal && app.float().is_none();
+        let captured = if app.float().is_some() {
+            None
+        } else if let Some(spec) = app.terminal() {
+            Some(spec)
+        } else if app.mode() == Mode::Terminal {
+            app.window_terminal(app.panel())
+        } else {
+            None
+        };
         for (spec, child) in &mut self.children {
-            if !captured || app.window_terminal(app.panel()) != Some(spec) {
+            if captured != Some(spec) {
                 child.reset_prefix();
             }
         }
@@ -308,6 +384,7 @@ impl Tui {
                 }
                 match input {
                     Input::Attach(id, mut view) => {
+                        self.cancel_prefix();
                         if let Some(notice) = view.notice.take() {
                             app.notify(notice);
                         }
@@ -315,17 +392,27 @@ impl Tui {
                         return None;
                     }
                     Input::Detach(id) => {
+                        if self.screen.is_latest(id) {
+                            self.cancel_prefix();
+                        }
                         self.screen.detach(id);
                         return None;
                     }
-                    Input::Event(id, event) => match self.screen.accept(id, event) {
-                        (event, true) => {
-                            self.deferred = event;
-                            return None;
+                    Input::Event(id, event) => {
+                        let switched = !self.screen.is_latest(id);
+                        let accepted = self.screen.accept(id, event);
+                        if switched && self.screen.is_latest(id) {
+                            self.cancel_prefix();
                         }
-                        (Some(event), false) => event,
-                        (None, false) => continue,
-                    },
+                        match accepted {
+                            (event, true) => {
+                                self.deferred = event;
+                                return None;
+                            }
+                            (Some(event), false) => event,
+                            (None, false) => continue,
+                        }
+                    }
                 }
             };
             if app.float().is_none()
@@ -337,6 +424,22 @@ impl Tui {
                     child.reset_prefix();
                 }
                 return Some(Command::ToggleTerminal);
+            }
+            // Dismiss a preview without activating a hidden control or PTY.
+            if self.hits.over_overlay(&event) {
+                if !matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
+                    self.cancel_prefix();
+                    return None;
+                }
+                continue;
+            }
+            match self.global_input(app, &event) {
+                PrefixInput::Forward => {}
+                PrefixInput::Consumed => continue,
+                PrefixInput::Redraw => return None,
+                PrefixInput::Run(binding) => {
+                    return input::binding_command(app, &self.hits, binding);
+                }
             }
             if let Some(float) = app.float() {
                 let dialog = self.hits.dialog.as_ref();
@@ -351,14 +454,6 @@ impl Tui {
                     float::Reply::Redraw => return None,
                     float::Reply::Ignored => continue,
                 }
-            }
-            // Dismiss a preview without activating a hidden control or PTY.
-            if self.hits.over_overlay(&event) {
-                if !matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
-                    self.cancel_prefix();
-                    return None;
-                }
-                continue;
             }
             let target = if let Some(spec) = app.terminal() {
                 Some((spec, Command::ToggleTerminal))
@@ -408,13 +503,7 @@ impl Tui {
                 Some(cmd)
             });
             let cmd = self.wheel(&event).or(cmd);
-            let current = self.pending.prefix().len();
-            if current == 0 {
-                self.preview_at = None;
-            } else if previous == 0 && !self.appearance.key_preview_delay.is_zero() {
-                self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
-            }
-            if cmd.is_some() || (current != 0 && current != previous && self.preview_at.is_none()) {
+            if self.update_preview(previous) || cmd.is_some() {
                 return cmd;
             }
             match self.editors.edit(app, &event) {
@@ -425,6 +514,9 @@ impl Tui {
         }
     }
 }
+
+#[cfg(test)]
+mod prefix_tests;
 
 #[cfg(test)]
 mod prefetch_tests {

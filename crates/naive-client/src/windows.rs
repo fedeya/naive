@@ -614,6 +614,7 @@ impl App {
                 group.zoom = false;
             }
         }
+        self.terminal_fullscreen = false;
         if self.mode != Mode::Terminal || target != id {
             self.mode = Mode::Normal;
             self.focus_panel(target);

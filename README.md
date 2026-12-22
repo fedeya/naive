@@ -86,6 +86,8 @@ Ask Codex to read a file in your project. The [transcript](docs/transcript.md) s
 
 `Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
 
+**Press `Ctrl-a` instead of the first `<leader>` from any mode**, including a prompt, picker, shell or Neovim. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
+
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
 Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. In splits, each conversation shows its own position at the top. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
@@ -154,6 +156,8 @@ naive.g.mapleader = ","
 naive.keymap.del("n", "<leader>p")
 naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
 ```
+
+The global prefix follows the same mappings. With the example above, `Ctrl-a f` opens the project picker and `Ctrl-a ,` switches back. Set `naive.g.prefix = "<C-g>"` to change the prefix or `naive.g.prefix = nil` to disable it.
 
 You can also bind a Lua closure. This example gives `<leader>p` a short list of favorite directories.
 

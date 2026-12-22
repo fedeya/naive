@@ -142,6 +142,8 @@ Panel shortcuts work while editing. Moving away from the prompt returns to norma
 
 The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. `Ctrl-c`, `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
 
+`naive.g.prefix` defaults to `"<C-a>"`. Set it to another Ctrl letter or to `nil` to disable the global prefix. The same reserved keys apply. The prefix takes precedence over a standalone shortcut on that chord. Press it twice to pass the chord through once. From any mode, the prefix replaces the first leader in a mapping, so remaps and deletions apply to both ways of invoking it.
+
 ```lua
 naive.g.mapleader = ","
 naive.keymap.del("n", "<leader>n")

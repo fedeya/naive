@@ -36,6 +36,19 @@ pub fn render(
     let palette = &Palette(layout.theme());
     let mut hits = Hits::default();
     let area = frame.area();
+    if let Some(spec) = app.terminal()
+        && let Some(child) = children.get_mut(spec)
+    {
+        child.draw(
+            frame,
+            area,
+            spec,
+            crate::terminal::Presentation::Fullscreen,
+            palette,
+        );
+        hits.dialog = draw_dialog(frame, app, layout, editors, palette, appearance);
+        return hits;
+    }
     frame.render_widget(
         Block::new().bg(palette.bg("base")).fg(palette.fg("text")),
         area,
@@ -59,14 +72,10 @@ pub fn render(
             child.draw(frame, area, spec, presentation, palette);
         }
     }
-    // Lua can fail to draw the dialog, which closes it.
-    if let Some(view) = layout.float(app, area.width, area.height)
-        && let Some(float) = app.float()
-    {
-        dim_background(palette, frame.buffer_mut(), area, appearance.inactive_dim);
+    if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
         // Only the dialog contributes input targets while it is visible.
         hits = Hits {
-            dialog: Some(crate::float::draw(frame, float, &view, editors, palette)),
+            dialog: Some(dialog),
             ..Hits::default()
         };
     } else {
@@ -81,19 +90,36 @@ pub fn render(
     hits
 }
 
+fn draw_dialog(
+    frame: &mut Frame,
+    app: &mut App,
+    layout: &mut impl Workspace,
+    editors: &mut Editors,
+    palette: &Palette,
+    appearance: Appearance,
+) -> Option<crate::float::Dialog> {
+    let area = frame.area();
+    let view = layout.float(app, area.width, area.height)?;
+    // Lua can fail to draw the dialog, which closes it.
+    let float = app.float()?;
+    dim_background(palette, frame.buffer_mut(), area, appearance.inactive_dim);
+    Some(crate::float::draw(frame, float, &view, editors, palette))
+}
+
 /// Paint above the finished frame without adding a focus target or resizing a PTY.
 pub(super) fn key_preview(
     frame: &mut Frame,
     app: &App,
     workspace: &impl Workspace,
     prefix: &str,
+    global: bool,
 ) -> Option<Rect> {
     let area = frame.area();
     if area.width < 24 || area.height < 7 {
         return None;
     }
     let palette = &Palette(workspace.theme());
-    let view = workspace.key_preview(app, prefix, area.width - 4, area.height - 4)?;
+    let view = workspace.key_preview(app, prefix, global, area.width - 4, area.height - 4)?;
     let rows: Vec<_> = view.lines.iter().map(|row| palette.line(row)).collect();
     let title = Line::from(format!(" {} ", view.title))
         .fg(palette.fg("info"))
@@ -1454,7 +1480,7 @@ pub(super) mod tests {
                 term.draw(|frame| {
                     hits = draw(frame, &mut app, Appearance::default(), &mut config.runtime);
                     if !prefix.is_empty() {
-                        hits.overlay = key_preview(frame, &app, &config.runtime, prefix);
+                        hits.overlay = key_preview(frame, &app, &config.runtime, prefix, false);
                     }
                 })
                 .unwrap();
