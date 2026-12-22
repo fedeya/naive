@@ -118,7 +118,14 @@ end
 -- One lookup at a time, even when several agents finish together.
 local queue, failures, running = {}, {}, false
 local next_scan = os.time() + 1
+local next_check = next_scan
 local scan
+
+-- A merge often follows a turn. Keep idle worktrees and failed lookups
+-- on the normal discovery schedule.
+local function recent(s, now)
+  return not failures[s.id] and now - s.updated_at // 1000000 < 5 * 60
+end
 
 local function advance()
   local job = table.remove(queue, 1)
@@ -137,22 +144,31 @@ local function advance()
   end
   running = false
   if naive.g.github == false then return end
-  local watch = false
+  local now = os.time()
+  local watch, fast = false, false
   for _, s in ipairs(naive.sessions.list({ writable = true })) do
     -- A removed worktree or expired login must not keep the daemon up forever.
-    if eligible(s) and tracking(s) and (failures[s.id] or 0) < 3 then watch = true end
+    if eligible(s) and tracking(s) and (failures[s.id] or 0) < 3 then
+      watch = true
+      if not s.busy and recent(s, now) then fast = true end
+    end
   end
   -- A manual check or turn completion can change whether the server should
   -- stay up. Keep the deadline for the rest of the workspace.
-  local delay = math.max(0, math.min(120, next_scan - os.time()))
+  next_check = fast and math.min(next_check, now + 15) or next_scan
+  local delay = math.max(0, math.min(120, next_check - now))
   naive.defer(delay * 1000, scan, watch)
 end
 
 scan = function()
   if naive.g.github == false then return end
-  next_scan = os.time() + 120
+  local now = os.time()
+  local discover = next_check == next_scan or now >= next_scan
+  if discover then next_scan = now + 120 end
+  next_check = next_scan
   for _, s in ipairs(naive.sessions.list({ writable = true })) do
-    if eligible(s) and not s.busy and (s.saved or tracking(s)) then
+    local due = discover and s.saved or (discover or recent(s, now)) and tracking(s)
+    if due and eligible(s) and not s.busy then
       queue[#queue + 1] = { session = s }
     end
   end
