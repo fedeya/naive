@@ -427,8 +427,10 @@ fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
     let gap = usize::from(area.y);
     assert_eq!(lines[gap - 1].trim(), "Last line");
     assert!(lines[gap].trim().is_empty());
-    let footer = &lines[usize::from(area.bottom() - 1)];
-    assert!(!footer.contains("done") && !footer.contains("send"));
+    assert_eq!(
+        lines[usize::from(area.bottom() - 1)].trim(),
+        "Inspect the output"
+    );
 }
 
 #[test]

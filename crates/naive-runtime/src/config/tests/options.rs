@@ -42,17 +42,10 @@ fn catalog() -> Vec<OptionSpec> {
     ]
 }
 
-fn label(rt: &mut Runtime, app: &mut App) -> String {
-    rt.compose(app, 110, 24)
-        .iter()
-        .find_map(|p| p.input.as_ref())
-        .unwrap()
-        .footer
-        .as_ref()
-        .unwrap()
-        .right
-        .iter()
-        .map(|s| s.text.as_str())
+fn selected_options(app: &App) -> Vec<&str> {
+    app.options(app.current().unwrap().id)
+        .into_iter()
+        .map(|(_, choice)| choice.id.as_str())
         .collect()
 }
 
@@ -78,14 +71,14 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     app.option_defaults = config.backends.options.clone();
     app.open("/a".into());
     let first = app.current().unwrap().id;
-    assert_eq!(label(&mut rt, &mut app), "Codex");
+    assert_eq!(app.backend(first), "codex");
     let model = window_key(&config.keymap, " am");
     run(&mut rt, &mut app, model.clone());
     assert!(app.float().is_none() && app.notice().unwrap().contains("not listed"));
 
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
     // The large model has no "high" level, so its own default applies.
-    assert_eq!(label(&mut rt, &mut app), "Codex · LARGE · LOW · WORKSPACE");
+    assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
     run(&mut rt, &mut app, model);
     let rows = shown(&mut rt, &mut app).rows;
     assert!(rows.len() == 2 && rows[0].contains("● LARGE") && rows[1].contains("  SMALL"));
@@ -94,7 +87,7 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     let command = Command::Float(app.float().unwrap().id(), enter);
     let update = rt.update(&mut app, Msg::Command(command));
     assert!(update.persist && app.float().is_none());
-    assert_eq!(label(&mut rt, &mut app), "Codex · SMALL · HIGH · WORKSPACE");
+    assert_eq!(selected_options(&app), ["small", "high", "workspace"]);
 
     // The picker starts on the current value, so a stray Enter keeps it.
     run(&mut rt, &mut app, window_key(&config.keymap, " am"));
@@ -118,7 +111,7 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     // still reach it.
     app.open("/b".into());
     assert!(app.current().unwrap().options.is_empty());
-    assert_eq!(label(&mut rt, &mut app), "Codex · LARGE · LOW · WORKSPACE");
+    assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
     assert_eq!(app.sessions()[first.index()].options.len(), 2);
     let mut unlisted = App::default();
     unlisted.default_backend = "codex".into();
@@ -319,7 +312,7 @@ fn a_new_session_can_use_another_agent_until_its_first_prompt() {
     let command = Command::Float(app.float().unwrap().id(), enter);
     let update = rt.update(&mut app, Msg::Command(command));
     assert!(update.persist && update.effect == Effect::Connect("claude".into()));
-    assert_eq!(label(&mut rt, &mut app), "Claude");
+    assert_eq!(app.backend(session), "claude");
     // The other agent cannot understand the earlier choice.
     assert!(submit(&mut rt, &mut app).is_empty());
     assert_eq!(
@@ -358,18 +351,15 @@ fn a_new_session_can_use_another_agent_until_its_first_prompt() {
 }
 
 #[test]
-fn composer_footer_prioritizes_permissions_at_the_measured_width() {
+fn composer_has_no_footer_even_with_backend_options() {
     let mut rt = parse("").unwrap().runtime;
     let mut app = App::default();
     app.default_backend = "codex".into();
     app.open("/a".into());
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
-    for (width, expected) in [(24, "WORKSPACE"), (50, "Codex · LARGE · LOW · WORKSPACE")] {
+    for width in [24, 50, 110] {
         let panes = rt.compose(&mut app, width, 24);
         let input = panes.iter().find_map(|p| p.input.as_ref()).unwrap();
-        let footer = input.footer.as_ref().unwrap();
-        let label: String = footer.right.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(label, expected);
-        assert!(!footer.left.is_empty());
+        assert!(input.footer.is_none());
     }
 }
