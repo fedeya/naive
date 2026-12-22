@@ -50,6 +50,15 @@ fn submit(ws: &mut Workspace, session: SessionId, protocol: &mut Protocol) -> (R
     (run, request.clone())
 }
 
+fn apply(ws: &mut Workspace, output: Vec<Output>) {
+    for out in output {
+        let Output::Event(event) = out else {
+            panic!("unexpected RPC")
+        };
+        assert!(ws.apply(event));
+    }
+}
+
 #[test]
 fn replay_interleaved_projects_interrupt_and_followup() {
     let mut ws = Workspace::default();
@@ -723,12 +732,6 @@ fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
             json!({"itemId":"r","summaryIndex":index,"delta":delta}),
         );
     }
-    let apply = |ws: &mut Workspace, output: Vec<Output>| {
-        for out in output {
-            let Output::Event(event) = out else { panic!() };
-            assert!(ws.apply(event));
-        }
-    };
     apply(
         &mut ws,
         p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
@@ -766,6 +769,66 @@ fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
     assert_eq!(items[1].text, live.text);
 }
 
+fn item_event(method: &str, item: &Value) -> Value {
+    json!({"method":method,"params":{"threadId":"a","turnId":"current","item":item}})
+}
+
+#[test]
+fn mcp_calls_match_in_live_and_saved_turns() {
+    use naive_core::ItemStatus;
+
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    submit(&mut ws, session, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
+    );
+    let url = "https://github.com/example/app/pull/23";
+    let mut link = json!({"type":"mcpToolCall","id":"link","server":"naive","tool":"link_pull_request",
+        "arguments":{"url":url},"status":"inProgress","result":null,"error":null});
+    apply(&mut ws, p.receive(item_event("item/started", &link)));
+    let running = &ws.get(session).unwrap().latest().unwrap().items[0];
+    assert_eq!(running.info.status, ItemStatus::Running);
+    assert_eq!(running.info.title, "naive · link_pull_request");
+
+    link["status"] = json!("completed");
+    link["result"] = json!({"content":[{"type":"text","text":"linked"}],
+        "structuredContent":{"state":"linked"}});
+    let failed = json!({"type":"mcpToolCall","id":"failed","server":"other","tool":"lookup",
+        "status":"failed","error":{"message":"Unavailable"},"result":null});
+    let structured = json!({"type":"mcpToolCall","id":"links","server":"naive","tool":"list_links",
+        "status":"completed","result":{"content":[],"structuredContent":{"links":{}}}});
+    for item in [&link, &failed, &structured] {
+        apply(&mut ws, p.receive(item_event("item/completed", item)));
+    }
+    let live = &ws.get(session).unwrap().latest().unwrap().items;
+    assert_eq!(live.len(), 3);
+    assert_eq!(live[0].info.kind, "tool");
+    assert_eq!(live[0].info.status, ItemStatus::Completed);
+    assert_eq!(live[0].info.data["input"]["url"], url);
+    assert_eq!(live[0].text, "linked");
+    assert_eq!(live[1].info.status, ItemStatus::Failed);
+    assert_eq!(live[1].text, "Unavailable");
+    assert_eq!(live[2].text, r#"{"links":{}}"#);
+
+    let (mut saved, id, mut p) = restored();
+    apply(
+        &mut saved,
+        p.receive(json!({"id":1,"result":{"data":[{"status":"completed",
+            "items":[link,failed,structured]}]}})),
+    );
+    let items = &saved.get(id).unwrap().turns[0].items;
+    assert_eq!(items.len(), live.len());
+    for (a, b) in items.iter().zip(live) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.info, b.info);
+        assert_eq!(a.text, b.text);
+    }
+}
+
 #[test]
 fn commands_keep_their_order_and_identity_across_streaming_and_history() {
     use naive_core::ItemStatus;
@@ -780,28 +843,16 @@ fn commands_keep_their_order_and_identity_across_streaming_and_history() {
         "aggregatedOutput":null,"exitCode":null,"durationMs":null});
     let shell = json!({"type":"commandExecution","id":"shell","command":"cargo test",
         "commandActions":[],"status":"inProgress"});
-    let event = |method: &str, item: &Value| {
-        json!({"method":method,"params":{
-        "threadId":"a","turnId":"current","item":item}})
-    };
     let delta = |id: &str, text: &str| {
         json!({"method":"item/commandExecution/outputDelta",
         "params":{"threadId":"a","turnId":"current","itemId":id,"delta":text}})
     };
-    let apply = |ws: &mut Workspace, output: Vec<Output>| {
-        for out in output {
-            let Output::Event(e) = out else {
-                panic!("unexpected RPC")
-            };
-            assert!(ws.apply(e));
-        }
-    };
-    assert!(p.receive(event("item/started", &read)).is_empty());
+    assert!(p.receive(item_event("item/started", &read)).is_empty());
     apply(
         &mut ws,
         p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
     );
-    apply(&mut ws, p.receive(event("item/started", &shell)));
+    apply(&mut ws, p.receive(item_event("item/started", &shell)));
     apply(&mut ws, p.receive(delta("shell", "tests")));
     apply(&mut ws, p.receive(delta("read", "partial")));
     apply(&mut ws, p.receive(delta("shell", " failed")));
@@ -822,9 +873,9 @@ fn commands_keep_their_order_and_identity_across_streaming_and_history() {
     let search = json!({"type":"commandExecution","id":"search","command":"rg foo","status":"completed",
         "commandActions":[{"type":"search","query":"foo","path":null}],"aggregatedOutput":"foo.rs"});
     let reply = json!({"type":"agentMessage","id":"reply","text":"done"});
-    apply(&mut ws, p.receive(event("item/started", &reply)));
+    apply(&mut ws, p.receive(item_event("item/started", &reply)));
     for item in [&failed, &finished, &search, &reply] {
-        apply(&mut ws, p.receive(event("item/completed", item)));
+        apply(&mut ws, p.receive(item_event("item/completed", item)));
     }
     apply(&mut ws, p.receive(delta("read", "late")));
     apply(
