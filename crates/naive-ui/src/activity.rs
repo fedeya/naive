@@ -1,8 +1,10 @@
 //! Shared session state for the composer and plugin views.
-use naive_client::{History, Outcome, Session, Status};
+use naive_client::{History, Outcome, Session, Setup, Status};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
+    /// Waiting for its directory.
+    Preparing,
     Saved,
     Loading,
     New,
@@ -16,6 +18,11 @@ pub enum Activity {
 
 impl Activity {
     pub fn of(s: &Session) -> Self {
+        match s.setup {
+            Some(Setup::Running { .. }) => return Self::Preparing,
+            Some(Setup::Failed(_)) => return Self::Error,
+            None => {}
+        }
         let Some(turn) = s.latest() else {
             return match s.history {
                 History::Unloaded => Self::Saved,
@@ -38,6 +45,7 @@ impl Activity {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Preparing => "preparing",
             Self::Saved => "saved",
             Self::Loading => "loading",
             Self::New => "new",

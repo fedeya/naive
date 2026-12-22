@@ -13,7 +13,9 @@ local lent = ...
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
----@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean, backend?: string}
+---@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
+---@field place? {id: integer, cwd: string, project?: string}
+---@field setup? {id: integer, step?: string, reason?: string}
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -23,7 +25,7 @@ local lent = ...
 ---@field notice? string
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"|"backend"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"place"|"setup"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -101,6 +103,13 @@ end
 ---@param opts? Naive.TerminalOptions
 function naive.terminals.open(opts)
   opts = opts or {}
+  if not opts.cwd then
+    for _, session in ipairs(naive.sessions.list()) do
+      if session.active and not session.ready then
+        return naive.notify("This session is not ready yet")
+      end
+    end
+  end
   local path = opts.cwd or naive.projects.current() or "."
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
   request("open", { path = path, argv = opts.command or {}, split = opts.split })
@@ -209,10 +218,27 @@ local function check_backend(name)
   error("unknown backend: " .. tostring(name))
 end
 
----@param opts {cwd: string, backend?: string}
+---@param opts {cwd: string, project?: string, backend?: string, prepare?: boolean}
 function naive.sessions.create(opts)
   if opts.backend then check_backend(opts.backend) end
-  request("open", { path = opts.cwd, create = true, backend = opts.backend })
+  request("open", { path = opts.cwd, create = true, project = opts.project, backend = opts.backend, prepare = opts.prepare })
+end
+
+---@param id Naive.SessionId
+---@param checkout Naive.Checkout
+function naive.sessions.place(id, checkout)
+  assert(type(checkout.cwd) == "string", "expected a directory")
+  request("place", { id = session_id(id), cwd = checkout.cwd, project = checkout.project })
+end
+---@param id Naive.SessionId
+---@param step string
+function naive.sessions.report(id, step)
+  request("setup", { id = session_id(id), step = tostring(step) })
+end
+---@param id Naive.SessionId
+---@param reason string
+function naive.sessions.fail(id, reason)
+  request("setup", { id = session_id(id), reason = tostring(reason) })
 end
 
 ---@param name string

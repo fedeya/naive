@@ -4,7 +4,7 @@ local ui = require("naive.ui")
 ---@type table<Naive.Status, Naive.Style>
 local colors = {
   error = "warning", needs_input = "warning",
-  loading = "info", sending = "info", working = "info",
+  preparing = "info", loading = "info", sending = "info", working = "info",
   done = "accent",
 }
 

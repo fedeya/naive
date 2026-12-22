@@ -235,7 +235,6 @@ We can test this separation before building a desktop app. Running `aih` on the 
 - Should the prompt editor emulate Vim or use `$EDITOR`?
 - What context travels in a handoff? The entire transcript, a summary, diffs, or the files touched?
 - For process-based backends, should a generic Git plugin provide checkpoints and reverts, or should these depend entirely on backend capabilities?
-- Where does per-session worktree management belong? The core, a plugin, or the backend?
 - What trust model should apply to plugins running with the user's full permissions?
 - What public protocol should the daemon offer to other frontends? The TUI uses a [private one](./docs/server.md#how-it-works) that sends painted frames.
 - Where should plugins run? Automations such as settling sessions and orchestrating agents must keep running in the daemon after the TUI closes. Motions and views need immediate responses in the TUI. We still need to decide whether to use one Lua runtime or two.

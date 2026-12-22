@@ -9,6 +9,8 @@ use super::Store;
 struct SessionRow {
     id: i64,
     directory: Vec<u8>,
+    project: Option<Vec<u8>>,
+    pending: bool,
     title: Option<String>,
     draft: String,
     anchor_turn: Option<i64>,
@@ -44,6 +46,8 @@ impl SessionRow {
         };
         Ok(SavedSession {
             directory: decode_path(self.directory)?,
+            project: self.project.map(decode_path).transpose()?,
+            pending: self.pending,
             title: self.title,
             draft: self.draft,
             anchor,
@@ -94,7 +98,7 @@ impl Store {
 
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
         sqlx::query_as::<_, SessionRow>(
-            "SELECT s.id, s.directory, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
+            "SELECT s.id, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
                     s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.options, s.backend
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
@@ -119,10 +123,11 @@ impl Store {
                 Some(id) => id,
                 None => {
                     let id: i64 = sqlx::query_scalar(
-                        "INSERT INTO sessions (id, directory, draft)
-                         SELECT COALESCE(MAX(id) + 1, 0), ?1, '' FROM sessions RETURNING id",
+                        "INSERT INTO sessions (id, directory, project, draft)
+                         SELECT COALESCE(MAX(id) + 1, 0), ?1, ?2, '' FROM sessions RETURNING id",
                     )
                     .bind(encode_path(&record.directory)?)
+                    .bind(record.project.as_deref().map(encode_path).transpose()?)
                     .fetch_one(&mut *tx)
                     .await?;
                     // Lock the row before another client can see it.
@@ -141,6 +146,19 @@ impl Store {
             }
             let new = created.last().is_some_and(|(i, _)| *i == index);
             if self.locks.owned(index) {
+                // The first save already has the directory of most sessions.
+                let place = |s: &SavedSession| (s.directory.clone(), s.project.clone(), s.pending);
+                if old.map_or(record.pending, |o| place(o) != place(record)) {
+                    sqlx::query(
+                        "UPDATE sessions SET directory=?2, project=?3, pending=?4 WHERE id=?1",
+                    )
+                    .bind(id)
+                    .bind(encode_path(&record.directory)?)
+                    .bind(record.project.as_deref().map(encode_path).transpose()?)
+                    .bind(record.pending)
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 if old.is_none_or(|o| {
                     (&o.draft, &o.title, o.activity, &o.options, &o.backend)
                         != (

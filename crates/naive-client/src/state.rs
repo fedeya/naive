@@ -18,6 +18,10 @@ pub struct SavedState {
 #[derive(Debug, PartialEq, Eq)]
 pub struct SavedSession {
     pub directory: PathBuf,
+    /// Absent when the session runs in the project itself.
+    pub project: Option<PathBuf>,
+    /// The directory is not ready. Until then it names the project.
+    pub pending: bool,
     pub title: Option<String>,
     pub draft: String,
     pub conversation: Option<ConversationRef>,
@@ -65,6 +69,8 @@ impl App {
         let id = self.workspace.restore(
             record.directory,
             Record {
+                project: record.project,
+                pending: record.pending,
                 draft: record.draft,
                 conversation: record.conversation,
                 title: record.title,
@@ -95,7 +101,10 @@ impl App {
                     && let Some(id) = self.sessions().get(index).map(|s| s.id)
                     && self.workspace.sync(
                         id,
+                        record.directory,
                         Record {
+                            project: record.project,
+                            pending: record.pending,
                             draft: record.draft,
                             conversation: record.conversation,
                             title: record.title,
@@ -209,6 +218,8 @@ impl App {
                 .iter()
                 .map(|s| SavedSession {
                     directory: s.directory.clone(),
+                    project: s.project.clone(),
+                    pending: s.setup.is_some(),
                     title: s.title.clone(),
                     draft: s.draft.clone(),
                     conversation: s.conversation.clone(),
@@ -254,6 +265,8 @@ mod tests {
             let (mut app, first) = App::restore(SavedState {
                 sessions: vec![SavedSession {
                     directory: "/work".into(),
+                    project: None,
+                    pending: false,
                     title: None,
                     draft: String::new(),
                     conversation: Some(conversation.clone()),

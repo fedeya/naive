@@ -1,0 +1,257 @@
+use super::*;
+use naive_client::{Action, ProcessSpec, Setup, Stream};
+
+const REPOSITORY: &str = "\n/work/app\n/work/app/.git\n1234\n";
+
+/// Choose /work/app for a new session, which opens at once.
+fn choose(source: &str) -> (Runtime, App) {
+    let mut runtime = parse(&format!(
+        r#"
+        local checkouts = require("naive.checkouts")
+        checkouts.branch = function() return "naive/one" end
+        naive.keymap.set("n", "P", checkouts.here)
+        require("naive.projects").sources = {{ function(done) done({{ "/work/app" }}) end }}
+        {source}"#
+    ))
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    run(&mut runtime, &mut app, Command::NewSession);
+    let effect = press(&mut runtime, &mut app, "<CR>");
+    // Only the directory is resolved before that.
+    assert!(runtime.process_requests().is_empty());
+    let effect = resolve(&mut runtime, &mut app, effect);
+    assert!(matches!(effect, Effect::Connect(_)));
+    assert!(app.float().is_none());
+    (runtime, app)
+}
+
+fn resolve(runtime: &mut Runtime, app: &mut App, effect: Effect) -> Effect {
+    let Effect::Open(id, path) = effect else {
+        panic!("{effect:?}")
+    };
+    runtime.update(app, Msg::Resolved(id, Ok(path))).effect
+}
+
+fn step(app: &App) -> &str {
+    match &app.current().unwrap().setup {
+        Some(Setup::Running { step, .. }) => step.as_deref().unwrap_or_default(),
+        Some(Setup::Failed(reason)) => reason,
+        None => "ready",
+    }
+}
+
+fn write(app: &mut App, text: &str) {
+    let session = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: text.into(),
+    });
+}
+
+fn started(runtime: &mut Runtime) -> (u64, ProcessSpec) {
+    let mut requests = runtime.process_requests();
+    assert_eq!(requests.len(), 1);
+    let Some(ProcessRequest::Start(id, spec)) = requests.pop() else {
+        panic!()
+    };
+    (id, spec)
+}
+
+fn finish(
+    runtime: &mut Runtime,
+    app: &mut App,
+    id: u64,
+    code: i32,
+    out: &str,
+    err: &str,
+) -> Effect {
+    let result = ProcessResult {
+        code: Some(code),
+        stdout: out.into(),
+        stderr: err.into(),
+        ..Default::default()
+    };
+    runtime
+        .update(app, Msg::Process(id, ProcessEvent::Exited(result)))
+        .effect
+}
+
+fn listed(path: &str) -> String {
+    format!(
+        "worktree /work/app\nHEAD 1\nbranch refs/heads/main\n\n\
+         worktree {path}\nHEAD 1\nbranch refs/heads/naive/one\n\n"
+    )
+}
+
+#[test]
+fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
+    let (mut runtime, mut app) =
+        choose(r#"checkouts.create = checkouts.worktrunk({ base = "dev", env = { CI = "1" } })"#);
+    assert_eq!(app.mode(), Mode::Insert);
+    let (id, spec) = started(&mut runtime);
+    assert_eq!(spec.argv[..2], ["git", "rev-parse"]);
+    assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/app")));
+    // From a directory inside another worktree of the repository.
+    let inside = "web/\n/trees/old\n/work/app/.git\n1234\n";
+    finish(&mut runtime, &mut app, id, 0, inside, "");
+    assert_eq!(step(&app), "Creating naive/one");
+    let (id, spec) = started(&mut runtime);
+    let expected = "wt switch --create naive/one --no-cd --base dev";
+    assert_eq!(spec.argv.join(" "), expected);
+    assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/app")));
+    assert_eq!(spec.env, [("CI".into(), "1".into())]);
+
+    let lines = [
+        "◎ Running pre-start user:copy @ /trees/one",
+        "  wt step copy-ignored",
+    ];
+    let output = ProcessEvent::Output(Stream::Stderr, lines.map(String::from).to_vec());
+    runtime.update(&mut app, Msg::Process(id, output));
+    assert_eq!(step(&app), "Running pre-start user:copy");
+    // Nothing reaches the agent before it has a directory.
+    write(&mut app, "fix it");
+    assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
+    assert!(app.current().unwrap().queued() && app.current().unwrap().turns.is_empty());
+
+    finish(&mut runtime, &mut app, id, 0, "anything", "");
+    let (id, _) = started(&mut runtime);
+    let effect = finish(&mut runtime, &mut app, id, 0, &listed("/trees/one"), "");
+    let effect = resolve(&mut runtime, &mut app, effect);
+    let Effect::Agent(Action::Submit(submission)) = effect else {
+        panic!("{effect:?}")
+    };
+    assert_eq!(submission.directory, Path::new("/trees/one/web"));
+    assert_eq!(submission.text, "fix it");
+    let session = app.current().unwrap();
+    assert_eq!(session.directory, Path::new("/trees/one/web"));
+    assert_eq!(session.project(), Path::new("/work/app/web"));
+    assert_eq!(app.label(session), "web");
+    // Switching to the project or its worktree finds the session.
+    let id = session.id;
+    app.open("/work/app/web".into());
+    app.open("/trees/one/web".into());
+    assert_eq!(app.sessions().len(), 1);
+    assert_eq!(app.current().unwrap().id, id);
+    // The project is listed once, without its worktree.
+    run(&mut runtime, &mut app, Command::Pick);
+    let rows = shown(&mut runtime, &mut app).rows;
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].ends_with("/work/app/web"), "{rows:?}");
+}
+
+#[test]
+fn a_directory_without_a_commit_is_used_as_it_is() {
+    let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
+    // Editing after Enter keeps the draft here.
+    write(&mut app, "fix");
+    run(&mut runtime, &mut app, Command::Submit);
+    write(&mut app, "fix more");
+    let (id, _) = started(&mut runtime);
+    let error = "fatal: not a git repository";
+    let effect = finish(&mut runtime, &mut app, id, 128, "", error);
+    let effect = resolve(&mut runtime, &mut app, effect);
+    assert_eq!(effect, Effect::None);
+    let session = app.current().unwrap();
+    assert_eq!(session.directory, Path::new("/work/app"));
+    assert_eq!((&session.project, &session.setup), (&None, &None));
+    assert_eq!(session.draft, "fix more");
+}
+
+#[test]
+fn a_failed_worktree_keeps_the_session_to_retry_or_work_in_the_project() {
+    let (mut runtime, mut app) =
+        choose(r#"checkouts.create = checkouts.git({ directory = "/trees" })"#);
+    // Callbacks are numbered in order, and this is the first one in the config.
+    let source = r#"naive.keymap.set("n", "P", require("naive.checkouts").here)"#;
+    let here = window_key(&parse(source).unwrap().keymap, "P");
+    let (id, _) = started(&mut runtime);
+    finish(&mut runtime, &mut app, id, 0, REPOSITORY, "");
+    let (id, spec) = started(&mut runtime);
+    let expected = "git worktree add --no-track -b naive/one -- /trees/app/naive-one HEAD";
+    assert_eq!(spec.argv.join(" "), expected);
+    let lines = ["Preparing", "fatal: disk full", "hint: try again"];
+    let output = ProcessEvent::Output(Stream::Stderr, lines.map(String::from).to_vec());
+    runtime.update(&mut app, Msg::Process(id, output));
+    finish(&mut runtime, &mut app, id, 1, "", "");
+    let (id, _) = started(&mut runtime);
+    let list = listed("/trees/app/naive-one");
+    let effect = finish(&mut runtime, &mut app, id, 0, &list, "");
+    assert_eq!(effect, Effect::None);
+    assert_eq!(step(&app), "disk full · kept /trees/app/naive-one");
+    assert!(app.saved_state().sessions[0].pending);
+
+    // Shells must not start in the project by accident.
+    runtime.process_requests();
+    let key = leader_callback(&parse("").unwrap().keymap, 't');
+    assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
+    assert_eq!(app.notice(), Some("This session is not ready yet"));
+
+    write(&mut app, "fix it");
+    run(&mut runtime, &mut app, Command::Submit);
+    assert_eq!(step(&app), "");
+    let (late, _) = started(&mut runtime);
+    let effect = run(&mut runtime, &mut app, here);
+    let effect = resolve(&mut runtime, &mut app, effect);
+    assert!(matches!(effect, Effect::Agent(Action::Submit(_))));
+    assert!(!app.saved_state().sessions[0].pending);
+    // The abandoned attempt changes nothing when it ends.
+    let effect = finish(&mut runtime, &mut app, late, 128, "", "");
+    assert_eq!(effect, Effect::None);
+    assert_eq!(step(&app), "ready");
+}
+
+/// Choose the project and answer until the remotes are listed.
+fn with_remotes(opts: &str, remotes: &str) -> (Runtime, App, String) {
+    let (mut runtime, mut app) = choose(&format!(
+        r#"checkouts.create = checkouts.git({{ directory = "/trees", {opts} }})"#
+    ));
+    let (id, _) = started(&mut runtime);
+    finish(&mut runtime, &mut app, id, 0, REPOSITORY, "");
+    let (id, spec) = started(&mut runtime);
+    assert_eq!(spec.argv, ["git", "remote"]);
+    finish(&mut runtime, &mut app, id, 0, remotes, "");
+    let next = runtime.process_requests();
+    let [ProcessRequest::Start(id, spec)] = &next[..] else {
+        panic!()
+    };
+    assert_eq!(id, &3);
+    let command = spec.argv.join(" ");
+    (runtime, app, command)
+}
+
+#[test]
+fn a_worktree_can_start_at_the_latest_version_of_the_remote() {
+    let (mut runtime, mut app, command) = with_remotes(r#"remote = "origin""#, "fork\norigin\n");
+    assert_eq!(command, "git ls-remote --symref -- origin HEAD");
+    let refs = "ref: refs/heads/trunk\tHEAD\n1234\tHEAD\n";
+    finish(&mut runtime, &mut app, 3, 0, refs, "");
+    let (id, spec) = started(&mut runtime);
+    let refspec = "+refs/heads/trunk:refs/remotes/origin/trunk";
+    let fetch = format!("git fetch --no-tags --no-write-fetch-head -- origin {refspec}");
+    assert_eq!(spec.argv.join(" "), fetch);
+    assert_eq!(spec.env, [("GIT_TERMINAL_PROMPT".into(), "0".into())]);
+    finish(&mut runtime, &mut app, id, 0, "", "");
+    let (_, spec) = started(&mut runtime);
+    assert_eq!(spec.argv.last().unwrap(), "origin/trunk");
+}
+
+#[test]
+fn only_a_missing_remote_falls_back_to_local_revisions() {
+    let (_, _, command) = with_remotes(r#"remote = "origin""#, "origin-old\n");
+    assert!(command.starts_with("git worktree add") && command.ends_with(" HEAD"));
+
+    let opts = r#"remote = "origin", base = "dev""#;
+    let (mut runtime, mut app, command) = with_remotes(opts, "origin\n");
+    assert!(command.ends_with("+refs/heads/dev:refs/remotes/origin/dev"));
+    finish(
+        &mut runtime,
+        &mut app,
+        3,
+        128,
+        "",
+        "fatal: unable to access\n",
+    );
+    assert!(runtime.process_requests().is_empty());
+    assert_eq!(step(&app), "unable to access");
+}

@@ -1,6 +1,6 @@
 //! UI callbacks stay on the UI thread. Workers exchange ordinary Rust values with the client.
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
     time::Duration,
 };
@@ -37,6 +37,8 @@ pub struct Runtime {
     discovery: Option<Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
+    /// Requests from callbacks that ran after an update with its own effect.
+    deferred: VecDeque<Effect>,
     /// Callbacks waiting for a conversation to load.
     loads: Vec<(SessionId, Function)>,
 }
@@ -170,6 +172,7 @@ impl Runtime {
             discovery: None,
             processes: HashMap::new(),
             requested: vec![],
+            deferred: VecDeque::new(),
             loads: vec![],
         })
     }
@@ -253,7 +256,13 @@ impl Runtime {
                 // One at a time, because each callback can request an effect.
                 Effect::None => match self.loaded(app) {
                     Some(done) => (self.call(app, done, ()), true),
-                    None => break,
+                    None => match self.deferred.pop_front() {
+                        Some(effect) => {
+                            update.effect = effect;
+                            break;
+                        }
+                        None => break,
+                    },
                 },
                 _ => break,
             };
@@ -265,11 +274,27 @@ impl Runtime {
                 Effect::None
             });
         }
+        for id in app.take_setups() {
+            match self.prepare(app, id) {
+                Ok(Effect::None) => {}
+                Ok(effect) if update.effect == Effect::None => update.effect = effect,
+                Ok(effect) => self.deferred.push_back(effect),
+                Err(error) => app.fail_setup(id, error.to_string()),
+            }
+        }
         if app.float().is_none() {
             self.float = None;
         }
         update.persist |= previous != version(app);
         update
+    }
+
+    /// Only Lua knows where a session should run.
+    fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
+        let project = app.sessions()[id.index()].project().to_owned();
+        let source = "return require('naive.checkouts').prepare";
+        let callback: Function = self.lua.load(source).eval()?;
+        self.call(app, callback, (id.index() + 1, project))
     }
 
     /// The next callback whose conversation finished loading, or could not.
@@ -428,6 +453,13 @@ impl Runtime {
             .iter()
             .map(parse_process)
             .collect::<mlua::Result<Vec<_>>>()?;
+        if let Some(setup) = pending.get::<Option<Table>>("setup")? {
+            let id = session_id(app, setup.get("id")?)?;
+            match setup.get::<Option<String>>("reason")? {
+                Some(reason) => app.fail_setup(id, reason),
+                None => app.report_setup(id, setup.get("step")?),
+            }
+        }
         let mut acted = true;
         if pending.contains_key("close")? {
             app.close_float();
@@ -541,6 +573,14 @@ impl Runtime {
                 ));
             }
             app.dispatch(Command::Focus(session_id(app, id)?))
+        } else if let Some(place) = pending.get::<Option<Table>>("place")? {
+            if open.is_some() || float.is_some() || discover.is_some() {
+                return Err(mlua::Error::runtime(
+                    "Cannot place a session and open another view together",
+                ));
+            }
+            let id = session_id(app, place.get("id")?)?;
+            app.place(id, place.get("cwd")?, project_path(&place)?)
         } else if let Some(open) = open {
             if float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
@@ -561,7 +601,11 @@ impl Runtime {
                     });
                 OpenIntent::Terminal(argv, split)
             } else if open.get::<bool>("create")? {
-                OpenIntent::Create(open.get("backend")?)
+                OpenIntent::Create {
+                    project: project_path(&open)?,
+                    backend: open.get("backend")?,
+                    prepare: open.get::<Option<bool>>("prepare")?.unwrap_or_default(),
+                }
             } else {
                 OpenIntent::Resume
             };
@@ -606,6 +650,14 @@ impl Runtime {
         }
         Ok(effect)
     }
+}
+
+fn project_path(spec: &Table) -> mlua::Result<Option<PathBuf>> {
+    let project = spec.get::<Option<PathBuf>>("project")?;
+    if project.as_ref().is_some_and(|path| !path.is_absolute()) {
+        return Err(mlua::Error::runtime("A project needs an absolute path"));
+    }
+    Ok(project)
 }
 
 /// Lua counts sessions from one.

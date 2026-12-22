@@ -2,7 +2,7 @@
 
 -- Editor declarations for the host. These files are never loaded by Naive.
 
----@alias Naive.Status "new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
+---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
 ---@alias Naive.SessionId integer One-based UI session ID.
 ---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
@@ -28,7 +28,7 @@
 ---@field terminal? Naive.Terminal
 
 ---@class Naive.Projects
----@field current fun(): string?
+---@field current fun(): string? Where the active session runs.
 ---@field list fun(done: fun(projects: Naive.Project[])) Open projects first, then every source in `require("naive.projects")`.
 ---@field scan fun(done: fun(paths: string[])) Directories directly under the search roots.
 ---@field open fun(path: string)
@@ -38,10 +38,12 @@
 ---@field active boolean
 ---@field title? string
 ---@field preview? string
----@field project string
----@field cwd string
+---@field project string Short name of the project.
+---@field root string Path of the project. Sessions in different directories can share it.
+---@field cwd string Where the agent runs.
 ---@field provider string
 ---@field status Naive.Status
+---@field ready boolean Whether the session has its directory.
 ---@field saved boolean
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
 
@@ -72,7 +74,10 @@
 ---@field list fun(): Naive.Session[] In creation order.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set output for the text of tools.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
----@field create fun(opts: {cwd: string, backend?: string})
+---@field create fun(opts: {cwd: string, project?: string, backend?: string, prepare?: boolean}) Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to open it now and let `require("naive.checkouts").create` find the directory.
+---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
+---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
+---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string) Choose who answers the active session. Only before its first prompt.
 ---@field focus fun(id: Naive.SessionId)
 ---@field submit fun(id: Naive.SessionId)

@@ -18,7 +18,9 @@ use crate::{
     input::{Hits, Scroll},
     transcript::Transcripts,
 };
-use naive_client::{App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Status};
+use naive_client::{
+    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Session, Setup, Status,
+};
 
 pub(crate) const AMBER: Color = Color::Rgb(255, 196, 118);
 const BG: Color = Color::Rgb(18, 19, 25);
@@ -444,6 +446,15 @@ fn transcript(
             hits.targets.push((right, stop));
             frame.render_widget(label.fg(MUTED), right);
         }
+    } else if let Some(setup) = &current.setup {
+        if matches!(setup, Setup::Failed(_)) {
+            hits.enter.push((id, Command::SubmitDraft(current.id)));
+        }
+        frame.render_widget(
+            Paragraph::new(setup_lines(current, setup))
+                .wrap(ratatui::widgets::Wrap { trim: false }),
+            content.inner(Margin::new(2, 0)),
+        );
     } else {
         match &current.history {
             History::Loading => frame.render_widget("  Loading history…".fg(MUTED), content),
@@ -546,6 +557,33 @@ fn input_area(
     } else {
         area
     }
+}
+
+/// Takes the place of the conversation until the session has a directory.
+fn setup_lines<'a>(session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
+    let (title, color, detail, hint) = match setup {
+        Setup::Running { since, step } => (
+            format!("◌ Preparing this session · {}s", since.elapsed().as_secs()),
+            SKY,
+            step.as_deref(),
+            if session.queued() {
+                "Your message goes out as soon as it is ready."
+            } else {
+                "You can write your message meanwhile."
+            },
+        ),
+        Setup::Failed(reason) => (
+            "! Could not prepare this session".into(),
+            AMBER,
+            Some(reason.as_str()),
+            "Press Enter to try again, or run :here to work in the project directory.",
+        ),
+    };
+    let mut lines = vec![Line::from(title).fg(color)];
+    let detail = detail.map(|text| text.replace(char::is_control, " "));
+    lines.extend(detail.map(|text| Line::from(format!("  {text}")).fg(TEXT)));
+    lines.extend([Line::default(), Line::from(hint).fg(MUTED)]);
+    lines
 }
 
 fn welcome(frame: &mut Frame, area: Rect) {

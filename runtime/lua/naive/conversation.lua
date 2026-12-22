@@ -7,6 +7,7 @@ local M = {}
 M.icons = {
   saved = ui.span("·", "muted"),
   loading = ui.span("◌", "info"),
+  preparing = ui.span("◌", "info"),
   new = ui.span("·", "muted"),
   error = ui.span("!", "warning"),
   needs_input = ui.span("!", "warning"),

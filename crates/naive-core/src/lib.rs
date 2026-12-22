@@ -4,7 +4,8 @@ mod options;
 mod turn;
 pub use item::*;
 pub use options::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 pub use turn::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,10 +26,27 @@ impl SessionId {
     }
 }
 
+/// A session can open before the directory for its work exists.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Setup {
+    Running {
+        since: Instant,
+        step: Option<String>,
+    },
+    Failed(String),
+}
+
 #[derive(Debug)]
 pub struct Session {
     pub id: SessionId,
+    /// Where the agent and new shells run.
     pub directory: PathBuf,
+    /// What the session belongs to, when it runs somewhere else.
+    pub project: Option<PathBuf>,
+    /// Until this is over, `directory` is the project and nothing runs there.
+    pub setup: Option<Setup>,
+    // The draft to send after the setup. Any edit cancels it.
+    queued: Option<u64>,
     pub title: Option<String>,
     pub draft: String,
     // Only user edits advance this counter. An acknowledgment can clear a draft
@@ -52,6 +70,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// Sessions that run in different directories can share a project.
+    pub fn project(&self) -> &Path {
+        self.project.as_deref().unwrap_or(&self.directory)
+    }
+
+    /// Whether the draft goes out as soon as the setup is over.
+    pub fn queued(&self) -> bool {
+        self.queued == Some(self.draft_revision)
+    }
+
     /// Track edits made by action callbacks without cloning or comparing draft text.
     pub fn draft_revision(&self) -> u64 {
         self.draft_revision
@@ -81,6 +109,9 @@ fn title_from_prompt(prompt: &str) -> Option<String> {
 /// What survives a restart, apart from the directory.
 #[derive(Debug, Default)]
 pub struct Record {
+    pub project: Option<PathBuf>,
+    /// Closed before its directory was ready.
+    pub pending: bool,
     pub draft: String,
     pub conversation: Option<ConversationRef>,
     pub title: Option<String>,
@@ -104,9 +135,11 @@ impl Workspace {
         self.sessions.get(id.0)
     }
 
-    /// Open the newest session in this directory, or create its first session.
+    /// Open the newest session of this project or in this directory, or create
+    /// its first session.
     pub fn open(&mut self, directory: PathBuf) -> SessionId {
-        if let Some(session) = self.sessions.iter().rfind(|s| s.directory == directory) {
+        let matches = |s: &&Session| s.project() == directory || s.directory == directory;
+        if let Some(session) = self.sessions.iter().rfind(matches) {
             return session.id;
         }
         self.create(directory)
@@ -119,6 +152,8 @@ impl Workspace {
     /// Restore in durable ID order. No directory lookup or agent request here.
     pub fn restore(&mut self, directory: PathBuf, record: Record) -> SessionId {
         let Record {
+            project,
+            pending,
             draft,
             conversation,
             title,
@@ -129,6 +164,9 @@ impl Workspace {
         let id = SessionId(self.sessions.len());
         self.sessions.push(Session {
             id,
+            project: project.filter(|project| *project != directory),
+            setup: pending.then(|| Setup::Failed("Closed before it was ready".into())),
+            queued: None,
             directory,
             title,
             draft,
@@ -150,10 +188,66 @@ impl Workspace {
         id
     }
 
-    /// Adopt what the client that owns this session saved. Return whether
-    /// anything changed. The caller checks ownership.
-    pub fn sync(&mut self, id: SessionId, record: Record) -> bool {
+    /// Prepare a directory, for the first time or again.
+    pub fn begin_setup(&mut self, id: SessionId) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.setup = Some(Setup::Running {
+                since: Instant::now(),
+                step: None,
+            });
+        }
+    }
+
+    pub fn report_setup(&mut self, id: SessionId, text: String) {
+        if let Some(Setup::Running { step, .. }) = self.setup_mut(id) {
+            *step = Some(text);
+        }
+    }
+
+    pub fn fail_setup(&mut self, id: SessionId, reason: String) {
+        if let Some(setup) = self.setup_mut(id) {
+            *setup = Setup::Failed(reason);
+        }
+    }
+
+    fn setup_mut(&mut self, id: SessionId) -> Option<&mut Setup> {
+        self.sessions.get_mut(id.0)?.setup.as_mut()
+    }
+
+    /// Finish the setup. A session never moves after that. It stays in the
+    /// project where it was created unless another one is named.
+    pub fn place(&mut self, id: SessionId, directory: PathBuf, project: Option<PathBuf>) -> bool {
+        let Some(session) = self.sessions.get_mut(id.0).filter(|s| s.setup.is_some()) else {
+            return false;
+        };
+        let project = project.unwrap_or_else(|| session.project().to_owned());
+        session.project = Some(project).filter(|project| *project != directory);
+        session.directory = directory;
+        session.setup = None;
+        true
+    }
+
+    /// Send the draft once the setup is over.
+    pub fn queue(&mut self, id: SessionId) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.queued = (!session.draft.trim().is_empty()).then_some(session.draft_revision);
+        }
+    }
+
+    pub fn take_queued(&mut self, id: SessionId) -> bool {
+        self.sessions.get_mut(id.0).is_some_and(|session| {
+            let queued = session.queued();
+            session.queued = None;
+            queued
+        })
+    }
+
+    /// Adopt what the client that owns this session saved, including where it
+    /// ended up. Return whether anything changed. The caller checks ownership.
+    pub fn sync(&mut self, id: SessionId, directory: PathBuf, record: Record) -> bool {
         let Record {
+            project,
+            pending,
             draft,
             conversation,
             title,
@@ -161,6 +255,7 @@ impl Workspace {
             options,
             backend,
         } = record;
+        let placed = !pending && self.place(id, directory, project);
         let Some(s) = self.sessions.get_mut(id.0) else {
             return false;
         };
@@ -169,7 +264,7 @@ impl Workspace {
                 == (&draft, &conversation, &title, &options)
                 && (s.activity, &s.backend) == (activity, &backend)
         {
-            return false;
+            return placed;
         }
         if s.draft != draft {
             s.draft = draft;

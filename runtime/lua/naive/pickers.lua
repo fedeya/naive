@@ -1,3 +1,4 @@
+local checkouts = require("naive.checkouts")
 local conversation = require("naive.conversation")
 
 ---@class Naive.Pickers
@@ -49,7 +50,10 @@ function M.new_session()
   directories(naive.projects.list, {
     header = "New session", prompt = "Choose project", action = "create",
   }, function(project)
-    naive.sessions.create({ cwd = project.path })
+    -- Anything but the project itself can take a while. Open the session first.
+    naive.sessions.create({
+      cwd = project.path, prepare = checkouts.create ~= checkouts.directory,
+    })
   end)
 end
 

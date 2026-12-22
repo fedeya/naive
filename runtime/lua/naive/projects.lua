@@ -49,7 +49,7 @@ function M.list(done)
       seen[path] = true
       projects[#projects + 1] = { name = path:match("([^/]+)/?$") or path, path = path, open = open }
     end
-    for _, session in ipairs(naive.sessions.list()) do add(session.cwd, true) end
+    for _, session in ipairs(naive.sessions.list()) do add(session.root, true) end
     for i = 1, #sources do
       for _, path in ipairs(found[i]) do add(path, false) end
     end

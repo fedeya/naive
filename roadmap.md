@@ -70,7 +70,7 @@ The [editor round trip](./docs/terminal.md#return-to-a-full-screen-editor) works
 
 - Prototype an optional [Neovim bridge](./docs/vision.md#make-neovim-feel-at-home). Open a reference in the right worktree and attach an unsaved selection to a draft without sending it.
 - Extend the [shared background workspace](./docs/server.md), which already keeps agents and terminals running between windows. Let each terminal navigate independently, and define a public protocol for other frontends.
-- Support sessions with just a shell. Choose a worktree when creating a session.
+- Support sessions with just a shell. New sessions can already [get their own worktree](./docs/projects.md#where-new-sessions-run). Next, remove it when closing the session, unless it has unsaved work.
 - Provide [global navigation](./docs/projects.md#modal-navigation) across projects, sessions, requests that need attention, and the previous session. Remember recent projects and the last view in each one.
 - Highlight code by language in the [formatted transcript](./docs/transcript.md#text-formats). Navigate by turn, item, and reference.
 - Support Vim-style prompt editing, opening the draft in `$EDITOR`, and steering active turns when the agent supports it.

@@ -675,9 +675,11 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     }
     item.set("title", s.title.as_deref())?;
     item.set("project", project)?;
+    item.set("root", s.project())?;
     item.set("cwd", s.directory.as_path())?;
     item.set("provider", app.backend(s.id))?;
     item.set("status", Activity::of(s).name())?;
+    item.set("ready", s.setup.is_none())?;
     item.set("saved", s.conversation.is_some())?;
     let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);
     let preview: String = text

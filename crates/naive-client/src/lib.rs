@@ -15,12 +15,12 @@ pub use terminals::{LiveTerminal, TerminalSpec, TerminalSplit};
 use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction};
 
-use naive_core::Workspace;
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
     ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
-    ResourceId, Response, RunId, Session, SessionId, Settings, Status, Turn,
+    ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Status, Turn,
 };
+use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
@@ -137,8 +137,14 @@ pub enum UiEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenIntent {
     Resume,
-    /// Use the default backend unless another one is named.
-    Create(Option<String>),
+    Create {
+        /// What the session belongs to, when it runs somewhere else.
+        project: Option<PathBuf>,
+        /// Use the default backend unless another one is named.
+        backend: Option<String>,
+        /// Open the session now and find its directory meanwhile.
+        prepare: bool,
+    },
     Terminal(Vec<String>, Option<TerminalSplit>),
 }
 
@@ -202,6 +208,10 @@ pub struct App {
     visits: HashMap<SessionId, u64>,
     serial: u64,
     opening: Option<(u64, OpenIntent)>,
+    /// Sessions whose directory Lua has to prepare.
+    setups: Vec<SessionId>,
+    /// Finished setups whose directory the host is resolving.
+    placing: HashMap<u64, (SessionId, Option<PathBuf>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
@@ -355,6 +365,19 @@ impl App {
                 Effect::Ui(UiEvent::Discovered(paths))
             }
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
+            Msg::Resolved(id, result) if self.placing.contains_key(&id) => {
+                let (session, project) = self.placing.remove(&id).unwrap();
+                match result {
+                    Ok(directory) => {
+                        self.workspace.place(session, directory, project);
+                        self.send_queued(session)
+                    }
+                    Err(reason) => {
+                        self.fail_setup(session, reason);
+                        Effect::None
+                    }
+                }
+            }
             Msg::Resolved(id, result)
                 if self
                     .opening
@@ -370,10 +393,24 @@ impl App {
                             redraw: true,
                         };
                     }
-                    (Ok(path), OpenIntent::Create(backend)) => {
-                        let session = self.workspace.create(path);
-                        if let Some(backend) = backend {
-                            self.workspace.set_backend(session, backend);
+                    (
+                        Ok(path),
+                        OpenIntent::Create {
+                            project,
+                            backend,
+                            prepare,
+                        },
+                    ) => {
+                        let session = self.workspace.restore(
+                            path,
+                            Record {
+                                project,
+                                backend,
+                                ..Default::default()
+                            },
+                        );
+                        if prepare {
+                            self.prepare(session);
                         }
                         let effect = self.focus(session);
                         self.focus_panel(self.panels.prompt());
@@ -513,7 +550,7 @@ impl App {
                 seed: session.title.clone()?,
             },
             model: self.title_model.clone()?,
-            project: project_name(&session.directory).into_owned(),
+            project: project_name(session.project()).into_owned(),
             prompt: session.active_turn()?.prompt.chars().take(8_000).collect(),
         })
     }
@@ -575,13 +612,13 @@ impl App {
 
     /// Use the shortest distinct suffix, e.g. "client/app" and "server/app".
     pub fn label<'a>(&self, session: &'a Session) -> std::borrow::Cow<'a, str> {
-        let path = &session.directory;
+        let path = session.project();
         for base in path.ancestors().skip(1) {
             if let Ok(suffix) = path.strip_prefix(base)
                 && !self
                     .sessions()
                     .iter()
-                    .any(|other| other.directory != *path && other.directory.ends_with(suffix))
+                    .any(|other| other.project() != path && other.project().ends_with(suffix))
             {
                 return suffix.to_string_lossy();
             }
@@ -624,6 +661,54 @@ impl App {
         Effect::Open(self.serial, path)
     }
 
+    fn prepare(&mut self, id: SessionId) {
+        self.workspace.begin_setup(id);
+        self.setups.push(id);
+    }
+
+    /// Setups to start after an update.
+    pub fn take_setups(&mut self) -> Vec<SessionId> {
+        std::mem::take(&mut self.setups)
+    }
+
+    pub fn report_setup(&mut self, id: SessionId, step: String) {
+        self.workspace.report_setup(id, step);
+    }
+
+    /// The session stays open, so its draft survives and the setup can run again.
+    pub fn fail_setup(&mut self, id: SessionId, reason: String) {
+        self.workspace.fail_setup(id, reason);
+    }
+
+    /// Give a session the directory it waits for. Late results change nothing.
+    pub fn place(&mut self, id: SessionId, path: PathBuf, project: Option<PathBuf>) -> Effect {
+        if self.workspace.get(id).is_none_or(|s| s.setup.is_none()) {
+            return Effect::None;
+        }
+        self.serial += 1;
+        self.placing.insert(self.serial, (id, project));
+        Effect::Open(self.serial, path)
+    }
+
+    fn send_queued(&mut self, id: SessionId) -> Effect {
+        if !self.workspace.take_queued(id) {
+            return Effect::None;
+        }
+        if let Some(error) = self.offline.get(self.backend(id)) {
+            self.notice = Some(error.clone());
+            return Effect::None;
+        }
+        self.send(id)
+    }
+
+    fn send(&mut self, id: SessionId) -> Effect {
+        let Some(mut submission) = self.workspace.submit(id) else {
+            return Effect::None;
+        };
+        submission.options = self.settings(id);
+        Effect::Agent(Action::Submit(submission))
+    }
+
     pub fn notify(&mut self, message: String) {
         self.notice = Some(message);
     }
@@ -662,7 +747,7 @@ impl App {
         let Some(session) = self.workspace.get(id) else {
             return Effect::None;
         };
-        self.last_focused.insert(session.directory.clone(), id);
+        self.last_focused.insert(session.project().to_owned(), id);
         self.close_float();
         if self.active != Some(id) {
             self.previous = self.active.replace(id);
@@ -853,6 +938,18 @@ impl App {
             Command::SubmitDraft(id) if Some(id) != self.active => {
                 self.notice = Some("Session changed · draft preserved".into());
             }
+            Command::Submit | Command::SubmitDraft(_)
+                if self.current().is_some_and(|s| s.setup.is_some()) =>
+            {
+                let session = self.current().unwrap();
+                let (id, failed) = (session.id, matches!(session.setup, Some(Setup::Failed(_))));
+                if self.claim(id) {
+                    self.workspace.queue(id);
+                    if failed {
+                        self.prepare(id);
+                    }
+                }
+            }
             Command::Submit | Command::SubmitDraft(_) => {
                 if let Some(error) = self
                     .active
@@ -875,9 +972,9 @@ impl App {
                     {
                         return Effect::None;
                     }
-                    if let Some(mut submission) = self.workspace.submit(id) {
-                        submission.options = self.settings(id);
-                        return Effect::Agent(Action::Submit(submission));
+                    let effect = self.send(id);
+                    if effect != Effect::None {
+                        return effect;
                     }
                     if self.current().and_then(Session::active_turn).is_some() {
                         self.notice = Some("Turn in progress · draft preserved".into());
@@ -1240,7 +1337,14 @@ mod async_tests {
         app.discover();
         assert_eq!(app.mode(), Mode::Normal);
         assert_eq!(
-            app.resolve("/work/app".into(), OpenIntent::Create(None)),
+            app.resolve(
+                "/work/app".into(),
+                OpenIntent::Create {
+                    project: None,
+                    backend: None,
+                    prepare: false,
+                }
+            ),
             Effect::Open(2, "/work/app".into())
         );
         let created = app.update(Msg::Resolved(2, Ok("/work/app".into())));
@@ -1275,7 +1379,14 @@ mod async_tests {
         dialog(&mut app);
         app.discover();
         assert_eq!(
-            app.resolve("/a".into(), OpenIntent::Create(None)),
+            app.resolve(
+                "/a".into(),
+                OpenIntent::Create {
+                    project: None,
+                    backend: None,
+                    prepare: false,
+                }
+            ),
             Effect::Open(2, "/a".into())
         );
         dismiss(&mut app);

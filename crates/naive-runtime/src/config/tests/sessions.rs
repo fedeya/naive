@@ -10,6 +10,8 @@ fn restored(count: usize) -> (Runtime, App, Command) {
     let key = leader_callback(&config.keymap, 's');
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
+        project: None,
+        pending: false,
         title: Some(format!("task {n}")),
         draft: String::new(),
         conversation: Some(conversation(n)),

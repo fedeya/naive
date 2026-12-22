@@ -15,7 +15,9 @@ fn two_projects() -> SavedState {
     SavedState {
         sessions: vec![
             SavedSession {
-                directory: "/work/app".into(),
+                directory: "/work/app-1".into(),
+                project: Some("/work/app".into()),
+                pending: false,
                 title: Some("Review the API".into()),
                 draft: "café 🍊".into(),
                 conversation: Some(reference("codex", "a")),
@@ -31,6 +33,8 @@ fn two_projects() -> SavedState {
             },
             SavedSession {
                 directory: "/home/app".into(),
+                project: None,
+                pending: true,
                 title: None,
                 draft: "draft b".into(),
                 conversation: None,

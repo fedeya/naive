@@ -152,7 +152,7 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 - Set `opts.keep_open = true` to stay open until the action succeeds. Project pickers use it so you can correct a path.
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
-- `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Both resolve the path asynchronously.
+- `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Add `project` with an absolute path if the session belongs to another directory. Add `prepare = true` to open it now and let the [checkout source](projects.md#where-new-sessions-run) find its directory. Both resolve the path asynchronously.
 - `naive.sessions.list()` returns every session in creation order. A higher `visited` means it was focused more recently.
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
 - `naive.sessions.load(id, done)` reads a saved conversation without focusing it, then calls `done`, even if that failed.
@@ -482,7 +482,7 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | `following` | Whether the last focused conversation window follows new output, or `nil` without a session |
 | `sessions` | Array of session snapshots in creation order |
 
-Each snapshot has a stable, one-based `id`, `active`, `project`, `cwd`, `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. Status values are `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.
+Each snapshot has a stable, one-based `id`, `active`, `project` (short name), `root` (project path), `cwd` (where the agent runs), `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. `ready` is false while a session waits for its directory. Status values are `preparing`, `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.
 
 ### List contract
 

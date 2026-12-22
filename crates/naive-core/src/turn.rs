@@ -245,7 +245,8 @@ impl Session {
     }
 
     pub(crate) fn submit(&mut self) -> Option<Submission> {
-        if self.history != History::Ready
+        if self.setup.is_some()
+            || self.history != History::Ready
             || self.draft.trim().is_empty()
             || self.active_turn().is_some()
         {

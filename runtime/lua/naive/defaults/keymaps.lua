@@ -53,4 +53,5 @@ command("shrink", "<leader>w-", function() windows.resize(-10) end, "Shrink wind
 command("prevturn", "[t", windows.previous_turn, "Previous turn")
 command("nextturn", "]t", windows.next_turn, "Next turn")
 command("selectturn", "v", windows.select_turn, "Select turn")
+commands.add("here", require("naive.checkouts").here, "Work in the project directory")
 commands.add("quit", naive.quit, "Quit Naive")

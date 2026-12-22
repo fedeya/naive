@@ -161,6 +161,19 @@ end, { desc = "Favorites" })
 
 The [bundled pickers](runtime/lua/naive/pickers.lua) use the same [Lua selection API](docs/ui.md#lua-pickers). See [the mapping rules](docs/projects.md#modal-navigation) for more options.
 
+### A worktree for each session
+
+New sessions share the project directory by default. Add this to `init.lua` to give each one its own Git worktree and branch.
+
+```lua
+local checkouts = require("naive.checkouts")
+checkouts.create = checkouts.git({ remote = "origin" }) -- or checkouts.worktrunk
+```
+
+Each one starts at the latest version of the remote's default branch. Leave `remote` out to use your local commits.
+
+See [where new sessions run](docs/projects.md#where-new-sessions-run) for paths, base revisions, cleanup and other tools.
+
 ### Lua workspace
 
 The [default layout](runtime/lua/naive/defaults/layout.lua) composes reusable [Lua components](runtime/lua/naive/components). To hide the sidebar, add this to `init.lua`.

@@ -8,7 +8,7 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 
 | Owner | Durable data |
 |---|---|
-| SQLite `sessions` | Durable ID, resolved working directory, title, draft, reading anchor, finished turn count, chosen agent and options, and active conversation ID |
+| SQLite `sessions` | Durable ID, resolved working directory, project if it is another directory, title, draft, reading anchor, finished turn count, chosen agent and options, and active conversation ID |
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `navigation` | Active and previous session IDs |
 | Codex or Claude Code | The conversation and its original turns and messages |
@@ -56,6 +56,10 @@ T3 Code informed this separation. Its [application thread](https://github.com/pi
 The [version 3 migration](../crates/naive-store/migrations/003_anchor_item_id.sql) adds the backend item ID to the saved reading position. When history loads, Naive finds that ID within the saved turn, falling back to its ordinal if the ID changed. An older nonzero ordinal without an ID counts only assistant messages, so inserting commands before a reply preserves its location.
 
 The [version 5 migration](../crates/naive-store/migrations/005_session_options.sql) adds the [options chosen for each session](backends.md#session-options) as a JSON object. Only explicit choices are stored. Everything else follows `init.lua` and the backend's defaults.
+
+The [version 7 migration](../crates/naive-store/migrations/007_session_project.sql) adds the project of a session that [runs in another directory](projects.md#where-new-sessions-run). It is empty when both are the same, as in every older session.
+
+The [version 8 migration](../crates/naive-store/migrations/008_session_pending.sql) marks sessions that still wait for that directory. If Naive stops before it is ready, the session returns with its draft and never starts an agent in the project by accident.
 
 ## Restart behavior
 

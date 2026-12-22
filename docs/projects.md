@@ -6,7 +6,7 @@ Start `naive` once. From the same TUI, you can find a project on your machine, p
 
 On first launch, choose a project for a new session. Confirming a directory opens an empty prompt in insert mode. Sending the first prompt starts the conversation. Later launches [restore the last active session](persistence.md), draft, and reading position.
 
-The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions in a directory share one picker entry. Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
+The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
 The [default Lua sidebar](ui.md#lua-workspace) shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short English title](../README.md#ai-session-titles) in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
@@ -31,6 +31,60 @@ projects.sources = { projects.zoxide }
 
 The picker waits for every source, for up to two seconds each. Pass options for [`naive.system`](ui.md#run-programs) as the second argument to change that. You can filter while they load.
 
+## Where new sessions run
+
+By default, a new session works in the project directory and shares its files with the other sessions there. To give each one its own Git worktree, choose another source in `init.lua`.
+
+```lua
+local checkouts = require("naive.checkouts")
+checkouts.create = checkouts.git()
+-- Or use Worktrunk, with its own paths and hooks.
+checkouts.create = checkouts.worktrunk()
+```
+
+This applies to **New session**. **Switch project** resumes a session of that project. If there is none, it creates one in the directory itself, which is also how you open an existing worktree.
+
+| Source | Path | Starts at |
+|---|---|---|
+| `checkouts.directory` | The project itself. | Its current files. |
+| `checkouts.git(opts)` | `worktrees/<project>/` in the [data directory](persistence.md#where-the-data-lives), or under `opts.directory`. | The commit checked out in the project. |
+| `checkouts.worktrunk(opts)` | The one from your [Worktrunk](https://worktrunk.dev) configuration. | The default branch. |
+
+To start from the latest version on the server instead, name the remote.
+
+```lua
+checkouts.create = checkouts.worktrunk({ remote = "origin" })
+```
+
+Naive then fetches the remote's default branch, or the one in `opts.base`, and starts at `origin/<branch>`. Your local branches stay as they are. A repository without that remote uses its local revisions. If the remote cannot be reached, the session shows the reason and waits, so you never start from an old version by accident. Naive cannot answer password prompts, so use a credential helper or an SSH agent.
+
+Uncommitted changes stay in the project. Set `opts.base` to start from another revision, `opts.env` to add variables and `opts.timeout` to wait longer than ten minutes. Each worktree gets a branch such as `naive/4167aabe`. Replace `checkouts.branch` to choose other names. A directory that Git does not track, or a repository without commits, is used as it is.
+
+The session opens at once. Until its worktree is ready, the conversation shows the current step and the elapsed time. Write your prompt meanwhile and press `Enter` to send it as soon as the agent can start. Editing the draft after that keeps it from going out by itself. You can also work in other sessions.
+
+If the worktree cannot be created, the conversation shows the reason and keeps your draft. Press `Enter` to try again, or run `:here` to work in the project directory. `:here` also stops waiting for a slow worktree, which is still created. If a hook fails after creating the worktree, the message includes the path that was kept. A session that was closed too early offers the same choices when you return.
+
+Files that a hook copies can take most of that time. Worktrunk's `copy-ignored` slows down with the number of files, so an old Rust `target` can take longer to copy than to rebuild. Exclude it for one project in `~/.config/worktrunk/config.toml`.
+
+```toml
+[projects."github.com/owner/repo"]
+step.copy-ignored.exclude = ["target/"]
+```
+
+ Worktrunk hooks run without a terminal, so [approve project hooks](https://worktrunk.dev/hook/) beforehand. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
+
+Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
+
+`checkouts.worktree(command, opts)` supports any other program that creates a Git worktree for a branch. Naive then asks Git for the path.
+
+```lua
+checkouts.create = checkouts.worktree(function(root, branch, base)
+  return { "my-worktree-tool", "new", branch, base or "HEAD" }
+end, { remote = "origin" })
+```
+
+A source is a function, so it can also prepare a directory without Git. It receives the chosen path, `done` and `report`. Call `report(step)` to show progress. Call `done` once with `cwd` and an optional absolute `project`, or with `nil` and a reason. The [checkouts module](../runtime/lua/naive/checkouts.lua) contains every rule about worktrees. The rest of Naive only knows that a session belongs to a project and runs in a directory, which may take a while to be ready.
+
 ## Modal navigation
 
 The two editing modes are normal and insert. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
@@ -45,7 +99,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
 | `<leader>e` | `pickers.editor` | Open Neovim in the current project. |
 | `<leader>s` | `pickers.sessions` | [Find a session](#find-a-session) and preview its conversation. |
-| `<leader>n` | `pickers.new_session` | Choose a project, create a fresh session there, and focus its prompt. |
+| `<leader>n` | `pickers.new_session` | Choose a project, create a fresh session [there or in its own worktree](#where-new-sessions-run), and focus its prompt. |
 | `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
 | `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
 | `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in creation order. |

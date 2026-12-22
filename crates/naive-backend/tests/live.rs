@@ -47,6 +47,8 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
         restored.restore(
             old.directory.clone(),
             Record {
+                project: old.project.clone(),
+                pending: false,
                 draft: old.draft.clone(),
                 conversation: old.conversation.clone(),
                 title: old.title.clone(),

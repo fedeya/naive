@@ -689,6 +689,7 @@ fn window_key(map: &Keymap, keys: &str) -> Command {
     Command::Callback(id)
 }
 
+mod checkouts;
 mod options;
 mod picker;
 mod process;

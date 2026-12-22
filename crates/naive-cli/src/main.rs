@@ -17,13 +17,13 @@ use std::{
 };
 
 use naive_backend::{Event as BackendEvent, Host};
-use naive_client::{App, Command, Effect, Msg, ProcessEvent};
+use naive_client::{App, Command, Effect, Msg, ProcessEvent, Setup};
 use naive_runtime::{Runtime, config};
 use naive_tui::Tui;
 use tokio::{
     sync::mpsc,
     task::JoinSet,
-    time::{Duration, Instant, sleep_until},
+    time::{Duration, Instant, sleep, sleep_until},
 };
 
 fn main() -> ExitCode {
@@ -301,8 +301,13 @@ async fn event_loop(
             if frames.take_due(Instant::now()) {
                 tui.draw(app, &mut runtime);
             }
+            let preparing = app
+                .current()
+                .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
             tokio::select! {
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
+                // Keep the elapsed time of a visible setup moving.
+                _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
                 stop = connections.next() => match (stop, running(app, processes.len())) {
                     (None, _) => {}
                     (Some(stop), Some(work)) if !stop.force => {
