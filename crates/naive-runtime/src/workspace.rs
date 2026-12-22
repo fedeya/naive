@@ -573,6 +573,7 @@ fn transcript_item(lua: &Lua, item: &Item) -> Result<Table> {
     spec.set("id", item.id.as_str())?;
     spec.set("kind", item.info.kind.as_str())?;
     spec.set("title", item.info.title.as_str())?;
+    spec.set("foldable", item.is_foldable())?;
     spec.set("data", lua.to_value(&item.info.data)?)?;
     spec.set(
         "status",

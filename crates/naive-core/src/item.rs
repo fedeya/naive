@@ -46,3 +46,10 @@ pub struct Item {
     pub text: String,
     pub revision: u64,
 }
+
+impl Item {
+    /// Reasoning may expose only its timing, with no body to expand.
+    pub fn is_foldable(&self) -> bool {
+        self.info.is_tool() && (self.info.kind != "thinking" || !self.text.is_empty())
+    }
+}

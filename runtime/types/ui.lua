@@ -240,6 +240,7 @@ function ui.cursor() end
 function ui.select(items, opts, choose) end
 
 ---@class Naive.TranscriptItem
+---@field foldable boolean
 ---@field id string
 ---@field kind string
 ---@field title string

@@ -87,8 +87,7 @@ impl Layout {
                     item: index + 1,
                     offset: 0,
                 };
-                if item.info.is_tool()
-                    && self.active.get(index).is_none_or(|v| v.0 != item.revision)
+                if item.is_foldable() && self.active.get(index).is_none_or(|v| v.0 != item.revision)
                 {
                     self.tools.insert(anchor);
                 }
@@ -176,6 +175,9 @@ fn append_item(
         let start = text.ceil_char_boundary(text.len().saturating_sub(1024));
         let tail = text[start..].trim_end();
         if item.info.kind == "thinking" {
+            if tail.is_empty() {
+                return;
+            }
             // Follow the last two wrapped rows even in a long paragraph.
             let preview = TextFormat::Plain.rows(tail, width.saturating_sub(2));
             let skip = preview.len().saturating_sub(2);
@@ -418,7 +420,7 @@ impl Transcripts {
                     } else if item.info.kind == "message" {
                         Line::from(label.fg(LILAC).bold())
                     } else {
-                        if state.is_some() {
+                        if state.is_some() && item.is_foldable() {
                             hits.targets.push((rect, block(row.anchor, true)));
                         }
                         match ui.transcript_summary(
@@ -631,6 +633,16 @@ mod tests {
         };
         let ui = bundled();
         let mut layout = Layout::default();
+        app.update(thought(ItemStatus::Running, "Thinking…", ""));
+        let current = app.current().unwrap();
+        layout.refresh(current, 10, &ui);
+        assert_eq!(layout.rows.len(), 3);
+        assert!(layout.tools.is_empty());
+        let item = &current.turns[0].items[0];
+        assert_eq!(
+            ui.transcript_summary(item, false, 30).unwrap()[0].text,
+            "· Thinking…"
+        );
         app.update(thought(
             ItemStatus::Running,
             "Thinking…",

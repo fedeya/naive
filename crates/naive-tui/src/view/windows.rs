@@ -697,6 +697,57 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
 }
 
 #[test]
+fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
+    use naive_client::{Binding, ItemInfo, ItemSnapshot, ItemStatus};
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    for text in ["", "Checking the files"] {
+        let change = Change::Item(ItemSnapshot {
+            id: "thought".into(),
+            info: ItemInfo {
+                kind: "thinking".into(),
+                status: ItemStatus::Running,
+                title: "Thinking…".into(),
+                data: Default::default(),
+            },
+            text: Some(text.into()),
+        });
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+        screen.keys("gg");
+        screen.keys("j");
+        let (hits, _) = screen.render(120);
+        let view = screen.app.panels.window(screen.app.panel()).unwrap();
+        assert_eq!(view.block.unwrap().item, 1);
+        assert_eq!(
+            hits.transcript
+                .iter()
+                .any(|(_, key, _)| *key == Binding::ToggleFold),
+            !text.is_empty()
+        );
+        assert_eq!(
+            hits.targets
+                .iter()
+                .any(|(_, cmd)| matches!(cmd, Command::Block { toggle: true, .. })),
+            !text.is_empty()
+        );
+    }
+    screen.keys("za");
+    assert_eq!(
+        screen
+            .app
+            .panels
+            .window(screen.app.panel())
+            .unwrap()
+            .expanded
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Outcome};
     let mut screen = Screen::new();

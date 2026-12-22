@@ -1103,7 +1103,7 @@ impl App {
                                     .item
                                     .checked_sub(1)
                                     .and_then(|i| turn.items.get(i))
-                                    .is_some_and(|item| item.info.is_tool())
+                                    .is_some_and(|item| item.is_foldable())
                             } else {
                                 target.item <= turn.items.len()
                             }
