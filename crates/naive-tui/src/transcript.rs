@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use naive_client::{
     Anchor, App, Binding, Command, Item, ItemStatus, RunId, Session, SessionId, WindowId,
 };
-use naive_ui::{MessageStyle, TextFormat, TextRow, Workspace};
+use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, Workspace};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
@@ -49,6 +49,7 @@ struct Row {
 
 enum Part {
     Tool,
+    Output { last: bool },
     Gap,
     Padding,
     First,
@@ -75,6 +76,27 @@ fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
         line,
         part: Part::Tool,
     })
+}
+
+fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool) -> Vec<Row> {
+    let framed = width >= 10 && !matches!(format, ToolBody::Text(_));
+    let width = if framed { width - 3 } else { width };
+    let lines = format.rows(text, width);
+    let skip = if preview {
+        lines.len().saturating_sub(2)
+    } else {
+        0
+    };
+    let mut rows: Vec<_> = body(at, lines).skip(skip).collect();
+    if framed {
+        let count = rows.len();
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.part = Part::Output {
+                last: index + 1 == count,
+            };
+        }
+    }
+    rows
 }
 
 impl Layout {
@@ -304,10 +326,10 @@ fn append_item(
         let text = &item.text;
         let start = text.ceil_char_boundary(text.len().saturating_sub(1024));
         let tail = text[start..].trim_end();
+        if tail.is_empty() {
+            return;
+        }
         if item.info.kind == "thinking" {
-            if tail.is_empty() {
-                return;
-            }
             // Follow the last two wrapped rows even in a long paragraph.
             let preview = TextFormat::Plain.rows(tail, width.saturating_sub(2));
             let skip = preview.len().saturating_sub(2);
@@ -318,6 +340,14 @@ fn append_item(
                     line: TextRow::muted(offset, format!("  {}", row.text)),
                     part: Part::Tool,
                 });
+            }
+            return;
+        }
+        let formatter = ui.transcript_body(item, false, width);
+        if !matches!(formatter, ToolBody::Text(TextFormat::Plain)) {
+            for mut row in output(anchor, formatter, tail, width, true) {
+                row.anchor.offset += start;
+                rows.push(row);
             }
             return;
         }
@@ -406,14 +436,10 @@ impl Layout {
             let cached = self.bodies.entry(header).or_default();
             cached.used = true;
             if cached.revision != item.revision {
-                let output = item.text.strip_suffix('\n').unwrap_or(&item.text);
-                let text = if output.is_empty() {
-                    "No output"
-                } else {
-                    output
-                };
-                let format = ui.transcript_format(&item.info.kind);
-                cached.rows = body(header, format.rows(text, width)).collect();
+                let value = item.text.strip_suffix('\n').unwrap_or(&item.text);
+                let text = if value.is_empty() { "No output" } else { value };
+                let format = ui.transcript_body(item, true, width);
+                cached.rows = output(header, format, text, width, false);
                 cached.revision = item.revision;
             }
         }
@@ -601,7 +627,12 @@ impl Transcripts {
                 .checked_sub(1)
                 .map(|i| &session.turns[row.anchor.turn].items[i]);
             let mut content = rect;
-            if !matches!(row.part, Part::Tool | Part::Gap) {
+            if let Part::Output { last } = row.part {
+                let guide = if last { " ╰ " } else { " │ " };
+                frame.render_widget(guide.fg(palette.fg("muted")), content);
+                content.x += 3;
+                content.width -= 3;
+            } else if !matches!(row.part, Part::Tool | Part::Gap) {
                 let style = if item.is_none_or(|i| i.info.kind == "prompt") {
                     &theme.prompt
                 } else {
@@ -623,24 +654,25 @@ impl Transcripts {
                 content.x += geometry.prefix;
                 content.width = geometry.width;
             }
-            let mut line =
-                if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
-                    if state.is_some() && item.is_foldable() {
-                        hits.targets.push((rect, block(row.anchor, true)));
-                    }
-                    match ui.transcript_summary(item, expanded.contains(&row.anchor), area.width) {
-                        Some(spans) => Line::from_iter(
-                            spans.into_iter().map(|s| s.text.fg(palette.fg(&s.style))),
-                        ),
-                        None => Line::from(label.fg(palette.fg("warning"))),
-                    }
-                } else {
-                    let line = Line::from_iter(row.line.spans().map(|s| palette.text(s)));
-                    match row.line.background {
-                        Some(name) => line.bg(palette.bg(name)),
-                        None => line,
-                    }
-                };
+            let summary;
+            let mut line = if let Some(item) =
+                item.filter(|i| i.info.is_tool() && row.anchor.offset == 0)
+            {
+                if state.is_some() && item.is_foldable() {
+                    hits.targets.push((rect, block(row.anchor, true)));
+                }
+                summary = ui.transcript_summary(item, expanded.contains(&row.anchor), area.width);
+                match &summary {
+                    Some(spans) => palette.line(spans),
+                    None => Line::from(label.fg(palette.fg("warning"))),
+                }
+            } else {
+                let line = Line::from_iter(row.line.spans().map(|s| palette.text(s)));
+                match row.line.background {
+                    Some(name) => line.bg(palette.bg(name)),
+                    None => line,
+                }
+            };
             if state.is_some_and(|v| v.selected(row.anchor.turn))
                 || (state.is_some() && app.panel() == window && top + index == highlight)
             {
@@ -783,8 +815,10 @@ mod tests {
         }));
         layout.refresh(app.current().unwrap(), 40, &ui);
         assert_eq!(layout.visible_rows().len(), 9);
-        assert_eq!(layout.rows[5].line.text, "  first");
-        assert_eq!(layout.rows[6].line.text, "  second ");
+        assert_eq!(layout.rows[5].line.text, "first");
+        assert!(matches!(layout.rows[5].part, Part::Output { last: false }));
+        assert!(matches!(layout.rows[6].part, Part::Output { last: true }));
+        assert_eq!(layout.rows[6].line.text, "second");
         assert!(layout.rows.iter().all(|r| !r.line.text.contains('\x1b')));
         assert!(
             layout
@@ -796,7 +830,7 @@ mod tests {
         layout.refresh(app.current().unwrap(), 40, &ui);
         assert_eq!(layout.visible_rows().len(), 8);
         assert!(layout.rows[4].line.text.contains("failed"));
-        assert_eq!(layout.rows[5].line.text, "  error");
+        assert_eq!(layout.rows[5].line.text, "error");
         assert_eq!(layout.rows[7].line.text, "response");
         assert_eq!(layout.rows[7].line.text.as_ptr(), reply);
     }

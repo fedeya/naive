@@ -8,7 +8,8 @@ use naive_client::{
     Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Status,
 };
 use naive_ui::{
-    Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, TextFormat, View, Workspace,
+    Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, TextFormat, ToolBody, View,
+    Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -386,20 +387,8 @@ impl Workspace for Runtime {
         width: u16,
     ) -> Option<Vec<Span>> {
         let render = || -> Result<Vec<Span>> {
-            let lua = &self.lua;
-            let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
-            let renderer = api
-                .get::<Table>("renderers")?
-                .get::<Function>(item.info.kind.as_str())?;
-            let spec = transcript_item(lua, item)?;
-            let view = lua.create_table()?;
-            view.set("expanded", expanded)?;
-            view.set("width", width)?;
-            let result = renderer.call::<Table>((spec, view))?;
-            let lines = lua.create_table()?;
-            lines.raw_push(result.get::<mlua::Value>("summary")?)?;
-            let mut lines = list::lines(mlua::Value::Table(lines), 1)?;
-            Ok(lines.pop().unwrap_or_default())
+            let result = render_tool(&self.lua, "renderers", item, expanded, width.into())?;
+            list::line(result.get("summary")?)
         };
         render()
             .ok()
@@ -416,6 +405,26 @@ impl Workspace for Runtime {
         format
             .and_then(|name| TextFormat::parse(&name))
             .unwrap_or_default()
+    }
+
+    fn transcript_body(&self, item: &Item, expanded: bool, width: usize) -> ToolBody {
+        let kind = item.info.kind.as_str();
+        let select = || -> Result<ToolBody> {
+            let result = render_tool(&self.lua, "bodies", item, expanded, width)?;
+            Ok(match result.get::<String>("format")?.as_str() {
+                "shell" => ToolBody::Shell,
+                "search" => ToolBody::Search,
+                "code" => ToolBody::Code(
+                    result
+                        .get::<Option<String>>("language")?
+                        .unwrap_or_default(),
+                ),
+                name => ToolBody::Text(
+                    TextFormat::parse(name).ok_or_else(|| Error::runtime("Unknown body format"))?,
+                ),
+            })
+        };
+        select().unwrap_or_else(|_| ToolBody::Text(self.transcript_format(kind)))
     }
 
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
@@ -545,9 +554,9 @@ pub(super) fn option_list<'a>(
 }
 
 /// Rows that fit the width, for Lua to place in a dialog.
-pub(super) fn text_rows(lua: &Lua, format: TextFormat, text: &str, width: usize) -> Result<Table> {
+pub(super) fn styled_rows(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize) -> Result<Table> {
     let lines = lua.create_table()?;
-    for row in format.rows(text, width) {
+    for row in rows {
         let line = lua.create_table()?;
         for (text, style) in row.spans() {
             let span = lua.create_table()?;
@@ -574,6 +583,23 @@ pub(super) fn text_rows(lua: &Lua, format: TextFormat, text: &str, width: usize)
         lines.raw_push(line)?;
     }
     Ok(lines)
+}
+
+fn render_tool(
+    lua: &Lua,
+    registry: &str,
+    item: &Item,
+    expanded: bool,
+    width: usize,
+) -> Result<Table> {
+    let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
+    let renderer = api
+        .get::<Table>(registry)?
+        .get::<Function>(item.info.kind.as_str())?;
+    let view = lua.create_table()?;
+    view.set("expanded", expanded)?;
+    view.set("width", width)?;
+    renderer.call((transcript_item(lua, item)?, view))
 }
 
 fn transcript_item(lua: &Lua, item: &Item) -> Result<Table> {

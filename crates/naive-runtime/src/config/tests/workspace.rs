@@ -985,3 +985,73 @@ fn modal_composer_grows_at_actual_width_and_caps_visible_rows() {
     assert_eq!(height(&"🍊".repeat(34), 120), 3);
     assert_eq!(height(&"x\n".repeat(25), 120), 8);
 }
+
+#[test]
+fn tool_body_selection_uses_metadata_and_respects_format_overrides() {
+    use naive_client::{Item, ItemInfo, ItemStatus};
+    use naive_ui::{TextFormat, ToolBody};
+    let runtime = parse(
+        r#"
+        naive.transcript.bodies.build = function(item, view)
+          assert(item.text == nil and view.width == 40)
+          if not view.expanded then error("bad preview") end
+          return {format = "code", language = "json"}
+        end
+        naive.transcript.formats.build = "markdown"
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut item = Item {
+        id: "call".into(),
+        text: "private output".into(),
+        revision: 1,
+        info: ItemInfo {
+            kind: "build".into(),
+            status: ItemStatus::Failed,
+            title: "Shell   cargo test".into(),
+            data: r#"{"command":"cargo test", "exit_code":101, "duration_ms":1234}"#
+                .parse()
+                .unwrap(),
+        },
+    };
+    assert_eq!(
+        runtime.transcript_body(&item, false, 40),
+        ToolBody::Text(TextFormat::Markdown)
+    );
+    assert_eq!(
+        runtime.transcript_body(&item, true, 40),
+        ToolBody::Code("json".into())
+    );
+    item.info.kind = "command".into();
+    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Shell);
+    let spans = runtime.transcript_summary(&item, true, 40).unwrap();
+    assert!(spans[1].bold && spans[1].text == "Shell   ");
+    let header: String = spans.iter().map(|s| s.text.as_str()).collect();
+    assert!(header.starts_with("▾ Shell   cargo test"), "{header}");
+    assert!(header.ends_with("1.2s · exit 101"), "{header}");
+    let narrow: String = runtime
+        .transcript_summary(&item, false, 16)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.text)
+        .collect();
+    assert!(narrow.ends_with("exit 101"), "{narrow}");
+    item.info.data = r#"{"actions":[{"type":"read","name":"lib.rs"}]}"#.parse().unwrap();
+    assert_eq!(
+        runtime.transcript_body(&item, true, 40),
+        ToolBody::Code("rs".into())
+    );
+    item.info.data = r#"{"actions":[{"type":"search"}]}"#.parse().unwrap();
+    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Search);
+    item.info.kind = "tool".into();
+    item.info.data = r#"{"tool":"Grep"}"#.parse().unwrap();
+    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Search);
+    item.info.data = r#"{"tool":"Read","input":{"file_path":"main.py"}}"#
+        .parse()
+        .unwrap();
+    assert_eq!(
+        runtime.transcript_body(&item, true, 40),
+        ToolBody::Code("py".into())
+    );
+}

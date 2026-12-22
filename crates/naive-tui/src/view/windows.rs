@@ -1150,3 +1150,40 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     screen.keys("G");
     assert_eq!(screen.app.view_anchor(left, run.session), None);
 }
+
+#[test]
+fn expanded_search_shows_grouped_hits_and_collapses_to_one_header() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
+    let mut screen = Screen::new();
+    let run = screen.start("Find calls");
+    let change = Change::Item(ItemSnapshot {
+        id: "grep".into(),
+        info: ItemInfo {
+            kind: "command".into(),
+            status: ItemStatus::Completed,
+            title: "Search  send in src".into(),
+            data: serde_json::json!({
+                "actions": [{"type": "search", "query":"send"}],
+                "command": "rg -n send src", "duration_ms": 42,
+            }),
+        },
+        text: Some("src/lib.rs:4:fn send() {}\nsrc/lib.rs:15:send();\n".into()),
+    });
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn { run, change }),
+    );
+    screen.keys("gg");
+    screen.keys("j");
+    screen.keys("za");
+    let expanded = screen.render(64).1.join("\n");
+    assert!(expanded.contains("▾ Search  rg -n send src"));
+    assert_eq!(expanded.matches("src/lib.rs").count(), 1);
+    assert!(expanded.contains("│    4  fn send() {}"));
+    assert!(expanded.contains("╰   15  send();"));
+    screen.keys("za");
+    let folded = screen.render(64).1.join("\n");
+    assert!(folded.contains("▸ Search  send in src"));
+    assert!(folded.contains("42ms"));
+    assert!(!folded.contains("src/lib.rs"));
+}
