@@ -15,6 +15,7 @@ local lent = ...
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
 ---@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
+---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
 ---@field window? {action: string, amount?: integer}
@@ -28,7 +29,7 @@ local lent = ...
 ---@field notice? string
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"place"|"setup"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -109,6 +110,9 @@ function naive.terminals.open(opts)
   if not opts.cwd then
     for _, session in ipairs(naive.sessions.list()) do
       if session.active and not session.ready then
+        if session.status == "new" then
+          return naive.notify("Run :here to open a terminal in the project directory")
+        end
         return naive.notify("This session is not ready yet")
       end
     end
@@ -253,6 +257,11 @@ end
 function naive.sessions.create(opts)
   if opts.backend then check_backend(opts.backend) end
   request("open", { path = opts.cwd, create = true, project = opts.project, backend = opts.backend, prepare = opts.prepare })
+end
+
+---@param id Naive.SessionId
+function naive.sessions.prepare(id)
+  request("prepare", session_id(id))
 end
 
 ---@param id Naive.SessionId

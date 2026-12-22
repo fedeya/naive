@@ -35,6 +35,7 @@ fn resolve(runtime: &mut Runtime, app: &mut App, effect: Effect) -> Effect {
 
 fn step(app: &App) -> &str {
     match &app.current().unwrap().setup {
+        Some(Setup::Deferred) => "deferred",
         Some(Setup::Running { step, .. }) => step.as_deref().unwrap_or_default(),
         Some(Setup::Failed(reason)) => reason,
         None => "ready",
@@ -47,6 +48,12 @@ fn write(app: &mut App, text: &str) {
         session,
         text: text.into(),
     });
+}
+
+fn submit(runtime: &mut Runtime, app: &mut App) {
+    write(app, "fix it");
+    assert_eq!(run(runtime, app, Command::Submit), Effect::None);
+    assert!(app.current().unwrap().queued());
 }
 
 fn started(runtime: &mut Runtime) -> (u64, ProcessSpec) {
@@ -84,11 +91,104 @@ fn listed(path: &str) -> String {
     )
 }
 
+fn here() -> Command {
+    // Callbacks are numbered in order, and this is the first one in the config.
+    let source = r#"naive.keymap.set("n", "P", require("naive.checkouts").here)"#;
+    window_key(&parse(source).unwrap().keymap, "P")
+}
+
+#[test]
+fn here_before_the_first_prompt_allows_a_shell_without_a_checkout() {
+    let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
+    write(&mut app, "later");
+    let shell = leader_callback(&parse("").unwrap().keymap, 't');
+    assert_eq!(run(&mut runtime, &mut app, shell.clone()), Effect::None);
+    assert!(app.notice().unwrap().contains(":here"));
+
+    let effect = run(&mut runtime, &mut app, here());
+    assert_eq!(resolve(&mut runtime, &mut app, effect), Effect::None);
+    assert_eq!(app.current().unwrap().draft, "later");
+    let effect = run(&mut runtime, &mut app, shell);
+    let Effect::Terminal(spec, None) = resolve(&mut runtime, &mut app, effect) else {
+        panic!("expected a shell in the project")
+    };
+    assert_eq!(spec.cwd, Path::new("/work/app"));
+    assert!(runtime.process_requests().is_empty());
+}
+
+#[test]
+fn lua_can_prepare_on_creation_and_queue_the_first_prompt_while_running() {
+    let (mut runtime, mut app) = choose(
+        r#"
+        checkouts.create = checkouts.git()
+        checkouts.on_create = naive.sessions.prepare
+        "#,
+    );
+    let (id, spec) = started(&mut runtime);
+    assert_eq!(spec.argv[..2], ["git", "rev-parse"]);
+    assert!(!app.current().unwrap().queued());
+    submit(&mut runtime, &mut app);
+    assert!(runtime.process_requests().is_empty());
+    let effect = finish(&mut runtime, &mut app, id, 128, "", "not a repository");
+    let Effect::Agent(Action::Submit(prompt)) = resolve(&mut runtime, &mut app, effect) else {
+        panic!("expected the queued prompt")
+    };
+    assert_eq!(prompt.text, "fix it");
+}
+
+#[test]
+fn the_composer_queues_the_draft_but_lua_decides_when_to_prepare() {
+    let (mut runtime, mut app) = choose(
+        r#"
+        checkouts.create = checkouts.git()
+        checkouts.on_submit = function(id)
+          naive.notify("Queued for " .. id)
+        end
+        "#,
+    );
+    runtime.compose(&mut app, 100, 16);
+    assert_ne!(app.panel(), app.panels.native_prompt());
+    submit(&mut runtime, &mut app);
+    assert_eq!(app.notice(), Some("Queued for 1"));
+    assert_eq!(step(&app), "deferred");
+    assert!(runtime.process_requests().is_empty());
+
+    let effect = run(&mut runtime, &mut app, here());
+    let Effect::Agent(Action::Submit(prompt)) = resolve(&mut runtime, &mut app, effect) else {
+        panic!("expected the queued prompt")
+    };
+    assert_eq!(prompt.directory, Path::new("/work/app"));
+    assert_eq!(prompt.text, "fix it");
+}
+
+#[test]
+fn drafts_wait_for_a_nonempty_submission_even_after_restart() {
+    let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
+    assert_eq!(step(&app), "deferred");
+    assert!(runtime.process_requests().is_empty());
+    write(&mut app, "   ");
+    assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
+    write(&mut app, "later");
+    let (mut app, focus) = App::restore(app.saved_state());
+    run(&mut runtime, &mut app, focus);
+    let session = app.current().unwrap();
+    assert_eq!(session.draft, "later");
+    assert_eq!(step(&app), "deferred");
+    assert!(!session.busy() && !session.queued());
+    assert!(runtime.process_requests().is_empty());
+
+    let id = session.id;
+    run(&mut runtime, &mut app, Command::SubmitDraft(id));
+    let (_, spec) = started(&mut runtime);
+    assert_eq!(spec.argv[..2], ["git", "rev-parse"]);
+}
+
 #[test]
 fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     let (mut runtime, mut app) =
         choose(r#"checkouts.create = checkouts.worktrunk({ base = "dev", env = { CI = "1" } })"#);
     assert_eq!(app.mode(), Mode::Insert);
+    submit(&mut runtime, &mut app);
     let (id, spec) = started(&mut runtime);
     assert_eq!(spec.argv[..2], ["git", "rev-parse"]);
     assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/app")));
@@ -109,8 +209,7 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     let output = ProcessEvent::Output(Stream::Stderr, lines.map(String::from).to_vec());
     runtime.update(&mut app, Msg::Process(id, output));
     assert_eq!(step(&app), "Running pre-start user:copy");
-    // Nothing reaches the agent before it has a directory.
-    write(&mut app, "fix it");
+    // Repeated submissions neither restart setup nor reach the agent early.
     assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
     assert!(app.current().unwrap().queued() && app.current().unwrap().turns.is_empty());
 
@@ -162,9 +261,7 @@ fn a_directory_without_a_commit_is_used_as_it_is() {
 fn a_failed_worktree_keeps_the_session_to_retry_or_work_in_the_project() {
     let (mut runtime, mut app) =
         choose(r#"checkouts.create = checkouts.git({ directory = "/trees" })"#);
-    // Callbacks are numbered in order, and this is the first one in the config.
-    let source = r#"naive.keymap.set("n", "P", require("naive.checkouts").here)"#;
-    let here = window_key(&parse(source).unwrap().keymap, "P");
+    submit(&mut runtime, &mut app);
     let (id, _) = started(&mut runtime);
     finish(&mut runtime, &mut app, id, 0, REPOSITORY, "");
     let (id, spec) = started(&mut runtime);
@@ -191,7 +288,7 @@ fn a_failed_worktree_keeps_the_session_to_retry_or_work_in_the_project() {
     run(&mut runtime, &mut app, Command::Submit);
     assert_eq!(step(&app), "");
     let (late, _) = started(&mut runtime);
-    let effect = run(&mut runtime, &mut app, here);
+    let effect = run(&mut runtime, &mut app, here());
     let effect = resolve(&mut runtime, &mut app, effect);
     assert!(matches!(effect, Effect::Agent(Action::Submit(_))));
     assert!(!app.saved_state().sessions[0].pending);
@@ -206,6 +303,7 @@ fn with_remotes(opts: &str, remotes: &str) -> (Runtime, App, String) {
     let (mut runtime, mut app) = choose(&format!(
         r#"checkouts.create = checkouts.git({{ directory = "/trees", {opts} }})"#
     ));
+    submit(&mut runtime, &mut app);
     let (id, _) = started(&mut runtime);
     finish(&mut runtime, &mut app, id, 0, REPOSITORY, "");
     let (id, spec) = started(&mut runtime);

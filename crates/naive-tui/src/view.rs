@@ -593,6 +593,17 @@ fn input_area(
 /// Takes the place of the conversation until the session has a directory.
 fn setup_lines<'a>(palette: &Palette, session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
     let (title, color, detail, hint) = match setup {
+        Setup::Deferred => (
+            if session.queued() {
+                "Your message is queued until the working directory is ready."
+            } else {
+                "This session has no working directory yet."
+            }
+            .into(),
+            palette.fg("muted"),
+            None,
+            "Run :here to work in the project directory instead.",
+        ),
         Setup::Running { since, step } => (
             format!("◌ Preparing this session · {}s", since.elapsed().as_secs()),
             palette.fg("info"),

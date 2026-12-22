@@ -11,7 +11,8 @@ use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, ItemId, LiveTerminal, Msg,
     OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId,
-    Response, SessionId, Stream, TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    Response, SessionId, SetupEvent, Stream, TerminalSplit, UiEvent, Update, WindowAction,
+    project_name,
 };
 use naive_ui::TextFormat;
 
@@ -33,6 +34,7 @@ pub struct Runtime {
     pub(crate) lent: Table,
     run: Function,
     pickers: Table,
+    checkouts: Table,
     callbacks: Vec<Function>,
     pub(crate) float: Option<FloatSpec>,
     discovery: Option<Function>,
@@ -181,6 +183,7 @@ impl Runtime {
             lua.load("return require('naive.transcript')")
                 .eval::<Table>()?,
         )?;
+        let checkouts = lua.load("return require('naive.checkouts')").eval()?;
         let pickers = lua.load("return require('naive.pickers')").eval()?;
         lua.load("require('naive.defaults.keymaps')").exec()?;
         lua.load("require('naive.defaults').setup()").exec()?;
@@ -191,6 +194,7 @@ impl Runtime {
             lent,
             run,
             pickers,
+            checkouts,
             callbacks: vec![],
             float: None,
             discovery: None,
@@ -299,8 +303,12 @@ impl Runtime {
                 Effect::None
             });
         }
-        for id in app.take_setups() {
-            match self.prepare(app, id) {
+        for event in app.take_setup_events() {
+            let (id, hook) = match event {
+                SetupEvent::Created(id) => (id, "on_create"),
+                SetupEvent::Submitted(id) => (id, "on_submit"),
+            };
+            match self.checkout_hook(app, hook, id) {
                 Ok(Effect::None) => {}
                 Ok(effect) if update.effect == Effect::None => update.effect = effect,
                 Ok(effect) => self.deferred.push_back(effect),
@@ -314,11 +322,17 @@ impl Runtime {
         update
     }
 
+    fn checkout_hook(&mut self, app: &mut App, hook: &str, id: SessionId) -> mlua::Result<Effect> {
+        let Some(callback) = self.checkouts.get::<Option<Function>>(hook)? else {
+            return Ok(Effect::None);
+        };
+        self.call(app, callback, id.index() + 1)
+    }
+
     /// Only Lua knows where a session should run.
     fn prepare(&mut self, app: &mut App, id: SessionId) -> mlua::Result<Effect> {
         let project = app.sessions()[id.index()].project().to_owned();
-        let source = "return require('naive.checkouts').prepare";
-        let callback: Function = self.lua.load(source).eval()?;
+        let callback = self.checkouts.get("prepare")?;
         self.call(app, callback, (id.index() + 1, project))
     }
 
@@ -637,6 +651,16 @@ impl Runtime {
                 ));
             }
             app.dispatch(Command::Focus(id))
+        } else if let Some(id) = pending.get::<Option<usize>>("prepare")? {
+            let id = session_id(app, id)?;
+            if app.begin_setup(id) {
+                self.prepare(app, id).unwrap_or_else(|error| {
+                    app.fail_setup(id, error.to_string());
+                    Effect::None
+                })
+            } else {
+                Effect::None
+            }
         } else if let Some(place) = pending.get::<Option<Table>>("place")? {
             if open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(

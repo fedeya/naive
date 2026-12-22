@@ -21,6 +21,7 @@ impl Activity {
         match s.setup {
             Some(Setup::Running { .. }) => return Self::Preparing,
             Some(Setup::Failed(_)) => return Self::Error,
+            Some(Setup::Deferred) => return Self::New,
             None => {}
         }
         if matches!(s.history, History::Failed(_)) {

@@ -31,6 +31,8 @@ impl SessionId {
 /// A session can open before the directory for its work exists.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Setup {
+    /// No setup is running, including after a restart.
+    Deferred,
     Running {
         since: Instant,
         step: Option<String>,
@@ -105,7 +107,7 @@ impl Session {
         Self {
             id,
             project: project.filter(|project| *project != directory),
-            setup: pending.then(|| Setup::Failed("Closed before it was ready".into())),
+            setup: pending.then_some(Setup::Deferred),
             queued: None,
             directory,
             title,
@@ -181,7 +183,7 @@ fn title_from_prompt(prompt: &str) -> Option<String> {
 #[derive(Debug, Default)]
 pub struct Record {
     pub project: Option<PathBuf>,
-    /// Closed before its directory was ready.
+    /// Still needs a directory before sending the first prompt.
     pub pending: bool,
     pub draft: String,
     pub conversation: Option<ConversationRef>,
@@ -269,14 +271,28 @@ impl Workspace {
         }
     }
 
-    /// Prepare a directory, for the first time or again.
-    pub fn begin_setup(&mut self, id: SessionId) {
-        if let Some(session) = self.sessions.get_mut(id.0) {
-            session.setup = Some(Setup::Running {
-                since: Instant::now(),
-                step: None,
-            });
+    /// Queue the draft. Only notify Lua if no setup is already in progress.
+    pub fn queue(&mut self, id: SessionId) -> bool {
+        let Some(session) = self.sessions.get_mut(id.0) else {
+            return false;
+        };
+        if session.setup.is_none() || session.draft.trim().is_empty() {
+            return false;
         }
+        session.queued = Some(session.draft_revision);
+        !matches!(session.setup, Some(Setup::Running { .. }))
+    }
+
+    /// An existing directory is final. Only one setup may run at a time.
+    pub fn begin_setup(&mut self, id: SessionId) -> bool {
+        let Some(setup @ (Setup::Deferred | Setup::Failed(_))) = self.setup_mut(id) else {
+            return false;
+        };
+        *setup = Setup::Running {
+            since: Instant::now(),
+            step: None,
+        };
+        true
     }
 
     pub fn report_setup(&mut self, id: SessionId, text: String) {
@@ -306,13 +322,6 @@ impl Workspace {
         session.directory = directory;
         session.setup = None;
         true
-    }
-
-    /// Send the draft once the setup is over.
-    pub fn queue(&mut self, id: SessionId) {
-        if let Some(session) = self.sessions.get_mut(id.0) {
-            session.queued = (!session.draft.trim().is_empty()).then_some(session.draft_revision);
-        }
     }
 
     pub fn take_queued(&mut self, id: SessionId) -> bool {
