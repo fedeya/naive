@@ -9,6 +9,7 @@ function M.setup(opts)
   local components = {}
   for _, name in ipairs({ "header", "sidebar", "transcript", "requests", "composer", "statusline", "which_key" }) do
     local component = opts[name]
+    if component == nil and name == "header" then component = false end
     if component == nil then component = require("naive.components." .. name) end
     assert(component == false or type(component) == "function",
       name .. " must be a function or false")

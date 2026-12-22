@@ -97,6 +97,66 @@ impl Screen {
 }
 
 #[test]
+fn status_project_tracks_visible_path_and_opens_the_picker() {
+    let mut screen = Screen::new();
+    screen.app.open("/some/very/long/path/to/project".into());
+    screen.app.dispatch(Command::Insert);
+    let (hits, lines) = screen.render(24);
+    let status = lines.last().unwrap();
+    assert!(status.starts_with(" INSERT   #2  …"), "{status}");
+    assert!(status.ends_with("/project"), "{status}");
+    let click = |app: &App, hits: &Hits, column| {
+        let event = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: 17,
+            modifiers: KeyModifiers::NONE,
+        });
+        input::command(app, hits, &mut PendingKeys::default(), &event)
+    };
+    assert!(matches!(click(&screen.app, &hits, 10), Some(Command::Pick)));
+    assert!(matches!(click(&screen.app, &hits, 23), Some(Command::Pick)));
+    assert!(click(&screen.app, &hits, 3).is_none());
+    let (hits, lines) = screen.render(100);
+    assert_eq!(
+        lines.last().unwrap().trim(),
+        "INSERT   #2  /some/very/long/path/to/project"
+    );
+    assert!(click(&screen.app, &hits, 99).is_none());
+
+    screen.app.notify("Saved".into());
+    let (hits, lines) = screen.render(24);
+    assert_eq!(lines.last().unwrap().trim(), "INSERT   Saved");
+    assert!(
+        !hits
+            .targets
+            .iter()
+            .any(|(_, cmd)| matches!(cmd, Command::Pick))
+    );
+}
+
+#[test]
+fn optional_header_owns_the_project_without_duplicating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("init.lua");
+    std::fs::write(
+        &file,
+        r#"require("naive.defaults").setup { header = require("naive.components.header") }"#,
+    )
+    .unwrap();
+    let mut screen = Screen::new();
+    screen.runtime = Source::Explicit(file).load().unwrap().runtime;
+    let (hits, lines) = screen.render(100);
+    assert!(lines[0].contains("#1  /project"));
+    assert_eq!(lines.last().unwrap().trim(), "NORMAL");
+    assert!(
+        hits.targets
+            .iter()
+            .any(|(area, cmd)| matches!(cmd, Command::Pick) && area.y == 0)
+    );
+}
+
+#[test]
 fn wheel_and_stream_target_distinct_windows_after_resizing() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect the output");
@@ -252,10 +312,13 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     screen.keys("[t");
     screen.keys("v");
     screen.keys("[t");
+    let (_, lines) = screen.render(120);
+    assert!(lines.last().unwrap().trim_end().ends_with("turns 1–2"));
+    assert!(!lines[0].contains("Transcript"));
     screen.keys(" wv");
     let right = screen.app.panel();
     let (_, lines) = screen.render(120);
-    assert!(lines[1].contains("turns 1–2"));
+    assert!(lines[0].contains("turns 1–2"));
     let view = screen.app.panels.window(left).unwrap();
     assert_eq!((view.cursor, view.selection), (Some(0), Some(1)));
     assert!(view.selected(0) && view.selected(1) && !view.selected(2));
@@ -465,8 +528,8 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     let (hits, lines) = screen.render(190);
     let dialog = hits.dialog.as_ref().unwrap().area;
     assert!(dialog.x > 0 && dialog.y > 0 && dialog.right() < 190 && dialog.bottom() < 18);
-    assert!(lines[0].contains("/project"));
-    assert_eq!(lines[1].matches("Transcript · live").count(), 2);
+    assert!(lines.last().unwrap().contains("/project"));
+    assert_eq!(lines[0].matches("Transcript · live").count(), 2);
     let text = lines.join("\n");
     assert!(text.contains("Visible stream"), "{text}");
     assert_eq!(text.matches("Item").count(), 3);
