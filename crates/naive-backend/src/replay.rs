@@ -670,6 +670,26 @@ fn older_decline_handlers_receive_only_the_original_request_id() {
 }
 
 #[test]
+fn reasoning_starts_before_any_summary_arrives() {
+    let (mut p, _) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let events = p.receive(json!({"method":"item/started","params":{
+        "threadId":"a","turnId":"current","item":{"type":"reasoning","id":"r","summary":[]}}}));
+    let [
+        Output::Event(AgentEvent::Turn {
+            change: Change::Item(item),
+            ..
+        }),
+    ] = events.as_slice()
+    else {
+        panic!()
+    };
+    assert_eq!(item.info.title, "Thinking…");
+    assert_eq!(item.info.status, naive_core::ItemStatus::Running);
+    assert_eq!(item.text, None);
+}
+
+#[test]
 fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
     use naive_core::ItemStatus;
     let mut ws = Workspace::default();
@@ -683,7 +703,8 @@ fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
         params["turnId"] = json!("current");
         p.receive(json!({"method":method,"params":params}))
     };
-    let empty = json!({"type":"reasoning","id":"empty","summary":[],"content":["ignored"]});
+    let empty = json!({"type":"reasoning","id":"empty","summary":[],"content":["ignored"],
+        "startedAtMs":1000,"completedAtMs":1352});
     let summary = json!({"type":"reasoning","id":"r","summary":["First","Second"],
         "content":["ignored"],"startedAtMs":500,"completedAtMs":12500});
     receive("item/started", json!({"item":empty}));
@@ -713,16 +734,20 @@ fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
         p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
     );
     let items = &ws.get(session).unwrap().latest().unwrap().items;
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].info.kind, "thinking");
-    assert_eq!(items[0].info.status, ItemStatus::Running);
-    assert_eq!(items[0].text, "First\n\ndraft");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].info.title, "Thought for <1s");
+    assert_eq!(items[0].info.status, ItemStatus::Completed);
+    assert!(items[0].text.is_empty());
+    assert!(!items[0].is_foldable());
+    assert_eq!(items[1].info.kind, "thinking");
+    assert_eq!(items[1].info.status, ItemStatus::Running);
+    assert_eq!(items[1].text, "First\n\ndraft");
     apply(
         &mut ws,
         p.receive(json!({"method":"item/completed","params":{
         "threadId":"a","turnId":"current","item":summary}})),
     );
-    let live = &ws.get(session).unwrap().latest().unwrap().items[0];
+    let live = &ws.get(session).unwrap().latest().unwrap().items[1];
     assert_eq!(live.info.title, "Thought for 12s");
     assert_eq!(live.info.status, ItemStatus::Completed);
     assert_eq!(live.text, "First\n\nSecond");
@@ -734,9 +759,11 @@ fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
         {"status":"completed","items":[empty,summary]}]}})),
     );
     let items = &saved.get(id).unwrap().turns[0].items;
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].info, live.info);
-    assert_eq!(items[0].text, live.text);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].info.title, "Thought for <1s");
+    assert!(items[0].text.is_empty());
+    assert_eq!(items[1].info, live.info);
+    assert_eq!(items[1].text, live.text);
 }
 
 #[test]

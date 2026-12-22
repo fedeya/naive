@@ -1098,7 +1098,7 @@ impl App {
                         .current()
                         .and_then(|s| s.turns.get(target.turn))
                         .and_then(|t| t.items.get(target.item.checked_sub(1)?))
-                        .is_some_and(|item| item.info.is_tool())
+                        .is_some_and(|item| item.is_foldable())
                     && let Some(view) = self.panels.window_mut(window)
                     && view.resource == ResourceId::Conversation(session)
                 {

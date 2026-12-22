@@ -189,7 +189,7 @@ local function connect()
     if status == "completed" then
       -- A streamed block may have no corresponding assistant snapshot.
       for id, thought in pairs(turn.thoughts) do
-        local item = thinking.complete(id, nil, thought)
+        local item = thinking.claude(id, nil, thought)
         if item then turn.run:item(item) end
       end
     end
@@ -280,7 +280,7 @@ local function connect()
     for _, block in ipairs(message.message.content --[[@as Naive.ClaudeBlock[] ]]) do
       if block.type == "thinking" then
         local id = block_id(turn, message.message.id .. ":thinking", "final")
-        local item = thinking.complete(id, block.thinking, turn.thoughts[id])
+        local item = thinking.claude(id, block.thinking, turn.thoughts[id])
         turn.thoughts[id] = nil
         if item then turn.run:item(item) end
       elseif block.type == "text" then
