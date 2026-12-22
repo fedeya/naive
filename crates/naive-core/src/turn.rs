@@ -276,6 +276,7 @@ impl Session {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
                 }
+                self.updated_at = crate::now_micros();
                 self.conversation = Some(reference);
                 turn.status = Status::Running;
                 if self.draft_revision == turn.draft_revision {
@@ -316,6 +317,7 @@ impl Session {
                     self.activity += 1;
                     self.seen_activity = self.activity;
                 }
+                self.updated_at = crate::now_micros();
                 turn.finish(outcome);
             }
         }

@@ -45,6 +45,7 @@
 ---@field status Naive.Status
 ---@field ready boolean Whether the session has its directory.
 ---@field saved boolean
+---@field updated_at integer Unix microseconds of last activity, or zero when unknown.
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
 
 ---@class Naive.Turn

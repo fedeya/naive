@@ -982,7 +982,7 @@ pub(super) mod tests {
             Some("sessions")
         );
         assert_eq!(app.mode(), Mode::Normal);
-        press(&mut app, &hits, Char('k'), KeyModifiers::NONE);
+        press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
         assert_eq!(
             app.panels
                 .get(sessions)
@@ -1011,7 +1011,7 @@ pub(super) mod tests {
                 .as_ref(),
             Some(&naive_client::ItemId::Integer(2))
         );
-        press(&mut app, &hits, Char('k'), KeyModifiers::NONE);
+        press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
         let mut runtime = bundled();
         let hits = frame_hits(&mut app, 100, &mut runtime);
         let event = Event::Key(crossterm::event::KeyEvent::new(Enter, KeyModifiers::NONE));
@@ -1089,6 +1089,8 @@ pub(super) mod tests {
         for i in 0..20 {
             app.open(format!("/project-{i}").into());
         }
+        // Start at the oldest session at the bottom of the sidebar.
+        app.dispatch(Command::Focus(app.sessions()[0].id));
         app.dispatch(Command::Insert);
         let mut runtime = bundled();
         let mut hits = frame_hits(&mut app, 100, &mut runtime);
@@ -1114,7 +1116,7 @@ pub(super) mod tests {
             &hits,
             MouseEventKind::Down(MouseButton::Left),
         );
-        assert_eq!(app.current().unwrap().id.index(), 10);
+        assert_eq!(app.current().unwrap().id.index(), 9);
     }
 
     #[test]
