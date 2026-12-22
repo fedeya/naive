@@ -8,7 +8,7 @@ On first launch, choose a project for a new session. Confirming a directory open
 
 The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
-The [default Lua sidebar](ui.md#lua-workspace) shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short English title](../README.md#ai-session-titles) in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+The [default Lua sidebar](ui.md#lua-workspace) shows the most recently updated sessions first. Creating a session, editing its draft, or starting or finishing a turn moves it to the top. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short English title](../README.md#ai-session-titles) in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
 ## Project sources
 
@@ -148,7 +148,7 @@ A shortcut for the next session needing attention (`ga`) is planned.
 
 ## Find a session
 
-`<leader>s` lists every session with its status, title and project. Type words from the title or the project in any order. Sessions waiting for an answer come first, then the ones you used most recently. The current session goes last, so `<leader>s` and `Enter` switch to another one.
+`<leader>s` lists every session with its status, title and project. Type words from the title or the project in any order. Sessions waiting for an answer come first, then the most recently updated sessions. The current session goes last, so `<leader>s` and `Enter` switch to another one.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 
@@ -157,7 +157,7 @@ After a restart, conversations stay with their agent until you need them. The pi
 The [picker](../runtime/lua/naive/pickers.lua) and the [preview](../runtime/lua/naive/conversation.lua) are Lua. Replace `session_order` to sort differently.
 
 ```lua
--- Keep the sidebar order.
+-- Show the oldest sessions first.
 require("naive.pickers").session_order = function(a, b) return a.id < b.id end
 ```
 

@@ -57,7 +57,7 @@ function M.new_session()
   end)
 end
 
--- Waiting sessions first, then the ones used most recently. The current one
+-- Waiting sessions first, then the most recently updated. The current one
 -- goes last, so Enter always leads somewhere else.
 ---@param a Naive.Session
 ---@param b Naive.Session
@@ -66,6 +66,7 @@ function M.session_order(a, b)
   if a.active ~= b.active then return b.active end
   local waits, other = a.status == "needs_input", b.status == "needs_input"
   if waits ~= other then return waits end
+  if a.updated_at ~= b.updated_at then return a.updated_at > b.updated_at end
   if a.visited ~= b.visited then return a.visited > b.visited end
   return a.id > b.id
 end

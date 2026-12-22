@@ -406,7 +406,7 @@ impl App {
                             Record {
                                 project,
                                 backend,
-                                ..Default::default()
+                                ..Record::new()
                             },
                         );
                         if prepare {
