@@ -57,6 +57,8 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
                 updated_at: old.updated_at,
                 options: old.options.clone(),
                 backend: old.backend.clone(),
+                uuid: Some(old.uuid),
+                parent: old.parent,
                 stage: None,
                 deleted: false,
             },

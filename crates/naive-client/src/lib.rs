@@ -19,7 +19,7 @@ pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
     ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Outcome, Request,
     RequestAction, ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Status,
-    Summary, Turn,
+    Summary, Turn, Uuid,
 };
 use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};
@@ -146,6 +146,7 @@ pub enum SetupEvent {
 pub enum OpenIntent {
     Resume,
     Create {
+        parent: Option<SessionId>,
         /// What the session belongs to, when it runs somewhere else.
         project: Option<PathBuf>,
         /// Use the default backend unless another one is named.
@@ -408,6 +409,7 @@ impl App {
                     (
                         Ok(path),
                         OpenIntent::Create {
+                            parent,
                             project,
                             backend,
                             prepare,
@@ -416,6 +418,7 @@ impl App {
                         let session = self.workspace.restore(
                             path,
                             Record {
+                                parent,
                                 project,
                                 backend,
                                 pending: prepare,
@@ -425,10 +428,7 @@ impl App {
                         if prepare {
                             self.setup_events.push(SetupEvent::Created(session));
                         }
-                        let effect = self.focus(session);
-                        self.focus_panel(self.panels.prompt());
-                        self.mode = Mode::Insert;
-                        effect
+                        self.focus_new(session)
                     }
                     (Ok(path), OpenIntent::Resume) => self.open(path),
                     (Err(reason), _) => {
@@ -616,6 +616,65 @@ impl App {
         self.sessions().iter().filter(|s| !s.deleted)
     }
 
+    fn focus_new(&mut self, id: SessionId) -> Effect {
+        let effect = self.focus(id);
+        self.focus_panel(self.panels.prompt());
+        self.mode = Mode::Insert;
+        effect
+    }
+
+    /// Reuse a resolved checkout. Only consume the exact draft that invoked
+    /// the action, and only once creation is certain to succeed.
+    pub fn create_child(
+        &mut self,
+        parent: SessionId,
+        prompt: Option<String>,
+        consume: Option<String>,
+    ) -> Effect {
+        let Some(source) = self.workspace.get(parent) else {
+            return Effect::None;
+        };
+        if source.setup.is_some() {
+            self.notify("Prepare the working directory first or use :here".into());
+            return Effect::None;
+        }
+        let directory = source.directory.clone();
+        let record = Record {
+            parent: Some(parent),
+            project: source.project.clone(),
+            backend: Some(self.backend(parent).to_owned()),
+            options: source.options.clone(),
+            draft: prompt.unwrap_or_default(),
+            ..Record::new()
+        };
+        if let Some(text) = consume {
+            if self.active != Some(parent) || source.draft != text {
+                self.notify("Session changed · draft preserved".into());
+                return Effect::None;
+            }
+            if !self.claim(parent) {
+                return Effect::None;
+            }
+            self.workspace.set_draft(parent, String::new());
+        }
+        let send = !record.draft.trim().is_empty();
+        let child = self.workspace.restore(directory, record);
+        let effect = self.focus_new(child);
+        if send {
+            return self.dispatch(Command::SubmitDraft(child));
+        }
+        effect
+    }
+
+    pub fn promote(&mut self, id: SessionId) -> bool {
+        if self.workspace.get(id).is_none() || !self.claim(id) {
+            return false;
+        }
+        self.workspace.promote(id);
+        self.organized += 1;
+        true
+    }
+
     /// Return false and explain why if another client owns the session.
     pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) -> bool {
         if self.workspace.get(id).is_none() || !self.claim(id) {
@@ -644,7 +703,7 @@ impl App {
         true
     }
 
-    /// Changes with every stage or deletion that needs saving.
+    /// Changes with every stage, promotion or deletion that needs saving.
     pub fn organized(&self) -> u64 {
         self.organized
     }
@@ -1637,6 +1696,7 @@ mod async_tests {
             app.resolve(
                 "/work/app".into(),
                 OpenIntent::Create {
+                    parent: None,
                     project: None,
                     backend: None,
                     prepare: false,
@@ -1679,6 +1739,7 @@ mod async_tests {
             app.resolve(
                 "/a".into(),
                 OpenIntent::Create {
+                    parent: None,
                     project: None,
                     backend: None,
                     prepare: false,

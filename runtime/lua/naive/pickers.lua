@@ -76,10 +76,16 @@ end
 function M.sessions()
   local sessions = naive.sessions.list()
   if #sessions == 0 then return naive.notify("No sessions yet") end
+  M.choose_session(sessions, "Sessions")
+end
+
+---@param sessions Naive.Session[]
+---@param header string
+function M.choose_session(sessions, header)
   table.sort(sessions, M.session_order)
 
   naive.ui.select(sessions, {
-    header = "Sessions", prompt = "Switch session", action = "open",
+    header = header, prompt = "Switch session", action = "open",
     placeholder = "Title or project…", empty = "No matching session.",
     search_detail = true,
     format_item = function(session)

@@ -8,7 +8,7 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 
 | Owner | Durable data |
 |---|---|
-| SQLite `sessions` | Durable ID, resolved working directory, project if it is another directory, title, draft, reading anchor and window size, finished turn count, last result and read marker, chosen agent and options, stage, and active conversation ID |
+| SQLite `sessions` | UUIDv7, optional parent UUID, internal row ID, resolved working directory, project if it is another directory, title, draft, reading anchor and window size, finished turn count, last result and read marker, chosen agent and options, stage, and active conversation ID |
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `navigation` | Active and previous session IDs |
 | Codex or Claude Code | The conversation and its original turns and messages |
@@ -46,6 +46,10 @@ The client accepts a suggestion only if the original session still points to the
 The [version 2 migration](../crates/naive-store/migrations/002_titles.sql) adds an optional title to each session. Older sessions show **Saved session** until the first page containing their original prompt loads. Naive then derives the title from the earliest available prompt and saves it for future launches. This keeps startup independent of the number of remote histories.
 
 ## How IDs relate
+
+Every session receives a UUIDv7 before its first save. Lua exposes it as `session.uuid`. Use this value for references that need to survive restarts or work across clients. The numeric `session.id` and `session.parent` are local handles for the current client.
+
+[Migration 13](../crates/naive-store/migrations/013_session_parent.sql) adds a unique UUID and an optional `parent_uuid` foreign key. The store assigns UUIDs to existing rows in the migration transaction. SQLite keeps integer row IDs for locks, navigation, and conversation ownership. A child can only link to an existing session at creation. Promotion clears the link. Deleting a session clears the links of its direct children in the same transaction.
 
 Suppose session 7 opens a project and sends its first prompt. SQLite gives the new conversation a local ID of 12. Session 7 points at conversation 12. Row 12 links back to session 7 and stores the pair `(codex, <native thread ID>)`. Only the native ID goes to Codex for history reads and resumption.
 

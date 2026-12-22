@@ -95,6 +95,8 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | Normal mode | Action |
 |---|---|
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options. `Tab` completes, `Enter` runs and `Esc` cancels. |
+| `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
+| `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
 | `<leader>n` | Choose a project and start a new session in insert mode. You can also click **+ New session**. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |

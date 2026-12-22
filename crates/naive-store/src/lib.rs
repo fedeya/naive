@@ -156,5 +156,21 @@ async fn migrate(connection: &mut SqliteConnection) -> sqlx::Result<()> {
         }
     }
     MIGRATOR.run(&mut *tx).await?;
+    if version < 13 {
+        let ids: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM sessions WHERE uuid IS NULL ORDER BY id")
+                .fetch_all(&mut *tx)
+                .await?;
+        for id in ids {
+            sqlx::query("UPDATE sessions SET uuid=?1 WHERE id=?2")
+                .bind(naive_client::Uuid::now_v7())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("ALTER TABLE sessions ALTER COLUMN uuid SET NOT NULL")
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await
 }

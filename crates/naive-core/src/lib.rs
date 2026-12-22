@@ -7,6 +7,7 @@ pub use options::*;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub use turn::*;
+pub use uuid::Uuid;
 
 const HISTORY_PAGE: usize = 50;
 
@@ -43,6 +44,8 @@ pub enum Setup {
 #[derive(Debug)]
 pub struct Session {
     pub id: SessionId,
+    /// Persistent identity, independent of the local slot and backend.
+    pub uuid: Uuid,
     /// Where the agent and new shells run.
     pub directory: PathBuf,
     /// What the session belongs to, when it runs somewhere else.
@@ -84,6 +87,7 @@ pub struct Session {
     /// Where the session is in the user's workflow. Lua chooses the names and
     /// what they mean.
     pub stage: Option<String>,
+    pub parent: Option<SessionId>,
     /// Only the empty slot is left.
     pub deleted: bool,
 }
@@ -91,6 +95,7 @@ pub struct Session {
 impl Session {
     fn new(id: SessionId, directory: PathBuf, record: Record) -> Self {
         let Record {
+            uuid,
             project,
             pending,
             draft,
@@ -102,10 +107,12 @@ impl Session {
             options,
             backend,
             stage,
+            parent,
             deleted,
         } = record;
         Self {
             id,
+            uuid: uuid.unwrap_or_else(Uuid::now_v7),
             project: project.filter(|project| *project != directory),
             setup: pending.then_some(Setup::Deferred),
             queued: None,
@@ -133,6 +140,7 @@ impl Session {
             options_revision: 0,
             backend,
             stage,
+            parent,
             deleted,
         }
     }
@@ -182,6 +190,7 @@ fn title_from_prompt(prompt: &str) -> Option<String> {
 /// What survives a restart, apart from the directory.
 #[derive(Debug, Default)]
 pub struct Record {
+    pub uuid: Option<Uuid>,
     pub project: Option<PathBuf>,
     /// Still needs a directory before sending the first prompt.
     pub pending: bool,
@@ -195,6 +204,7 @@ pub struct Record {
     pub options: Settings,
     pub backend: Option<String>,
     pub stage: Option<String>,
+    pub parent: Option<SessionId>,
     pub deleted: bool,
 }
 
@@ -248,6 +258,8 @@ impl Workspace {
     /// Restore in durable ID order. No directory lookup or agent request here.
     pub fn restore(&mut self, directory: PathBuf, record: Record) -> SessionId {
         let id = SessionId(self.sessions.len());
+        let mut record = record;
+        record.parent = record.parent.filter(|&p| self.get(p).is_some());
         self.sessions.push(Session::new(id, directory, record));
         id
     }
@@ -258,9 +270,21 @@ impl Workspace {
         if let Some(session) = self.sessions.get_mut(id.0) {
             let record = Record {
                 deleted: true,
+                uuid: Some(session.uuid),
                 ..Record::default()
             };
             *session = Session::new(id, PathBuf::new(), record);
+            for child in &mut self.sessions {
+                if child.parent == Some(id) {
+                    child.parent = None;
+                }
+            }
+        }
+    }
+
+    pub fn promote(&mut self, id: SessionId) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.parent = None;
         }
     }
 
@@ -336,6 +360,7 @@ impl Workspace {
     /// ended up. Return whether anything changed. The caller checks ownership.
     pub fn sync(&mut self, id: SessionId, directory: PathBuf, record: Record) -> bool {
         let Record {
+            uuid: _,
             project,
             pending,
             draft,
@@ -347,6 +372,7 @@ impl Workspace {
             options,
             backend,
             stage,
+            parent,
             deleted: _,
         } = record;
         let placed = !pending && self.place(id, directory, project);
@@ -356,6 +382,7 @@ impl Workspace {
         if s.active_turn().is_some()
             || (&s.draft, &s.conversation, &s.title, &s.options)
                 == (&draft, &conversation, &title, &options)
+                && s.parent == parent
                 && s.summary == summary
                 && (s.activity, s.updated_at, &s.backend, &s.stage)
                     == (activity, updated_at, &backend, &stage)
@@ -389,6 +416,7 @@ impl Workspace {
         s.updated_at = updated_at;
         s.options = options;
         s.backend = backend;
+        s.parent = parent;
         s.stage = stage;
         true
     }

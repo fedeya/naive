@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use naive_client::{
-    Anchor, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks, Summary,
+    Anchor, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks, Summary, Uuid,
 };
 use sqlx::{Connection, SqliteConnection};
 
@@ -10,6 +10,8 @@ use super::Store;
 #[derive(sqlx::FromRow)]
 struct SessionRow {
     id: i64,
+    uuid: Uuid,
+    parent_uuid: Option<Uuid>,
     directory: Vec<u8>,
     project: Option<Vec<u8>>,
     pending: bool,
@@ -54,6 +56,8 @@ impl SessionRow {
             _ => return Err(sqlx::Error::Decode("Missing active conversation".into())),
         };
         Ok(SavedSession {
+            uuid: self.uuid,
+            parent_uuid: self.parent_uuid,
             directory: decode_path(self.directory)?,
             project: self.project.map(decode_path).transpose()?,
             pending: self.pending,
@@ -122,7 +126,7 @@ impl Store {
 
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
         sqlx::query_as::<_, SessionRow>(
-            "SELECT s.id, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
+            "SELECT s.id, s.uuid, s.parent_uuid, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
                     s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
                     s.stage, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
              FROM sessions s LEFT JOIN conversations c
@@ -159,11 +163,14 @@ impl Store {
                 Some(id) => id,
                 None => {
                     let id: i64 = sqlx::query_scalar(
-                        "INSERT INTO sessions (id, directory, project, draft)
-                         SELECT COALESCE(MAX(id) + 1, 0), ?1, ?2, '' FROM sessions RETURNING id",
+                        "INSERT INTO sessions (id, directory, project, uuid, parent_uuid, draft)
+                         SELECT COALESCE(MAX(id) + 1, 0), ?1, ?2, ?3,
+                            (SELECT uuid FROM sessions WHERE uuid=?4 AND NOT deleted), '' FROM sessions RETURNING id",
                     )
                     .bind(encode_path(&record.directory)?)
                     .bind(record.project.as_deref().map(encode_path).transpose()?)
+                    .bind(record.uuid)
+                    .bind(record.parent_uuid)
                     .fetch_one(&mut *tx)
                     .await?;
                     // Lock the row before another client can see it.
@@ -187,6 +194,12 @@ impl Store {
                 LastResult::Failed => "failed",
             });
             if self.locks.owned(index) {
+                if old.is_some_and(|o| o.parent_uuid.is_some()) && record.parent_uuid.is_none() {
+                    sqlx::query("UPDATE sessions SET parent_uuid=NULL WHERE id=?1")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 // The first save already has the directory of most sessions.
                 let place = |s: &SavedSession| (s.directory.clone(), s.project.clone(), s.pending);
                 if old.map_or(record.pending, |o| place(o) != place(record)) {
@@ -295,7 +308,8 @@ impl Store {
 async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> {
     for statement in [
         "UPDATE navigation SET active = NULLIF(active, ?1), previous = NULLIF(previous, ?1)",
-        "UPDATE sessions SET deleted=1, directory=x'', project=NULL, pending=0, title=NULL,
+        "UPDATE sessions SET parent_uuid=NULL WHERE parent_uuid=(SELECT uuid FROM sessions WHERE id=?1)",
+        "UPDATE sessions SET deleted=1, parent_uuid=NULL, directory=x'', project=NULL, pending=0, title=NULL,
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
            backend=NULL, stage=NULL, last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",

@@ -353,3 +353,17 @@ fn only_a_missing_remote_falls_back_to_local_revisions() {
     assert!(runtime.process_requests().is_empty());
     assert_eq!(step(&app), "unable to access");
 }
+
+#[test]
+fn a_side_question_waits_for_a_ready_checkout_without_losing_the_draft() {
+    let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
+    runtime.compose(&mut app, 100, 16);
+    write(&mut app, "/side what changed?");
+    assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
+    assert_eq!(app.sessions().len(), 1);
+    assert_eq!(app.current().unwrap().draft, "/side what changed?");
+    assert_eq!(step(&app), "deferred");
+    assert!(!app.current().unwrap().queued());
+    assert!(app.notice().unwrap().contains(":here"));
+    assert!(runtime.process_requests().is_empty());
+}

@@ -692,6 +692,8 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     let active = app.current().is_some_and(|current| current.id == s.id);
     let item = lua.create_table()?;
     item.set("id", s.id.index() + 1)?;
+    item.set("uuid", s.uuid.to_string())?;
+    item.set("parent", s.parent.map(|id| id.index() + 1))?;
     item.set("active", active)?;
     item.set("visited", app.visited(s.id))?;
     item.set("updated_at", s.updated_at)?;

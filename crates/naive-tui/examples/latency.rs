@@ -97,6 +97,8 @@ impl Bench {
             updated_at: 0,
             options: Default::default(),
             backend: None,
+            uuid: naive_client::Uuid::now_v7(),
+            parent_uuid: None,
             stage: None,
             deleted: false,
         });
