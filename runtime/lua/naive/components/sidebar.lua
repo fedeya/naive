@@ -28,7 +28,7 @@ local function render(session, state)
       ui.span(conversation.title(session),
         session.active and "accent" or settled and "muted" or "text"),
     },
-    { ui.span(("    #%d  %s"):format(session.id, session.project), "muted") },
+    { ui.span("    " .. session.project, "muted") },
   }
 end
 

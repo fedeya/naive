@@ -88,14 +88,14 @@ Ask Codex to read a file in your project. The [transcript](docs/transcript.md) s
 
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
-Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode, session number and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. In splits, each conversation shows its own position at the top. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
+Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. In splits, each conversation shows its own position at the top. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
 | Normal mode | Action |
 |---|---|
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `<leader>n` | Choose a project and start a new session in insert mode. You can also click **+ New session**. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
-| `<leader>p` | Open a project and return to its session. Click the session number or path in the status line to open the same picker. |
+| `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
 | `<leader>D` | Delete the session after confirming. |

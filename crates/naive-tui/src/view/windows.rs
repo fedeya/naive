@@ -103,7 +103,7 @@ fn status_project_tracks_visible_path_and_opens_the_picker() {
     screen.app.dispatch(Command::Insert);
     let (hits, lines) = screen.render(24);
     let status = lines.last().unwrap();
-    assert!(status.starts_with(" INSERT   #2  …"), "{status}");
+    assert!(status.starts_with(" INSERT   …"), "{status}");
     assert!(status.ends_with("/project"), "{status}");
     let click = |app: &App, hits: &Hits, column| {
         let event = Event::Mouse(MouseEvent {
@@ -120,7 +120,7 @@ fn status_project_tracks_visible_path_and_opens_the_picker() {
     let (hits, lines) = screen.render(100);
     assert_eq!(
         lines.last().unwrap().trim(),
-        "INSERT   #2  /some/very/long/path/to/project"
+        "INSERT   /some/very/long/path/to/project"
     );
     assert!(click(&screen.app, &hits, 99).is_none());
 
@@ -147,7 +147,7 @@ fn optional_header_owns_the_project_without_duplicating_it() {
     let mut screen = Screen::new();
     screen.runtime = Source::Explicit(file).load().unwrap().runtime;
     let (hits, lines) = screen.render(100);
-    assert!(lines[0].contains("#1  /project"));
+    assert!(lines[0].contains("naive  /project"));
     assert_eq!(lines.last().unwrap().trim(), "NORMAL");
     assert!(
         hits.targets
