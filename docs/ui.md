@@ -385,6 +385,27 @@ require("naive.defaults").setup {
 
 A keybinding or picker callback can read the last displayed snapshot with `naive.requests.list()`. Send one response per callback. A callback error discards the response. A stale selection cannot answer a different request, even when another turn reuses the ID.
 
+### Colors and message layout
+
+Edit `init.lua` and restart Naive to change the appearance. The host resolves the [Lua theme](../runtime/lua/naive/ui/theme.lua) once at startup. A color or background is a `#RRGGBB` string. A style refers to a named color and can add bold or italic text. Tool summaries, list rows, input footers and code tokens share these names.
+
+```lua
+local ui = naive.ui
+ui.theme.colors.aqua = "#79e3db"
+ui.theme.styles["syntax.keyword"] = { color = "aqua", bold = true }
+ui.theme.backgrounds.code = "#162629"
+ui.theme.backgrounds.composer = "#243537"
+
+local prompt = naive.transcript.blocks.prompt
+prompt.prefix = ui.span("You  ", "aqua", true)
+prompt.top, prompt.bottom = 0, 0
+naive.transcript.blocks.message.before = 1
+```
+
+The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and replies separately. Each block accepts a `background` name and a first-line `prefix` span. Wrapped lines align with the text after the prefix. The horizontal `margin` sits outside the background and `padding` sits inside it. Both are measured in columns per side. Use `top` and `bottom` for rows inside the background, and `before` and `after` for blank rows outside it. Adjacent gaps use the larger value. Set `naive.transcript.gutter` to change the horizontal margin of tool and thinking blocks.
+
+Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that also moves the model to the left side of the composer.
+
 ### Draft inputs
 
 The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separate `ui.input` bound to the active session. Press `Esc` to edit the draft in normal mode. Use `Ctrl-k` to move up toward the conversation and `Ctrl-j` to move down toward the draft. Both work while typing. A pending request can occupy a panel in between. Returning to the draft enters normal mode with the cursor preserved.
@@ -426,12 +447,14 @@ require("naive.defaults").setup {
 }
 ```
 
-- Set `vim = true` on a draft input to enable modal editing. In a column, `max_rows` grows the input to fit wrapped text up to that many content rows. A bordered modal input adds one footer row. Set `padded = true` to add a row above the draft. The footer provides the bottom spacing. The bundled composer uses this spacing when the terminal has at least 12 rows. A fixed height works without `max_rows`. Plain inputs keep single-line editing without modes.
+- Set `vim = true` on a draft input to enable modal editing. In a column, `max_rows` grows the input to fit wrapped text up to that many content rows. The host adds the space for decorations. Without `max_rows`, a fixed height includes all decorations. Plain inputs use single-line editing.
+- Use `background` to name a theme background. Set `padding` in columns on each side, and `top` and `bottom` in rows. Set `margin_top` to leave blank rows above the background. The margin stays inside the pane for keyboard navigation.
+- A `footer(width)` function reserves one row below the draft. It receives the available width in cells after borders and padding. Return a table with optional `left` and `right` fields, each a string or array of spans. The left side takes priority when the two overlap. The bundled composer uses `naive.str.width` to fit model details while keeping the permission level visible.
 - `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
 - `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
-- `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. A bordered input needs five columns. Its minimum height is three rows for a plain input, two for a modal draft and three for a padded modal draft. The modal composer places the label in its bottom right corner. The badge appears on the left, with the hint shown in insert mode when space permits. The status line shows the editing mode. On narrow screens the composer drops leading label fields separated by ` · ` to keep the permission level visible.
+- `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. The border adds two rows and four columns. Leave at least one cell for editing after all decorations.
 
 The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix without sending. See [sessions, resources and views](resources.md) for the ownership model.
 

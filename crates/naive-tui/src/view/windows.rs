@@ -243,6 +243,60 @@ fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
 }
 
 #[test]
+fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
+    let mut screen = Screen::new();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/theme.lua");
+    screen.runtime = Source::Explicit(example).load().unwrap().runtime;
+    screen.app.default_backend = "codex".into();
+    screen.app.open("/work".into());
+    let run = screen.start("Check this");
+    for change in [
+        Change::Final {
+            item: "reply".into(),
+            text: "```rust\nfn example() {}\n```".into(),
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+    }
+    screen.app.dispatch(Command::SetDraft {
+        session: run.session,
+        text: "next".into(),
+    });
+    screen.app.dispatch(Command::Insert);
+    let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+    terminal
+        .draw(|frame| {
+            render(
+                frame,
+                &mut screen.app,
+                &mut Editors::default(),
+                &mut screen.transcripts,
+                Appearance::default(),
+                &mut screen.runtime,
+                &mut Default::default(),
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let line = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+    assert_eq!(line(0).trim_end(), "  You  Check this");
+    assert_eq!(line(2).trim(), "fn example() {}");
+    let keyword = &buffer[(3, 2)];
+    assert_eq!(keyword.fg, Color::Rgb(121, 227, 219));
+    assert_eq!(keyword.bg, Color::Rgb(22, 38, 41));
+    assert!(keyword.modifier.contains(ratatui::style::Modifier::BOLD));
+    assert_eq!(buffer[(0, 13)].bg, Color::Rgb(36, 53, 55));
+    assert_eq!(line(14).trim_end(), " Codex");
+    assert_eq!(line(13).trim_end(), " next");
+    let cursor = terminal.get_cursor_position().unwrap();
+    assert_eq!((cursor.x, cursor.y), (5, 13));
+}
+
+#[test]
 fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
     let mut screen = Screen::new();
     let run = screen.start("First line\nsecond line");
@@ -296,9 +350,9 @@ fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
         .iter()
         .find(|(id, _)| *id == screen.app.panels.prompt())
         .unwrap();
-    let top = usize::from(area.y);
-    assert_eq!(lines[top - 2].trim(), "Last line");
-    assert!(lines[top - 1].trim().is_empty());
+    let gap = usize::from(area.y);
+    assert_eq!(lines[gap - 1].trim(), "Last line");
+    assert!(lines[gap].trim().is_empty());
     let footer = &lines[usize::from(area.bottom() - 1)];
     assert!(!footer.contains("done") && !footer.contains("send"));
 }

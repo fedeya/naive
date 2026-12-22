@@ -500,10 +500,15 @@ mod tests {
         for suffix in ["", "\n> ```"] {
             let rows = render(&format!("{text}{suffix}"), 18);
             let spans = || rows.iter().flat_map(TextRow::spans);
-            assert!(spans().any(|(s, style)| s == "fn" && style.tone == "special"));
-            assert!(spans().any(|(s, style)| s == "42" && style.tone == "warning"));
-            assert!(spans().any(|(s, style)| s.contains("still") && style.italic));
-            assert!(spans().any(|(s, style)| s.contains("e\u{301}🍊") && style.italic));
+            assert!(spans().any(|(s, style)| s == "fn" && style.tone == "syntax.keyword"));
+            assert!(spans().any(|(s, style)| s == "42" && style.tone == "syntax.number"));
+            assert!(
+                spans().any(|(s, style)| s.contains("still") && style.tone == "syntax.comment")
+            );
+            assert!(
+                spans()
+                    .any(|(s, style)| s.contains("e\u{301}🍊") && style.tone == "syntax.comment")
+            );
             let last = rows.last().unwrap();
             assert_eq!(last.offset, text.find('}').unwrap() + 1);
             assert!(rows.iter().all(|r| r.background == Some("code")));
@@ -517,7 +522,7 @@ mod tests {
             assert_eq!(texts(&rows), [" return    \"é\"�"]);
             let colored = rows[0]
                 .spans()
-                .any(|(s, style)| s.contains("é") && style.tone == "accent");
+                .any(|(s, style)| s.contains("é") && style.tone == "syntax.string");
             assert_eq!(colored, matches!(language, "python" | "Py"));
         }
     }

@@ -4,6 +4,7 @@ mod editor;
 mod float;
 mod input;
 mod list;
+mod palette;
 mod screen;
 mod terminal;
 mod transcript;
@@ -177,6 +178,7 @@ impl Tui {
                     frame.area(),
                     spec,
                     terminal::Presentation::Fullscreen,
+                    &palette::Palette(workspace.theme()),
                 );
                 true
             });

@@ -3,17 +3,18 @@
 use std::collections::{BTreeSet, HashMap};
 
 use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
-use naive_ui::{TextFormat, TextRow, Workspace};
+use naive_ui::{MessageStyle, TextFormat, TextRow, Workspace};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
     style::Stylize,
     text::Line,
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     input::{Hits, Scroll, WHEEL, wheel_steps},
-    view::{AMBER, MUTED, PROMPT, SELECTED, background_color, span_color, text_span},
+    palette::Palette,
 };
 
 #[derive(Default)]
@@ -37,10 +38,12 @@ struct Layout {
 struct Row {
     anchor: Anchor,
     line: TextRow,
-    prompt: Option<PromptLine>,
+    part: Part,
 }
 
-enum PromptLine {
+enum Part {
+    Tool,
+    Gap,
     Padding,
     First,
     Continued,
@@ -51,7 +54,7 @@ impl Row {
         Self {
             anchor,
             line: TextRow::plain(anchor.offset, text),
-            prompt: None,
+            part: Part::Tool,
         }
     }
 }
@@ -64,12 +67,12 @@ fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
             ..at
         },
         line,
-        prompt: None,
+        part: Part::Tool,
     })
 }
 
 impl Layout {
-    fn refresh(&mut self, session: &Session, width: usize, ui: &impl Workspace) {
+    fn refresh(&mut self, session: &Session, width: u16, ui: &impl Workspace) {
         if self.history != session.history_revision {
             *self = Self {
                 history: session.history_revision,
@@ -84,14 +87,16 @@ impl Layout {
                     item: 0,
                     offset: 0,
                 };
-                if let Some(last) = self.rows.last().filter(|row| !row.line.text.is_empty()) {
-                    let gap = Anchor {
-                        offset: last.anchor.offset + 1,
-                        ..last.anchor
-                    };
-                    self.rows.push(Row::plain(gap, String::new()));
-                }
-                prompt(&mut self.rows, anchor, &turn.prompt, width, ui);
+                let gap = trailing_gap(&self.rows);
+                message(
+                    &mut self.rows,
+                    anchor,
+                    "prompt",
+                    &turn.prompt,
+                    gap,
+                    width,
+                    ui,
+                );
                 self.rows.len()
             });
             for (index, item) in turn.items.iter().enumerate() {
@@ -104,13 +109,14 @@ impl Layout {
                 {
                     self.tools.insert(anchor);
                 }
-                let after_prompt = index == 0 || turn.items[index - 1].info.kind == "prompt";
                 if index == self.active.len() {
-                    append_item(&mut self.rows, anchor, item, after_prompt, width, ui);
+                    let gap = trailing_gap(&self.rows);
+                    append_item(&mut self.rows, anchor, item, gap, width, ui);
                     self.active.push((item.revision, self.rows.len() - start));
                 } else if self.active[index].0 != item.revision {
                     let mut replacement = Vec::new();
-                    append_item(&mut replacement, anchor, item, after_prompt, width, ui);
+                    let gap = trailing_gap(&self.rows[..start]);
+                    append_item(&mut replacement, anchor, item, gap, width, ui);
                     let end = start + self.active[index].1;
                     self.active[index] = (item.revision, replacement.len());
                     self.rows.splice(start..end, replacement);
@@ -126,34 +132,89 @@ impl Layout {
     }
 }
 
-/// The top padding owns offset zero for turn navigation. Keep the message's
-/// byte offsets intact and put the bottom padding and gap after its final row.
-fn prompt(rows: &mut Vec<Row>, anchor: Anchor, text: &str, width: usize, ui: &impl Workspace) {
-    let format = ui.transcript_format("prompt");
-    let lines = format.message_rows(text, width.saturating_sub(2));
-    let offset = lines.last().map_or(1, |line| line.offset + 1);
-    let padding = |offset| Row {
+fn trailing_gap(rows: &[Row]) -> usize {
+    if rows.is_empty() {
+        return usize::MAX; // No leading gap before the first block.
+    }
+    rows.iter()
+        .rev()
+        .take_while(|r| matches!(r.part, Part::Gap))
+        .count()
+}
+
+// Measure and paint with the same insets. On narrow splits, drop the prefix
+// before letting the decorations consume the last content cell.
+struct Geometry {
+    margin: u16,
+    padding: u16,
+    prefix: u16,
+    width: u16,
+}
+
+impl Geometry {
+    fn new(style: &MessageStyle, width: u16) -> Self {
+        let margin = u16::from(style.margin).min(width.saturating_sub(1) / 2);
+        let width = width - margin * 2;
+        let padding = u16::from(style.padding).min(width.saturating_sub(1) / 2);
+        let width = width - padding * 2;
+        let prefix = style.prefix.text.width();
+        let prefix = if prefix < usize::from(width) {
+            prefix as u16
+        } else {
+            0
+        };
+        Self {
+            margin,
+            padding,
+            prefix,
+            width: width - prefix,
+        }
+    }
+}
+
+fn message(
+    rows: &mut Vec<Row>,
+    anchor: Anchor,
+    kind: &str,
+    text: &str,
+    gap: usize,
+    width: u16,
+    ui: &impl Workspace,
+) {
+    let theme = ui.theme();
+    let style = if kind == "prompt" {
+        &theme.prompt
+    } else {
+        &theme.message
+    };
+    let geometry = Geometry::new(style, width);
+    let lines = ui
+        .transcript_format(kind)
+        .message_rows(text, geometry.width.into());
+    let blank = |offset, part| Row {
         anchor: Anchor { offset, ..anchor },
         line: TextRow::plain(offset, String::new()),
-        prompt: Some(PromptLine::Padding),
+        part,
     };
-    rows.push(padding(0));
+    let before = usize::from(style.before).saturating_sub(gap);
+    let start = before + usize::from(style.top);
+    rows.extend((0..before).map(|n| blank(n, Part::Gap)));
+    rows.extend((before..start).map(|n| blank(n, Part::Padding)));
+    // Offset zero always starts the block. Retain byte positions within the
+    // message so a resize can find the same text after wrapping.
     for (i, mut row) in body(anchor, lines).enumerate() {
-        row.prompt = Some(if i == 0 {
-            PromptLine::First
+        row.anchor.offset = if start == 0 && i == 0 {
+            0
         } else {
-            PromptLine::Continued
-        });
+            row.anchor.offset + start.saturating_sub(1)
+        };
+        row.part = if i == 0 { Part::First } else { Part::Continued };
         rows.push(row);
     }
-    rows.push(padding(offset));
-    rows.push(Row::plain(
-        Anchor {
-            offset: offset + 1,
-            ..anchor
-        },
-        String::new(),
-    ));
+    let end = rows.last().unwrap().anchor.offset + 1;
+    let after = end + usize::from(style.bottom);
+    rows.extend((end..after).map(|n| blank(n, Part::Padding)));
+    rows.extend((after..after + usize::from(style.after)).map(|n| blank(n, Part::Gap)));
 }
 
 /// Enough of a pending change to judge it without expanding the item.
@@ -164,26 +225,16 @@ fn append_item(
     rows: &mut Vec<Row>,
     anchor: Anchor,
     item: &Item,
-    after_prompt: bool,
-    width: usize,
+    gap: usize,
+    width: u16,
     ui: &impl Workspace,
 ) {
-    if item.info.kind == "prompt" {
-        prompt(rows, anchor, &item.text, width, ui);
+    if !item.info.is_tool() {
+        message(rows, anchor, &item.info.kind, &item.text, gap, width, ui);
         return;
     }
+    let width = usize::from(width - 2 * gutter(&ui.theme(), width));
     let format = ui.transcript_format(&item.info.kind);
-    if item.info.kind == "message" {
-        let mut lines = format.message_rows(&item.text, width);
-        if after_prompt {
-            // The prompt already supplies the gap. Block motion needs offset zero.
-            lines[0].offset = 0;
-        } else {
-            rows.push(Row::plain(anchor, String::new()));
-        }
-        rows.extend(body(anchor, lines));
-        return;
-    }
     let (icon, status) = match item.info.status {
         ItemStatus::Running => ("●", " · running"),
         ItemStatus::Completed => ("✓", ""),
@@ -213,7 +264,7 @@ fn append_item(
             diff.push(Row {
                 anchor: Anchor { offset, ..anchor },
                 line: TextRow::muted(offset, format!("… {hidden} more lines")),
-                prompt: None,
+                part: Part::Tool,
             });
         }
         rows.extend(diff);
@@ -236,7 +287,7 @@ fn append_item(
                 rows.push(Row {
                     anchor: Anchor { offset, ..anchor },
                     line: TextRow::muted(offset, format!("  {}", row.text)),
-                    prompt: None,
+                    part: Part::Tool,
                 });
             }
             return;
@@ -339,6 +390,10 @@ impl Layout {
     }
 }
 
+fn gutter(theme: &naive_ui::Theme, width: u16) -> u16 {
+    theme.gutter.min(width.saturating_sub(1) / 2)
+}
+
 impl Transcripts {
     pub fn finish_frame(&mut self) {
         self.0.retain(|_, layout| {
@@ -360,14 +415,16 @@ impl Transcripts {
     ) -> Option<Scroll> {
         // Reserve the gutter inside each split, outside the wrapped text.
         let outer = area;
-        let area = outer.inner(Margin::new(2, 0));
+        let palette = Palette(ui.theme());
+        let theme = &palette.0;
+        let area = outer.inner(Margin::new(gutter(theme, outer.width), 0));
         if area.is_empty() {
             return None;
         }
         let session = app.current()?;
-        let layout = self.0.entry((session.id, area.width)).or_default();
+        let layout = self.0.entry((session.id, outer.width)).or_default();
         if !layout.used {
-            layout.refresh(session, area.width.into(), ui);
+            layout.refresh(session, outer.width, ui);
         }
         if layout.rows.is_empty() {
             return None;
@@ -401,7 +458,7 @@ impl Transcripts {
             anchor: (start < bottom).then(|| rows.get(start).anchor),
         };
         let scroll = Scroll {
-            area,
+            area: outer,
             up: read(top.saturating_sub(1)),
             down: read(top + 1),
             wheel_up: wheel_steps(area.height)
@@ -440,7 +497,10 @@ impl Transcripts {
             ..selected
         });
         // Highlight text instead of the padding at the start of a block.
-        let highlight = start + usize::from(start < end && rows.get(start).line.text.is_empty());
+        let mut highlight = start;
+        while highlight < end && matches!(rows.get(highlight).part, Part::Padding | Part::Gap) {
+            highlight += 1;
+        }
         let previous = if start < top {
             Some(start)
         } else {
@@ -473,16 +533,27 @@ impl Transcripts {
                 .checked_sub(1)
                 .map(|i| &session.turns[row.anchor.turn].items[i]);
             let mut content = rect;
-            if let Some(prompt) = &row.prompt
-                && rect.width > 2
-            {
-                let band = Rect::new(outer.x + 1, rect.y, outer.width - 2, 1);
-                frame.render_widget(Line::from(" ").bg(PROMPT), band);
-                if matches!(prompt, PromptLine::First) {
-                    frame.render_widget("›".fg(MUTED).bold(), rect);
+            if !matches!(row.part, Part::Tool | Part::Gap) {
+                let style = if item.is_none_or(|i| i.info.kind == "prompt") {
+                    &theme.prompt
+                } else {
+                    &theme.message
+                };
+                let geometry = Geometry::new(style, outer.width);
+                let band = Rect::new(outer.x, rect.y, outer.width, 1)
+                    .inner(Margin::new(geometry.margin, 0));
+                if let Some(name) = &style.background {
+                    frame.render_widget(Line::from(" ").bg(palette.bg(name)), band);
                 }
-                content.x += 2;
-                content.width -= 2;
+                content = band.inner(Margin::new(geometry.padding, 0));
+                if matches!(row.part, Part::First) && geometry.prefix > 0 {
+                    // A trailing space reserves cells without styling the gap.
+                    let mut prefix = palette.span(&style.prefix);
+                    prefix.content = style.prefix.text.trim_end_matches(' ').into();
+                    frame.render_widget(prefix, content);
+                }
+                content.x += geometry.prefix;
+                content.width = geometry.width;
             }
             let mut line =
                 if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
@@ -491,21 +562,21 @@ impl Transcripts {
                     }
                     match ui.transcript_summary(item, expanded.contains(&row.anchor), area.width) {
                         Some(spans) => Line::from_iter(
-                            spans.into_iter().map(|s| s.text.fg(span_color(&s.style))),
+                            spans.into_iter().map(|s| s.text.fg(palette.fg(&s.style))),
                         ),
-                        None => Line::from(label.fg(AMBER)),
+                        None => Line::from(label.fg(palette.fg("warning"))),
                     }
                 } else {
-                    let line = Line::from_iter(row.line.spans().map(text_span));
+                    let line = Line::from_iter(row.line.spans().map(|s| palette.text(s)));
                     match row.line.background {
-                        Some(name) => line.bg(background_color(name)),
+                        Some(name) => line.bg(palette.bg(name)),
                         None => line,
                     }
                 };
             if state.is_some_and(|v| v.selected(row.anchor.turn))
                 || (state.is_some() && app.panel() == window && top + index == highlight)
             {
-                line = line.bg(SELECTED);
+                line = line.bg(palette.bg("selected"));
             }
             frame.render_widget(line, content);
         }
@@ -694,7 +765,7 @@ mod tests {
         let mut layout = Layout::default();
         app.update(thought(ItemStatus::Running, "Thinking…", ""));
         let current = app.current().unwrap();
-        layout.refresh(current, 10, &ui);
+        layout.refresh(current, 14, &ui);
         assert_eq!(layout.rows.len(), 5);
         assert!(layout.tools.is_empty());
         let item = &current.turns[0].items[0];
@@ -707,7 +778,7 @@ mod tests {
             "Thinking…",
             "first\nabcdefghijk",
         ));
-        layout.refresh(app.current().unwrap(), 10, &ui);
+        layout.refresh(app.current().unwrap(), 14, &ui);
         assert_eq!(layout.rows.len(), 7);
         assert_eq!(layout.rows[5].line.text, "  abcdefgh");
         assert_eq!(layout.rows[6].line.text, "  ijk");
@@ -718,7 +789,7 @@ mod tests {
             "**Done**",
         ));
         let session = app.current().unwrap();
-        layout.refresh(session, 10, &ui);
+        layout.refresh(session, 14, &ui);
         assert_eq!(layout.rows.len(), 5);
         let item = &session.turns[0].items[0];
         assert_eq!(

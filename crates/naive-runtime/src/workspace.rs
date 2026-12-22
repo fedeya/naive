@@ -182,13 +182,11 @@ impl Scene {
                     return None;
                 }
                 let limit = spec.max_rows?.max(1);
-                let border = u16::from(spec.view.border);
-                let inner = columns.saturating_sub(4 * border);
+                let inner = columns.saturating_sub(2 * spec.view.inset());
                 let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
                     .take(limit.into())
                     .count();
-                let padding = u16::from(spec.view.border && spec.view.padded);
-                Some((rows as u16).saturating_add(border + padding))
+                Some((rows as u16).saturating_add(spec.view.extra_rows()))
             })
             .map_err(Error::external)?;
         let mut surfaces: HashMap<_, _> = app
@@ -281,17 +279,8 @@ impl Scene {
                     text,
                     scroll,
                 } => (app.panels.text(&key, title, &text, scroll), None, None),
-                Leaf::Input(spec) => {
-                    let min_height = if spec.view.vim && !spec.view.padded {
-                        2
-                    } else {
-                        3
-                    };
-                    if spec.view.border && (bounds.height < min_height || bounds.width < 5) {
-                        return Err(Error::runtime(format!(
-                            "A bordered input needs five columns and {min_height} rows"
-                        )));
-                    }
+                Leaf::Input(mut spec) => {
+                    spec.layout(bounds)?;
                     let id = if let Some(session) = spec.draft {
                         if app.current().map(|s| s.id) != Some(session) {
                             return Err(Error::runtime("Draft belongs to another session"));
@@ -384,6 +373,10 @@ fn key_preview(
 }
 
 impl Workspace for Runtime {
+    fn theme(&self) -> std::rc::Rc<naive_ui::Theme> {
+        self.theme.clone()
+    }
+
     fn transcript_summary(
         &self,
         item: &naive_client::Item,

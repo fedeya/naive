@@ -47,8 +47,13 @@ fn label(rt: &mut Runtime, app: &mut App) -> String {
         .iter()
         .find_map(|p| p.input.as_ref())
         .unwrap()
-        .label
-        .clone()
+        .footer
+        .as_ref()
+        .unwrap()
+        .right
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect()
 }
 
 fn submit(rt: &mut Runtime, app: &mut App) -> naive_client::Settings {
@@ -350,4 +355,21 @@ fn a_new_session_can_use_another_agent_until_its_first_prompt() {
     assert_eq!(app.backend(app.current().unwrap().id), "claude");
     app.open("/d".into());
     assert_eq!(app.backend(app.current().unwrap().id), "codex");
+}
+
+#[test]
+fn composer_footer_prioritizes_permissions_at_the_measured_width() {
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/a".into());
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    for (width, expected) in [(24, "WORKSPACE"), (50, "Codex · LARGE · LOW · WORKSPACE")] {
+        let panes = rt.compose(&mut app, width, 24);
+        let input = panes.iter().find_map(|p| p.input.as_ref()).unwrap();
+        let footer = input.footer.as_ref().unwrap();
+        let label: String = footer.right.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(label, expected);
+        assert!(!footer.left.is_empty());
+    }
 }

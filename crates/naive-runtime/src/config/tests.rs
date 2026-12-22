@@ -6,6 +6,18 @@ use naive_client::{
 use naive_ui::{FloatNode, Workspace};
 
 #[test]
+fn invalid_theme_values_fail_before_entering_the_workspace() {
+    for setting in [
+        r##"naive.ui.theme.colors.accent = "#12abzz""##,
+        r#"naive.ui.theme.styles.insert.color = "missing""#,
+        "naive.transcript.blocks.prompt.padding = -1",
+        "naive.transcript.blocks.message.top = 256",
+    ] {
+        assert!(parse(setting).is_err(), "{setting}");
+    }
+}
+
+#[test]
 fn inactive_dimming_accepts_zero_and_rejects_invalid_strengths() {
     for dim in [0.0, 0.25, 1.0] {
         let config = parse(&format!("naive.g.inactive_dim = {dim}")).unwrap();

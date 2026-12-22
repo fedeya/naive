@@ -25,18 +25,20 @@ pub(super) fn highlight(glyphs: &mut [Glyph], language: &str) {
 
 fn style(kind: TokenKind) -> TextStyle {
     use TokenKind::*;
-    let tone = match kind {
-        Keyword | Section => "special",
-        Func | Property => "info",
-        String | Inserted => "accent",
-        Number | Constant | Escape => "warning",
-        Type | Deleted | Error => "removed",
-        Comment => "muted",
+    TextStyle::tone(match kind {
+        Keyword => "syntax.keyword",
+        Section => "syntax.section",
+        Func => "syntax.function",
+        Property => "syntax.property",
+        String => "syntax.string",
+        Inserted => "syntax.inserted",
+        Number => "syntax.number",
+        Constant => "syntax.constant",
+        Escape => "syntax.escape",
+        Type => "syntax.type",
+        Deleted => "syntax.deleted",
+        Error => "syntax.error",
+        Comment => "syntax.comment",
         Plain | Variable | Operator | Punctuation => "",
-    };
-    TextStyle {
-        tone,
-        italic: kind == Comment,
-        bold: kind == Section,
-    }
+    })
 }

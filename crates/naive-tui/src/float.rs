@@ -12,7 +12,7 @@ use ratatui::{
 
 use crate::{
     editor::{Edit, Editors},
-    view::{PANEL, background_color, span_color, span_line},
+    palette::Palette,
 };
 
 /// The views that react to the mouse in the frame on screen.
@@ -23,7 +23,13 @@ pub struct Dialog {
     scrolls: Vec<(Rect, usize)>,
 }
 
-pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Editors) -> Dialog {
+pub fn draw(
+    frame: &mut Frame,
+    float: &Float,
+    view: &FloatView,
+    editors: &mut Editors,
+    palette: &Palette,
+) -> Dialog {
     let screen = frame.area();
     let place = |bounds: &Bounds| {
         Rect::new(
@@ -42,7 +48,7 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
         scrolls: Vec::new(),
     };
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::new().bg(PANEL), area);
+    frame.render_widget(Block::new().bg(palette.bg("panel")), area);
     for (index, (bounds, node)) in view.views.iter().enumerate() {
         let area = place(bounds);
         if area.is_empty() {
@@ -54,8 +60,8 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
                 status,
                 footer,
                 style,
-            } => frame.render_widget(border(area, title, status, footer, style), area),
-            FloatNode::Rule => rule(frame, area),
+            } => frame.render_widget(border(area, title, status, footer, style, palette), area),
+            FloatNode::Rule => rule(frame, area, palette),
             FloatNode::Text {
                 lines,
                 wrap,
@@ -64,10 +70,11 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
                 clickable,
                 scrollable,
             } => {
-                let background = |line: &Line| line.background.as_deref().map(background_color);
+                let background =
+                    |line: &Line| line.background.as_deref().map(|name| palette.bg(name));
                 let text = lines.iter().map(|line| match background(line) {
-                    Some(color) => span_line(&line.spans).bg(color),
-                    None => span_line(&line.spans),
+                    Some(color) => palette.line(&line.spans).bg(color),
+                    None => palette.line(&line.spans),
                 });
                 let text: Vec<_> = text.collect();
                 let text = Paragraph::new(text);
@@ -104,6 +111,7 @@ pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Ed
                     placeholder,
                     true,
                     float.mode == Mode::Insert,
+                    palette,
                 );
             }
         }
@@ -117,11 +125,16 @@ fn border<'a>(
     status: &'a [Span],
     footer: &'a [Span],
     style: &str,
+    palette: &Palette,
 ) -> Block<'a> {
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(span_color(style));
-    let (title, status, footer) = (span_line(title), span_line(status), span_line(footer));
+        .border_style(palette.fg(style));
+    let (title, status, footer) = (
+        palette.line(title),
+        palette.line(status),
+        palette.line(footer),
+    );
     let room = usize::from(area.width.saturating_sub(2));
     if title.width() + status.width() < room {
         block = block.title(status.right_aligned());
@@ -132,11 +145,11 @@ fn border<'a>(
     block.title(title)
 }
 
-fn rule(frame: &mut Frame, area: Rect) {
+fn rule(frame: &mut Frame, area: Rect, palette: &Palette) {
     let buffer = frame.buffer_mut();
     let left = area.x.checked_sub(1).map(|x| (x, "├"));
     // Take the color of the border that the line touches.
-    let mut color = crate::view::LINE;
+    let mut color = palette.fg("line");
     for (x, joint) in left.into_iter().chain([(area.right(), "┤")]) {
         if let Some(cell) = buffer.cell_mut(Position::new(x, area.y))
             && cell.symbol() == "│"
@@ -308,7 +321,13 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(6, 2)).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, &float, &view, &mut Editors::default());
+                draw(
+                    frame,
+                    &float,
+                    &view,
+                    &mut Editors::default(),
+                    &Palette(Default::default()),
+                );
             })
             .unwrap();
         let cells = terminal.backend().buffer().content().iter();

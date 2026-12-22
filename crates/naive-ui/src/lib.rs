@@ -4,9 +4,11 @@ use naive_client::{App, ItemId, PanelId};
 mod activity;
 mod layout;
 mod text;
+mod theme;
 pub use activity::Activity;
 pub use layout::{Bounds, Node, View};
 pub use text::{TextFormat, TextRow, TextStyle};
+pub use theme::{MessageStyle, Paint, Theme};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {
@@ -26,6 +28,8 @@ impl Default for Appearance {
 
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
+    fn theme(&self) -> std::rc::Rc<Theme>;
+
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane];
 
     /// The dialog above the workspace. An invalid one closes itself.
@@ -97,11 +101,36 @@ pub struct InputView {
     pub vim: bool,
     pub placeholder: String,
     pub border: bool,
-    pub padded: bool,
+    pub background: Option<String>,
+    pub margin_top: u8,
+    pub padding: u8,
+    pub top: u8,
+    pub bottom: u8,
+    pub footer: Option<Footer>,
     pub label: String,
     pub badge: Option<Span>,
     pub hint: String,
     pub controls: Vec<char>,
+}
+
+#[derive(Clone, Default)]
+pub struct Footer {
+    pub left: Vec<Span>,
+    pub right: Vec<Span>,
+}
+
+impl InputView {
+    pub fn inset(&self) -> u16 {
+        u16::from(self.border) * 2 + u16::from(self.padding)
+    }
+
+    pub fn extra_rows(&self) -> u16 {
+        u16::from(self.margin_top)
+            + u16::from(self.border) * 2
+            + u16::from(self.top)
+            + u16::from(self.bottom)
+            + u16::from(self.footer.is_some())
+    }
 }
 
 pub struct List {

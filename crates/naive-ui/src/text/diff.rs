@@ -171,13 +171,13 @@ mod tests {
             let spans: Vec<_> = row.spans().map(|(s, style)| (s, style.tone)).collect();
             assert_eq!(
                 &spans[..3],
-                &[("1 ", "muted"), (sign, tone), ("let", "special")]
+                &[("1 ", "muted"), (sign, tone), ("let", "syntax.keyword")]
             );
         }
         assert!(
             rows[7]
                 .spans()
-                .any(|(s, style)| s == "def" && style.tone == "special")
+                .any(|(s, style)| s == "def" && style.tone == "syntax.keyword")
         );
         assert!(
             rows[10]
