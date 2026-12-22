@@ -11,3 +11,4 @@ pulldown-cmark.workspace = true
 taffy.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+vte.workspace = true

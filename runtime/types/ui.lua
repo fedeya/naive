@@ -229,6 +229,7 @@
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines, opts?: Naive.TextOptions): Naive.Node
 ---@field markdown fun(text: string, width: integer): Naive.StyledLine[] Rows that fit the width.
+---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(text: string, width: integer): Naive.StyledLine[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
 ---@field input fun(spec: Naive.Input): Naive.Node
@@ -273,6 +274,12 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.TranscriptRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): {summary: Naive.Line}
 
+---@class Naive.ToolBody
+---@field format Naive.TextFormat|"shell"|"search"|"code"
+---@field language? string For code, a language or file extension.
+
+---@alias Naive.BodyRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): Naive.ToolBody?
+
 ---@class Naive.MessageStyle
 ---@field background? Naive.Background
 ---@field prefix? Naive.Span First line only. Continuations align with the text.
@@ -293,4 +300,5 @@ function ui.select(items, opts, choose) end
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>
+---@field bodies table<string, Naive.BodyRenderer> Select a tool body format by kind.
 ---@field formats table<string, Naive.TextFormat> By kind. Prompts use `prompt`.

@@ -1,6 +1,6 @@
 # Tool calls in the transcript
 
-**Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. The native fallback shows a single header for successful commands. Running, failed and interrupted commands can also show up to two lines from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
+**Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. The native fallback shows a single header for successful commands. Running, failed and interrupted commands can also show up to two wrapped rows from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
 
 Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to move between blocks. Each prompt, reply, tool call and thinking block is a separate stop. The focused conversation starts at the latest block while following output and the first visible block after scrolling. If the start of that block is above the screen, `k` brings it back into view.
 
@@ -13,9 +13,9 @@ I'll check how position is restored.
 
   ▸ Read    crates/naive-store/src/sessions.rs
   ▸ Search  anchor_item in crates/
-  ▾ Shell   cargo test -p naive-store                  failed · exit 101
-      thread 'restore_anchor' panicked at src/tests.rs:116
-      assertion failed: left == right
+  ▾ Shell   cargo test -p naive-store                    1.2s · exit 101
+   │ thread 'restore_anchor' panicked at src/tests.rs:116
+   ╰ assertion failed: left == right
 
 The old position now points at a tool call.
 ```
@@ -49,7 +49,7 @@ The [App Server protocol](https://learn.chatgpt.com/docs/app-server) supplies [c
 
 1. **Backend Lua** decodes `item/started`, `item/commandExecution/outputDelta` and `item/completed`. Share the snapshot decoder with the [history reader](../runtime/lua/naive/backends/codex/history.lua). Keep the [request channel](backends.md#interactive-requests) separate. Rendering a command confers no permission to execute or approve it.
 2. **Rust** keeps items in first-seen order within a [turn](../crates/naive-core/src/turn.rs), indexed by run and item ID. A snapshot updates metadata in place. Append chunks by ID. A supplied final body replaces partial output, including when explicitly empty. If absent, preserve available chunks. Accept a completion with no prior chunks. Keep existing message-only backends working.
-3. **UI Lua** renders a single summary line per visible tool. The [default renderer](../runtime/lua/naive/transcript.lua) uses command metadata to show the complete command when expanded. The host handles body wrapping, preview limits, folding, scrolling and click targets. Missing or invalid renderers fall back to a native header for that item.
+3. **UI Lua** renders a single summary line per visible tool. The [default renderer](../runtime/lua/naive/transcript.lua) uses command metadata to highlight the command when expanded. It shortens long headers to keep the exit code visible. Duration appears when supplied and space permits. The host handles body wrapping, preview limits, folding, scrolling and click targets. Missing or invalid renderers fall back to a native header for that item.
 
 ```lua
 -- Backend worker, at three different points in a command's lifetime.
@@ -72,6 +72,34 @@ naive.transcript.register("command", function(item, view)
   }
 end)
 ```
+
+## Tool bodies
+
+The bundled renderers use metadata from Codex and Claude Code. Shell output preserves basic ANSI foreground colors, bold and italic using the current theme. It also colors common error, warning and test lines. Cursor commands and terminal links are ignored. Read highlights source lines by file extension. Search groups consecutive plain `path:line:content` results, keeping their original order. Other lines, including truncation markers, stay visible.
+
+```text
+  ▾ Search  rg -n send src                                42ms
+   │ src/lib.rs
+   │    4  fn send() {}
+   ╰   15  send();
+```
+
+Set `naive.transcript.bodies[kind]` in `init.lua` to choose a formatter for each call. The function receives the same metadata and view as a header renderer. The host keeps the output, wraps it to the window width and caches expanded rows. Returning `nil`, throwing an error or choosing an unknown format falls back to `naive.transcript.formats[kind]` or plain text.
+
+```lua
+local bodies = naive.transcript.bodies
+local default_command = bodies.command
+
+function bodies.command(item, view)
+  local data = item.data or {}
+  if view.expanded and data.command == "git diff" then
+    return { format = "diff" }
+  end
+  return default_command(item, view)
+end
+```
+
+Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code, supply a language or extension with `{ format = "code", language = "rs" }`. To turn off automatic formatting for all commands, set `naive.transcript.formats.command = "text"`. Dialogs can use `naive.ui.code(text, language, width)` directly.
 
 ## Text formats
 

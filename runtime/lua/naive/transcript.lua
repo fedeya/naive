@@ -15,25 +15,50 @@ end
 
 ---@type table<Naive.ItemStatus, Naive.Style>
 local colors = {
-  running = "info", completed = "muted", failed = "warning",
+  running = "info", completed = "muted", failed = "removed",
   declined = "warning", interrupted = "warning",
 }
 
 ---@type Naive.TranscriptRenderer
 local function tool(item, view)
   local color = colors[item.status]
-  local data = item.data or {}
-  local title = item.title
-  if view.expanded and type(data.command) == "string" then title = data.command end
-  local suffix = item.status == "completed" and "" or " · " .. item.status
+  local data = type(item.data) == "table" and item.data or {}
+  local label, title = item.title:match("^(%S+  +)(.*)$")
+  label, title = label or "", title or item.title
+  local command = view.expanded and type(data.command) == "string"
+  if command then title = data.command end
+  title = title:gsub("%c", " ")
+
+  local status = item.status == "completed" and "" or item.status
   if type(data.exit_code) == "number" and data.exit_code ~= 0 then
-    suffix = suffix .. " · exit " .. data.exit_code
+    status = "exit " .. data.exit_code
   end
-  return { summary = {
-    ui.span(view.expanded and "▾ " or "▸ ", color),
-    ui.span(title, color),
-    ui.span(suffix, color),
-  } }
+  local duration = ""
+  if type(data.duration_ms) == "number" and data.duration_ms >= 0 then
+    local ms = data.duration_ms
+    duration = ms < 1000 and ("%dms"):format(ms) or ("%.1fs"):format(ms / 1000)
+  end
+  local width = naive.str.width
+  local room = view.width - 2
+  if room < width(label) + width(status) + 6 then label = "" end
+  room = room - width(label)
+  if room < width(duration) + width(status) + 12 then duration = "" end
+  local suffix = duration
+  if status ~= "" then suffix = suffix == "" and status or suffix .. " · " .. status end
+  local available = room - (suffix == "" and 0 or width(suffix) + 2)
+  title = naive.str.truncate(title, math.max(0, available), label:match("^Read ") and not command and "start" or nil)
+  local line = { ui.span(view.expanded and "▾ " or "▸ ", color) }
+  if label ~= "" then line[#line + 1] = ui.span(label, "info", true) end
+  if command and title ~= "" then
+    for _, span in ipairs(ui.code(title, "sh", width(title))[1]) do line[#line + 1] = span end
+  else
+    line[#line + 1] = ui.span(title, view.expanded and "text" or "muted")
+  end
+  if suffix ~= "" then
+    local gap = math.max(0, room - width(title) - width(suffix))
+    line[#line + 1] = ui.span(string.rep(" ", gap) .. suffix, color)
+  end
+  return { summary = line }
 end
 
 register("command", tool)
@@ -48,6 +73,34 @@ end)
 -- How to display the text of each kind. The others show it unchanged.
 ---@type table<string, Naive.TextFormat>
 local formats = { message = "markdown", thinking = "markdown", edit = "diff" }
+
+-- Choose a native formatter using metadata alone, even for very large logs.
+---@type table<string, Naive.BodyRenderer>
+local bodies = {}
+
+---@param path string?
+local function code(path)
+  return { format = "code", language = type(path) == "string" and path:match("%.([%w]+)$") or "" }
+end
+
+function bodies.command(item)
+  if formats.command then return nil end
+  local data = type(item.data) == "table" and item.data or {}
+  local actions = data.actions
+  local action = type(actions) == "table" and #actions == 1 and actions[1]
+  if type(action) == "table" then
+    if action.type == "read" then return code(action.path or action.name) end
+    if action.type == "search" then return { format = "search" } end
+  end
+  return { format = "shell" }
+end
+
+function bodies.tool(item)
+  if formats.tool then return nil end
+  local data = type(item.data) == "table" and item.data or {}
+  if data.tool == "Read" then return code((data.input or {}).file_path) end
+  if data.tool == "Grep" then return { format = "search" } end
+end
 
 -- Adjacent gaps collapse to the larger of the two.
 local blocks = {
@@ -66,7 +119,7 @@ for i, dot in ipairs({ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "
 end
 
 return {
-  register = register, renderers = renderers, formats = formats,
+  register = register, renderers = renderers, formats = formats, bodies = bodies,
   blocks = blocks, gutter = 2,
   spinner = { interval = 90, frames = frames },
 }

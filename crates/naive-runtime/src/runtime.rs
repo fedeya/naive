@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::float::FloatSpec;
-use crate::workspace::{RequestTarget, Resource, Scene, lend, text_rows};
+use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, ItemId, LiveTerminal, Msg,
@@ -116,6 +116,13 @@ impl Runtime {
                 Ok(panels.add_text(title, text).get())
             })?,
         )?;
+        ui.set(
+            "code",
+            lua.create_function(|lua, (text, language, width): (String, String, usize)| {
+                let rows = naive_ui::ToolBody::Code(language).rows(&text, width);
+                styled_rows(lua, rows, width)
+            })?,
+        )?;
         for (name, format) in [
             ("markdown", TextFormat::Markdown),
             ("diff", TextFormat::Diff),
@@ -123,7 +130,7 @@ impl Runtime {
             ui.set(
                 name,
                 lua.create_function(move |lua, (text, width): (String, usize)| {
-                    text_rows(lua, format, &text, width)
+                    styled_rows(lua, format.rows(&text, width), width)
                 })?,
             )?;
         }

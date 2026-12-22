@@ -8,6 +8,8 @@ use unicode_width::UnicodeWidthStr;
 mod diff;
 mod markdown;
 mod syntax;
+mod tool;
+pub use tool::ToolBody;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextFormat {

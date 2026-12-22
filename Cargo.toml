@@ -38,6 +38,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 tui-input = { version = "0.15", default-features = false, features = ["crossterm"] }
+vte = { version = "0.15", default-features = false }
 which = "8"
 uuid = { version = "1", features = ["v7"] }
 
