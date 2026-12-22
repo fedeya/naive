@@ -10,6 +10,7 @@
 ---@field null lightuserdata
 ---@field is_array fun(value: unknown): boolean
 ---@field encode fun(value: unknown): string
+---@field decode fun(text: string): unknown, string? The value, or nil and an error.
 
 ---@class Naive.RpcError
 ---@field code integer
@@ -97,7 +98,24 @@
 ---@field stdin string
 ---@field output string
 
+---@class Naive.WorkerExit
+---@field code? integer Absent when a signal ended the program or it never started.
+---@field stderr string The end of its error output.
+---@field error? string Why the program could not start or had to stop.
+
+---@class Naive.WorkerProcessOptions
+---@field cwd? string
+---@field env? table<string, string> Added to the inherited environment.
+---@field on_message fun(message: table) Each line of its output that holds a JSON object.
+---@field on_exit fun(exit: Naive.WorkerExit)
+
+---@class Naive.WorkerProcess
+---@field send fun(self: Naive.WorkerProcess, message: table) Write one JSON object and a line break.
+---@field close fun(self: Naive.WorkerProcess) End its input and let it exit.
+---@field kill fun(self: Naive.WorkerProcess) Stop it with its descendants. `on_exit` still runs.
+
 ---@class Naive.Backend
+---@field program? string What `naive doctor` looks for. Defaults to the first word of `command`.
 ---@field command? string[]
 ---@field capabilities? {history?: boolean, interrupt?: boolean, respond?: boolean, decline?: boolean}
 ---@field connect fun(rpc: Naive.Rpc): Naive.Handlers

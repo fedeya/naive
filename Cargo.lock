@@ -1397,6 +1397,7 @@ version = "0.1.0"
 dependencies = [
  "mlua",
  "naive-core",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",

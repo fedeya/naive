@@ -17,6 +17,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         anchor_item_id: None,
         activity: 1,
         options: Default::default(),
+        backend: None,
     });
     let (mut app, first) = App::restore(SavedState {
         sessions: sessions.collect(),

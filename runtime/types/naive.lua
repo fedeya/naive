@@ -72,7 +72,8 @@
 ---@field list fun(): Naive.Session[] In creation order.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set output for the text of tools.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
----@field create fun(opts: {cwd: string})
+---@field create fun(opts: {cwd: string, backend?: string})
+---@field set_backend fun(name: string) Choose who answers the active session. Only before its first prompt.
 ---@field focus fun(id: Naive.SessionId)
 ---@field submit fun(id: Naive.SessionId)
 ---@field set_draft fun(id: Naive.SessionId, text: string)
@@ -132,6 +133,7 @@
 
 ---@class Naive.Backends
 ---@field register fun(id: string, module: string)
+---@field list fun(): string[] Registered IDs in alphabetical order.
 ---@field setup fun(id: string, options: table<string, string>) Default option values for every session.
 
 ---@class Naive.ProcessOptions
@@ -174,10 +176,11 @@
 ---@field notify fun(message: string)
 ---@field system fun(command: string[], opts?: Naive.ProcessOptions, on_exit?: fun(result: Naive.ProcessResult)): Naive.Process Run a program without a shell or a terminal.
 
----Backend workers have their own Lua state with only version and json.
+---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
 ---@field version string
 ---@field json Naive.Json
+---@field spawn fun(command: string[], opts: Naive.WorkerProcessOptions): Naive.WorkerProcess Start a program that speaks one JSON object per line.
 
 ---@type Naive.Host
 naive = ...

@@ -187,6 +187,32 @@ local function choose_value(option)
   end)
 end
 
+---@return Naive.Session?
+local function current()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then return session end
+  end
+end
+
+---Choose who answers a new session.
+function M.agent()
+  local session = current()
+  if not session then return naive.notify("Open a session first") end
+  if session.saved then
+    return naive.notify(("This conversation belongs to %s · start a new session to use another agent"):format(
+      conversation.agent(session.provider)))
+  end
+  naive.ui.select(naive.backends.list(), {
+    header = "Agent", prompt = "Answers this session", action = "select",
+    start_on_marked = true,
+    format_item = function(name)
+      return conversation.agent(name), nil, name == session.provider
+    end,
+  }, function(name)
+    if name then naive.sessions.set_backend(name) end
+  end)
+end
+
 ---Choose a value for one option, or an option first when it is omitted.
 ---@param id? string
 function M.options(id)

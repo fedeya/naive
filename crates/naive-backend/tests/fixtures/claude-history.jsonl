@@ -1,0 +1,28 @@
+{"type":"queue-operation","operation":"enqueue"}
+{"type":"user","uuid":"u1","parentUuid":null,"promptSource":"sdk","message":{"role":"user","content":"change the notes"}}
+{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"thinking","thinking":""}]}}
+{"type":"assistant","uuid":"a2","message":{"id":"m1","content":[{"type":"text","text":"Reading"}]}}
+{"type":"assistant","uuid":"a3","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/app/notes.txt","old_string":"a","new_string":"b"}}]}}
+{"type":"assistant","uuid":"a4","message":{"id":"m1","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"touch x"}}]}}
+{"type":"user","uuid":"r1","toolUseResult":{"filePath":"/app/notes.txt","structuredPatch":[{"oldStart":7,"oldLines":1,"newStart":7,"newLines":1,"lines":["-a","+b"]}]},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"updated"}]}}
+{"type":"user","uuid":"r2","toolUseResult":"Error","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"The user declined this action."}]}}
+{"type":"assistant","uuid":"s1","isSidechain":true,"message":{"id":"side","content":[{"type":"text","text":"from a subagent"}]}}
+{"type":"assistant","uuid":"a5","message":{"id":"m2","content":[{"type":"text","text":"Done"}]}}
+{"type":"assistant","uuid":"a5","message":{"id":"m2","content":[{"type":"text","text":"Done"}]}}
+{"type":"user","uuid":"n1","promptSource":"system","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>build finished</task-notification>"}}
+{"type":"assistant","uuid":"a6","message":{"id":"m3","content":[{"type":"text","text":"The build passed"}]}}
+{"type":"assistant","uuid":"p1","message":{"id":"m7","content":[{"type":"tool_use","id":"p1","name":"ExitPlanMode","input":{"plan":"First plan"}},{"type":"tool_use","id":"p2","name":"ExitPlanMode","input":{}}]}}
+{"type":"user","uuid":"p2","toolUseResult":{"plan":"First plan"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"p1","content":"approved"}]}}
+{"type":"user","uuid":"p3","toolUseResult":{"plan":"Second plan"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"p2","content":"approved"}]}}
+{"type":"user","uuid":"c1","isCompactSummary":true,"message":{"role":"user","content":"This session continues"}}
+{"type":"user","uuid":"u2","message":{"role":"user","content":"<command-name>/review</command-name>\n<command-args>main</command-args>"}}
+{"type":"assistant","uuid":"a7","message":{"id":"m4","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"sleep 9"}}]}}
+{"type":"user","uuid":"i1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}
+{"type":"user","uuid":"u3","message":{"role":"user","content":[{"type":"text","text":"again"}]}}
+{"type":"assistant","uuid":"a8","isApiErrorMessage":true,"message":{"id":"m5","content":[{"type":"text","text":"Usage limit reached"}]}}
+{"type":"user","uuid":"u4","message":{"role":"user","content":"cut off"}}
+{"type":"assistant","uuid":"a9","message":{"id":"m6","content":[{"type":"tool_use","id":"t4","name":"Read","input":{"file_path":"/app/a.txt"}}]}}
+{"type":"user","uuid":"m1","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>ignore</local-command-caveat>"}}
+{"type":"user","uuid":"u5","message":{"role":"user","content":"<command-name>/context</command-name>\n<command-args></command-args>"}}
+{"type":"system","subtype":"local_command","uuid":"o1","content":"<local-command-stdout>## Usage</local-command-stdout>"}
+{"type":"assistant","truncated

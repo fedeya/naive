@@ -2,7 +2,8 @@
 use super::{Output, Protocol as Connection};
 use crate::Provider;
 use naive_core::{
-    Action, AgentEvent, Change, ConversationRef, Outcome, RunId, SessionId, Status, Workspace,
+    Action, AgentEvent, Change, ConversationRef, Outcome, Record, RunId, SessionId, Status,
+    Workspace,
 };
 use serde_json::{Value, json};
 
@@ -71,6 +72,7 @@ fn replay_interleaved_projects_interrupt_and_followup() {
             match out {
                 Output::Send(req) => assert_eq!(req["method"], "turn/start"),
                 Output::Options(_) => panic!("options belong to describe"),
+                Output::Process(_) => panic!("this backend has one process"),
                 Output::Event(ev) => {
                     if let AgentEvent::Turn {
                         run,
@@ -430,14 +432,14 @@ fn restored() -> (Workspace, SessionId, Protocol) {
     let mut ws = Workspace::default();
     let session = ws.restore(
         "/app".into(),
-        "saved draft".into(),
-        Some(ConversationRef {
-            provider: "codex".into(),
-            native_id: "native".into(),
-        }),
-        None,
-        0,
-        Default::default(),
+        Record {
+            draft: "saved draft".into(),
+            conversation: Some(ConversationRef {
+                provider: "codex".into(),
+                native_id: "native".into(),
+            }),
+            ..Default::default()
+        },
     );
     let mut p = Protocol::default();
     let output = p.command(ws.load_history(session).unwrap());

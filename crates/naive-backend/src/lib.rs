@@ -1,5 +1,6 @@
 //! Backend modules run in their own Lua states. Only module names, paths and
 //! ordinary Rust messages cross the boundary with the configuration VM.
+mod process;
 mod protocol;
 mod title;
 mod transport;
@@ -29,6 +30,9 @@ pub struct Registry {
 #[derive(Default)]
 struct Defaults(HashMap<String, Settings>);
 
+/// Every registered ID, once init.lua has run.
+struct Names(Vec<String>);
+
 impl Registry {
     pub fn install(lua: &Lua) -> Result<()> {
         let api = lua.globals().get::<Table>("naive")?;
@@ -52,6 +56,22 @@ impl Registry {
                     .ok_or_else(|| mlua::Error::runtime("Register backends in init.lua"))?;
                 registrations.insert(name, module);
                 Ok(())
+            })?,
+        )?;
+        backends.set(
+            "list",
+            lua.create_function(|lua, ()| {
+                if let Some(names) = lua.app_data_ref::<Names>() {
+                    return Ok(names.0.clone());
+                }
+                let registrations = lua.app_data_ref::<HashMap<String, String>>();
+                let mut names: Vec<_> = registrations
+                    .iter()
+                    .flat_map(|r| r.keys())
+                    .cloned()
+                    .collect();
+                names.sort();
+                Ok(names)
             })?,
         )?;
         lua.set_app_data(Defaults::default());
@@ -112,6 +132,9 @@ impl Registry {
                 "Unknown default backend · {default}"
             )));
         }
+        let mut names: Vec<_> = providers.keys().cloned().collect();
+        names.sort();
+        lua.set_app_data(Names(names));
         let options = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
         if let Some(name) = options.keys().find(|name| !providers.contains_key(*name)) {
             return Err(mlua::Error::runtime(format!("Unknown backend · {name}")));
@@ -121,6 +144,13 @@ impl Registry {
             options,
             providers,
         })
+    }
+
+    /// The default comes first.
+    pub fn names(&self) -> Vec<&str> {
+        let mut names: Vec<_> = self.providers.keys().map(String::as_str).collect();
+        names.sort_by_key(|name| (*name != self.default, *name));
+        names
     }
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
@@ -133,6 +163,9 @@ impl Provider {
     pub fn program(&self) -> Result<Option<String>> {
         let (_lua, module) = self.load()?;
         module.get::<mlua::Function>("connect")?;
+        if let Some(program) = module.get::<Option<String>>("program")? {
+            return Ok(Some(program));
+        }
         let command = module.get::<Option<Vec<String>>>("command")?;
         command
             .map(|args| {
@@ -174,6 +207,26 @@ impl Provider {
                 "naive.backends.codex.title",
                 include_str!("../../../runtime/lua/naive/backends/codex/title.lua"),
             ),
+            (
+                "naive.backends.claude",
+                include_str!("../../../runtime/lua/naive/backends/claude/init.lua"),
+            ),
+            (
+                "naive.backends.claude.history",
+                include_str!("../../../runtime/lua/naive/backends/claude/history.lua"),
+            ),
+            (
+                "naive.backends.claude.options",
+                include_str!("../../../runtime/lua/naive/backends/claude/options.lua"),
+            ),
+            (
+                "naive.backends.claude.tools",
+                include_str!("../../../runtime/lua/naive/backends/claude/tools.lua"),
+            ),
+            (
+                "naive.backends.diff",
+                include_str!("../../../runtime/lua/naive/backends/diff.lua"),
+            ),
         ] {
             preload.set(name, lua.load(source).set_name(name).into_function()?)?;
         }
@@ -185,6 +238,15 @@ impl Provider {
             lua.create_function(|lua, value: Value| {
                 let value: serde_json::Value = lua.from_value(value)?;
                 Ok(value.to_string())
+            })?,
+        )?;
+        json.set(
+            "decode",
+            lua.create_function(|lua, text: mlua::LuaString| {
+                match serde_json::from_slice::<serde_json::Value>(&text.as_bytes()) {
+                    Ok(value) => Ok((lua.to_value(&value)?, None)),
+                    Err(error) => Ok((Value::Nil, Some(error.to_string()))),
+                }
             })?,
         )?;
         json.set(

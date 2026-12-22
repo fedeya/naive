@@ -8,12 +8,12 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 
 | Owner | Durable data |
 |---|---|
-| SQLite `sessions` | Durable ID, resolved working directory, title, draft, reading anchor, finished turn count, and active conversation ID |
+| SQLite `sessions` | Durable ID, resolved working directory, title, draft, reading anchor, finished turn count, chosen agent and options, and active conversation ID |
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `navigation` | Active and previous session IDs |
-| Codex | The thread and its original turns and messages |
+| Codex or Claude Code | The conversation and its original turns and messages |
 
-Drafts and titles are stored as plain text. On Unix, Naive creates the data directory with mode `0700` and the database and lock files with mode `0600`. Another directory isolates Naive's metadata. Codex still uses its own profile.
+Drafts and titles are stored as plain text. On Unix, Naive creates the data directory with mode `0700` and the database and lock files with mode `0600`. Another directory isolates Naive's metadata. Codex and Claude Code still use their own profiles. Claude Code [deletes old conversations](https://code.claude.com/docs/en/data-usage) after 30 days unless you raise `cleanupPeriodDays`. Naive then keeps the session but cannot show its history.
 
 ## Separate workspaces
 
@@ -37,7 +37,7 @@ To change the schema, add the next numbered file under `crates/naive-store/migra
 
 When Codex accepts the first prompt, Naive takes up to 80 characters from its first nonempty line. The title is saved alongside the conversation reference. Later prompts and draft edits leave it unchanged. On restart the sidebar reads titles from SQLite, even for sessions whose history is still unloaded.
 
-With [AI titles enabled](../README.md#optional-ai-session-titles), the client also requests a short English title. This follows T3 Code's approach of combining a [local title](https://github.com/pingdotgg/t3code/blob/0fe562125990f12d5e1eeffc2c19526fab56a22a/packages/client-runtime/src/operations/threadTitle.ts#L54-L59) with a [separate generation request](https://github.com/pingdotgg/t3code/blob/0fe562125990f12d5e1eeffc2c19526fab56a22a/apps/server/src/textGeneration/CodexTextGeneration.ts#L360-L404). The [Naive adapter](../runtime/lua/naive/backends/codex/title.lua) sends the project name and up to 8,000 characters of the first prompt to `codex exec` over stdin. It asks for two to four words and requests structured output. The operation runs in a temporary directory with an ephemeral, read-only session, low reasoning effort and `--ignore-user-config`. It uses Codex authentication and can consume account quota. Custom providers defined in the user's Codex configuration do not apply.
+By default, the client also requests a [short English title](../README.md#ai-session-titles) from Codex using `gpt-5.4-mini`. This follows T3 Code's approach of combining a [local title](https://github.com/pingdotgg/t3code/blob/0fe562125990f12d5e1eeffc2c19526fab56a22a/packages/client-runtime/src/operations/threadTitle.ts#L54-L59) with a [separate generation request](https://github.com/pingdotgg/t3code/blob/0fe562125990f12d5e1eeffc2c19526fab56a22a/apps/server/src/textGeneration/CodexTextGeneration.ts#L360-L404). The [Naive adapter](../runtime/lua/naive/backends/codex/title.lua) sends the project name and up to 8,000 characters of the first prompt to `codex exec` over stdin. It asks for two to four words and requests structured output. The operation runs in a temporary directory with an ephemeral, read-only session, low reasoning effort and `--ignore-user-config`. It uses Codex authentication and can consume account quota. Custom providers defined in the user's Codex configuration do not apply.
 
 The client accepts a suggestion only if the original session still points to the same conversation and has the same provisional title. A successful replacement updates SQLite and the sidebar, even when another session is active. Failure, invalid output, or a 45-second timeout leaves the local title intact. Restoring a session never triggers generation.
 

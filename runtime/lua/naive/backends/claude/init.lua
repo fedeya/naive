@@ -1,0 +1,603 @@
+---@class Naive.ClaudeBlock
+---@field type string
+---@field id string
+---@field name string
+---@field input table
+---@field text? string
+---@field tool_use_id string
+---@field content? unknown
+---@field is_error? boolean
+
+---@class Naive.ClaudeHunk
+---@field oldStart integer
+---@field oldLines integer
+---@field newStart integer
+---@field newLines integer
+---@field lines string[]
+
+---@class Naive.ClaudeMessage
+---@field type string
+---@field subtype? string
+---@field content? unknown
+---@field uuid? string
+---@field session_id? string
+---@field message {id: string, content: string|Naive.ClaudeBlock[]}
+---@field parent_tool_use_id? string
+---@field isReplay? boolean
+---@field isMeta? boolean
+---@field isSidechain? boolean
+---@field isCompactSummary? boolean
+---@field isApiErrorMessage? boolean
+---@field origin? {kind: string}
+---@field promptSource? string
+---@field tool_use_result? unknown
+---@field toolUseResult? unknown The same value in a saved conversation.
+---@field event? table
+---@field error? string
+---@field is_error? boolean
+---@field result? string
+---@field errors? string[]
+---@field terminal_reason? string
+---@field user_message_uuid? string
+---@field command_uuid? string
+---@field state? string
+---@field tasks? table[]
+---@field permissionMode? string
+---@field attempt? integer
+---@field max_retries? integer
+---@field status? string
+---@field request_id? string
+---@field request? Naive.ClaudeRequest
+---@field response? {request_id: string, response?: table, error?: string}
+
+---@class Naive.ClaudeRequest
+---@field subtype string
+---@field tool_name string
+---@field tool_use_id? string
+---@field input table
+---@field decision_reason? string
+---@field permission_suggestions? table[]
+---@field suppress_always_allow_rule? boolean
+
+---@class Naive.ClaudeQuestion
+---@field question string
+---@field options {label: string, description?: string}[]
+
+---@class Naive.ClaudePending
+---@field id string The control request to answer.
+---@field decide fun(action: string): table?
+
+---@class Naive.ClaudeTurn
+---@field run Naive.Run
+---@field text string
+---@field uuid string Identifies the prompt in everything that Claude Code reports.
+---@field sent boolean
+---@field begun boolean
+---@field interrupted boolean
+---@field spoke boolean
+---@field message? string The message that is arriving.
+---@field streaming? string The text block that is arriving.
+---@field counts table<string, {streamed: integer, final: integer}> Text blocks by message.
+---@field items table<string, Naive.ItemSnapshot> Tools without a result.
+---@field requests table<string, Naive.ClaudePending>
+
+---@class Naive.ClaudeConversation
+---@field id? string
+---@field cwd string
+---@field process? Naive.WorkerProcess
+---@field launch? Naive.ClaudeLaunch
+---@field mode? string
+---@field turn? Naive.ClaudeTurn
+---@field fresh? boolean Whether the process has not reported its settings yet.
+---@field failure? string
+---@field tasks integer Commands still running in the background.
+---@field used integer
+---@field controls table<string, fun(reply: table?, err: string?)>
+
+local worker = naive --[[@as Naive.Worker]]
+local history = require("naive.backends.claude.history")
+local options = require("naive.backends.claude.options")
+local tools = require("naive.backends.claude.tools")
+local str = tools.str
+
+-- Each conversation has a process, which stays ready for the next prompt.
+local IDLE_LIMIT = 4
+
+---@type Naive.Backend
+local backend
+
+---@return string
+local function uuid()
+  return (("xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx"):gsub("x", function()
+    return ("%x"):format(math.random(0, 15))
+  end))
+end
+
+---@param request Naive.ClaudeRequest
+---@return table[]?
+local function session_rules(request)
+  if request.suppress_always_allow_rule == true or not worker.json.is_array(request.permission_suggestions) then
+    return nil
+  end
+  -- A rule for this command comes with a change of mode that allows much more.
+  -- Only use the latter when nothing narrower is on offer.
+  ---@type table[], table[]
+  local rules, modes = {}, {}
+  for _, suggestion in ipairs(request.permission_suggestions) do
+    suggestion.destination = "session"
+    local list = suggestion.type == "setMode" and modes or rules
+    list[#list + 1] = suggestion
+  end
+  if #rules > 0 then return rules end
+  return #modes > 0 and modes or nil
+end
+
+---@return Naive.Handlers
+local function connect()
+  ---@type table<integer, Naive.ClaudeConversation>, integer
+  local conversations, clock = {}, 0
+  local program = assert(backend.program)
+  local api = {}
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param request table
+  ---@param callback? fun(reply: table?, err: string?)
+  local function control(conversation, request, callback)
+    local id = uuid()
+    conversation.controls[id] = callback
+    conversation.process:send({ type = "control_request", request_id = id, request = request })
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param id string
+  ---@param response table
+  local function reply(conversation, id, response)
+    conversation.process:send({
+      type = "control_response",
+      response = { subtype = "success", request_id = id, response = response },
+    })
+  end
+
+  -- Old conversations resume from disk, so their idle processes can go.
+  local function retire()
+    ---@type Naive.ClaudeConversation[]
+    local idle = {}
+    for _, conversation in pairs(conversations) do
+      if conversation.process and not conversation.turn and conversation.tasks == 0 then
+        idle[#idle + 1] = conversation
+      end
+    end
+    table.sort(idle, function(a, b) return a.used > b.used end)
+    for i = IDLE_LIMIT + 1, #idle do
+      idle[i].process:close()
+      idle[i].process = nil
+    end
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param status Naive.Outcome
+  ---@param reason? string
+  local function finish(conversation, status, reason)
+    local turn = conversation.turn
+    if not turn then return end
+    conversation.turn = nil
+    turn.run:finish(status, reason)
+    retire()
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param message Naive.ClaudeMessage
+  local function begin(conversation, message)
+    local turn = conversation.turn
+    if not turn or turn.begun then return end
+    local id = str(message.session_id)
+    if not id or (conversation.id and conversation.id ~= id) then
+      conversation.process:kill()
+      return finish(conversation, "failed", "Claude Code opened a different conversation")
+    end
+    conversation.id, turn.begun = id, true
+    turn.run:started(id)
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  local function send(conversation)
+    local turn = conversation.turn
+    if not turn then return end
+    if turn.interrupted then return finish(conversation, "interrupted") end
+    turn.sent = true
+    conversation.process:send({
+      type = "user", uuid = turn.uuid, parent_tool_use_id = worker.json.null,
+      message = { role = "user", content = turn.text },
+    })
+  end
+
+  ---@param turn Naive.ClaudeTurn
+  ---@param id string
+  ---@param kind "streamed"|"final"
+  ---@return string
+  local function text_id(turn, id, kind)
+    local count = turn.counts[id] or { streamed = 0, final = 0 }
+    turn.counts[id] = count
+    count[kind] = count[kind] + 1
+    return id .. ":" .. count[kind]
+  end
+
+  ---@param turn Naive.ClaudeTurn
+  ---@param event table
+  local function stream(turn, event)
+    if event.type == "message_start" then
+      turn.message = event.message.id
+    elseif event.type == "content_block_start" then
+      local text = event.content_block.type == "text"
+      turn.streaming = text and text_id(turn, turn.message, "streamed") or nil
+    elseif event.type == "content_block_delta" and turn.streaming and event.delta.type == "text_delta" then
+      turn.spoke = true
+      turn.run:delta(turn.streaming, event.delta.text)
+    end
+  end
+
+  ---@param turn Naive.ClaudeTurn
+  ---@param message Naive.ClaudeMessage
+  local function assistant(turn, message)
+    -- The result of the turn repeats this error.
+    if str(message.error) then return end
+    for _, block in ipairs(message.message.content --[[@as Naive.ClaudeBlock[] ]]) do
+      if block.type == "text" then
+        local id = text_id(turn, message.message.id, "final")
+        if str(block.text) then
+          turn.spoke = true
+          turn.run:final(id, block.text)
+        end
+      -- The request to leave plan mode shows the plan.
+      elseif block.type == "tool_use" and block.name ~= "ExitPlanMode" then
+        local item = tools.start(block.id, block.name, block.input, true)
+        turn.items[block.id] = item
+        turn.run:item(item)
+      end
+    end
+  end
+
+  ---@param turn Naive.ClaudeTurn
+  ---@param message Naive.ClaudeMessage
+  local function results(turn, message)
+    local content = message.message.content
+    for _, block in ipairs(type(content) == "table" and content or {}) do
+      local item = block.type == "tool_result" and turn.items[block.tool_use_id]
+      if item then
+        turn.items[block.tool_use_id] = nil
+        local done = tools.finish(item, block, message.tool_use_result)
+        if done.status == "declined" and turn.interrupted then done.status = "interrupted" end
+        turn.run:item(done)
+      end
+    end
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param message Naive.ClaudeMessage
+  local function result(conversation, message)
+    local turn = conversation.turn
+    local errors = worker.json.is_array(message.errors) and message.errors or {}
+    local reason = str(message.result) or str(errors[1]) or "Turn failed"
+    if not turn or not turn.begun then
+      -- A failure to start arrives before the prompt is accepted.
+      if message.is_error then conversation.failure = reason end
+      return
+    end
+    local prompt = str(message.user_message_uuid)
+    if prompt and prompt ~= turn.uuid then return end
+    if turn.interrupted or (str(message.terminal_reason) or ""):sub(1, 7) == "aborted" then
+      finish(conversation, "interrupted")
+    elseif message.is_error then
+      finish(conversation, "failed", reason)
+    else
+      -- Some slash commands only answer here.
+      if not turn.spoke and str(message.result) then turn.run:final("result", message.result) end
+      finish(conversation, "completed")
+    end
+  end
+
+  ---@param turn Naive.ClaudeTurn
+  ---@param key string
+  ---@param pending Naive.ClaudePending
+  ---@param spec Naive.RequestSpec
+  local function offer(turn, key, pending, spec)
+    turn.requests[key] = pending
+    spec.id = key
+    turn.run:request(spec)
+  end
+
+  -- One request per question. Claude gets the answers together.
+  ---@param conversation Naive.ClaudeConversation
+  ---@param id string
+  ---@param input table
+  local function questions(conversation, id, input)
+    local turn = assert(conversation.turn)
+    ---@type table<string, string>
+    local answers = {}
+    ---@param index integer
+    local function ask(index)
+      ---@type Naive.ClaudeQuestion?
+      local question = input.questions[index]
+      if not question then
+        input.answers = answers
+        return { behavior = "allow", updatedInput = input }
+      end
+      ---@type Naive.RequestAction[], string[]
+      local actions, details = {}, {}
+      for i, option in ipairs(question.options) do
+        actions[i] = { id = "option-" .. i, label = option.label }
+        if str(option.description) then
+          details[#details + 1] = option.label .. " · " .. option.description
+        end
+      end
+      actions[#actions + 1] = { id = "decline", label = "Skip" }
+      offer(turn, id .. ":" .. index, { id = id, decide = function(action)
+        local option = question.options[tonumber(action:match("^option%-(%d+)$"))]
+        if not option then
+          return { behavior = "deny", message = "The user skipped this question." }
+        end
+        answers[question.question] = option.label
+        return ask(index + 1)
+      end }, {
+        id = id, kind = "question", title = question.question,
+        description = table.concat(details, "\n"), actions = actions,
+      })
+    end
+    ask(1)
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param id string
+  ---@param request Naive.ClaudeRequest
+  local function plan(conversation, id, request)
+    local turn = assert(conversation.turn)
+    if str(request.input.plan) then
+      turn.spoke = true
+      turn.run:final(request.tool_use_id or id, request.input.plan)
+    end
+    local modes = { approve = "default", approve_session = "acceptEdits" }
+    offer(turn, id, { id = id, decide = function(action)
+      if not modes[action] then
+        return { behavior = "deny", message = "The user wants to keep planning." }
+      end
+      -- The next prompt sets the session's own mode again.
+      conversation.mode = nil
+      return { behavior = "allow", updatedInput = request.input, updatedPermissions = {
+        { type = "setMode", mode = modes[action], destination = "session" },
+      } }
+    end }, {
+      id = id, kind = "approval", title = "Approve this plan", actions = {
+        { id = "approve", label = "Approve" },
+        { id = "approve_session", label = "Approve and accept edits" },
+        { id = "decline", label = "Keep planning" },
+      },
+    })
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param id string
+  ---@param request Naive.ClaudeRequest
+  local function approval(conversation, id, request)
+    local turn = assert(conversation.turn)
+    local item = turn.items[request.tool_use_id]
+      or tools.start(id, request.tool_name, request.input, true)
+    local command = item.kind == "command" and item.data and item.data.command
+    local description = str(command) or (item.title or request.tool_name):gsub("%s+", " ")
+    if str(request.decision_reason) then description = description .. " · " .. request.decision_reason end
+    local rules = session_rules(request)
+    local actions = { { id = "approve", label = "Approve" } }
+    if rules then actions[2] = { id = "approve_session", label = "Approve for this session" } end
+    actions[#actions + 1] = { id = "decline", label = "Decline" }
+    offer(turn, id, { id = id, decide = function(action)
+      if action == "decline" then return { behavior = "deny", message = tools.declined } end
+      return {
+        behavior = "allow", updatedInput = request.input,
+        updatedPermissions = action == "approve_session" and rules or nil,
+      }
+    end }, {
+      id = id, kind = "approval", title = "Approval", description = description, actions = actions,
+    })
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param id string
+  ---@param request Naive.ClaudeRequest
+  local function ask(conversation, id, request)
+    local turn = conversation.turn
+    if request.subtype == "elicitation" then
+      if turn then turn.run:notice("Naive cannot show this MCP form yet · declined") end
+      return reply(conversation, id, { action = "decline" })
+    elseif request.subtype ~= "can_use_tool" then
+      return conversation.process:send({ type = "control_response", response = {
+        subtype = "error", request_id = id, error = "Request unsupported by Naive",
+      } })
+    elseif not turn or not turn.begun or turn.interrupted then
+      -- Work in the background has no turn where the user could answer.
+      return reply(conversation, id, {
+        behavior = "deny", message = "The user can only approve this during a turn. Ask again then.",
+      })
+    end
+    if request.tool_name == "AskUserQuestion" and worker.json.is_array(request.input.questions)
+        and #request.input.questions > 0 then
+      questions(conversation, id, request.input)
+    elseif request.tool_name == "ExitPlanMode" then
+      plan(conversation, id, request)
+    else
+      approval(conversation, id, request)
+    end
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param message Naive.ClaudeMessage
+  local function receive(conversation, message)
+    local turn = conversation.turn
+    local kind = message.type
+    if kind == "control_response" and message.response then
+      local callback = conversation.controls[message.response.request_id]
+      conversation.controls[message.response.request_id] = nil
+      if callback then callback(message.response.response, str(message.response.error)) end
+      return
+    elseif kind == "control_request" and message.request then
+      return ask(conversation, message.request_id, message.request)
+    elseif kind == "control_cancel_request" then
+      if not turn then return end
+      for key, pending in pairs(turn.requests) do
+        if pending.id == message.request_id then
+          turn.requests[key] = nil
+          turn.run:resolved(key)
+        end
+      end
+      return
+    elseif kind == "result" then
+      return result(conversation, message)
+    elseif kind == "system" and message.subtype == "background_tasks_changed" then
+      conversation.tasks = #message.tasks
+      return
+    end
+    if not turn then return end
+    if kind == "command_lifecycle" and message.command_uuid == turn.uuid then
+      if message.state == "started" then
+        begin(conversation, message)
+      elseif message.state == "cancelled" then
+        finish(conversation, "interrupted")
+      end
+    elseif kind == "user" and message.isReplay == true then
+      -- Older versions do not report the life of a command.
+      if message.uuid == turn.uuid then begin(conversation, message) end
+    elseif not turn.begun or str(message.parent_tool_use_id) then
+      -- Another turn, or a subagent that has its own item.
+      return
+    elseif kind == "stream_event" then
+      stream(turn, message.event)
+    elseif kind == "assistant" then
+      assistant(turn, message)
+    elseif kind == "user" then
+      results(turn, message)
+    elseif kind == "system" and message.subtype == "init" and conversation.fresh then
+      -- An organization can forbid a mode. Approvals change it later on purpose.
+      conversation.fresh = false
+      if options.mode(message.permissionMode) ~= conversation.mode then
+        turn.run:notice("Claude Code is using other permissions · " .. tostring(message.permissionMode))
+      end
+    elseif kind == "system" and message.subtype == "api_retry" then
+      turn.run:notice(("Claude is not responding · retry %d of %d"):format(message.attempt, message.max_retries))
+    elseif kind == "system" and message.subtype == "status" and message.status == "compacting" then
+      turn.run:notice("Compacting the conversation")
+    end
+  end
+
+  ---@param conversation Naive.ClaudeConversation
+  ---@param launch Naive.ClaudeLaunch
+  local function start(conversation, launch)
+    local command = {
+      program, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
+    }
+    table.move(launch.args, 1, #launch.args, #command + 1, command)
+    if conversation.id then table.move({ "--resume", conversation.id }, 1, 2, #command + 1, command) end
+    conversation.launch, conversation.mode, conversation.fresh = launch, launch.mode, true
+    conversation.controls, conversation.tasks, conversation.failure = {}, 0, nil
+    ---@type Naive.WorkerProcess
+    local process
+    process = worker.spawn(command, {
+      cwd = conversation.cwd,
+      on_message = function(message)
+        if conversation.process == process then receive(conversation, message) end
+      end,
+      on_exit = function(exit)
+        if conversation.process ~= process then return end
+        conversation.process = nil
+        if conversation.launch ~= launch then
+          -- It only stopped to apply other options.
+          start(conversation, conversation.launch)
+          return send(conversation)
+        end
+        local reason = conversation.failure or exit.error or str(exit.stderr)
+        finish(conversation, "failed", (reason or "Claude Code stopped"):gsub("%s+$", ""))
+      end,
+    })
+    conversation.process = process
+  end
+
+  ---@param publish fun(options: Naive.OptionSpec[])
+  function api.options(publish)
+    options.describe(program, publish)
+  end
+
+  api.history = history
+
+  ---@param run Naive.Run
+  function api.interrupt(run)
+    local conversation = conversations[run.session]
+    local turn = conversation and conversation.turn
+    if not turn or turn.run ~= run then return end
+    turn.interrupted = true
+    -- A prompt that is still queued has no turn to interrupt.
+    if turn.sent then control(conversation, { subtype = "interrupt", cancel_queued = true }) end
+  end
+
+  ---@param run Naive.Run
+  ---@param key string
+  ---@param action string
+  function api.respond(run, key, action)
+    local conversation = conversations[run.session]
+    local turn = conversation and conversation.turn
+    if not turn or turn.run ~= run then return end
+    local pending = turn.requests[key]
+    if not pending then return end
+    turn.requests[key] = nil
+    local decision = pending.decide(action)
+    if decision then reply(conversation, pending.id, decision) end
+    run:resolved(key)
+  end
+
+  ---@param run Naive.Run
+  ---@param text string
+  ---@param cwd string
+  ---@param native_id? string
+  ---@param chosen? table<string, string>
+  function api.submit(run, text, cwd, native_id, chosen)
+    chosen = chosen or {}
+    local problem = options.problem(chosen)
+    if problem then return run:finish("failed", problem) end
+    local conversation = conversations[run.session]
+    if not conversation or conversation.id ~= native_id then
+      if conversation and conversation.process then conversation.process:kill() end
+      conversation = { id = native_id, cwd = cwd, tasks = 0, used = 0, controls = {} }
+      conversations[run.session] = conversation
+    end
+    clock = clock + 1
+    conversation.used = clock
+    conversation.turn = {
+      run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
+      counts = {}, items = {}, requests = {},
+    }
+    local launch = options.launch(chosen)
+    if not conversation.process then
+      start(conversation, launch)
+      send(conversation)
+    elseif conversation.launch.key ~= launch.key then
+      conversation.launch = launch
+      conversation.process:kill()
+    elseif conversation.mode ~= launch.mode then
+      control(conversation, { subtype = "set_permission_mode", mode = launch.mode }, function(_, err)
+        -- Never run a prompt with other permissions than requested.
+        if err then return finish(conversation, "failed", err) end
+        conversation.mode = launch.mode
+        send(conversation)
+      end)
+    else
+      send(conversation)
+    end
+  end
+
+  return api
+end
+
+backend = {
+  connect = connect,
+  program = "claude",
+  capabilities = { history = true, interrupt = true, respond = true },
+}
+
+return backend

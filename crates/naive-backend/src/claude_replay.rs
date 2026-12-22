@@ -1,0 +1,552 @@
+//! Drive the Claude Code adapter with messages recorded from the real CLI.
+use super::{Output, Protocol};
+use crate::{
+    Provider,
+    process::{Event, Exit, Request, Spec},
+};
+use naive_core::{
+    Action, AgentEvent, ItemStatus, Outcome, Response, RunId, SessionId, Status, Workspace,
+};
+use serde_json::{Value, json};
+
+const CONVERSATION: &str = "0f7dd6d8-1111-4222-8333-444455556666";
+
+struct Agent {
+    protocol: Protocol,
+    workspace: Workspace,
+    session: SessionId,
+    process: u64,
+    /// Everything sent to a process.
+    sent: Vec<Value>,
+    started: Vec<Spec>,
+    killed: Vec<u64>,
+}
+
+impl Agent {
+    fn new() -> Self {
+        let protocol = Protocol::new(&Provider {
+            name: "claude".into(),
+            module: "naive.backends.claude".into(),
+            path: String::new(),
+        })
+        .unwrap();
+        assert!(protocol.ready() && protocol.command.is_none());
+        let mut workspace = Workspace::default();
+        let session = workspace.open("/app".into());
+        Self {
+            protocol,
+            workspace,
+            session,
+            process: 0,
+            sent: vec![],
+            started: vec![],
+            killed: vec![],
+        }
+    }
+
+    fn apply(&mut self, output: Vec<Output>) {
+        for item in output {
+            match item {
+                Output::Event(event) => assert!(self.workspace.apply(event)),
+                Output::Process(Request::Start(id, spec)) => {
+                    self.process = id;
+                    self.started.push(spec);
+                }
+                Output::Process(Request::Send(_, message)) => self.sent.push(message),
+                Output::Process(Request::Kill(id)) => self.killed.push(id),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn act(&mut self, action: Action) {
+        let output = self.protocol.command(action).unwrap();
+        self.apply(output);
+    }
+
+    fn submit(&mut self, text: &str) -> RunId {
+        self.workspace.set_draft(self.session, text.into());
+        let submission = self.workspace.submit(self.session).unwrap();
+        let run = submission.run;
+        self.act(Action::Submit(submission));
+        run
+    }
+
+    fn receive(&mut self, mut message: Value) {
+        message["session_id"] = CONVERSATION.into();
+        let event = Event::Message(message);
+        let output = self.protocol.process(self.process, event).unwrap();
+        self.apply(output);
+    }
+
+    fn exit(&mut self, exit: Exit) {
+        let output = self.protocol.process(self.process, Event::Exited(exit));
+        self.apply(output.unwrap());
+    }
+
+    fn prompt(&self) -> String {
+        let prompt = self.sent.iter().rfind(|m| m["type"] == "user").unwrap();
+        prompt["uuid"].as_str().unwrap().into()
+    }
+
+    fn begin(&mut self) {
+        let uuid = self.prompt();
+        self.receive(json!({"type":"command_lifecycle","command_uuid":uuid,"state":"queued"}));
+        assert_eq!(self.turn().status, Status::Sending);
+        self.receive(json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}));
+        assert_eq!(self.turn().status, Status::Running);
+    }
+
+    fn assistant(&mut self, block: Value) {
+        self.receive(json!({"type":"assistant","parent_tool_use_id":null,
+            "message":{"id":"msg","content":[block]}}));
+    }
+
+    fn tool(&mut self, id: &str, name: &str, input: &Value) {
+        self.assistant(json!({"type":"tool_use","id":id,"name":name,"input":input}));
+    }
+
+    fn output(&mut self, id: &str, text: &str, error: bool, detail: Value) {
+        self.receive(
+            json!({"type":"user","parent_tool_use_id":null,"tool_use_result":detail,
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":id,"content":text,"is_error":error}]}}),
+        );
+    }
+
+    fn ask(&mut self, id: &str, tool: &str, name: &str, input: &Value, extra: Value) {
+        let mut request =
+            json!({"subtype":"can_use_tool","tool_use_id":tool,"tool_name":name,"input":input});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        self.receive(json!({"type":"control_request","request_id":id,"request":request}));
+    }
+
+    fn respond(&mut self, action: &str) {
+        let turn = self.turn();
+        let response = Response {
+            run: turn.id,
+            request: turn.requests[0].id.clone(),
+            action: action.into(),
+        };
+        let action = self.workspace.respond(response).unwrap();
+        self.act(action);
+    }
+
+    fn finish(&mut self) {
+        let uuid = self.prompt();
+        self.receive(
+            json!({"type":"result","subtype":"success","is_error":false,"result":"done",
+            "terminal_reason":"completed","user_message_uuid":uuid}),
+        );
+    }
+
+    fn turn(&self) -> &naive_core::Turn {
+        self.workspace.get(self.session).unwrap().latest().unwrap()
+    }
+
+    fn outcome(&self) -> &Outcome {
+        let Status::Finished(outcome) = &self.turn().status else {
+            panic!("the turn is still running")
+        };
+        outcome
+    }
+
+    /// The decision in the last answer to the CLI.
+    fn decision(&self) -> &Value {
+        &self.sent.last().unwrap()["response"]["response"]
+    }
+
+    fn actions(&self) -> Vec<&str> {
+        let actions = &self.turn().requests[0].actions;
+        actions.iter().map(|a| a.id.as_str()).collect()
+    }
+}
+
+fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
+    let at = spec.argv.iter().position(|arg| arg == flag)?;
+    spec.argv.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
+    let mut agent = Agent::new();
+    agent.submit("fix it");
+    let spec = &agent.started[0];
+    assert_eq!(spec.argv[0], "claude");
+    assert_eq!(spec.cwd.as_deref(), Some("/app"));
+    assert_eq!(pair(spec, "--permission-mode"), Some("manual"));
+    assert_eq!(pair(spec, "--permission-prompt-tool"), Some("stdio"));
+    assert_eq!(pair(spec, "--resume"), None);
+    assert_eq!(pair(spec, "--model"), None);
+    assert_eq!(agent.sent[0]["message"]["content"], "fix it");
+
+    // A background command can wake Claude before it reads this prompt.
+    agent.assistant(json!({"type":"text","text":"from another turn"}));
+    agent.receive(json!({"type":"result","is_error":false,"result":"from another turn"}));
+    agent.begin();
+    let conversation = agent
+        .workspace
+        .get(agent.session)
+        .unwrap()
+        .conversation
+        .clone();
+    assert_eq!(conversation.unwrap().native_id, CONVERSATION);
+
+    let stream =
+        |event: Value| json!({"type":"stream_event","parent_tool_use_id":null,"event":event});
+    agent.receive(stream(
+        json!({"type":"message_start","message":{"id":"msg"}}),
+    ));
+    for (index, words) in [["Loo", "king"], ["Rea", "dy"]].iter().enumerate() {
+        agent.receive(stream(
+            json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
+        ));
+        for word in words {
+            agent.receive(stream(
+                json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":word}}),
+            ));
+        }
+        agent.assistant(json!({"type":"text","text":words.concat()}));
+        agent.receive(stream(json!({"type":"content_block_stop","index":index})));
+    }
+    let texts: Vec<_> = agent
+        .turn()
+        .items
+        .iter()
+        .map(|i| (i.id.as_str(), i.text.as_str()))
+        .collect();
+    assert_eq!(texts, [("msg:1", "Looking"), ("msg:2", "Ready")]);
+
+    let command = json!({"command":"cargo test"});
+    agent.tool("bash", "Bash", &command);
+    agent.receive(json!({"type":"assistant","parent_tool_use_id":"bash",
+        "message":{"id":"sub","content":[{"type":"text","text":"from a subagent"}]}}));
+    agent.output("bash", "Exit code 101\n1 failed", true, json!("Error"));
+    let item = &agent.turn().items[2];
+    assert_eq!(
+        (item.info.title.as_str(), item.info.status),
+        ("Shell   cargo test", ItemStatus::Failed)
+    );
+    assert_eq!(item.info.data["exit_code"], 101);
+    agent.tool("mcp", "mcp__linear__get_issue", &json!({"id":"NAI-1"}));
+    assert_eq!(agent.turn().items[3].info.title, "linear · get_issue");
+    agent.output("mcp", "found", false, Value::Null);
+    agent.finish();
+    assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert_eq!(agent.turn().items.len(), 4);
+}
+
+#[test]
+fn edits_show_their_diff_before_and_after_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    let before: String = (1..=9).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(&path, before).unwrap();
+    let mut agent = Agent::new();
+    agent.submit("edit");
+    agent.begin();
+    let input = json!({"file_path":path,"old_string":"line 6","new_string":"six\nand a half"});
+    agent.tool("edit", "Edit", &input);
+    let item = &agent.turn().items[0];
+    assert!(
+        item.info.title.ends_with("notes.txt  +2 -1"),
+        "{}",
+        item.info.title
+    );
+    let diff = "@@ -3,7 +3,8 @@\n line 3\n line 4\n line 5\n-line 6\n+six\n+and a half\n line 7\n line 8\n line 9";
+    assert_eq!(item.text, format!("{}\n{diff}", path.display()));
+
+    // The offer to accept every edit is the narrowest one here.
+    let mode = json!([{"type":"setMode","mode":"acceptEdits","destination":"session"}]);
+    agent.ask(
+        "ask",
+        "edit",
+        "Edit",
+        &input,
+        json!({"permission_suggestions":mode}),
+    );
+    assert_eq!(agent.actions(), ["approve", "approve_session", "decline"]);
+    agent.respond("approve_session");
+    assert_eq!(agent.decision()["behavior"], "allow");
+    assert_eq!(agent.decision()["updatedInput"], input);
+    assert_eq!(agent.decision()["updatedPermissions"], mode);
+    agent.output("edit", "updated", false, json!({"filePath":path,"structuredPatch":[
+        {"oldStart":6,"oldLines":1,"newStart":6,"newLines":2,"lines":["-line 6","+six","+and a half"]}]}));
+    assert!(
+        agent.turn().items[0]
+            .text
+            .contains("@@ -6,1 +6,2 @@\n-line 6")
+    );
+    assert_eq!(agent.turn().items[0].info.status, ItemStatus::Completed);
+
+    let input = json!({"file_path":dir.path().join("new.txt"),"content":"a\nb\n"});
+    agent.tool("write", "Write", &input);
+    assert!(agent.turn().items[1].info.title.starts_with("Create  "));
+    agent.ask("ask2", "write", "Write", &input, json!({}));
+    assert_eq!(agent.actions(), ["approve", "decline"]);
+    agent.respond("decline");
+    assert_eq!(agent.decision()["behavior"], "deny");
+    let message = agent.decision()["message"].as_str().unwrap().to_owned();
+    agent.output("write", &message, true, Value::Null);
+    let item = &agent.turn().items[1];
+    assert_eq!(item.info.status, ItemStatus::Declined);
+    assert!(item.text.ends_with("@@ -0,0 +1,2 @@\n+a\n+b"));
+}
+
+#[test]
+fn a_session_approval_never_widens_beyond_the_command() {
+    let mut agent = Agent::new();
+    agent.submit("touch");
+    agent.begin();
+    let input = json!({"command":"touch x"});
+    agent.ask(
+        "ask",
+        "bash",
+        "Bash",
+        &input,
+        json!({"permission_suggestions":[
+        {"type":"addRules","behavior":"allow","destination":"localSettings",
+         "rules":[{"toolName":"Bash","ruleContent":"touch x"}]},
+        {"type":"setMode","mode":"acceptEdits","destination":"session"}]}),
+    );
+    assert_eq!(agent.turn().requests[0].description, "touch x");
+    agent.respond("approve_session");
+    let updates = agent.decision()["updatedPermissions"].as_array().unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        (&updates[0]["type"], &updates[0]["destination"]),
+        (&json!("addRules"), &json!("session"))
+    );
+
+    // Another client or an interruption can settle a request first.
+    agent.ask("gone", "bash", "Bash", &input, json!({}));
+    agent.receive(json!({"type":"control_cancel_request","request_id":"gone"}));
+    assert!(agent.turn().requests.is_empty());
+    agent.finish();
+    agent.ask("late", "bash", "Bash", &input, json!({}));
+    assert_eq!(agent.decision()["behavior"], "deny");
+    agent.receive(
+        json!({"type":"control_request","request_id":"x","request":{"subtype":"unknown"}}),
+    );
+    assert_eq!(agent.sent.last().unwrap()["response"]["subtype"], "error");
+}
+
+#[test]
+fn questions_and_plans_become_requests() {
+    let mut agent = Agent::new();
+    agent.submit("ask me");
+    agent.begin();
+    let input = json!({"questions":[
+        {"question":"Indent?","options":[{"label":"Tabs","description":"Wide"},{"label":"Spaces"}]},
+        {"question":"Which?","options":[{"label":"a"},{"label":"b"}]}]});
+    agent.ask("ask", "tool", "AskUserQuestion", &input, json!({}));
+    let count = agent.sent.len();
+    assert_eq!(agent.turn().requests[0].title, "Indent?");
+    assert_eq!(agent.turn().requests[0].description, "Tabs · Wide");
+    assert_eq!(agent.actions(), ["option-1", "option-2", "decline"]);
+    agent.respond("option-2");
+    assert_eq!(agent.sent.len(), count, "wait for the last answer");
+    assert_eq!(agent.turn().requests.len(), 1);
+    agent.respond("option-1");
+    assert_eq!(
+        agent.decision()["updatedInput"]["answers"],
+        json!({"Indent?":"Spaces","Which?":"a"})
+    );
+    assert!(agent.turn().requests.is_empty());
+
+    let plan = json!({"plan":"# Plan\n\nDo it."});
+    agent.tool("plan", "ExitPlanMode", &json!({}));
+    agent.ask("plan", "plan", "ExitPlanMode", &plan, json!({}));
+    assert_eq!(agent.turn().items[0].text, "# Plan\n\nDo it.");
+    assert_eq!(agent.turn().items[0].info.kind, "message");
+    agent.respond("approve");
+    assert_eq!(agent.decision()["updatedPermissions"][0]["mode"], "default");
+    agent.finish();
+    // The session still says "Ask", so the next prompt sets it again.
+    agent.submit("next");
+    assert_eq!(
+        agent.sent.last().unwrap()["request"]["subtype"],
+        "set_permission_mode"
+    );
+}
+
+#[test]
+fn interruptions_work_at_any_point_of_a_turn() {
+    let mut agent = Agent::new();
+    let run = agent.submit("one");
+    agent.act(Action::Interrupt(run));
+    let request = &agent.sent.last().unwrap()["request"];
+    assert_eq!(
+        request,
+        &json!({"subtype":"interrupt","cancel_queued":true})
+    );
+    let uuid = agent.prompt();
+    agent.receive(json!({"type":"command_lifecycle","command_uuid":uuid,"state":"cancelled"}));
+    assert_eq!(agent.outcome(), &Outcome::Interrupted);
+
+    let run = agent.submit("two");
+    assert_eq!(
+        agent.started.len(),
+        1,
+        "the process waits for the next prompt"
+    );
+    agent.begin();
+    agent.tool("bash", "Bash", &json!({"command":"sleep 30"}));
+    agent.act(Action::Interrupt(run));
+    agent.output(
+        "bash",
+        "The user doesn't want to proceed with this tool use. STOP",
+        true,
+        Value::Null,
+    );
+    let uuid = agent.prompt();
+    agent.receive(
+        json!({"type":"result","subtype":"error_during_execution","is_error":true,
+        "errors":["[ede_diagnostic]"],"terminal_reason":"aborted_tools","user_message_uuid":uuid}),
+    );
+    assert_eq!(agent.outcome(), &Outcome::Interrupted);
+    assert_eq!(agent.turn().items[0].info.status, ItemStatus::Interrupted);
+}
+
+#[test]
+fn new_options_apply_before_the_prompt_or_fail_the_turn() {
+    let mut agent = Agent::new();
+    let session = agent.session;
+    agent.submit("one");
+    agent.begin();
+    agent.finish();
+
+    let set = |agent: &mut Agent, option: &str, value: &str| {
+        agent
+            .workspace
+            .set_option(session, option.into(), value.into());
+    };
+    set(&mut agent, "permissions", "acceptEdits");
+    let count = agent.sent.len();
+    agent.submit("two");
+    assert_eq!(
+        agent.sent.len(),
+        count + 1,
+        "the prompt waits for the new mode"
+    );
+    let id = agent.sent[count]["request_id"].clone();
+    assert_eq!(agent.sent[count]["request"]["mode"], "acceptEdits");
+    agent.receive(json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Not allowed"}}));
+    assert_eq!(agent.outcome(), &Outcome::Failed("Not allowed".into()));
+    agent.submit("two");
+    let id = agent.sent.last().unwrap()["request_id"].clone();
+    agent.receive(
+        json!({"type":"control_response","response":{"subtype":"success","request_id":id}}),
+    );
+    assert_eq!(agent.sent.last().unwrap()["message"]["content"], "two");
+    agent.begin();
+    agent.finish();
+
+    // Full access, a model and an effort need another process.
+    set(&mut agent, "permissions", "bypassPermissions");
+    set(&mut agent, "model", "haiku");
+    set(&mut agent, "reasoning", "low");
+    let count = agent.sent.len();
+    agent.submit("three");
+    assert_eq!((agent.killed.len(), agent.sent.len()), (1, count));
+    agent.exit(Exit::default());
+    let spec = agent.started.last().unwrap();
+    assert_eq!(pair(spec, "--resume"), Some(CONVERSATION));
+    assert_eq!(pair(spec, "--model"), Some("haiku"));
+    assert_eq!(pair(spec, "--effort"), Some("low"));
+    assert_eq!(pair(spec, "--permission-mode"), Some("bypassPermissions"));
+    assert_eq!(agent.sent.last().unwrap()["message"]["content"], "three");
+    agent.begin();
+    agent.finish();
+
+    set(&mut agent, "permissions", "everything");
+    agent.submit("four");
+    assert!(matches!(agent.outcome(), Outcome::Failed(reason) if reason.contains("everything")));
+}
+
+#[test]
+fn failures_explain_themselves_and_the_next_prompt_starts_again() {
+    let mut agent = Agent::new();
+    agent.submit("one");
+    agent.receive(
+        json!({"type":"result","subtype":"error_during_execution","is_error":true,
+        "errors":["No conversation found"]}),
+    );
+    agent.exit(Exit {
+        code: Some(1),
+        stderr: "noise".into(),
+        error: None,
+    });
+    assert_eq!(
+        agent.outcome(),
+        &Outcome::Failed("No conversation found".into())
+    );
+
+    agent.submit("two");
+    agent.exit(Exit {
+        error: Some("claude · not found".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        agent.outcome(),
+        &Outcome::Failed("claude · not found".into())
+    );
+
+    agent.submit("three");
+    agent.begin();
+    let uuid = agent.prompt();
+    agent.receive(
+        json!({"type":"assistant","error":"model_not_found","parent_tool_use_id":null,
+        "message":{"id":"x","content":[{"type":"text","text":"Unknown model"}]}}),
+    );
+    agent.receive(
+        json!({"type":"result","subtype":"success","is_error":true,"result":"Unknown model",
+        "terminal_reason":"api_error","user_message_uuid":uuid}),
+    );
+    assert_eq!(agent.outcome(), &Outcome::Failed("Unknown model".into()));
+    assert!(agent.turn().items.is_empty(), "the error appears once");
+    assert_eq!(agent.started.len(), 3);
+}
+
+#[test]
+fn only_a_few_idle_conversations_keep_their_process() {
+    let mut agent = Agent::new();
+    let mut closed = vec![];
+    for n in 0..6 {
+        agent.session = agent.workspace.create(format!("/{n}").into());
+        agent.workspace.set_draft(agent.session, "hi".into());
+        let submission = agent.workspace.submit(agent.session).unwrap();
+        agent.act(Action::Submit(submission));
+        let uuid = agent.prompt();
+        let message = |mut message: Value| {
+            message["session_id"] = format!("session-{n}").into();
+            Event::Message(message)
+        };
+        let begin =
+            message(json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}));
+        let output = agent.protocol.process(agent.process, begin).unwrap();
+        agent.apply(output);
+        if n == 0 {
+            // Its command still runs, so this process stays.
+            let tasks =
+                message(json!({"type":"system","subtype":"background_tasks_changed","tasks":[{}]}));
+            let output = agent.protocol.process(agent.process, tasks).unwrap();
+            agent.apply(output);
+        }
+        let end = message(
+            json!({"type":"result","is_error":false,"result":"ok","user_message_uuid":uuid}),
+        );
+        for item in agent.protocol.process(agent.process, end).unwrap() {
+            match item {
+                Output::Process(Request::Close(id)) => closed.push(id),
+                Output::Event(event @ AgentEvent::Turn { .. }) => {
+                    assert!(agent.workspace.apply(event))
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert_eq!(closed, [2]);
+}

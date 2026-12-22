@@ -12,11 +12,12 @@ use naive_core::{
 };
 use serde_json::Value;
 
-use crate::Provider;
+use crate::{Provider, process};
 
 #[derive(Debug)]
 pub(crate) enum Output {
     Send(Value),
+    Process(process::Request),
     Event(AgentEvent),
     Options(Vec<OptionSpec>),
 }
@@ -25,6 +26,57 @@ pub(crate) enum Output {
 struct Queue {
     ready: bool,
     output: Vec<Output>,
+}
+
+/// Lua callbacks of each running process.
+#[derive(Default)]
+struct Callbacks {
+    serial: u64,
+    live: HashMap<u64, (Function, Function)>,
+}
+
+struct Process(u64);
+
+impl UserData for Process {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("send", |lua, process, message: Table| {
+            let message = lua.from_value(mlua::Value::Table(message))?;
+            push(
+                lua,
+                Output::Process(process::Request::Send(process.0, message)),
+            );
+            Ok(())
+        });
+        methods.add_method("close", |lua, process, ()| {
+            push(lua, Output::Process(process::Request::Close(process.0)));
+            Ok(())
+        });
+        methods.add_method("kill", |lua, process, ()| {
+            push(lua, Output::Process(process::Request::Kill(process.0)));
+            Ok(())
+        });
+    }
+}
+
+fn spawn(lua: &Lua, (argv, options): (Vec<String>, Table)) -> Result<Process> {
+    if argv.first().is_none_or(|program| program.is_empty()) {
+        return Err(mlua::Error::runtime("Expected a program and its arguments"));
+    }
+    let callbacks = (options.get("on_message")?, options.get("on_exit")?);
+    let spec = process::Spec {
+        argv,
+        cwd: options.get("cwd")?,
+        env: options.get::<Option<_>>("env")?.unwrap_or_default(),
+    };
+    let id = {
+        let mut processes = lua.app_data_mut::<Callbacks>().unwrap();
+        processes.serial += 1;
+        let id = processes.serial;
+        processes.live.insert(id, callbacks);
+        id
+    };
+    push(lua, Output::Process(process::Request::Start(id, spec)));
+    Ok(Process(id))
 }
 
 fn push(lua: &Lua, output: Output) {
@@ -309,6 +361,10 @@ impl Protocol {
     pub fn new(provider: &Provider) -> Result<Self> {
         let (lua, module) = provider.load()?;
         lua.set_app_data(Queue::default());
+        lua.set_app_data(Callbacks::default());
+        lua.globals()
+            .get::<Table>("naive")?
+            .set("spawn", lua.create_function(spawn)?)?;
         let send = lua.create_function(|lua, message: Table| {
             push(
                 lua,
@@ -367,6 +423,41 @@ impl Protocol {
 
     pub fn ready(&self) -> bool {
         self.lua.app_data_ref::<Queue>().unwrap().ready
+    }
+
+    /// Whether a process of this backend can still make progress on its own.
+    pub fn waiting(&self) -> bool {
+        !self
+            .lua
+            .app_data_ref::<Callbacks>()
+            .unwrap()
+            .live
+            .is_empty()
+    }
+
+    pub fn process(&mut self, id: u64, event: process::Event) -> Result<Vec<Output>> {
+        let callbacks = |lua: &Lua| lua.app_data_ref::<Callbacks>()?.live.get(&id).cloned();
+        let Some((on_message, on_exit)) = callbacks(&self.lua) else {
+            return Ok(vec![]);
+        };
+        match event {
+            process::Event::Message(message) => {
+                on_message.call::<()>(self.lua.to_value(&message)?)?;
+            }
+            process::Event::Exited(exit) => {
+                self.lua
+                    .app_data_mut::<Callbacks>()
+                    .unwrap()
+                    .live
+                    .remove(&id);
+                let result = self.lua.create_table()?;
+                result.set("code", exit.code)?;
+                result.set("stderr", exit.stderr)?;
+                result.set("error", exit.error)?;
+                on_exit.call::<()>(result)?;
+            }
+        }
+        Ok(self.drain())
     }
 
     pub fn drain(&mut self) -> Vec<Output> {
@@ -502,3 +593,7 @@ impl Protocol {
 #[cfg(test)]
 #[path = "replay.rs"]
 mod replay;
+
+#[cfg(test)]
+#[path = "claude_replay.rs"]
+mod claude_replay;

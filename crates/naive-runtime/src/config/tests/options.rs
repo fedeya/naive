@@ -259,3 +259,77 @@ fn command_line_completes_settings_and_applies_only_on_enter() {
     assert_eq!(options["reasoning"], "high");
     assert_eq!(options["permissions"], "full");
 }
+
+#[test]
+fn a_new_session_can_use_another_agent_until_its_first_prompt() {
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "<leader>ac", function()
+          naive.sessions.create({ cwd = "/c", backend = "claude" })
+        end)
+        naive.keymap.set("n", "<leader>ab", function() naive.sessions.set_backend("unknown") end)
+        "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = config.backends.default.clone();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetOption {
+            session,
+            option: "model".into(),
+            value: "small".into(),
+        },
+    );
+
+    let agent = window_key(&config.keymap, " ag");
+    run(&mut rt, &mut app, agent.clone());
+    let rows = shown(&mut rt, &mut app).rows;
+    assert!(rows.len() == 2 && rows[0].contains("Claude") && rows[1].contains("● Codex"));
+    filter(&mut rt, &mut app, "claude");
+    let enter = FloatAction::Key("<CR>".into());
+    let command = Command::Float(app.float().unwrap().id(), enter);
+    let update = rt.update(&mut app, Msg::Command(command));
+    assert!(update.persist && update.effect == Effect::Connect("claude".into()));
+    assert_eq!(label(&mut rt, &mut app), "Claude");
+    // The other agent cannot understand the earlier choice.
+    assert!(submit(&mut rt, &mut app).is_empty());
+    assert_eq!(
+        app.saved_state().sessions[0].backend.as_deref(),
+        Some("claude")
+    );
+
+    let run_id = app.current().unwrap().latest().unwrap().id;
+    let started = Change::Started(ConversationRef {
+        provider: "claude".into(),
+        native_id: "saved".into(),
+    });
+    let event = AgentEvent::Turn {
+        run: run_id,
+        change: started,
+    };
+    rt.update(&mut app, Msg::Agent(event));
+    run(&mut rt, &mut app, agent);
+    assert!(app.float().is_none() && app.notice().unwrap().contains("belongs to Claude"));
+    app.dispatch(Command::SetBackend {
+        session,
+        backend: "codex".into(),
+    });
+    assert_eq!(app.backend(session), "claude");
+
+    run(&mut rt, &mut app, window_key(&config.keymap, " ab"));
+    assert!(app.notice().unwrap().contains("unknown backend"));
+    let open = run(&mut rt, &mut app, window_key(&config.keymap, " ac"));
+    let Effect::Open(id, path) = open else {
+        panic!("{open:?}")
+    };
+    rt.update(&mut app, Msg::Resolved(id, Ok(path)));
+    assert_eq!(app.backend(app.current().unwrap().id), "claude");
+    app.open("/d".into());
+    assert_eq!(app.backend(app.current().unwrap().id), "codex");
+}

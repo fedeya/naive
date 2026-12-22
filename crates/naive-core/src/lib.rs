@@ -47,6 +47,8 @@ pub struct Session {
     /// Choices made for this session. The rest follow the defaults.
     pub options: Settings,
     pub options_revision: u64,
+    /// Chosen before the first prompt. After that, the conversation decides.
+    pub backend: Option<String>,
 }
 
 impl Session {
@@ -76,6 +78,17 @@ fn title_from_prompt(prompt: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
+/// What survives a restart, apart from the directory.
+#[derive(Debug, Default)]
+pub struct Record {
+    pub draft: String,
+    pub conversation: Option<ConversationRef>,
+    pub title: Option<String>,
+    pub activity: usize,
+    pub options: Settings,
+    pub backend: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Workspace {
     // Append-only for now. The ID is independent of display order and client focus.
@@ -100,19 +113,19 @@ impl Workspace {
     }
 
     pub fn create(&mut self, directory: PathBuf) -> SessionId {
-        self.restore(directory, String::new(), None, None, 0, Settings::new())
+        self.restore(directory, Record::default())
     }
 
     /// Restore in durable ID order. No directory lookup or agent request here.
-    pub fn restore(
-        &mut self,
-        directory: PathBuf,
-        draft: String,
-        conversation: Option<ConversationRef>,
-        title: Option<String>,
-        activity: usize,
-        options: Settings,
-    ) -> SessionId {
+    pub fn restore(&mut self, directory: PathBuf, record: Record) -> SessionId {
+        let Record {
+            draft,
+            conversation,
+            title,
+            activity,
+            options,
+            backend,
+        } = record;
         let id = SessionId(self.sessions.len());
         self.sessions.push(Session {
             id,
@@ -132,27 +145,29 @@ impl Workspace {
             history_revision: 0,
             options,
             options_revision: 0,
+            backend,
         });
         id
     }
 
     /// Adopt what the client that owns this session saved. Return whether
     /// anything changed. The caller checks ownership.
-    pub fn sync(
-        &mut self,
-        id: SessionId,
-        draft: String,
-        conversation: Option<ConversationRef>,
-        title: Option<String>,
-        activity: usize,
-        options: Settings,
-    ) -> bool {
+    pub fn sync(&mut self, id: SessionId, record: Record) -> bool {
+        let Record {
+            draft,
+            conversation,
+            title,
+            activity,
+            options,
+            backend,
+        } = record;
         let Some(s) = self.sessions.get_mut(id.0) else {
             return false;
         };
         if s.active_turn().is_some()
-            || (&s.draft, &s.conversation, &s.title, s.activity, &s.options)
-                == (&draft, &conversation, &title, activity, &options)
+            || (&s.draft, &s.conversation, &s.title, &s.options)
+                == (&draft, &conversation, &title, &options)
+                && (s.activity, &s.backend) == (activity, &backend)
         {
             return false;
         }
@@ -173,6 +188,7 @@ impl Workspace {
         s.title = title;
         s.activity = activity;
         s.options = options;
+        s.backend = backend;
         true
     }
 
@@ -188,6 +204,24 @@ impl Workspace {
             session.options.insert(option, value);
             session.options_revision += 1;
         }
+    }
+
+    /// Choose who answers the first prompt. A conversation cannot move to another
+    /// backend, and options only make sense for the one that offered them.
+    pub fn set_backend(&mut self, id: SessionId, backend: String) -> bool {
+        let Some(session) = self
+            .sessions
+            .get_mut(id.0)
+            .filter(|s| s.conversation.is_none() && s.active_turn().is_none())
+        else {
+            return false;
+        };
+        if session.backend.as_ref() != Some(&backend) {
+            session.backend = Some(backend);
+            session.options.clear();
+            session.options_revision += 1;
+        }
+        true
     }
 
     /// A late suggestion must never replace a rename or follow a provider switch.

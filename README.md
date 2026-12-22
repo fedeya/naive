@@ -6,9 +6,9 @@
 
 A modal terminal workspace for directing coding agents across projects.
 
-Run Codex in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
+Run Codex and Claude Code in multiple projects from one terminal. Start a turn, switch projects while the answer streams, and come back to the same conversation and reading position.
 
-Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. By default, each session starts its own Codex thread when you send the first prompt. Codex can edit files inside the project and asks before going further. [Choose the model, reasoning and permissions](#model-reasoning-and-permissions) for each session. Codex keeps the conversation history.
+Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history.
 
 Run `naive` in as many terminals as you like. They [show the same live workspace](docs/server.md), like tmux. Closing one leaves your agents and shells running. Run `naive` again to return.
 
@@ -16,7 +16,7 @@ By default, the database is `~/.local/share/naive/naive.db` or `$XDG_DATA_HOME/n
 
 ## Try it
 
-With stable Rust and Cargo installed, run this command from the repository root. To send prompts with the default backend, install the [Codex CLI](https://developers.openai.com/codex/cli/), make sure `codex` is on your `PATH`, and sign in with `codex login`. Opening the picker and editing a draft work without Codex.
+With stable Rust and Cargo installed, run this command from the repository root. To send prompts, install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in with `codex login`, or install [Claude Code](https://code.claude.com/docs/en/setup) and sign in by running `claude`. Naive finds both on your `PATH` and never handles their credentials. Opening the picker and editing a draft work without either.
 
 ```sh
 cargo run --locked
@@ -43,7 +43,7 @@ Run `naive` to open the workspace or attach to the one already running. When wor
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
 | `naive --clean` | Skip user configuration and use bundled defaults. Saved sessions still load from the usual database. |
 | `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. |
-| `naive doctor` | Load the selected configuration and default backend module, check executable availability and project roots, and report the data directory. |
+| `naive doctor` | Load the selected configuration and every backend module, check executable availability and project roots, and report the data directory. |
 | `naive completions zsh` | Write a completion script to stdout. Supported shells are Bash, Elvish, Fish, PowerShell and Zsh. |
 
 Use `naive doctor --clean` to troubleshoot a broken configuration or `naive doctor --config ./test.lua` to check a replacement. Choose one of the two options. Doctor works without a TTY and leaves the session database and agent connections untouched. Missing executables and unavailable project roots produce warnings. Configuration and module errors return a nonzero exit status.
@@ -52,7 +52,7 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Lua backends
 
-Codex is the [default Lua adapter](runtime/lua/naive/backends/codex/init.lua). You can [add a backend](docs/backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
+[Codex](runtime/lua/naive/backends/codex/init.lua) and [Claude Code](runtime/lua/naive/backends/claude/init.lua) are Lua adapters. You can [add a backend](docs/backends.md) from your configuration without rebuilding Naive. Existing conversations stay with their saved provider when you change `naive.g.backend`.
 
 ## Shell and Neovim
 
@@ -108,6 +108,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `y` / `n` | Approve or decline the first pending request. In the prompt, these work while the draft is empty. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
+| `<leader>ag` | Choose the agent for a new session. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
 
 One turn can run per session. You can prepare the next draft while a turn runs. Press `Enter` again after it finishes to submit that draft. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
@@ -199,15 +200,33 @@ Add a [text panel](docs/ui.md#text-panels-available-today) in `init.lua`. At 98 
 naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 ```
 
+### Choose an agent
+
+New sessions use Codex. Press `<leader>ag` or type `:agent` before the first prompt to use Claude Code instead. A conversation stays with its agent, so start another session with `<leader>n` to switch. To make Claude Code the default, add this line to `init.lua`.
+
+```lua
+naive.g.backend = "claude"
+```
+
 ### Model, reasoning and permissions
 
-The prompt border shows what the next turn will use, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your Codex account.
+The prompt border shows what the next turn will use, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
 
-| Permissions | Value | What Codex can do |
+| Codex permissions | Value | What Codex can do |
 |---|---|---|
 | Read only | `read-only` | Reads files. Asks before changing anything. |
 | Edit project | `workspace` | Edits files and runs commands inside the project. Asks for network access and other folders. This is the default. |
 | Full access | `full` | Runs without a sandbox and never asks. |
+
+| Claude Code permissions | Value | What Claude can do |
+|---|---|---|
+| Ask | `manual` | Reads files. Asks before edits and most commands. |
+| Edit project | `acceptEdits` | Edits files inside the project. Asks for most commands. |
+| Plan | `plan` | Proposes a plan and waits for your approval before changing anything. |
+| Auto | `auto` | Lets Claude Code check each action by itself. |
+| Full access | `bypassPermissions` | Never asks. |
+
+The rules in your Claude Code settings still apply. Its commands run without a sandbox unless you enable the one in Claude Code.
 
 Set your own defaults in `init.lua`. Each entry is optional.
 
@@ -217,19 +236,22 @@ naive.backends.setup("codex", {
   reasoning = "high",
   permissions = "workspace",
 })
+naive.backends.setup("claude", { model = "opus", permissions = "acceptEdits" })
 ```
 
-A session follows these defaults until you choose a value for it. Without a default, the model and reasoning come from your Codex configuration. If a model lacks the chosen reasoning level, Naive uses the next valid default. Naive sends these values with every turn, so they take priority over a project's `.codex/config.toml`. [Other backends](docs/backends.md#session-options) can publish their own options.
+A session follows these defaults until you choose a value for it. Without a default, the model and reasoning come from the configuration of each agent, and so do the permissions for Claude Code. If a model lacks the chosen reasoning level, Naive uses the next valid default. Naive sends these values with every turn, so they take priority over a project's own settings for Codex or Claude Code. [Other backends](docs/backends.md#session-options) can publish their own options.
 
-### Optional AI session titles
+### AI session titles
 
-By default, the first accepted prompt supplies a local title. To ask Codex for a short English title in the background, set a model available to your account in `init.lua`. For example, if your account supports `gpt-5.4-mini`, use this setting.
+Naive saves a local title from the first accepted prompt. By default, Codex also generates a short English title in the background using `gpt-5.4-mini`. If generation fails, the local title stays in place. Claude Code sessions always keep the local title.
+
+Each new Codex conversation makes one [extra request](docs/persistence.md#session-titles) with the project name and up to 8,000 characters of the first prompt. It uses your Codex credentials, can consume quota, and skips user configuration, including custom provider settings.
+
+To change the model, set `naive.g.title_model` to a model ID in `init.lua`. To keep titles local, use this setting.
 
 ```lua
-naive.g.title_model = "gpt-5.4-mini"
+naive.g.title_model = nil
 ```
-
-This runs one additional [Codex request](docs/persistence.md#session-titles) per new conversation. It uses your Codex credentials and skips user configuration, including custom provider settings. Omit the setting to keep titles local.
 
 ## Development
 

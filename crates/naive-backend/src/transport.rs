@@ -1,4 +1,5 @@
-//! Each active provider has one worker and, optionally, a JSON-lines process.
+//! Each active provider has one worker and, optionally, a JSON-RPC process. A
+//! backend can also start other processes by itself.
 //! The UI never shares its Lua state or waits for a write to a child.
 use std::{
     collections::{BTreeMap, HashMap},
@@ -19,6 +20,7 @@ use tokio::{
 
 use crate::{
     Provider, Registry,
+    process::Processes,
     protocol::{Output, Protocol},
 };
 
@@ -169,8 +171,19 @@ async fn run(
     {
         return Ok(());
     }
+    let mut processes = Processes::new();
     let Some(command) = protocol.command.take() else {
-        return communicate(&provider.name, protocol, None, actions, events).await;
+        let result = communicate(
+            &provider.name,
+            protocol,
+            None,
+            &mut processes,
+            actions,
+            events,
+        )
+        .await;
+        processes.shutdown().await;
+        return result;
     };
     let (program, args) = command
         .split_first()
@@ -190,8 +203,9 @@ async fn run(
     // Dropping the UI must also cancel a blocked write to a stalled child.
     let result = tokio::select! {
         _ = events.closed() => Ok(()),
-        result = communicate(&provider.name, protocol, Some(pipes), actions, events) => result,
+        result = communicate(&provider.name, protocol, Some(pipes), &mut processes, actions, events) => result,
     };
+    processes.shutdown().await;
     if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
         let _ = child.kill().await;
     }
@@ -202,6 +216,7 @@ async fn communicate(
     name: &str,
     mut protocol: Protocol,
     mut pipes: Option<Pipes>,
+    processes: &mut Processes,
     mut actions: mpsc::Receiver<Action>,
     events: &mpsc::Sender<Event>,
 ) -> io::Result<()> {
@@ -226,6 +241,7 @@ async fn communicate(
                         return Ok(());
                     }
                 }
+                Output::Process(request) => processes.apply(request)?,
                 Output::Send(message) => {
                     let Some(pipes) = &mut pipes else {
                         return Err(io::Error::other("RPC requires a backend command"));
@@ -241,7 +257,7 @@ async fn communicate(
                 }
             }
         }
-        if !protocol.ready() && pending.is_empty() {
+        if !protocol.ready() && pending.is_empty() && !protocol.waiting() {
             return Err(io::Error::other(
                 "Backend initialization did not signal ready",
             ));
@@ -258,6 +274,7 @@ async fn communicate(
                 Some(action) => protocol.command(action).map_err(lua_error)?,
                 None => return Ok(()),
             },
+            (id, event) = processes.next() => protocol.process(id, event).map_err(lua_error)?,
             line = async { pipes.as_mut().unwrap().lines.next_line().await }, if pipes.is_some() => {
                 let line = line?.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof,"Backend closed the connection"))?;
                 let msg: Value = serde_json::from_str(&line)?;

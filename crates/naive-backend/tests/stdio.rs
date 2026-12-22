@@ -79,7 +79,7 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
 
 #[tokio::test]
 async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
-    use naive_core::{AgentEvent, ConversationRef, History};
+    use naive_core::{AgentEvent, ConversationRef, History, Record};
     let lua = mlua::Lua::new();
     lua.load("naive = { g = {} }").exec().unwrap();
     Registry::install(&lua).unwrap();
@@ -87,14 +87,14 @@ async fn unknown_and_mismatched_providers_never_receive_saved_threads() {
     let mut ws = Workspace::default();
     let session = ws.restore(
         "/work".into(),
-        "draft".into(),
-        Some(ConversationRef {
-            provider: "missing".into(),
-            native_id: "thread".into(),
-        }),
-        None,
-        0,
-        Default::default(),
+        Record {
+            draft: "draft".into(),
+            conversation: Some(ConversationRef {
+                provider: "missing".into(),
+                native_id: "thread".into(),
+            }),
+            ..Default::default()
+        },
     );
     for provider in ["missing", "codex"] {
         let event = host

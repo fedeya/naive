@@ -416,6 +416,7 @@ impl Runtime {
         let draft = pending.get::<Option<Table>>("draft")?;
         let window = pending.get::<Option<Table>>("window")?;
         let options = pending.get::<Option<Vec<Table>>>("options")?;
+        let backend = pending.get::<Option<String>>("backend")?;
         let float = float.map(|spec| FloatSpec::parse(&spec)).transpose()?;
         let load = pending
             .get::<Option<Table>>("load")?
@@ -434,7 +435,13 @@ impl Runtime {
         if pending.contains_key("quit")? {
             return Ok(app.dispatch(Command::Quit));
         }
-        let effect = if let Some(choices) = options {
+        let effect = if let Some(backend) = backend {
+            let session = app
+                .current()
+                .ok_or_else(|| mlua::Error::runtime("Open a session first"))?
+                .id;
+            app.dispatch(Command::SetBackend { session, backend })
+        } else if let Some(choices) = options {
             if window.is_some()
                 || draft.is_some()
                 || focus.is_some()
@@ -554,7 +561,7 @@ impl Runtime {
                     });
                 OpenIntent::Terminal(argv, split)
             } else if open.get::<bool>("create")? {
-                OpenIntent::Create
+                OpenIntent::Create(open.get("backend")?)
             } else {
                 OpenIntent::Resume
             };

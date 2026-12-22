@@ -32,10 +32,10 @@ In a terminal test with a simulated server, project A received 1,000 numbered de
 
 The [recording](../crates/naive-backend/tests/fixtures/two-projects.jsonl) retains the order of 63 selected messages from the terminal run, including 50 text deltas. It contains synthetic answers and replacement IDs. It omits client prompts, directory paths, metadata, unrelated events, and the empty interrupt response. The [replay](../crates/naive-backend/src/replay.rs) supplies that acknowledgment and verifies routing, final text, interruption, and thread reuse without starting Codex.
 
-Run the offline suite with `cargo test --locked --workspace`. The following opt-in test uses three real model turns and creates two persistent threads in your signed-in Codex profile. Run it from the repository root.
+Run the offline suite with `cargo test --locked --workspace`. The following opt-in test uses three real model turns and creates two persistent threads in your signed-in Codex profile. Replace `codex` with `claude` to run it against Claude Code with Haiku. Run it from the repository root.
 
 ```sh
-cargo test --locked -p naive-backend --test live -- --ignored --nocapture
+cargo test --locked -p naive-backend --test live codex -- --ignored --nocapture
 ```
 
 The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws six times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency and the [long transcript workload](ui.md#tests-before-stabilizing-the-api) remains open.

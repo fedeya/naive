@@ -33,6 +33,7 @@ naive.g.which_key_groups = { ["<leader>w"] = "Windows", ["<leader>a"] = "Agent" 
 ---@type Naive.Windows
 local windows = naive.windows
 command("options", "<leader>aa", function() pickers.options() end, "All options")
+command("agent", "<leader>ag", pickers.agent, "Choose agent")
 map("n", "<leader>am", function() pickers.options("model") end, { desc = "Model" })
 map("n", "<leader>ar", function() pickers.options("reasoning") end, { desc = "Reasoning" })
 map("n", "<leader>ap", function() pickers.options("permissions") end, { desc = "Permissions" })

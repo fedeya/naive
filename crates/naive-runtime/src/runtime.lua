@@ -13,16 +13,17 @@ local lent = ...
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
----@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean}
+---@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean, backend?: string}
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
+---@field backend? string
 ---@field draft? {id: integer, text?: string, submit?: boolean}
 ---@field focus? integer
 ---@field notice? string
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"|"backend"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -200,9 +201,24 @@ end
 function naive.sessions.focus(id)
   request("focus", session_id(id))
 end
----@param opts {cwd: string}
+---@param name string
+local function check_backend(name)
+  for _, known in ipairs(naive.backends.list()) do
+    if known == name then return end
+  end
+  error("unknown backend: " .. tostring(name))
+end
+
+---@param opts {cwd: string, backend?: string}
 function naive.sessions.create(opts)
-  request("open", { path = opts.cwd, create = true })
+  if opts.backend then check_backend(opts.backend) end
+  request("open", { path = opts.cwd, create = true, backend = opts.backend })
+end
+
+---@param name string
+function naive.sessions.set_backend(name)
+  check_backend(name)
+  request("backend", name)
 end
 
 ---@param message string

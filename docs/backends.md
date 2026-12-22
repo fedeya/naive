@@ -1,6 +1,6 @@
 # Lua backends
 
-The [bundled Codex adapter](../runtime/lua/naive/backends/codex/init.lua) uses the same interface as a user module. This first version supports Lua handlers and a single optional subprocess per backend speaking newline-delimited JSON over stdio. The interface is experimental. HTTP, WebSocket and a provider picker are still future work.
+The bundled [Codex](../runtime/lua/naive/backends/codex/init.lua) and [Claude Code](../runtime/lua/naive/backends/claude/init.lua) adapters use the same interface as a user module. A backend can share one JSON-RPC subprocess between its sessions or [start its own processes](#processes). Both speak newline-delimited JSON over stdio. The interface is experimental. HTTP and WebSocket are still future work.
 
 ## Try a backend without an agent
 
@@ -33,7 +33,7 @@ naive.backends.register("echo", "backends.echo")
 naive.g.backend = "echo"
 ```
 
-Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default. Keep the registration while you still want to open Echo sessions.
+Create a **new session** with `<leader>n` and send a prompt. Echo replies locally. Remove the second line to return to the bundled default, and use `<leader>ag` to choose Echo for a single session. Keep the registration while you still want to open Echo sessions.
 
 The first argument is a stable ID containing ASCII letters, digits, underscores or hyphens. The second is a Lua module name. Naive resolves it through `require` on the worker, so a configuration callback never crosses Lua states. Registrations run after the [defaults](../runtime/lua/naive/defaults/backends.lua). Reusing an ID replaces its implementation for **all** conversations under that ID. Use a distinct ID for incompatible services or accounts.
 
@@ -46,6 +46,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | Module field | Meaning |
 |---|---|
 | `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
+| `program` | Optional executable for `naive doctor` to look for when there is no `command`. |
 | `capabilities` | Set `history`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
 | `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
 | `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state when the user enables titles. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
@@ -60,6 +61,10 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
 
 History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
+
+### Choosing a backend
+
+`naive.backends.list()` returns the registered IDs. `naive.sessions.create({ cwd = path, backend = "claude" })` starts a session with one of them, and `naive.sessions.set_backend("claude")` changes the active session. Both keep the choice in SQLite. It is final once a prompt is accepted, because the conversation lives in that agent. Changing it earlier clears the session's options.
 
 ### Session options
 
@@ -142,18 +147,47 @@ Use nonempty strings for IDs, kind, title and labels. The description is optiona
 
 Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
 
+Several questions in a row work the same way. The Claude Code adapter opens the next one from its `respond` handler and answers the agent after the last.
+
 The default `y` and `n` keys select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
+
+### Processes
+
+Some agents need one process per conversation. Leave out `command` and start them from any handler or callback with `naive.spawn(command, opts)`.
+
+```lua
+local process = naive.spawn({ "my-agent", "--json" }, {
+  cwd = cwd,
+  on_message = function(message) end, -- One JSON object from its output.
+  on_exit = function(exit) end,       -- { code, stderr, error }
+})
+process:send({ type = "prompt", text = text })
+```
+
+`send` never waits for the program. `close` ends its input and lets it exit. `kill` asks it to stop, along with its descendants, and forces it after two seconds. `on_exit` runs once in every case, including when the program could not start, which sets `error`. `stderr` holds the last 4 KB. Lines that are not JSON objects are ignored. Naive stops every process when the workspace ends.
 
 ### RPC and lifetime
 
 The [dispatcher](../runtime/lua/naive/rpc.lua) pairs numeric request IDs with callbacks. `rpc:request(method, params, function(result, err) ... end)` schedules a request. `rpc:notify(method, params)` sends a notification. `rpc:on(method, function(params, id, method) ... end)` handles incoming traffic. The wildcard `"*"` handles unmatched methods. Use `rpc:reply(id, result)` or `rpc:reject(id, code, message)` to answer a request.
 
-Use `naive.json.null` for explicit JSON null, `naive.json.is_array(value)` to identify arrays in decoded input and `naive.json.encode(value)` for JSON text. Empty Lua tables encode as objects. The host supplies `naive.version`.
+Use `naive.json.null` for explicit JSON null, `naive.json.is_array(value)` to identify arrays in decoded input, `naive.json.encode(value)` for JSON text and `naive.json.decode(text)` to read it. Empty Lua tables encode as objects. The host supplies `naive.version`.
 
 The [Rust transport](../crates/naive-backend/src/transport.rs) owns the subprocess, bounded channels and 60-second RPC deadlines. Streaming turns have no overall deadline. A fatal Lua or transport error disconnects that provider and fails its outstanding turns and history reads. Other providers keep running. Restart Naive to reconnect. Prompts are never retried automatically.
 
 Modules run as trusted local code with the user's privileges. A separate Lua state provides independent execution and globals. It does not sandbox the module. Keep callbacks short and avoid blocking I/O because all sessions on that provider share a worker.
 
+## Claude Code
+
+The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.claude.com/docs/en/headless) and its own sign-in. Your `CLAUDE.md`, settings, hooks, MCP servers and skills work as usual. Slash commands such as `/compact` go through the prompt.
+
+- **Processes.** Each conversation has one, which takes about two seconds to start and stays ready for the next prompt. Naive keeps the four idle ones used most recently, plus those with commands in the background. The others resume from disk.
+- **Options.** The models, their effort levels and your defaults come from the CLI, without a model turn. A new permission mode applies to the running process. Another model, effort or **Full access** restarts it, which stops its background commands. If the CLI rejects a mode, the turn fails instead of running with a different one.
+- **Approvals.** **Approve for this session** accepts the narrowest rule that Claude Code suggests. For an edit that is accepting every edit in the project.
+- **Questions and plans.** Each question is a request with its options. A plan appears as a message with three choices.
+- **History.** The CLI has no command for this, so the [reader](../runtime/lua/naive/backends/claude/history.lua) opens the file under `~/.claude/projects`. Its format is undocumented and can change with a release.
+
+**Not yet available.** You cannot type your own answer to a question or choose several options. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The work of subagents shows as one item.
+
 ## Verification
 
-Run `cargo test --locked -p naive-backend -p naive-cli -p naive-runtime -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-runtime/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.
+Run `cargo test --locked -p naive-backend -p naive-cli -p naive-runtime -p naive-client`. The [replay](../crates/naive-backend/src/replay.rs) checks interleaved Codex responses. The [Claude Code replay](../crates/naive-backend/src/claude_replay.rs) follows messages recorded from the CLI, and its [process test](../crates/naive-backend/tests/claude.rs) runs a stand-in for it. The [stdio test](../crates/naive-backend/tests/stdio.rs) replaces the program from Lua. The [configuration tests](../crates/naive-runtime/src/config/tests.rs) load a user module, submit a prompt and restore the saved provider after the default changes. The [live test](render.md#what-we-verified) requires explicit opt-in.

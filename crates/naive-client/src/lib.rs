@@ -92,6 +92,10 @@ pub enum Command {
         option: String,
         value: String,
     },
+    SetBackend {
+        session: SessionId,
+        backend: String,
+    },
     Submit,
     SubmitDraft(SessionId),
     Interrupt(RunId),
@@ -133,7 +137,8 @@ pub enum UiEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenIntent {
     Resume,
-    Create,
+    /// Use the default backend unless another one is named.
+    Create(Option<String>),
     Terminal(Vec<String>, Option<TerminalSplit>),
 }
 
@@ -332,6 +337,7 @@ impl App {
                     Command::SetDraft { .. }
                         | Command::ChangeDraft { .. }
                         | Command::SetOption { .. }
+                        | Command::SetBackend { .. }
                         | Command::Focus(_)
                         | Command::Alternate
                 ) | Msg::Resolved(_, Ok(_))
@@ -364,8 +370,11 @@ impl App {
                             redraw: true,
                         };
                     }
-                    (Ok(path), OpenIntent::Create) => {
+                    (Ok(path), OpenIntent::Create(backend)) => {
                         let session = self.workspace.create(path);
+                        if let Some(backend) = backend {
+                            self.workspace.set_backend(session, backend);
+                        }
                         let effect = self.focus(session);
                         self.focus_panel(self.panels.prompt());
                         self.mode = Mode::Insert;
@@ -826,6 +835,18 @@ impl App {
                     }
                 }
             }
+            Command::SetBackend { session, backend } => {
+                if self.backend(session) == backend || !self.claim(session) {
+                    return Effect::None;
+                }
+                if !self.workspace.set_backend(session, backend) {
+                    self.notice = Some("Start a new session to use another agent".into());
+                } else if let Some(error) = self.offline.get(self.backend(session)) {
+                    self.notice = Some(error.clone());
+                } else if self.capabilities(session).is_none() {
+                    return Effect::Connect(self.backend(session).to_owned());
+                }
+            }
             Command::Submit if self.field_focused() => {
                 return self.dispatch(Command::Input(self.panel(), InputAction::Submit));
             }
@@ -1219,7 +1240,7 @@ mod async_tests {
         app.discover();
         assert_eq!(app.mode(), Mode::Normal);
         assert_eq!(
-            app.resolve("/work/app".into(), OpenIntent::Create),
+            app.resolve("/work/app".into(), OpenIntent::Create(None)),
             Effect::Open(2, "/work/app".into())
         );
         let created = app.update(Msg::Resolved(2, Ok("/work/app".into())));
@@ -1254,7 +1275,7 @@ mod async_tests {
         dialog(&mut app);
         app.discover();
         assert_eq!(
-            app.resolve("/a".into(), OpenIntent::Create),
+            app.resolve("/a".into(), OpenIntent::Create(None)),
             Effect::Open(2, "/a".into())
         );
         dismiss(&mut app);

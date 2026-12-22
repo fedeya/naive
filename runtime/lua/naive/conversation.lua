@@ -27,6 +27,12 @@ function M.title(session)
     or session.preview or "New session"
 end
 
+---@param backend string
+---@return string
+function M.agent(backend)
+  return backend ~= "" and (backend:gsub("^%l", string.upper)) or "Agent"
+end
+
 ---@param item Naive.TurnItem
 ---@return Naive.Line
 local function summary(item)

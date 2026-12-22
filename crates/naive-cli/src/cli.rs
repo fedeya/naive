@@ -119,17 +119,15 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
             writeln!(out, "[ok] Config · {}", path.display())?;
         }
     }
-    let name = &config.backends.default;
-    let backend = config
-        .backends
-        .get(name)
-        .expect("validated default backend");
-    let program = backend
-        .program()
-        .map_err(|e| io::Error::other(format!("Backend {name} · {e}")))?;
-    match program {
-        Some(program) => check_program(out, &format!("Backend {name}"), &program)?,
-        None => writeln!(out, "[ok] Backend {name} · Lua only")?,
+    for name in config.backends.names() {
+        let backend = config.backends.get(name).expect("registered backend");
+        let program = backend
+            .program()
+            .map_err(|e| io::Error::other(format!("Backend {name} · {e}")))?;
+        match program {
+            Some(program) => check_program(out, &format!("Backend {name}"), &program)?,
+            None => writeln!(out, "[ok] Backend {name} · Lua only")?,
+        }
     }
     let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     check_program(out, "Shell", &shell)?;

@@ -4,11 +4,11 @@ Start `naive` once. From the same TUI, you can find a project on your machine, p
 
 ## Starting and returning
 
-On first launch, choose a project for a new session. Confirming a directory opens an empty prompt in insert mode. Sending the first prompt starts the Codex thread. Later launches [restore the last active session](persistence.md), draft, and reading position.
+On first launch, choose a project for a new session. Confirming a directory opens an empty prompt in insert mode. Sending the first prompt starts the conversation. Later launches [restore the last active session](persistence.md), draft, and reading position.
 
 The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions in a directory share one picker entry. Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
-The [default Lua sidebar](ui.md#lua-workspace) shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once Codex accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. You can [enable short English titles](../README.md#optional-ai-session-titles) in Lua. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+The [default Lua sidebar](ui.md#lua-workspace) shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once Codex accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, Codex then generates a [short English title](../README.md#ai-session-titles) in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
 ## Project sources
 
@@ -56,6 +56,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `y` or `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
 | `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. |
+| `<leader>ag` | `pickers.agent` | Choose the agent for a session without a conversation. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |
 | `<leader>aa` | `pickers.options()` | Choose an option, then its value. |
 | `q` | `quit` | Save and [detach this terminal](server.md). |

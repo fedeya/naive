@@ -2,6 +2,8 @@
 //! tasks, command queues, pending approvals or copies of provider messages.
 use std::path::PathBuf;
 
+use naive_core::Record;
+
 use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub struct SavedSession {
     /// Finished turns across every client.
     pub activity: usize,
     pub options: Settings,
+    pub backend: Option<String>,
 }
 
 /// Several clients can display a session, but only one can write to it. Calls
@@ -61,11 +64,14 @@ impl App {
     fn add(&mut self, record: SavedSession) -> SessionId {
         let id = self.workspace.restore(
             record.directory,
-            record.draft,
-            record.conversation,
-            record.title,
-            record.activity,
-            record.options,
+            Record {
+                draft: record.draft,
+                conversation: record.conversation,
+                title: record.title,
+                activity: record.activity,
+                options: record.options,
+                backend: record.backend,
+            },
         );
         if let Some(anchor) = record.anchor {
             self.anchors.insert(id, anchor);
@@ -89,11 +95,14 @@ impl App {
                     && let Some(id) = self.sessions().get(index).map(|s| s.id)
                     && self.workspace.sync(
                         id,
-                        record.draft,
-                        record.conversation,
-                        record.title,
-                        record.activity,
-                        record.options,
+                        Record {
+                            draft: record.draft,
+                            conversation: record.conversation,
+                            title: record.title,
+                            activity: record.activity,
+                            options: record.options,
+                            backend: record.backend,
+                        },
                     )
                 {
                     self.prune_views(id);
@@ -205,6 +214,7 @@ impl App {
                     conversation: s.conversation.clone(),
                     activity: s.activity,
                     options: s.options.clone(),
+                    backend: s.backend.clone(),
                     anchor: self.anchor(s.id),
                     anchor_item_id: self.anchor(s.id).and_then(|a| {
                         let index = a.item.checked_sub(1)?;
@@ -251,6 +261,7 @@ mod tests {
                     anchor_item_id: saved_id.map(String::from),
                     activity: 0,
                     options: Settings::new(),
+                    backend: None,
                 }],
                 active: Some(0),
                 previous: None,

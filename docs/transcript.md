@@ -82,7 +82,7 @@ The [formatters](../crates/naive-ui/src/text.rs) keep the source position of eve
 
 ## File edits
 
-The Codex adapter turns each `fileChange` into one item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff, with line numbers and colors. While an edit waits for approval, up to 16 rows of the diff stay above the request. New and deleted files appear as a diff of all their lines. The [decoder](../runtime/lua/naive/backends/codex/edit.lua) also serves history.
+Every changed file becomes an item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff, with line numbers and colors. While an edit waits for approval, up to 16 rows of the diff stay above the request. New and deleted files appear as a diff of all their lines. Codex reports several files as one item. The decoders for [Codex](../runtime/lua/naive/backends/codex/edit.lua) and [Claude Code](../runtime/lua/naive/backends/claude/tools.lua) also serve history. Claude Code sends the old and new text, so the adapter reads the file to show the preview with its line numbers.
 
 ## Verification and remaining work
 

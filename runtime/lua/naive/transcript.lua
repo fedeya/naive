@@ -37,6 +37,7 @@ local function tool(item, view)
 end
 
 register("command", tool)
+register("tool", tool)
 register("edit", tool)
 
 -- How to display the text of each kind. The others show it unchanged.

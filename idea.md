@@ -62,7 +62,7 @@ Keep the core small and stable. A primitive belongs here when several features n
 
 These ship with Naive. You can replace each one independently.
 
-- Direct agent adapters, starting with Codex. Later candidates include Claude Code, OpenCode, and a generic ACP adapter.
+- Direct agent adapters for Codex and Claude Code. Later candidates include OpenCode and a generic ACP adapter.
 - Global project and session pickers, an attention view, the transcript, the diff viewer, and the prompt editor.
 - Viewers for artifacts an agent delivers in a conversation. The [HTML viewer](./spikes/html/README.md) is the first experiment.
 - Session handoff to another backend.

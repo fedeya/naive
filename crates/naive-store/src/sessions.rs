@@ -20,6 +20,7 @@ struct SessionRow {
     native_id: Option<String>,
     activity: i64,
     options: String,
+    backend: Option<String>,
 }
 
 impl SessionRow {
@@ -51,6 +52,7 @@ impl SessionRow {
             activity: index(self.activity)?,
             options: serde_json::from_str(&self.options)
                 .map_err(|e| sqlx::Error::Decode(e.into()))?,
+            backend: self.backend,
         })
     }
 }
@@ -93,7 +95,7 @@ impl Store {
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
         sqlx::query_as::<_, SessionRow>(
             "SELECT s.id, s.directory, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
-                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.options
+                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.options, s.backend
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
         )
@@ -140,24 +142,26 @@ impl Store {
             let new = created.last().is_some_and(|(i, _)| *i == index);
             if self.locks.owned(index) {
                 if old.is_none_or(|o| {
-                    (&o.draft, &o.title, o.activity, &o.options)
+                    (&o.draft, &o.title, o.activity, &o.options, &o.backend)
                         != (
                             &record.draft,
                             &record.title,
                             record.activity,
                             &record.options,
+                            &record.backend,
                         )
                 }) {
                     let options = serde_json::to_string(&record.options)
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
                     sqlx::query(
-                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5 WHERE id=?1",
+                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6 WHERE id=?1",
                     )
                         .bind(id)
                         .bind(&record.draft)
                         .bind(&record.title)
                         .bind(integer(record.activity)?)
                         .bind(options)
+                        .bind(&record.backend)
                         .execute(&mut *tx)
                         .await?;
                 }

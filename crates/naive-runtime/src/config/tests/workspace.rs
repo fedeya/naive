@@ -344,7 +344,7 @@ fn resizing_a_custom_root_retires_the_field_without_touching_drafts() {
 fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     let mut runtime = parse("").unwrap().runtime;
     let mut app = App::default();
-    let open = app.resolve("/project".into(), naive_client::OpenIntent::Create);
+    let open = app.resolve("/project".into(), naive_client::OpenIntent::Create(None));
     let Effect::Open(token, _) = open else {
         panic!()
     };

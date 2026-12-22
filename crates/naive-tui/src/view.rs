@@ -567,10 +567,10 @@ fn field(frame: &mut Frame, input: &Input, area: Rect, hint: &str, focused: bool
 fn status_line(frame: &mut Frame, app: &App, area: Rect, visual: bool) {
     let mode = app.float().map_or(app.mode(), |float| float.mode);
     let (mode, color) = match mode {
-        Mode::Normal if visual => (" VISUAL ", SKY),
-        Mode::Normal => (" NORMAL ", MINT),
-        Mode::Insert => (" INSERT ", LILAC),
-        Mode::Terminal => (" TERMINAL ", SKY),
+        Mode::Normal if visual => (" VISUAL ", LILAC),
+        Mode::Normal => (" NORMAL ", SKY),
+        Mode::Insert => (" INSERT ", MINT),
+        Mode::Terminal => (" TERMINAL ", AMBER),
     };
     let pending = app
         .sessions()

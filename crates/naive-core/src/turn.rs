@@ -230,9 +230,10 @@ impl Action {
 
 impl Session {
     pub fn provider_or<'a>(&'a self, default: &'a str) -> &'a str {
-        self.conversation
-            .as_ref()
-            .map_or(default, |r| r.provider.as_str())
+        let linked = self.conversation.as_ref().map(|r| &r.provider);
+        linked
+            .or(self.backend.as_ref())
+            .map_or(default, |name| name)
     }
 
     pub fn latest(&self) -> Option<&Turn> {

@@ -1,25 +1,39 @@
-//! Explicit opt-in smoke test. Uses a signed-in local Codex and real model turns.
+//! Explicit opt-in smoke tests. Each one uses a signed-in local agent and real model turns.
 use naive_backend::{Event, Host, Registry};
-use naive_core::{Action, AgentEvent, Change, Outcome, SessionId, Status, Workspace};
+use naive_core::{Action, AgentEvent, Change, Outcome, Record, SessionId, Status, Workspace};
 use std::time::Duration;
 use tokio::{sync::mpsc, time::timeout};
 
 #[tokio::test]
 #[ignore = "runs three model turns and saves two threads in the current Codex profile"]
-async fn two_projects_and_followup() {
+async fn codex_two_projects_and_followup() {
+    two_projects_and_followup("codex", &[]).await;
+}
+
+#[tokio::test]
+#[ignore = "runs three model turns and saves two conversations in the current Claude Code profile"]
+async fn claude_two_projects_and_followup() {
+    two_projects_and_followup("claude", &[("model", "haiku"), ("reasoning", "low")]).await;
+}
+
+async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
     let root = tempfile::tempdir().unwrap();
     let mut workspace = Workspace::default();
     let [a, b] = ["a", "b"].map(|name| {
         let path = root.path().join(name);
         std::fs::create_dir(&path).unwrap();
-        workspace.open(path.canonicalize().unwrap())
+        let id = workspace.open(path.canonicalize().unwrap());
+        for (option, value) in options {
+            workspace.set_option(id, (*option).into(), (*value).into());
+        }
+        id
     });
     let (mut host, mut stream) = start();
     for (session, text) in [
         (a, "Without tools, reply with only the word ORCHID."),
         (b, "Without tools, reply with only the word MAPLE."),
     ] {
-        submit(&mut workspace, &mut host, session, text);
+        submit(&mut workspace, &mut host, backend, session, text);
     }
     drain(&mut workspace, &mut stream).await;
     assert_reply(&workspace, a, "ORCHID");
@@ -32,18 +46,21 @@ async fn two_projects_and_followup() {
     for old in workspace.sessions() {
         restored.restore(
             old.directory.clone(),
-            old.draft.clone(),
-            old.conversation.clone(),
-            old.title.clone(),
-            old.activity,
-            old.options.clone(),
+            Record {
+                draft: old.draft.clone(),
+                conversation: old.conversation.clone(),
+                title: old.title.clone(),
+                activity: old.activity,
+                options: old.options.clone(),
+                backend: old.backend.clone(),
+            },
         );
     }
     drop(workspace);
     let mut workspace = restored;
     let (mut host, mut stream) = start();
     for id in [b, a] {
-        host.send("codex", workspace.load_history(id).unwrap())
+        host.send(backend, workspace.load_history(id).unwrap())
             .unwrap();
     }
     for _ in 0..2 {
@@ -59,6 +76,7 @@ async fn two_projects_and_followup() {
     submit(
         &mut workspace,
         &mut host,
+        backend,
         a,
         "Without tools, repeat the word you replied with before. Only that word.",
     );
@@ -71,9 +89,9 @@ async fn two_projects_and_followup() {
     host.shutdown().await;
 }
 
-fn submit(workspace: &mut Workspace, host: &mut Host, id: SessionId, text: &str) {
+fn submit(workspace: &mut Workspace, host: &mut Host, backend: &str, id: SessionId, text: &str) {
     workspace.set_draft(id, text.into()).unwrap();
-    host.send("codex", Action::Submit(workspace.submit(id).unwrap()))
+    host.send(backend, Action::Submit(workspace.submit(id).unwrap()))
         .unwrap();
 }
 
@@ -122,7 +140,7 @@ fn start() -> (Host, mpsc::Receiver<Event>) {
 
 async fn agent(stream: &mut mpsc::Receiver<Event>) -> AgentEvent {
     loop {
-        match stream.recv().await.expect("App Server disconnected") {
+        match stream.recv().await.expect("agent disconnected") {
             Event::Agent(event) => return event,
             Event::Capabilities(..) | Event::Options(..) => continue,
             Event::Disconnected(_, reason) => panic!("{reason}"),
