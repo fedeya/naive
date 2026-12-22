@@ -275,6 +275,47 @@ fn the_picker_needs_a_session() {
 }
 
 #[test]
+fn the_revision_advances_only_with_the_conversation() {
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local id = naive.sessions.list()[1].id
+          local latest = naive.sessions.turns(id, { items = 1 })[1]
+          naive.notify(naive.sessions.revision(id) .. "|" .. #latest.items .. latest.items[1].id)
+        end)"#,
+    )
+    .unwrap();
+    let key = window_key(&config.keymap, "P");
+    let (_, mut app, _) = restored(1);
+    let mut runtime = config.runtime;
+    let mut read = |app: &mut App| {
+        run(&mut runtime, app, key.clone());
+        app.notice().unwrap().to_owned()
+    };
+    let first = read(&mut app);
+    assert!(first.ends_with("|1reply"), "{first}");
+    let session = app.sessions()[0].id;
+    let text = "next".into();
+    app.dispatch(Command::SetDraft { session, text });
+    assert_eq!(read(&mut app), first);
+    app.dispatch(Command::Submit);
+    let run = RunId { session, index: 1 };
+    let mut last = app.sessions()[0].revision;
+    for change in [
+        Change::Started(conversation(1)),
+        Change::Delta {
+            item: "live".into(),
+            text: "one".into(),
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        app.update(Msg::Agent(AgentEvent::Turn { run, change }));
+        assert!(app.sessions()[0].revision > last);
+        last = app.sessions()[0].revision;
+    }
+}
+
+#[test]
 fn turns_leave_out_tool_output_unless_requested() {
     let config = parse(
         r#"

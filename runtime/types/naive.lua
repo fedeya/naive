@@ -73,7 +73,8 @@
 
 ---@class Naive.Sessions
 ---@field list fun(): Naive.Session[] In creation order.
----@field turns fun(id: Naive.SessionId, opts?: {last?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set output for the text of tools.
+---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
+---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
 ---@field create fun(opts: {cwd: string, project?: string, backend?: string, prepare?: boolean}) Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to open it now and let `require("naive.checkouts").create` find the directory.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.

@@ -45,11 +45,18 @@ local function summary(item)
   return { ui.span("▸ " .. item.title, "muted") }
 end
 
--- The end of a conversation, with each tool on one line.
+-- A dialog renders in every frame, also while an agent writes. Formatting takes
+-- most of that time, so keep the rows of the replies in the latest preview.
+---@type {width: integer, format: string?, rows: table<string, Naive.Line[]>}
+local formatted = { width = 0, rows = {} }
+
 ---@param session Naive.Session
----@param size Naive.PreviewSize
+---@param width integer
 ---@return Naive.Lines
-function M.preview(session, size)
+local function preview(session, width)
+  local format = naive.transcript.formats.message
+  local known = formatted.width == width and formatted.format == format and formatted.rows or {}
+  formatted = { width = width, format = format, rows = {} }
   ---@type Naive.Line[]
   local lines = {}
   ---@param text string
@@ -69,7 +76,7 @@ function M.preview(session, size)
     previous = kind
   end
 
-  local turns, reason = naive.sessions.turns(session.id, { last = 4 })
+  local turns, reason = naive.sessions.turns(session.id, { last = 4, items = 100 })
   if not turns then
     if reason and reason ~= "loading" then return { { ui.span(reason, "warning") } } end
     return { { ui.span("Loading conversation…", "muted") } }
@@ -86,8 +93,9 @@ function M.preview(session, size)
         lines[#lines + 1] = summary(item)
       elseif item.text and item.text:find("%S") then
         block("message")
-        if naive.transcript.formats.message == "markdown" then
-          local rows = ui.markdown(item.text, size.width)
+        if format == "markdown" then
+          local rows = known[item.text] or ui.markdown(item.text, width)
+          formatted.rows[item.text] = rows
           table.move(rows, 1, #rows, #lines + 1, lines)
         else
           add(item.text, "text")
@@ -107,6 +115,22 @@ function M.preview(session, size)
   if #lines == 0 then return { { ui.span("No messages yet.", "muted") } } end
   -- Floats paint a limited number of lines, and the last ones matter here.
   return table.move(lines, math.max(1, #lines - 499), #lines, 1, {})
+end
+
+---@type {id: Naive.SessionId, revision: integer, width: integer, lines: Naive.Lines}?
+local latest
+
+-- The end of a conversation, with each tool on one line. The result stays the
+-- same table until the conversation changes.
+---@param session Naive.Session
+---@param size Naive.PreviewSize
+---@return Naive.Lines
+function M.preview(session, size)
+  local id, width, revision = session.id, size.width, naive.sessions.revision(session.id)
+  if not latest or latest.id ~= id or latest.revision ~= revision or latest.width ~= width then
+    latest = { id = id, revision = revision, width = width, lines = preview(session, width) }
+  end
+  return latest.lines
 end
 
 return M
