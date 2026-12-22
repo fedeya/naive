@@ -51,6 +51,16 @@ impl UserData for Process {
             push(lua, Output::Process(process::Request::Close(process.0)));
             Ok(())
         });
+        methods.add_method("close_after", |lua, process, ms: u64| {
+            push(
+                lua,
+                Output::Process(process::Request::CloseAfter(
+                    process.0,
+                    std::time::Duration::from_millis(ms),
+                )),
+            );
+            Ok(())
+        });
         methods.add_method("kill", |lua, process, ()| {
             push(lua, Output::Process(process::Request::Kill(process.0)));
             Ok(())
@@ -62,9 +72,15 @@ fn spawn(lua: &Lua, (argv, options): (Vec<String>, Table)) -> Result<Process> {
     if argv.first().is_none_or(|program| program.is_empty()) {
         return Err(mlua::Error::runtime("Expected a program and its arguments"));
     }
-    let callbacks = (options.get("on_message")?, options.get("on_exit")?);
+    let (callback, plain_text) = match (options.get("on_message")?, options.get("on_line")?) {
+        (Some(message), None) => (message, false),
+        (None, Some(line)) => (line, true),
+        _ => return Err(mlua::Error::runtime("Provide either on_message or on_line")),
+    };
+    let callbacks = (callback, options.get("on_exit")?);
     let spec = process::Spec {
         argv,
+        plain_text,
         cwd: options.get("cwd")?,
         env: options.get::<Option<_>>("env")?.unwrap_or_default(),
     };
@@ -98,6 +114,7 @@ struct Run {
     id: RunId,
     provider: String,
     expected: Option<String>,
+    title_seed: Option<String>,
     respond: bool,
     legacy_decline: bool,
     // Empty entries reserve answered IDs until the end of the run.
@@ -217,15 +234,17 @@ impl Run {
 impl UserData for Run {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("session", |_, run| Ok(run.id.session.index()));
+        fields.add_field_method_get("wants_title", |_, run| Ok(run.title_seed.is_some()));
     }
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("started", |lua, run, native_id: String| {
+        methods.add_method_mut("started", |lua, run, native_id: String| {
             if native_id.is_empty() || run.expected.as_ref().is_some_and(|id| id != &native_id) {
                 return Err(mlua::Error::runtime(
                     "Backend returned a different conversation",
                 ));
             }
+            run.expected = Some(native_id.clone());
             run.emit(
                 lua,
                 Change::Started(ConversationRef {
@@ -233,6 +252,26 @@ impl UserData for Run {
                     native_id,
                 }),
             )
+        });
+        methods.add_method_mut("title", |lua, run, text: String| {
+            if let Some(native_id) = &run.expected
+                && let Some(title) = crate::title::valid_title(&text)
+                && let Some(seed) = run.title_seed.take()
+            {
+                push(
+                    lua,
+                    Output::Event(AgentEvent::Title {
+                        session: run.id.session,
+                        conversation: ConversationRef {
+                            provider: run.provider.clone(),
+                            native_id: native_id.clone(),
+                        },
+                        seed,
+                        title,
+                    }),
+                );
+            }
+            Ok(())
         });
         methods.add_method("item", |lua, run, spec: Table| {
             run.emit(lua, Change::Item(snapshot(lua, spec)?))
@@ -373,9 +412,9 @@ impl Protocol {
             Ok(())
         })?;
         let (rpc, receive): (Table, Function) = lua
-            .load(include_str!("../../../runtime/lua/naive/rpc.lua"))
-            .set_name("naive.rpc")
-            .eval::<Function>()?
+            .globals()
+            .get::<Function>("require")?
+            .call::<Function>("naive.rpc")?
             .call(send)?;
         let command = module.get("command")?;
         let api = module.get::<Function>("connect")?.call::<Table>(rpc)?;
@@ -396,6 +435,7 @@ impl Protocol {
         let respond = check("respond")?;
         let legacy_decline = check("decline")? && !respond;
         let capabilities = Capabilities {
+            title_job: module.get::<Option<Function>>("title")?.is_some(),
             history: check("history")?,
             interrupt: check("interrupt")?,
             steer: check("steer")?,
@@ -501,6 +541,7 @@ impl Protocol {
                     id: s.run,
                     provider: self.provider.clone(),
                     expected: native_id.clone(),
+                    title_seed: s.title_seed,
                     requests: HashMap::new(),
                     respond: self.capabilities.respond,
                     legacy_decline: self.legacy_decline,
@@ -529,6 +570,7 @@ impl Protocol {
             }
             Action::LoadHistory {
                 session,
+                directory,
                 conversation,
                 cursor,
                 limit,
@@ -558,7 +600,7 @@ impl Protocol {
                     },
                 )?;
                 if let Some(load) = self.api.get::<Option<Function>>("history")? {
-                    load.call::<()>((native_id, done, cursor, limit))?;
+                    load.call::<()>((native_id, done, cursor, limit, directory.to_str()))?;
                 } else {
                     done.call::<()>((mlua::Value::Nil, "Backend does not support history"))?;
                 }
@@ -636,3 +678,7 @@ mod replay;
 #[cfg(test)]
 #[path = "claude_replay.rs"]
 mod claude_replay;
+
+#[cfg(test)]
+#[path = "opencode_replay.rs"]
+mod opencode_replay;

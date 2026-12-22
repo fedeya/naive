@@ -262,6 +262,7 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
         request.effect,
         Effect::Agent(Action::LoadHistory {
             session,
+            directory: "/work/app-1".into(),
             cursor: None,
             limit: 0,
             conversation: reference("codex", "a")
@@ -603,6 +604,7 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     let conversation = reference("codex", "thread");
     let load = Effect::Agent(Action::LoadHistory {
         session: b.app.sessions()[0].id,
+        directory: "/work".into(),
         cursor: None,
         limit: 50,
         conversation: conversation.clone(),

@@ -109,7 +109,11 @@ fn parse_title(bytes: &[u8]) -> Option<String> {
         return None;
     }
     let value = value.get("structured_output").unwrap_or(&value);
-    let title = value.get("title")?.as_str()?.trim();
+    valid_title(value.get("title")?.as_str()?)
+}
+
+pub(crate) fn valid_title(title: &str) -> Option<String> {
+    let title = title.trim();
     if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
         return None;
     }
