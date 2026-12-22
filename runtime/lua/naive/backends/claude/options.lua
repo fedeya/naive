@@ -2,26 +2,38 @@
 local worker = naive --[[@as Naive.Worker]]
 local M = {}
 
--- The IDs are the CLI's own permission modes.
----@type Naive.OptionChoice[]
+---@class Naive.ClaudePermission
+---@field id string
+---@field mode string The CLI's own name.
+---@field label string
+---@field detail string
+
+-- Levels that Codex also has share its IDs, so one default can cover both.
+---@type Naive.ClaudePermission[]
 local permissions = {
-  { id = "manual", label = "Ask", detail = "Asks before edits and commands" },
-  { id = "acceptEdits", label = "Edit project", detail = "Edits files, asks for other commands" },
-  { id = "plan", label = "Plan", detail = "Proposes a plan before changing anything" },
-  { id = "auto", label = "Auto", detail = "Claude Code checks each action by itself" },
-  { id = "bypassPermissions", label = "Full access", detail = "No questions" },
+  { id = "read-only", mode = "manual", label = "Read only", detail = "Asks before edits and commands" },
+  { id = "workspace", mode = "acceptEdits", label = "Edit project", detail = "Edits files, asks for other commands" },
+  { id = "plan", mode = "plan", label = "Plan", detail = "Proposes a plan before changing anything" },
+  { id = "auto", mode = "auto", label = "Auto", detail = "Claude Code checks each action by itself" },
+  { id = "full", mode = "bypassPermissions", label = "Full access", detail = "No questions" },
 }
+M.default_permission = "read-only"
 
 ---@param value unknown
----@return string?
-local function mode(value)
+---@return unknown
+function M.mode(value)
   -- The protocol still uses the original name of this mode.
-  if value == "default" then value = "manual" end
-  for _, choice in ipairs(permissions) do
-    if choice.id == value then return choice.id end
+  return value == "default" and "manual" or value
+end
+
+---@param key "id"|"mode"
+---@param value unknown
+---@return Naive.ClaudePermission?
+local function find(key, value)
+  for _, permission in ipairs(permissions) do
+    if permission[key] == value then return permission end
   end
 end
-M.mode = mode
 
 ---@param value unknown
 ---@return string?
@@ -29,10 +41,19 @@ local function str(value)
   return type(value) == "string" and value ~= "" and value or nil
 end
 
----@param default? string
+---@param configured unknown The mode from the user's settings.
 ---@return Naive.OptionSpec
-local function permission_spec(default)
-  return { id = "permissions", name = "Permissions", default = default or "manual", choices = permissions }
+local function permission_spec(configured)
+  local default = find("mode", M.mode(configured))
+  ---@type Naive.OptionChoice[]
+  local choices = {}
+  for _, permission in ipairs(permissions) do
+    choices[#choices + 1] = { id = permission.id, label = permission.label, detail = permission.detail }
+  end
+  return {
+    id = "permissions", name = "Permissions",
+    default = default and default.id or M.default_permission, choices = choices,
+  }
 end
 
 ---@param levels unknown
@@ -78,7 +99,7 @@ local function specs(reply, settings)
     table.insert(models, 1, { id = wanted, detail = "From your Claude Code settings" })
     listed = true
   end
-  local permission = permission_spec(mode(reply.current_permission_mode))
+  local permission = permission_spec(reply.current_permission_mode)
   if #models == 0 then return { permission } end
   return {
     { id = "model", name = "Model", default = listed and wanted or current, choices = models }, permission,
@@ -119,7 +140,7 @@ end
 ---@param options table<string, string>
 ---@return string? problem
 function M.problem(options)
-  if options.permissions and not mode(options.permissions) then
+  if options.permissions and not find("id", options.permissions) then
     return "Unknown Claude Code permissions · " .. options.permissions
   end
 end
@@ -127,19 +148,19 @@ end
 ---@class Naive.ClaudeLaunch
 ---@field args string[]
 ---@field key string A running process with another key cannot take the turn.
----@field mode string
+---@field mode string The permission mode of the CLI.
 
 ---@param options table<string, string>
 ---@return Naive.ClaudeLaunch
 function M.launch(options)
-  local permission = mode(options.permissions) or "manual"
-  local args = { "--permission-mode", permission }
+  local mode = assert(find("id", options.permissions or M.default_permission)).mode
+  local args = { "--permission-mode", mode }
   local effort = options.reasoning ~= "default" and options.reasoning or nil
   if options.model then table.move({ "--model", options.model }, 1, 2, #args + 1, args) end
   if effort then table.move({ "--effort", effort }, 1, 2, #args + 1, args) end
-  local full = permission == "bypassPermissions" and "full" or ""
+  local full = mode == "bypassPermissions" and "full" or ""
   return {
-    args = args, mode = permission,
+    args = args, mode = mode,
     key = table.concat({ options.model or "", effort or "", full }, "\n"),
   }
 end

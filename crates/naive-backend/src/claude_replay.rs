@@ -364,7 +364,7 @@ fn questions_and_plans_become_requests() {
     agent.respond("approve");
     assert_eq!(agent.decision()["updatedPermissions"][0]["mode"], "default");
     agent.finish();
-    // The session still says "Ask", so the next prompt sets it again.
+    // The session still says "Read only", so the next prompt sets it again.
     agent.submit("next");
     assert_eq!(
         agent.sent.last().unwrap()["request"]["subtype"],
@@ -423,7 +423,7 @@ fn new_options_apply_before_the_prompt_or_fail_the_turn() {
             .workspace
             .set_option(session, option.into(), value.into());
     };
-    set(&mut agent, "permissions", "acceptEdits");
+    set(&mut agent, "permissions", "workspace");
     let count = agent.sent.len();
     agent.submit("two");
     assert_eq!(
@@ -445,7 +445,7 @@ fn new_options_apply_before_the_prompt_or_fail_the_turn() {
     agent.finish();
 
     // Full access, a model and an effort need another process.
-    set(&mut agent, "permissions", "bypassPermissions");
+    set(&mut agent, "permissions", "full");
     set(&mut agent, "model", "haiku");
     set(&mut agent, "reasoning", "low");
     let count = agent.sent.len();

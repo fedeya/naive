@@ -140,7 +140,7 @@ async fn options_come_from_the_cli_and_the_user_settings() {
     assert!(model.choices[1].options.is_empty());
     assert_eq!(
         (permissions.default.as_str(), ids(permissions)[0].as_str()),
-        ("plan", "manual")
+        ("plan", "read-only")
     );
     drop(events);
     host.shutdown().await;

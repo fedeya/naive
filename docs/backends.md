@@ -89,8 +89,11 @@ For each option, Naive uses the first value the backend offers from this list.
 
 1. The value chosen for the session, saved in SQLite.
 2. The default from `naive.backends.setup(name, { effort = "high" })` in `init.lua`.
-3. The option's `default`.
-4. The first choice.
+3. The default for every backend, from `naive.backends.setup("*", { effort = "high" })`.
+4. The option's `default`.
+5. The first choice.
+
+Reuse the IDs of the bundled adapters where the meaning matches, so that a default for every backend also reaches yours. Both use `model`, `reasoning` and `permissions`, with the levels `read-only`, `workspace` and `full`.
 
 The connection opens when a session without a conversation gets focus, so the options are ready before the first prompt. If a prompt leaves before the backend publishes them, `submit` receives the saved and configured values unchecked. Validate any value that grants permissions and fail the turn if it is unknown.
 

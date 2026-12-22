@@ -145,6 +145,52 @@ async fn version_one_migrates_in_place_and_can_save_a_title_without_changing_the
 }
 
 #[tokio::test]
+async fn claude_permissions_keep_their_meaning_under_the_shared_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut connection = connect(dir.path()).await;
+    for migration in MIGRATOR.iter().filter(|m| m.version < 10) {
+        sqlx::raw_sql(migration.sql.clone())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        r#"INSERT INTO sessions(id, directory, draft, backend, options) VALUES
+         (0, x'2f', '', 'claude', '{"model":"opus","permissions":"manual"}'),
+         (1, x'2f', '', NULL, '{"permissions":"acceptEdits"}'),
+         (2, x'2f', '', NULL, '{"permissions":"bypassPermissions"}'),
+         (3, x'2f', '', 'claude', '{"permissions":"plan"}'),
+         (4, x'2f', '', 'other', '{"permissions":"manual"}'),
+         (5, x'2f', '', 'claude', '{"model":"opus"}');
+         INSERT INTO conversations(id, session_id, provider, native_id)
+         VALUES(1, 1, 'claude', 'a'), (2, 2, 'other', 'b');
+         UPDATE sessions SET active_conversation_id=id WHERE id IN (1, 2);"#,
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/010_claude_permissions.sql"))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    let options: Vec<String> = sqlx::query_scalar("SELECT options FROM sessions ORDER BY id")
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(
+        options,
+        [
+            r#"{"model":"opus","permissions":"read-only"}"#,
+            r#"{"permissions":"workspace"}"#,
+            r#"{"permissions":"bypassPermissions"}"#,
+            r#"{"permissions":"plan"}"#,
+            r#"{"permissions":"manual"}"#,
+            r#"{"model":"opus"}"#,
+        ]
+    );
+}
+
+#[tokio::test]
 async fn failed_upgrade_rolls_back_the_legacy_import() {
     let dir = tempfile::tempdir().unwrap();
     legacy_database(dir.path(), 1).await;
