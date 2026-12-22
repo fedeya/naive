@@ -73,6 +73,7 @@ impl InputSpec {
                 controls: controls.keys().copied().collect(),
                 placeholder: text(node, "placeholder", &title)?,
                 border: node.get("border")?,
+                padded: vim && node.get("padded")?,
                 label: text(node, "label", "")?,
                 badge,
                 hint: text(node, "hint", "")?,

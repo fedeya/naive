@@ -45,7 +45,7 @@ struct Renderer<'a> {
 }
 
 struct Code<'a> {
-    diff: bool,
+    language: String,
     runs: Vec<Run<'a>>,
 }
 
@@ -148,11 +148,13 @@ impl<'a> Renderer<'a> {
                 self.flush(range.start);
                 self.separate();
                 let language = match &kind {
-                    CodeBlockKind::Fenced(info) => info.split([' ', ',']).next().unwrap_or(""),
+                    CodeBlockKind::Fenced(info) => {
+                        info.split([' ', ',', '\t']).next().unwrap_or("")
+                    }
                     CodeBlockKind::Indented => "",
                 };
                 self.code = Some(Code {
-                    diff: matches!(language, "diff" | "patch"),
+                    language: language.to_ascii_lowercase(),
                     runs: vec![],
                 });
             }
@@ -338,9 +340,15 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn block(&mut self, runs: &[Run], source: usize, code: Option<&Code>) {
+    fn block(&mut self, runs: &[Run], source: usize, code: Option<&str>) {
         let (first, rest) = self.prefixes();
-        let glyphs = glyphs(runs);
+        let mut glyphs = glyphs(runs);
+        let is_diff = matches!(code, Some("diff" | "patch"));
+        if let Some(language) = code
+            && !is_diff
+        {
+            super::syntax::highlight(&mut glyphs, language);
+        }
         // Code has a margin on both sides of its background.
         let margin = usize::from(code.is_some());
         let room = self.width.saturating_sub(cells(&rest) + 2 * margin).max(1);
@@ -348,13 +356,13 @@ impl<'a> Renderer<'a> {
         for (index, range) in wrap(&glyphs, room, code.is_none()).into_iter().enumerate() {
             let at = glyphs.get(range.start).map_or(source, |g| g.source);
             // A wrapped line keeps the color of its first row.
-            if range.start == 0 || glyphs[range.start - 1].text == "\n" {
+            if is_diff && (range.start == 0 || glyphs[range.start - 1].text == "\n") {
                 let sign = glyphs.get(range.start).map(|g| g.text);
-                diff = code.filter(|c| c.diff).and(match sign {
+                diff = match sign {
                     Some("+") => Some("added"),
                     Some("-") => Some("removed"),
                     _ => None,
-                });
+                };
             }
             let line = glyphs[range].iter().map(|g| (g.text, g.style));
             let margin = [(" ", TextStyle::default())].into_iter().take(margin);
@@ -368,15 +376,14 @@ impl<'a> Renderer<'a> {
     }
 
     fn code_block(&mut self, mut code: Code<'a>, source: usize) {
-        let mut runs = std::mem::take(&mut code.runs);
         // The line break before the closing fence is not part of the code.
-        if let Some(last) = runs.last_mut() {
+        if let Some(last) = code.runs.last_mut() {
             let text = last.text.strip_suffix('\n').unwrap_or(&last.text);
             let end = text.strip_suffix('\r').unwrap_or(text).len();
             last.source.end -= (last.text.len() - end).min(last.source.len());
             last.text = last.text[..end].to_owned().into();
         }
-        self.block(&runs, source, Some(&code));
+        self.block(&code.runs, source, Some(&code.language));
     }
 
     fn draw_table(&mut self, table: Table, source: usize) {
@@ -485,6 +492,34 @@ mod tests {
         let rows = TextFormat::Markdown.rows(text, width);
         ordered(&rows);
         rows
+    }
+
+    #[test]
+    fn syntax_survives_streaming_wrapping_and_nested_markdown() {
+        let text = "> ```RS,ignore\n> fn log() {\n>     /* e\u{301}🍊\n>     still a comment */\n>     let n = 42;\n> }";
+        for suffix in ["", "\n> ```"] {
+            let rows = render(&format!("{text}{suffix}"), 18);
+            let spans = || rows.iter().flat_map(TextRow::spans);
+            assert!(spans().any(|(s, style)| s == "fn" && style.tone == "special"));
+            assert!(spans().any(|(s, style)| s == "42" && style.tone == "warning"));
+            assert!(spans().any(|(s, style)| s.contains("still") && style.italic));
+            assert!(spans().any(|(s, style)| s.contains("e\u{301}🍊") && style.italic));
+            let last = rows.last().unwrap();
+            assert_eq!(last.offset, text.find('}').unwrap() + 1);
+            assert!(rows.iter().all(|r| r.background == Some("code")));
+        }
+    }
+
+    #[test]
+    fn unknown_fences_keep_plain_text_and_language_aliases_work() {
+        for language in ["", "unknown", "python", "Py"] {
+            let rows = render(&format!("```{language}\nreturn\t\"é\"\x1b"), 40);
+            assert_eq!(texts(&rows), [" return    \"é\"�"]);
+            let colored = rows[0]
+                .spans()
+                .any(|(s, style)| s.contains("é") && style.tone == "accent");
+            assert_eq!(colored, matches!(language, "python" | "Py"));
+        }
     }
 
     #[test]

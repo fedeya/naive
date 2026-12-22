@@ -4,11 +4,16 @@ use std::collections::{BTreeSet, HashMap};
 
 use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
 use naive_ui::{TextFormat, TextRow, Workspace};
-use ratatui::{Frame, layout::Rect, style::Stylize, text::Line};
+use ratatui::{
+    Frame,
+    layout::{Margin, Rect},
+    style::Stylize,
+    text::Line,
+};
 
 use crate::{
     input::{Hits, Scroll, WHEEL, wheel_steps},
-    view::{AMBER, LILAC, MINT, SELECTED, background_color, span_color, text_span},
+    view::{AMBER, MUTED, PROMPT, SELECTED, background_color, span_color, text_span},
 };
 
 #[derive(Default)]
@@ -32,6 +37,13 @@ struct Layout {
 struct Row {
     anchor: Anchor,
     line: TextRow,
+    prompt: Option<PromptLine>,
+}
+
+enum PromptLine {
+    Padding,
+    First,
+    Continued,
 }
 
 impl Row {
@@ -39,18 +51,20 @@ impl Row {
         Self {
             anchor,
             line: TextRow::plain(anchor.offset, text),
+            prompt: None,
         }
     }
 }
 
 /// Place formatted text inside an item.
-fn body(at: Anchor, text: &str, format: TextFormat, width: usize) -> impl Iterator<Item = Row> {
-    format.rows(text, width).into_iter().map(move |line| Row {
+fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
+    lines.into_iter().map(move |line| Row {
         anchor: Anchor {
             offset: line.offset,
             ..at
         },
         line,
+        prompt: None,
     })
 }
 
@@ -70,15 +84,14 @@ impl Layout {
                     item: 0,
                     offset: 0,
                 };
-                // The space between turns belongs to the end of the previous one.
-                if let Some(last) = self.rows.last().map(|row| row.anchor) {
-                    let offset = last.offset + 1;
-                    let gap = Anchor { offset, ..last };
+                if let Some(last) = self.rows.last().filter(|row| !row.line.text.is_empty()) {
+                    let gap = Anchor {
+                        offset: last.anchor.offset + 1,
+                        ..last.anchor
+                    };
                     self.rows.push(Row::plain(gap, String::new()));
                 }
-                self.rows.push(Row::plain(anchor, "You".into()));
-                let format = ui.transcript_format("prompt");
-                self.rows.extend(body(anchor, &turn.prompt, format, width));
+                prompt(&mut self.rows, anchor, &turn.prompt, width, ui);
                 self.rows.len()
             });
             for (index, item) in turn.items.iter().enumerate() {
@@ -91,12 +104,13 @@ impl Layout {
                 {
                     self.tools.insert(anchor);
                 }
+                let after_prompt = index == 0 || turn.items[index - 1].info.kind == "prompt";
                 if index == self.active.len() {
-                    append_item(&mut self.rows, anchor, item, session, width, ui);
+                    append_item(&mut self.rows, anchor, item, after_prompt, width, ui);
                     self.active.push((item.revision, self.rows.len() - start));
                 } else if self.active[index].0 != item.revision {
                     let mut replacement = Vec::new();
-                    append_item(&mut replacement, anchor, item, session, width, ui);
+                    append_item(&mut replacement, anchor, item, after_prompt, width, ui);
                     let end = start + self.active[index].1;
                     self.active[index] = (item.revision, replacement.len());
                     self.rows.splice(start..end, replacement);
@@ -112,6 +126,36 @@ impl Layout {
     }
 }
 
+/// The top padding owns offset zero for turn navigation. Keep the message's
+/// byte offsets intact and put the bottom padding and gap after its final row.
+fn prompt(rows: &mut Vec<Row>, anchor: Anchor, text: &str, width: usize, ui: &impl Workspace) {
+    let format = ui.transcript_format("prompt");
+    let lines = format.message_rows(text, width.saturating_sub(2));
+    let offset = lines.last().map_or(1, |line| line.offset + 1);
+    let padding = |offset| Row {
+        anchor: Anchor { offset, ..anchor },
+        line: TextRow::plain(offset, String::new()),
+        prompt: Some(PromptLine::Padding),
+    };
+    rows.push(padding(0));
+    for (i, mut row) in body(anchor, lines).enumerate() {
+        row.prompt = Some(if i == 0 {
+            PromptLine::First
+        } else {
+            PromptLine::Continued
+        });
+        rows.push(row);
+    }
+    rows.push(padding(offset));
+    rows.push(Row::plain(
+        Anchor {
+            offset: offset + 1,
+            ..anchor
+        },
+        String::new(),
+    ));
+}
+
 /// Enough of a pending change to judge it without expanding the item.
 const DIFF_PREVIEW: usize = 16;
 
@@ -120,19 +164,24 @@ fn append_item(
     rows: &mut Vec<Row>,
     anchor: Anchor,
     item: &Item,
-    session: &Session,
+    after_prompt: bool,
     width: usize,
     ui: &impl Workspace,
 ) {
+    if item.info.kind == "prompt" {
+        prompt(rows, anchor, &item.text, width, ui);
+        return;
+    }
     let format = ui.transcript_format(&item.info.kind);
-    if !item.info.is_tool() {
-        let label = if item.info.kind == "prompt" {
-            "You".into()
+    if item.info.kind == "message" {
+        let mut lines = format.message_rows(&item.text, width);
+        if after_prompt {
+            // The prompt already supplies the gap. Block motion needs offset zero.
+            lines[0].offset = 0;
         } else {
-            crate::view::backend_label(session.provider_or("Agent"))
-        };
-        rows.push(Row::plain(anchor, label));
-        rows.extend(body(anchor, &item.text, format, width));
+            rows.push(Row::plain(anchor, String::new()));
+        }
+        rows.extend(body(anchor, lines));
         return;
     }
     let (icon, status) = match item.info.status {
@@ -156,7 +205,7 @@ fn append_item(
         if item.text.is_empty() {
             return;
         }
-        let mut diff: Vec<_> = body(anchor, &item.text, format, width).collect();
+        let mut diff: Vec<_> = body(anchor, format.rows(&item.text, width)).collect();
         let hidden = diff.len().saturating_sub(DIFF_PREVIEW);
         if hidden > 1 {
             diff.truncate(DIFF_PREVIEW);
@@ -164,6 +213,7 @@ fn append_item(
             diff.push(Row {
                 anchor: Anchor { offset, ..anchor },
                 line: TextRow::muted(offset, format!("… {hidden} more lines")),
+                prompt: None,
             });
         }
         rows.extend(diff);
@@ -186,6 +236,7 @@ fn append_item(
                 rows.push(Row {
                     anchor: Anchor { offset, ..anchor },
                     line: TextRow::muted(offset, format!("  {}", row.text)),
+                    prompt: None,
                 });
             }
             return;
@@ -268,7 +319,7 @@ impl Layout {
                     output
                 };
                 let format = ui.transcript_format(&item.info.kind);
-                cached.rows = body(header, text, format, width).collect();
+                cached.rows = body(header, format.rows(text, width)).collect();
                 cached.revision = item.revision;
             }
         }
@@ -307,6 +358,9 @@ impl Transcripts {
         hits: &mut Hits,
         ui: &impl Workspace,
     ) -> Option<Scroll> {
+        // Reserve the gutter inside each split, outside the wrapped text.
+        let outer = area;
+        let area = outer.inner(Margin::new(2, 0));
         if area.is_empty() {
             return None;
         }
@@ -385,6 +439,8 @@ impl Transcripts {
             offset: usize::MAX,
             ..selected
         });
+        // Highlight text instead of the padding at the start of a block.
+        let highlight = start + usize::from(start < end && rows.get(start).line.text.is_empty());
         let previous = if start < top {
             Some(start)
         } else {
@@ -411,44 +467,47 @@ impl Transcripts {
             }
             let row = rows.get(top + index);
             let label = row.line.text.as_str();
-            let mut line = match (row.anchor.item, row.anchor.offset) {
-                (0, 0) => Line::from(label.fg(MINT).bold()),
-                (i, 0) => {
-                    let item = &session.turns[row.anchor.turn].items[i - 1];
-                    if item.info.kind == "prompt" {
-                        Line::from(label.fg(MINT).bold())
-                    } else if item.info.kind == "message" {
-                        Line::from(label.fg(LILAC).bold())
-                    } else {
-                        if state.is_some() && item.is_foldable() {
-                            hits.targets.push((rect, block(row.anchor, true)));
-                        }
-                        match ui.transcript_summary(
-                            item,
-                            expanded.contains(&row.anchor),
-                            area.width,
-                        ) {
-                            Some(spans) => Line::from_iter(
-                                spans.into_iter().map(|s| s.text.fg(span_color(&s.style))),
-                            ),
-                            None => Line::from(label.fg(AMBER)),
-                        }
-                    }
+            let item = row
+                .anchor
+                .item
+                .checked_sub(1)
+                .map(|i| &session.turns[row.anchor.turn].items[i]);
+            let mut content = rect;
+            if let Some(prompt) = &row.prompt
+                && rect.width > 2
+            {
+                let band = Rect::new(outer.x + 1, rect.y, outer.width - 2, 1);
+                frame.render_widget(Line::from(" ").bg(PROMPT), band);
+                if matches!(prompt, PromptLine::First) {
+                    frame.render_widget("›".fg(MUTED).bold(), rect);
                 }
-                _ => {
+                content.x += 2;
+                content.width -= 2;
+            }
+            let mut line =
+                if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
+                    if state.is_some() && item.is_foldable() {
+                        hits.targets.push((rect, block(row.anchor, true)));
+                    }
+                    match ui.transcript_summary(item, expanded.contains(&row.anchor), area.width) {
+                        Some(spans) => Line::from_iter(
+                            spans.into_iter().map(|s| s.text.fg(span_color(&s.style))),
+                        ),
+                        None => Line::from(label.fg(AMBER)),
+                    }
+                } else {
                     let line = Line::from_iter(row.line.spans().map(text_span));
                     match row.line.background {
                         Some(name) => line.bg(background_color(name)),
                         None => line,
                     }
-                }
-            };
+                };
             if state.is_some_and(|v| v.selected(row.anchor.turn))
-                || (state.is_some() && app.panel() == window && selected == row.anchor)
+                || (state.is_some() && app.panel() == window && top + index == highlight)
             {
                 line = line.bg(SELECTED);
             }
-            frame.render_widget(line, rect);
+            frame.render_widget(line, content);
         }
         if state.is_some() {
             use std::ops::Bound::{Excluded, Unbounded};
@@ -505,8 +564,8 @@ mod tests {
             "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight".into(),
         ));
         let ui = bundled();
-        let mut render = |app: &App, width| {
-            let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
+        let mut render = |app: &App, width: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(width + 4, 4)).unwrap();
             let mut scroll = None;
             terminal
                 .draw(|frame| {
@@ -521,7 +580,7 @@ mod tests {
                     layouts.finish_frame();
                 })
                 .unwrap();
-            let first = terminal.backend().buffer()[(0, 0)].symbol().to_owned();
+            let first = terminal.backend().buffer()[(2, 0)].symbol().to_owned();
             (scroll.unwrap(), first)
         };
         let (scroll, _) = render(&app, 20);
@@ -577,16 +636,16 @@ mod tests {
         let ui = bundled();
         let mut layout = Layout::default();
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 5);
+        assert_eq!(layout.rows.len(), 7);
         let reply = layout.rows.last().unwrap().line.text.as_ptr();
         app.update(event(Change::Delta {
             item: "call".into(),
             text: "🍊".repeat(10000) + "\nfirst\nsecond\x1b\n",
         }));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 7);
-        assert_eq!(layout.rows[3].line.text, "  first");
-        assert_eq!(layout.rows[4].line.text, "  second ");
+        assert_eq!(layout.rows.len(), 9);
+        assert_eq!(layout.rows[5].line.text, "  first");
+        assert_eq!(layout.rows[6].line.text, "  second ");
         assert!(layout.rows.iter().all(|r| !r.line.text.contains('\x1b')));
         assert!(
             layout
@@ -596,11 +655,11 @@ mod tests {
         );
         app.update(tool(ItemStatus::Failed, Some("error".into())));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 6);
-        assert!(layout.rows[2].line.text.contains("failed"));
-        assert_eq!(layout.rows[3].line.text, "  error");
-        assert_eq!(layout.rows[5].line.text, "response");
-        assert_eq!(layout.rows[5].line.text.as_ptr(), reply);
+        assert_eq!(layout.rows.len(), 8);
+        assert!(layout.rows[4].line.text.contains("failed"));
+        assert_eq!(layout.rows[5].line.text, "  error");
+        assert_eq!(layout.rows[7].line.text, "response");
+        assert_eq!(layout.rows[7].line.text.as_ptr(), reply);
     }
 
     #[test]
@@ -636,7 +695,7 @@ mod tests {
         app.update(thought(ItemStatus::Running, "Thinking…", ""));
         let current = app.current().unwrap();
         layout.refresh(current, 10, &ui);
-        assert_eq!(layout.rows.len(), 3);
+        assert_eq!(layout.rows.len(), 5);
         assert!(layout.tools.is_empty());
         let item = &current.turns[0].items[0];
         assert_eq!(
@@ -649,10 +708,10 @@ mod tests {
             "first\nabcdefghijk",
         ));
         layout.refresh(app.current().unwrap(), 10, &ui);
-        assert_eq!(layout.rows.len(), 5);
-        assert_eq!(layout.rows[3].line.text, "  abcdefgh");
-        assert_eq!(layout.rows[4].line.text, "  ijk");
-        assert_eq!(layout.rows[4].line.spans().next().unwrap().1.tone, "muted");
+        assert_eq!(layout.rows.len(), 7);
+        assert_eq!(layout.rows[5].line.text, "  abcdefgh");
+        assert_eq!(layout.rows[6].line.text, "  ijk");
+        assert_eq!(layout.rows[6].line.spans().next().unwrap().1.tone, "muted");
         app.update(thought(
             ItemStatus::Completed,
             "Thought for 12s",
@@ -660,7 +719,7 @@ mod tests {
         ));
         let session = app.current().unwrap();
         layout.refresh(session, 10, &ui);
-        assert_eq!(layout.rows.len(), 3);
+        assert_eq!(layout.rows.len(), 5);
         let item = &session.turns[0].items[0];
         assert_eq!(
             ui.transcript_summary(item, false, 30).unwrap()[0].text,
@@ -668,7 +727,7 @@ mod tests {
         );
         let expanded = layout.tools.clone();
         let rows = layout.project(session, 10, &expanded, &ui);
-        assert_eq!(rows.get(3).line.text, "Done");
+        assert_eq!(rows.get(5).line.text, "Done");
     }
 
     #[test]
@@ -715,18 +774,18 @@ mod tests {
             rows.iter().map(|r| r.line.text.clone()).collect()
         };
         let rows = texts(&app);
-        assert_eq!(rows[1], "keep *this* as typed");
-        assert_eq!(rows[3], "/app/a.rs");
-        assert_eq!(rows[5], " 1 +line 0");
-        assert_eq!(rows[3 + DIFF_PREVIEW], "… 26 more lines");
+        assert_eq!(rows[..4], ["", "keep *this* as typed", "", ""]);
+        assert_eq!(rows[5], "/app/a.rs");
+        assert_eq!(rows[7], " 1 +line 0");
+        assert_eq!(rows[5 + DIFF_PREVIEW], "… 26 more lines");
         assert_eq!(rows[rows.len() - 2..], ["Done", "• one"]);
         // An accepted change folds into its header.
         app.update(edit(ItemStatus::Completed));
-        assert_eq!(texts(&app).len(), 6);
+        assert_eq!(texts(&app).len(), 8);
         app.update(event(Change::Finished(naive_client::Outcome::Completed)));
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        assert_eq!(texts(&app)[5..], ["• one", "", "You", "next"]);
+        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", "", ""]);
     }
 }

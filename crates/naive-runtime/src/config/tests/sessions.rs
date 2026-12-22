@@ -338,9 +338,16 @@ fn turns_leave_out_tool_output_unless_requested() {
     assert_eq!(app.notice(), Some("2|nil|a long output|hi"));
 }
 
+fn sidebar_pane<'a>(runtime: &'a mut Runtime, app: &mut App) -> &'a naive_ui::Pane {
+    runtime
+        .compose(app, 100, 24)
+        .iter()
+        .find(|pane| pane.list.is_some())
+        .unwrap()
+}
+
 fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
-    let panes = runtime.compose(app, 100, 24);
-    let rows = &panes[1].list.as_ref().unwrap().rows;
+    let rows = &sidebar_pane(runtime, app).list.as_ref().unwrap().rows;
     let text =
         |line: &Vec<naive_ui::Span>| line.iter().map(|s| s.text.as_str()).collect::<String>();
     rows.iter()
@@ -401,7 +408,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     assert_eq!(active(&app), 3);
     history(&mut runtime, &mut app, 3, "hello", "hi");
     runtime.compose(&mut app, 100, 24);
-    let list = runtime.compose(&mut app, 100, 24)[1].id;
+    let list = sidebar_pane(&mut runtime, &mut app).id;
     let row = |id| Command::Activate(list, Some(naive_client::ItemId::Integer(id)));
     run(&mut runtime, &mut app, row(0));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
@@ -445,7 +452,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
 #[test]
 fn the_sidebar_cursor_chooses_the_session_and_stays_in_place() {
     let (mut runtime, mut app, [settle, delete, _]) = organized();
-    let list = runtime.compose(&mut app, 100, 24)[1].id;
+    let list = sidebar_pane(&mut runtime, &mut app).id;
     let select = |id| Command::SelectItem(list, naive_client::ItemId::Integer(id));
     run(&mut runtime, &mut app, Command::FocusPanel(list));
     run(&mut runtime, &mut app, select(4));

@@ -11,6 +11,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 use tui_input::Input;
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     Appearance,
@@ -24,21 +25,23 @@ use naive_client::{
 };
 
 pub(crate) const AMBER: Color = Color::Rgb(255, 196, 118);
-const BG: Color = Color::Rgb(18, 19, 25);
-pub(crate) const PANEL: Color = Color::Rgb(28, 30, 39);
+const BG: Color = Color::Rgb(22, 21, 29);
+pub(crate) const PANEL: Color = Color::Rgb(31, 30, 41);
 pub(crate) const LINE: Color = Color::Rgb(63, 67, 82);
 pub(crate) const TEXT: Color = Color::Rgb(226, 227, 236);
 pub(crate) const MUTED: Color = Color::Rgb(151, 155, 177);
 pub(crate) const MINT: Color = Color::Rgb(107, 229, 187);
 pub(crate) const LILAC: Color = Color::Rgb(193, 163, 255);
 pub(crate) const SKY: Color = Color::Rgb(133, 198, 255);
-pub(crate) const SELECTED: Color = Color::Rgb(32, 55, 54);
+pub(crate) const SELECTED: Color = Color::Rgb(57, 49, 73);
 pub(crate) const NORMAL: Color = SKY;
+pub(crate) const PROMPT: Color = Color::Rgb(36, 35, 47);
+const COMPOSER: Color = Color::Rgb(47, 46, 60);
 pub(crate) const INSERT: Color = MINT;
 pub(crate) const VISUAL: Color = LILAC;
 pub(crate) const TERMINAL: Color = AMBER;
 const CORAL: Color = Color::Rgb(255, 135, 145);
-const CODE: Color = Color::Rgb(37, 40, 52);
+const CODE: Color = Color::Rgb(32, 32, 45);
 const ADDED: Color = Color::Rgb(24, 51, 43);
 const REMOVED: Color = Color::Rgb(62, 33, 42);
 
@@ -368,6 +371,17 @@ fn workspace(
                     position = Some(window_position(view));
                 }
             }
+            // Leave a row above the composer only in splits that touch it.
+            if content.height > 4
+                && hits.panels.iter().any(|&(panel, area)| {
+                    panel == app.panels.prompt()
+                        && area.top() == content.bottom()
+                        && area.left() < content.right()
+                        && area.right() > content.left()
+                })
+            {
+                content.height -= 1;
+            }
             transcript(frame, app, layout, content, id, hits, transcripts);
         } else {
             welcome(frame, content);
@@ -409,14 +423,7 @@ fn transcript(
             Length(u16::from(turn.active() && can_interrupt)),
         ])
         .areas(content);
-        if let Some(scroll) = transcripts.draw(
-            frame,
-            history.inner(Margin::new(2, 0)),
-            app,
-            id,
-            hits,
-            layout,
-        ) {
+        if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
             hits.scrolls.push((id, scroll));
         }
         if let Some(message) = alert {
@@ -534,6 +541,9 @@ fn input_area(
 ) -> Rect {
     let focused = app.panel() == id;
     if view.border {
+        if view.vim {
+            return composer(frame, area, view, editing(app, id));
+        }
         let border = if focused && app.float().is_none() {
             mode_style(app.mode(), visual).1
         } else {
@@ -561,6 +571,57 @@ fn input_area(
     } else {
         area
     }
+}
+
+fn composer(frame: &mut Frame, area: Rect, view: &InputView, editing: bool) -> Rect {
+    frame.render_widget(Block::new().bg(COMPOSER), area);
+    let mut inner = area.inner(Margin::new(2, u16::from(view.padded)));
+    if !view.padded {
+        inner.height -= 1;
+    }
+    let footer = Rect::new(inner.x, area.bottom() - 1, inner.width, 1);
+    let mut label = view.label.as_str();
+    let mut status = Line::default();
+    let room = usize::from(footer.width);
+    if let Some(badge) = &view.badge {
+        // On small screens keep the permission level and the status icon.
+        let last = label.rsplit(" · ").next().unwrap_or_default();
+        let mut text = badge.text.as_str();
+        if last.width() + text.width() + 2 > room {
+            text = text.split_whitespace().next().unwrap_or_default();
+        }
+        status.push_span(text.fg(span_color(&badge.style)));
+    }
+    if editing
+        && !view.hint.is_empty()
+        && label.width() + status.width() + view.hint.width() + 6 <= room
+    {
+        if !status.spans.is_empty() {
+            status.push_span("   ");
+        }
+        status.push_span(view.hint.as_str().fg(MUTED));
+    }
+    let mut details = footer;
+    if !status.spans.is_empty() {
+        let reserved = (status.width() + 2).min(room) as u16;
+        details.x += reserved;
+        details.width -= reserved;
+    }
+    while label.width() > usize::from(details.width) {
+        let Some((_, rest)) = label.split_once(" · ") else {
+            break;
+        };
+        label = rest;
+    }
+    let mut fields = label.split(" · ");
+    let mut line = Line::from(fields.next().unwrap_or_default().fg(LILAC));
+    for field in fields {
+        line.push_span(" · ".fg(MUTED));
+        line.push_span(field.fg(MUTED));
+    }
+    frame.render_widget(status, footer);
+    frame.render_widget(line.right_aligned(), details);
+    inner
 }
 
 /// Takes the place of the conversation until the session has a directory.
@@ -750,17 +811,6 @@ fn status_line(
     ))
 }
 
-pub(super) fn backend_label(name: &str) -> String {
-    if name.is_empty() {
-        return "Agent".into();
-    }
-    let mut label = name.replace(char::is_control, " ");
-    if let Some(first) = label.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    label
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -833,7 +883,40 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn composer_matches_status_color_across_modes() {
+    fn composer_keeps_permissions_and_status_visible_at_small_widths() {
+        let view = InputView {
+            label: "Codex · model · high · Edit project".into(),
+            hint: "Ctrl-r review".into(),
+            badge: Some(naive_ui::Span {
+                text: "! needs input".into(),
+                style: "warning".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for width in [24, 48, 100] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 2)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let inner = composer(frame, frame.area(), &view, true);
+                    assert_eq!(inner, Rect::new(2, 0, width - 4, 1));
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let line = |y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            assert!(line(0).trim().is_empty());
+            assert!(line(1).ends_with("Edit project  "));
+            assert!(line(1).contains(if width == 24 { "!" } else { "! needs input" }));
+            assert_eq!(line(1).contains("Ctrl-r review"), width == 100);
+        }
+    }
+
+    #[test]
+    fn composer_keeps_neutral_padding_and_aligns_the_cursor_across_modes() {
         let mut app = App::default();
         app.open("/project".into());
         let mut runtime = bundled();
@@ -871,10 +954,21 @@ pub(super) mod tests {
                 .iter()
                 .find(|(id, _)| *id == app.panel())
                 .unwrap();
-            assert_eq!(buffer[(area.x, area.y)].fg, expected);
+            assert_eq!(area.height, 3);
+            let cell = |dy: u16| &buffer[(area.x + 2, area.y + dy)];
+            for x in area.left()..area.right() {
+                assert_eq!(buffer[(x, area.y)].symbol(), " ");
+                assert_eq!(buffer[(x, area.y)].bg, COMPOSER);
+                assert_eq!(buffer[(x, area.bottom() - 1)].bg, COMPOSER);
+            }
+            assert_eq!(cell(1).symbol(), "x");
             assert_eq!(buffer[(0, 15)].bg, expected);
             if app.mode() == Mode::Normal {
-                assert_eq!(buffer[(area.x + 2, area.y + 1)].bg, expected);
+                assert_eq!(cell(1).bg, expected);
+            } else {
+                assert_eq!(cell(1).bg, COMPOSER);
+                let cursor = terminal.get_cursor_position().unwrap();
+                assert_eq!((cursor.x, cursor.y), (area.x + 3, area.y + 1));
             }
         }
     }

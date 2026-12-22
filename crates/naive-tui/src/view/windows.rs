@@ -243,6 +243,67 @@ fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
 }
 
 #[test]
+fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
+    let mut screen = Screen::new();
+    let run = screen.start("First line\nsecond line");
+    for (delta, reply) in [("He", "He"), ("llo", "Hello")] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn {
+                run,
+                change: Change::Delta {
+                    item: "reply".into(),
+                    text: delta.into(),
+                },
+            }),
+        );
+        let (_, lines) = screen.render(60);
+        let visible: Vec<_> = lines[..6].iter().map(|s| s.trim_end()).collect();
+        assert_eq!(
+            visible,
+            [
+                "",
+                "  › First line",
+                "    second line",
+                "",
+                "",
+                &format!("  {reply}")
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect the output");
+    for change in [
+        Change::Final {
+            item: "reply".into(),
+            text: "line\n".repeat(40) + "Last line",
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+    }
+    screen.app.dispatch(Command::Insert);
+    let (hits, lines) = screen.render(60);
+    let (_, area) = hits
+        .panels
+        .iter()
+        .find(|(id, _)| *id == screen.app.panels.prompt())
+        .unwrap();
+    let top = usize::from(area.y);
+    assert_eq!(lines[top - 2].trim(), "Last line");
+    assert!(lines[top - 1].trim().is_empty());
+    let footer = &lines[usize::from(area.bottom() - 1)];
+    assert!(!footer.contains("done") && !footer.contains("send"));
+}
+
+#[test]
 fn wheel_and_stream_target_distinct_windows_after_resizing() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect the output");

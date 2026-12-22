@@ -187,7 +187,8 @@ impl Scene {
                 let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
                     .take(limit.into())
                     .count();
-                Some((rows as u16).saturating_add(2 * border))
+                let padding = u16::from(spec.view.border && spec.view.padded);
+                Some((rows as u16).saturating_add(border + padding))
             })
             .map_err(Error::external)?;
         let mut surfaces: HashMap<_, _> = app
@@ -281,10 +282,15 @@ impl Scene {
                     scroll,
                 } => (app.panels.text(&key, title, &text, scroll), None, None),
                 Leaf::Input(spec) => {
-                    if spec.view.border && (bounds.height < 3 || bounds.width < 5) {
-                        return Err(Error::runtime(
-                            "A bordered input needs five columns and three rows",
-                        ));
+                    let min_height = if spec.view.vim && !spec.view.padded {
+                        2
+                    } else {
+                        3
+                    };
+                    if spec.view.border && (bounds.height < min_height || bounds.width < 5) {
+                        return Err(Error::runtime(format!(
+                            "A bordered input needs five columns and {min_height} rows"
+                        )));
                     }
                     let id = if let Some(session) = spec.draft {
                         if app.current().map(|s| s.id) != Some(session) {

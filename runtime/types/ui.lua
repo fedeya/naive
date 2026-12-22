@@ -73,6 +73,7 @@
 ---@field initial? string
 ---@field placeholder? string
 ---@field border? boolean
+---@field padded? boolean Add a row above the draft. The footer provides the bottom spacing.
 ---@field label? string
 ---@field badge? Naive.Span
 ---@field hint? string

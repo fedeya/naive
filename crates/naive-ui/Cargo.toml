@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 naive-client.workspace = true
+limn-hl.workspace = true
 pulldown-cmark.workspace = true
 taffy.workspace = true
 unicode-segmentation.workspace = true

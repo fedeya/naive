@@ -97,6 +97,7 @@ pub struct InputView {
     pub vim: bool,
     pub placeholder: String,
     pub border: bool,
+    pub padded: bool,
     pub label: String,
     pub badge: Option<Span>,
     pub hint: String,
