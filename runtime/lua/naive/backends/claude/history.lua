@@ -63,7 +63,7 @@ local function decode(lines)
       if block.type == "thinking" then
         local key = message.id .. ":thinking"
         counts[key] = (counts[key] or 0) + 1
-        local item = thinking.complete(key .. ":" .. counts[key], block.thinking)
+        local item = thinking.claude(key .. ":" .. counts[key], block.thinking)
         if item then turn.items[#turn.items + 1] = item end
       elseif block.type == "text" and tools.str(block.text) then
         if entry.isApiErrorMessage == true then

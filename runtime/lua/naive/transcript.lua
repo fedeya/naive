@@ -41,7 +41,8 @@ register("tool", tool)
 register("edit", tool)
 register("thinking", function(item, view)
   local title = item.status == "interrupted" and "Thinking interrupted" or item.title
-  return { summary = { ui.span((view.expanded and "▾ " or "▸ ") .. title, "muted") } }
+  local icon = item.foldable and (view.expanded and "▾ " or "▸ ") or "· "
+  return { summary = { ui.span(icon .. title, "muted") } }
 end)
 
 -- How to display the text of each kind. The others show it unchanged.

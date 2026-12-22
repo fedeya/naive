@@ -236,7 +236,7 @@ local function connect(rpc)
     elseif method == "item/reasoning/summaryTextDelta" then
       local key = p.itemId
       if type(key) == "string" and key:find("%S") and type(p.delta) == "string" then
-        a.thoughts[key] = a.thoughts[key] or thinking.start()
+        a.thoughts[key] = a.thoughts[key] or thinking.start(run, key)
         thinking.delta(run, key, a.thoughts[key], p.delta, p.summaryIndex)
       end
     elseif method == "item/agentMessage/delta" or method == "item/commandExecution/outputDelta" then
@@ -246,7 +246,7 @@ local function connect(rpc)
       if type(item) ~= "table" then return end
       if item.type == "reasoning" and type(item.id) == "string" and item.id:find("%S") then
         if method == "item/started" then
-          a.thoughts[item.id] = thinking.start()
+          a.thoughts[item.id] = a.thoughts[item.id] or thinking.start(run, item.id)
         else
           local snapshot = thinking.codex(item, a.thoughts[item.id])
           a.thoughts[item.id] = nil

@@ -53,7 +53,7 @@ run:item({ id = "a", kind = "command", status = "completed",
   title = "cargo test", text = "running 2 tests\n2 passed\n" })
 ```
 
-In `init.lua`, register a renderer by kind. It receives `id`, `kind`, `title`, `status` and optional `data`. The view supplies `width` and `expanded`. Return a summary string or a line of spans. The host formats messages and tool output according to their [text format](#text-formats). Registration returns the previous function so extensions can wrap it.
+In `init.lua`, register a renderer by kind. It receives `id`, `kind`, `title`, `status`, `foldable` and optional `data`. The view supplies `width` and `expanded`. Return a summary string or a line of spans. The host formats messages and tool output according to their [text format](#text-formats). Registration returns the previous function so extensions can wrap it.
 
 ```lua
 naive.transcript.register("command", function(item, view)
@@ -82,9 +82,9 @@ The [formatters](../crates/naive-ui/src/text.rs) keep the source position of eve
 
 ## Thinking
 
-Codex reasoning summaries and Claude Code thinking blocks use the foldable `thinking` kind. Naive requests `auto` summaries from Codex by default and honors `model_reasoning_summary` from the Codex configuration. Empty or redacted blocks, signatures and raw Codex reasoning content stay out of the transcript.
+Codex reasoning summaries and Claude Code thinking blocks use the foldable `thinking` kind. Naive requests `auto` summaries from Codex by default and honors `model_reasoning_summary` from the Codex configuration. Naive ignores empty Claude blocks, redacted blocks, signatures and raw Codex reasoning content.
 
-The first visible text opens a muted two-row preview. The completed block folds into a header such as `▸ Thought for 12s`. Use `[i` and `]i` to select a block and `za` to read the full text as Markdown. History shows only the text and timing the backend saved. Live timing uses the elapsed time between events when timestamps are unavailable.
+A Codex reasoning item starts as `· Thinking…`. If the model supplies no summary, the row shows only the elapsed time when available and stays out of fold navigation. The first visible text opens a muted two-row preview. The completed block folds into a header such as `▸ Thought for 12s`. Use `[i` and `]i` to select a block and `za` to read the full text as Markdown. History shows only the text and timing the backend saved. Live timing uses the elapsed time between events when timestamps are unavailable.
 
 ## File edits
 
