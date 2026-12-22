@@ -1,6 +1,7 @@
 //! Ratatui frontend. Terminal events and cursor state stay inside this crate.
 mod console;
 mod editor;
+mod float;
 mod input;
 mod list;
 mod screen;
@@ -36,6 +37,7 @@ pub struct Tui {
     hits: Hits,
     children: HashMap<TerminalSpec, terminal::Terminal>,
     pending: PendingKeys,
+    float_keys: float::Pending,
     preview_at: Option<Instant>,
     editors: Editors,
     transcripts: transcript::Transcripts,
@@ -51,6 +53,7 @@ impl Tui {
             hits: Hits::default(),
             children: HashMap::new(),
             pending: PendingKeys::default(),
+            float_keys: float::Pending::default(),
             preview_at: None,
             editors: Editors::default(),
             transcripts: transcript::Transcripts::default(),
@@ -144,7 +147,7 @@ impl Tui {
             self.hits.overlay = None;
             return;
         }
-        if app.mode() != Mode::Normal || app.picker().is_some() || app.terminal().is_some() {
+        if app.mode() != Mode::Normal || app.float().is_some() || app.terminal().is_some() {
             self.cancel_prefix();
             self.hits.overlay = None;
         }
@@ -176,9 +179,9 @@ impl Tui {
                 self.hits.overlay = view::key_preview(frame, app, workspace, self.pending.prefix());
             }
             // Rendering can move the focus away from a panel that disappeared.
-            app.mode() == Mode::Terminal && app.picker().is_none()
+            app.mode() == Mode::Terminal && app.float().is_none()
         });
-        let captured = app.mode() == Mode::Terminal && app.picker().is_none();
+        let captured = app.mode() == Mode::Terminal && app.float().is_none();
         for (spec, child) in &mut self.children {
             if !captured || app.window_terminal(app.panel()) != Some(spec) {
                 child.reset_prefix();
@@ -240,7 +243,7 @@ impl Tui {
                     },
                 }
             };
-            if app.picker().is_none()
+            if app.float().is_none()
                 && matches!(&event, Event::Key(key) if key.code == KeyCode::F(12)
                 && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
             {
@@ -249,6 +252,20 @@ impl Tui {
                     child.reset_prefix();
                 }
                 return Some(Command::ToggleTerminal);
+            }
+            if let Some(float) = app.float() {
+                let dialog = self.hits.dialog.as_ref();
+                match float::event(
+                    float,
+                    dialog,
+                    &mut self.float_keys,
+                    &mut self.editors,
+                    &event,
+                ) {
+                    float::Reply::Command(command) => return Some(command),
+                    float::Reply::Redraw => return None,
+                    float::Reply::Ignored => continue,
+                }
             }
             // Dismiss a preview without activating a hidden control or PTY.
             if self.hits.over_overlay(&event) {
@@ -278,7 +295,6 @@ impl Tui {
                 }
             }
             if self.hits.vim == Some(app.panel())
-                && app.picker().is_none()
                 && self.pending.prefix().is_empty()
                 && let Some(editor) = self.editors.vim(app)
                 && let Some(edit) = editor.handle(app, &self.hits, &event)

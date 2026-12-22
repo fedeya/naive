@@ -26,12 +26,8 @@ impl Default for Appearance {
 pub trait Workspace {
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane];
 
-    fn picker_bounds(
-        &self,
-        picker: &naive_client::Picker,
-        width: u16,
-        height: u16,
-    ) -> Result<Bounds, String>;
+    /// The dialog above the workspace. An invalid one closes itself.
+    fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView>;
 
     /// Describe a visible tool header. Bodies stay in the native text layout.
     fn transcript_summary(
@@ -48,6 +44,39 @@ pub trait Workspace {
 pub struct Overlay {
     pub title: String,
     pub lines: Vec<Vec<Span>>,
+}
+
+/// Painted in order, so a frame comes before the views inside it.
+pub struct FloatView {
+    pub bounds: Bounds,
+    pub views: Vec<(Bounds, FloatNode)>,
+}
+
+pub enum FloatNode {
+    Frame {
+        title: Vec<Span>,
+        /// Aligned to the right end of the title row.
+        status: Vec<Span>,
+        footer: Vec<Span>,
+        style: String,
+    },
+    /// A horizontal line that joins the borders around it.
+    Rule,
+    Text {
+        lines: Vec<Line>,
+        wrap: bool,
+        /// Rows hidden above the view.
+        offset: u16,
+        clickable: bool,
+        scrollable: bool,
+    },
+    /// The dialog's only text field.
+    Field { placeholder: String },
+}
+
+pub struct Line {
+    pub spans: Vec<Span>,
+    pub background: Option<String>,
 }
 
 pub struct Pane {
@@ -86,6 +115,7 @@ pub struct Row {
 pub struct Span {
     pub text: String,
     pub style: String,
+    pub bold: bool,
 }
 
 /// These are keys in the displayed order, never indices into application data.

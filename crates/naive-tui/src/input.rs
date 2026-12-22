@@ -11,7 +11,7 @@ use naive_client::{
 #[derive(Default)]
 pub struct Hits {
     pub overlay: Option<Rect>,
-    pub dialog: Option<Rect>,
+    pub dialog: Option<crate::float::Dialog>,
     pub panels: Vec<(PanelId, Rect)>,
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
@@ -35,9 +35,6 @@ impl Hits {
     /// Mouse coordinates belong to the last displayed frame. Never send an
     /// event from an adjacent pane to the focused program.
     pub fn terminal_event(&self, app: &App, event: &mut Event) -> Option<PanelId> {
-        if app.picker().is_some() {
-            return None;
-        }
         let capture = app.mode() == Mode::Terminal;
         let Event::Mouse(mouse) = event else {
             return capture.then(|| app.panel());
@@ -76,7 +73,7 @@ impl Hits {
     pub fn controls_window(&self, app: &App, source: u64) -> bool {
         let id = app.panel();
         app.mode() == Mode::Terminal
-            && app.picker().is_none()
+            && app.float().is_none()
             && app.terminal().is_none()
             && self.visible(id)
             && app
@@ -132,7 +129,6 @@ pub fn command(
     event: &Event,
 ) -> Option<Command> {
     if app.mode() != Mode::Normal
-        || app.picker().is_some()
         || matches!(event, Event::FocusLost | Event::Paste(_))
         || matches!(event, Event::Mouse(m) if !matches!(m.kind, MouseEventKind::Moved))
     {
@@ -143,13 +139,6 @@ pub fn command(
             key_command(app, hits, pending, *key)
         }
         Event::Mouse(mouse) => match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left)
-                if hits
-                    .dialog
-                    .is_some_and(|area| !area.contains(Position::new(mouse.column, mouse.row))) =>
-            {
-                Some(Command::DismissPicker)
-            }
             MouseEventKind::Down(MouseButton::Left) => hits
                 .targets
                 .iter()
@@ -159,8 +148,6 @@ pub fn command(
                     let point = Position::new(mouse.column, mouse.row);
                     hits.panel_at(point).map(Command::FocusPanel)
                 }),
-            MouseEventKind::ScrollUp if app.picker().is_some() => Some(Command::Move(-1)),
-            MouseEventKind::ScrollDown if app.picker().is_some() => Some(Command::Move(1)),
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let point = Position::new(mouse.column, mouse.row);
                 let scroll = hits.scroll(hits.panel_at(point)?)?;
@@ -191,7 +178,6 @@ fn key_command(
     }
     if let Char(ch) = key.code
         && key.modifiers == KeyModifiers::CONTROL
-        && app.picker().is_none()
         && app.mode() == Mode::Insert
         && hits.controls.contains(&(app.panel(), ch))
     {
@@ -202,20 +188,9 @@ fn key_command(
         && let Some(action) = app.keymap.control(ch)
     {
         pending.clear();
-        if matches!(action, Binding::Panel(_))
-            || (app.mode() == Mode::Normal && app.picker().is_none())
-        {
+        if matches!(action, Binding::Panel(_)) || app.mode() == Mode::Normal {
             return binding_command(app, hits, action);
         }
-    }
-    if app.picker().is_some() {
-        return match key.code {
-            Esc => Some(Command::DismissPicker),
-            Up => Some(Command::Move(-1)),
-            Down => Some(Command::Move(1)),
-            Enter => Some(Command::Confirm),
-            _ => None,
-        };
     }
     if app.mode() == Mode::Normal
         && let Char(ch) = key.code
@@ -252,8 +227,6 @@ fn key_command(
 
 fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
     match action {
-        Binding::Panel(Direction::Down) if app.picker().is_some() => Some(Command::Move(1)),
-        Binding::Panel(Direction::Up) if app.picker().is_some() => Some(Command::Move(-1)),
         Binding::Panel(direction) => {
             // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
             // otherwise reach the line editor and delete draft text.
@@ -371,33 +344,23 @@ mod tests {
     #[test]
     fn leader_is_text_while_editing() {
         for leader in [' ', ','] {
-            for mode in [Mode::Insert, Mode::Normal] {
-                let mut app = App::default();
-                app.keymap = naive_client::Keymap::new(leader);
-                app.open("/app".into());
-                if mode == Mode::Insert {
-                    app.dispatch(Command::Insert);
-                } else {
-                    app.show_picker(naive_client::Picker::default(), false);
+            let mut app = App::default();
+            app.keymap = naive_client::Keymap::new(leader);
+            app.open("/app".into());
+            app.dispatch(Command::Insert);
+            let mut editors = Editors::default();
+            let mut pending = PendingKeys::default();
+            let text = "hello p ,p,, q";
+            for ch in text.chars() {
+                let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+                let event = Event::Key(key);
+                assert_eq!(command(&app, &Hits::default(), &mut pending, &event), None);
+                if let Some(Edit::Changed(cmd)) = editors.edit(&app, &event) {
+                    app.dispatch(cmd);
                 }
-                let mut editors = Editors::default();
-                let mut pending = PendingKeys::default();
-                let text = "hello p ,p,, q";
-                for ch in text.chars() {
-                    let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-                    let event = Event::Key(key);
-                    assert_eq!(command(&app, &Hits::default(), &mut pending, &event), None);
-                    if let Some(Edit::Changed(cmd)) = editors.edit(&app, &event) {
-                        app.dispatch(cmd);
-                    }
-                }
-                let field = match app.picker() {
-                    Some(picker) => editors.query(picker),
-                    None => editors.draft(&app).unwrap(),
-                };
-                assert_eq!(field.value(), text);
-                assert_eq!(app.mode(), mode);
             }
+            assert_eq!(editors.draft(&app).unwrap().value(), text);
+            assert_eq!(app.mode(), Mode::Insert);
         }
     }
 }

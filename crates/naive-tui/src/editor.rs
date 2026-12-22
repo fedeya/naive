@@ -4,12 +4,12 @@ mod vim;
 use vim::Vim;
 
 use crossterm::event::Event;
-use naive_client::{App, Command, InputBuffer, Mode, PanelId, Picker, SessionId};
+use naive_client::{App, Command, Float, FloatId, InputBuffer, Mode, PanelId, SessionId};
 use tui_input::{Input, backend::crossterm::to_input_request};
 
 #[derive(Default)]
 pub struct Editors {
-    query: Input,
+    float: Option<(FloatId, Vim)>,
     drafts: HashMap<SessionId, Input>,
     modal: HashMap<SessionId, Vim>,
     fields: HashMap<PanelId, Input>,
@@ -31,8 +31,14 @@ impl Editors {
         Some(editor)
     }
 
-    pub fn query(&mut self, picker: &Picker) -> &mut Input {
-        sync(&mut self.query, &picker.query)
+    /// The text field of a dialog. Each dialog starts with a new undo history.
+    pub fn float(&mut self, float: &Float) -> &mut Vim {
+        if self.float.as_ref().is_none_or(|(id, _)| *id != float.id()) {
+            self.float = Some((float.id(), Vim::default()));
+        }
+        let (_, editor) = self.float.as_mut().unwrap();
+        editor.sync(&float.text);
+        editor
     }
 
     pub fn draft(&mut self, app: &App) -> Option<&mut Input> {
@@ -60,12 +66,10 @@ impl Editors {
     }
 
     pub fn edit(&mut self, app: &App, event: &Event) -> Option<Edit> {
-        if app.picker().is_none() && app.mode() != Mode::Insert {
+        if app.float().is_some() || app.mode() != Mode::Insert {
             return None;
         }
-        let input = if let Some(picker) = app.picker() {
-            self.query(picker)
-        } else if app.field_focused() {
+        let input = if app.field_focused() {
             self.input(app, app.panel())?
         } else {
             self.draft(app)?
@@ -79,21 +83,17 @@ impl Editors {
             }
         }
         let text = input.value().to_owned();
-        let command = if app.picker().is_some() {
-            Command::Filter(text)
-        } else {
-            match app.panels.get(app.panel())?.input.as_ref() {
-                Some(InputBuffer::Local(_)) => Command::SetField(app.panel(), text),
-                Some(InputBuffer::Draft(session)) => Command::SetDraft {
-                    session: *session,
-                    text,
-                },
-                None if app.panel() == app.panels.native_prompt() => Command::SetDraft {
-                    session: app.current()?.id,
-                    text,
-                },
-                None => return None,
-            }
+        let command = match app.panels.get(app.panel())?.input.as_ref() {
+            Some(InputBuffer::Local(_)) => Command::SetField(app.panel(), text),
+            Some(InputBuffer::Draft(session)) => Command::SetDraft {
+                session: *session,
+                text,
+            },
+            None if app.panel() == app.panels.native_prompt() => Command::SetDraft {
+                session: app.current()?.id,
+                text,
+            },
+            None => return None,
         };
         Some(Edit::Changed(command))
     }
@@ -154,14 +154,19 @@ mod tests {
         };
         app.dispatch(cmd);
         editors.edit(&app, &Event::Key(KeyEvent::from(KeyCode::Left)));
-        app.show_picker(Picker::default(), false);
-        let Some(Edit::Changed(cmd)) = editors.edit(&app, &Event::Paste("filter".into())) else {
+        app.open_float(Float::new(Mode::Insert, String::new(), vec![]));
+        let float = app.float().unwrap();
+        let edit = editors
+            .float(float)
+            .field(float, &Event::Paste("one\ntwo".into()));
+        let Some(Edit::Changed(cmd)) = edit else {
             panic!()
         };
         app.dispatch(cmd);
-        assert_eq!(editors.query(app.picker().unwrap()).value(), "filter");
+        assert_eq!(app.float().unwrap().text, "one two");
+        assert!(editors.edit(&app, &Event::Paste("no".into())).is_none());
         assert_eq!(editors.draft(&app).unwrap().value(), "abc");
-        app.dispatch(Command::DismissPicker);
+        app.close_float();
         assert_eq!(editors.draft(&app).unwrap().cursor(), 2);
     }
 }

@@ -4,6 +4,7 @@ mod cli;
 #[cfg(unix)]
 mod daemon;
 mod ipc;
+mod process;
 mod projects;
 mod protocol;
 mod server;
@@ -16,7 +17,7 @@ use std::{
 };
 
 use naive_backend::{Event as BackendEvent, Host};
-use naive_client::{App, Command, Effect, Msg};
+use naive_client::{App, Command, Effect, Msg, ProcessEvent};
 use naive_runtime::{Runtime, config};
 use naive_tui::Tui;
 use tokio::{
@@ -150,16 +151,17 @@ async fn run(
 }
 
 /// Describe what would stop with this workspace.
-fn running(app: &App) -> Option<String> {
-    let count = |n: usize, one: &str| match n {
+fn running(app: &App, processes: usize) -> Option<String> {
+    let count = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(format!("1 {one}")),
-        n => Some(format!("{n} {one}s")),
+        n => Some(format!("{n} {many}")),
     };
     let agents = app.sessions().iter().filter(|s| s.active_turn().is_some());
     let parts: Vec<_> = [
-        count(app.terminals().len(), "terminal"),
-        count(agents.count(), "agent"),
+        count(app.terminals().len(), "terminal", "terminals"),
+        count(agents.count(), "agent", "agents"),
+        count(processes, "process", "processes"),
     ]
     .into_iter()
     .flatten()
@@ -199,12 +201,16 @@ async fn event_loop(
     connections: &mut server::Connections,
 ) -> io::Result<()> {
     let mut jobs = JoinSet::new();
+    let mut processes = process::Processes::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
     let mut frames = Frames::default();
     let mut msg = Msg::Command(first);
     loop {
-        let immediate = !matches!(msg, Msg::Agent(_));
+        let immediate = !matches!(
+            msg,
+            Msg::Agent(_) | Msg::Process(_, ProcessEvent::Output(..))
+        );
         if matches!(msg, Msg::Command(ref command) if *command != Command::Quit) {
             quit_armed = None;
         }
@@ -215,12 +221,17 @@ async fn event_loop(
         if update.redraw {
             frames.request(Instant::now(), immediate);
         }
+        for request in runtime.process_requests() {
+            processes.apply(request, tui.directory().unwrap_or(Path::new(".")));
+        }
         match update.effect {
             // Only this terminal leaves. Everything else continues without it.
             Effect::Quit if connections.shared() => {
-                tui.detach(running(app).map_or_else(String::new, |work| {
-                    format!("Detached · {work} still running")
-                }));
+                tui.detach(
+                    running(app, processes.len()).map_or_else(String::new, |work| {
+                        format!("Detached · {work} still running")
+                    }),
+                );
             }
             Effect::Quit if !app.terminals().is_empty() => {
                 let now = Instant::now();
@@ -282,7 +293,7 @@ async fn event_loop(
             Effect::None => {}
         }
         msg = loop {
-            let idle = running(app).is_none() && jobs.is_empty();
+            let idle = running(app, processes.len()).is_none() && jobs.is_empty();
             if connections.finished(tui.is_attached(), idle) {
                 return Ok(());
             }
@@ -292,7 +303,7 @@ async fn event_loop(
             }
             tokio::select! {
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
-                stop = connections.next() => match (stop, running(app)) {
+                stop = connections.next() => match (stop, running(app, processes.len())) {
                     (None, _) => {}
                     (Some(stop), Some(work)) if !stop.force => {
                         let _ = stop.refused.send(format!(
@@ -304,6 +315,7 @@ async fn event_loop(
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
                 Some(rows) = synced.recv() => break Msg::Synced(rows),
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,
+                (id, event) = processes.next() => break Msg::Process(id, event),
                 Some(event) = events.recv() => break match event {
                     BackendEvent::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
                     BackendEvent::Options(name, options) => Msg::BackendOptions(name, options),

@@ -3,7 +3,7 @@ use ratatui::{
     Frame,
     buffer::Buffer,
     layout::{
-        Constraint::{Fill, Length, Max},
+        Constraint::{Fill, Length},
         Layout, Margin, Rect,
     },
     style::{Color, Stylize},
@@ -18,7 +18,7 @@ use crate::{
     input::{Hits, Scroll},
     transcript::Transcripts,
 };
-use naive_client::{App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Picker, Status};
+use naive_client::{App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Status};
 
 pub(crate) const AMBER: Color = Color::Rgb(255, 196, 118);
 const BG: Color = Color::Rgb(18, 19, 25);
@@ -54,7 +54,7 @@ pub fn render(
             && let Some(child) = children.get_mut(spec)
         {
             let presentation =
-                if app.panel() == id && app.mode() == Mode::Terminal && app.picker().is_none() {
+                if app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none() {
                     crate::terminal::Presentation::Captured
                 } else {
                     crate::terminal::Presentation::Normal
@@ -62,34 +62,16 @@ pub fn render(
             child.draw(frame, area, spec, presentation);
         }
     }
-    if let Some(picker) = app.picker() {
+    // Lua can fail to draw the dialog, which closes it.
+    if let Some(view) = layout.float(app, area.width, area.height)
+        && let Some(float) = app.float()
+    {
         dim_background(frame.buffer_mut(), area, appearance.inactive_dim);
-        let dialog = match layout.picker_bounds(picker, area.width, area.height) {
-            Ok(bounds) => {
-                // Leave a margin and space for the filter, divider and at least one row.
-                let width = bounds.width.clamp(20, area.width - 2);
-                let height = bounds.height.clamp(5, area.height - 2);
-                Rect::new(
-                    area.x + bounds.x.clamp(1, area.width - width - 1),
-                    area.y + bounds.y.clamp(1, area.height - height - 1),
-                    width,
-                    height,
-                )
-            }
-            Err(error) => {
-                frame.render_widget(
-                    Line::from(error.replace(char::is_control, " ")).fg(AMBER),
-                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
-                );
-                area.inner(Margin::new(1, 1)).centered(Max(68), Max(12))
-            }
-        };
         // Only the dialog contributes input targets while it is visible.
         hits = Hits {
-            dialog: Some(dialog),
+            dialog: Some(crate::float::draw(frame, float, &view, editors)),
             ..Hits::default()
         };
-        selection(frame, picker, editors.query(picker), dialog, &mut hits);
     } else {
         dim_inactive(
             frame.buffer_mut(),
@@ -113,16 +95,7 @@ pub(super) fn key_preview(
         return None;
     }
     let view = workspace.key_preview(app, prefix, area.width - 4, area.height - 4)?;
-    let rows: Vec<_> = view
-        .lines
-        .iter()
-        .map(|row| {
-            Line::from_iter(
-                row.iter()
-                    .map(|span| span.text.as_str().fg(span_color(&span.style))),
-            )
-        })
-        .collect();
+    let rows: Vec<_> = view.lines.iter().map(|row| span_line(row)).collect();
     let title = Line::from(format!(" {} ", view.title)).fg(SKY).bold();
     let width = rows
         .iter()
@@ -232,100 +205,6 @@ fn path_line(frame: &mut Frame, line: Line, area: Rect) {
     }
 }
 
-fn selection(frame: &mut Frame, picker: &Picker, editor: &Input, area: Rect, hits: &mut Hits) {
-    let count = picker.rows.len();
-    let counter = if count == 0 {
-        String::new()
-    } else {
-        format!(" {} / {count} ", picker.selected + 1)
-    };
-    let mut heading = Line::from(format!(" {} ", picker.prompt)).fg(SKY).bold();
-    let header = Line::from(format!(" {} · ", picker.header));
-    let available = usize::from(area.width - 2);
-    let counter = Line::from(counter).right_aligned().fg(MUTED);
-    if !picker.header.is_empty()
-        && picker.header != picker.prompt
-        && header.width() + heading.width() + counter.width() < available
-    {
-        heading = header.fg(SKY).bold();
-        heading.push_span(format!("{} ", picker.prompt).fg(TEXT).not_bold());
-    }
-    let mut block = Block::bordered()
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .fg(TEXT)
-        .bg(PANEL)
-        .border_style(SKY)
-        .title_bottom(
-            Line::from(format!(" Enter {} ", picker.action))
-                .right_aligned()
-                .fg(MUTED),
-        );
-    if heading.width() + counter.width() < available {
-        block = block.title(counter);
-    }
-    block = block.title(heading);
-    let content = block.inner(area);
-    frame.render_widget(ratatui::widgets::Clear, area);
-    frame.render_widget(block, area);
-    let [query, divider, rows] = Layout::vertical([Length(1), Length(1), Fill(1)]).areas(content);
-    frame.render_widget("─".repeat(divider.width.into()).fg(LINE), divider);
-    frame.render_widget(" › ".fg(SKY), query);
-    field(
-        frame,
-        editor,
-        query.inner(Margin::new(3, 0)),
-        &picker.placeholder,
-        true,
-    );
-
-    if count == 0 {
-        let message = if picker.searching() {
-            "Loading…"
-        } else {
-            &picker.empty
-        };
-        frame.render_widget(format!("  {message}").fg(MUTED), rows);
-        return;
-    }
-
-    let offset = picker.selected.saturating_sub(usize::from(rows.height) - 1);
-    for (row, (i, item)) in rows.rows().zip(picker.rows.iter().enumerate().skip(offset)) {
-        let active = i == picker.selected;
-
-        let color = if active { MINT } else { TEXT };
-        let bg = if active { SELECTED } else { PANEL };
-        let mark = if active {
-            " › "
-        } else if item.marked {
-            " • "
-        } else {
-            "   "
-        };
-        let label_width = if item.detail.is_empty() || row.width < 32 {
-            row.width
-        } else {
-            (row.width / 3).clamp(14, 28)
-        };
-        let [label, detail] = Layout::horizontal([Length(label_width), Fill(1)]).areas(row);
-        let line = Line::from(vec![mark.fg(MINT), item.label.as_str().fg(color)]).bg(bg);
-        frame.render_widget(line, label);
-        if !detail.is_empty() {
-            let line = Line::from(format!(" {} ", item.detail)).fg(MUTED).bg(bg);
-            // The end of a path identifies it. Other text reads from its start.
-            if item.detail.starts_with(['/', '~']) {
-                path_line(frame, line, detail);
-            } else {
-                let cut = line.width() > usize::from(detail.width);
-                frame.render_widget(line, detail);
-                if cut {
-                    frame.render_widget(Line::from("…").right_aligned().fg(MUTED).bg(bg), detail);
-                }
-            }
-        }
-        hits.targets.push((row, Command::Choose(i)));
-    }
-}
-
 fn text_panel(
     frame: &mut Frame,
     id: PanelId,
@@ -429,7 +308,7 @@ fn workspace(
                             frame,
                             inner,
                             &view.placeholder,
-                            app.panel() == id && app.picker().is_none(),
+                            app.panel() == id && app.float().is_none(),
                             app.mode() == Mode::Insert,
                         );
                     }
@@ -573,18 +452,26 @@ fn transcript(
     }
 }
 
+pub(super) fn span_line(spans: &[naive_ui::Span]) -> Line<'_> {
+    Line::from_iter(spans.iter().map(|span| {
+        let text = span.text.as_str().fg(span_color(&span.style));
+        if span.bold { text.bold() } else { text }
+    }))
+}
+
 pub(super) fn span_color(style: &str) -> Color {
     match style {
         "muted" => MUTED,
         "accent" => MINT,
         "info" => SKY,
         "warning" => AMBER,
+        "special" => LILAC,
         _ => TEXT,
     }
 }
 
 fn editing(app: &App, id: PanelId) -> bool {
-    app.panel() == id && app.mode() == Mode::Insert && app.picker().is_none()
+    app.panel() == id && app.mode() == Mode::Insert && app.float().is_none()
 }
 
 fn input_area(frame: &mut Frame, app: &App, id: PanelId, area: Rect, view: &InputView) -> Rect {
@@ -650,7 +537,8 @@ fn field(frame: &mut Frame, input: &Input, area: Rect, hint: &str, focused: bool
 }
 
 fn status_line(frame: &mut Frame, app: &App, area: Rect, visual: bool) {
-    let (mode, color) = match app.mode() {
+    let mode = app.float().map_or(app.mode(), |float| float.mode);
+    let (mode, color) = match mode {
         Mode::Normal if visual => (" VISUAL ", SKY),
         Mode::Normal => (" NORMAL ", MINT),
         Mode::Insert => (" INSERT ", LILAC),
@@ -700,7 +588,7 @@ pub(super) fn backend_label(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{editor::Editors, input};
     use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -730,17 +618,44 @@ mod tests {
         )
     }
 
-    fn show_picker(app: &mut App, count: usize) {
-        let mut picker = Picker::default();
-        picker.prompt = "Choose project".into();
-        picker.action = "create".into();
-        picker.rows = (0..count)
-            .map(|i| naive_client::Choice {
-                label: format!("Item {i}"),
-                ..Default::default()
-            })
-            .collect();
-        app.show_picker(picker, false);
+    /// A picker with this many items, opened by a Lua callback.
+    pub(super) fn show_picker(app: &mut App, count: usize) -> Runtime {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        let source = format!(
+            r#"naive.keymap.set("n", "P", function()
+              local items = {{}}
+              for i = 1, {count} do items[i] = "Item " .. i end
+              naive.ui.select(items, {{ prompt = "Choose project", action = "create" }},
+                function(item) naive.notify("chose " .. tostring(item)) end)
+            end)"#
+        );
+        std::fs::write(&file, source).unwrap();
+        let mut config = Source::Explicit(file).load().unwrap();
+        let mut keys = naive_client::PendingKeys::default();
+        let Some(Binding::Callback(id)) = keys.push(&config.keymap, 'P') else {
+            panic!("missing mapping")
+        };
+        let open = naive_client::Msg::Command(Command::Callback(id));
+        config.runtime.update(app, open);
+        config.runtime
+    }
+
+    /// Send an event to the dialog and apply what it asks for.
+    pub(super) fn float_event(
+        app: &mut App,
+        runtime: &mut Runtime,
+        editors: &mut Editors,
+        keys: &mut crate::float::Pending,
+        hits: &Hits,
+        event: Event,
+    ) {
+        let float = app.float().expect("an open dialog");
+        if let crate::float::Reply::Command(command) =
+            crate::float::event(float, hits.dialog.as_ref(), keys, editors, &event)
+        {
+            runtime.update(app, naive_client::Msg::Command(command));
+        }
     }
 
     fn panel_hits(app: &mut App, width: u16) -> Hits {
@@ -1177,13 +1092,24 @@ mod tests {
                 (app.panels.prompt(), Mode::Insert)
             );
         }
-        show_picker(&mut app, 2);
-        let hits = panel_hits(&mut app, 100);
-        for (ch, selected) in [('j', 1), ('h', 1), ('l', 1), ('k', 0)] {
-            press(&mut app, &hits, Char(ch), KeyModifiers::CONTROL);
-            assert_eq!(app.picker().unwrap().selected, selected);
+        let mut runtime = show_picker(&mut app, 2);
+        let hits = frame_hits(&mut app, 100, &mut runtime);
+        for ch in ['j', 'h', 'l', 'k'] {
+            let event = Event::Key(crossterm::event::KeyEvent::new(
+                Char(ch),
+                KeyModifiers::CONTROL,
+            ));
+            float_event(
+                &mut app,
+                &mut runtime,
+                &mut Editors::default(),
+                &mut Default::default(),
+                &hits,
+                event,
+            );
         }
-        app.dispatch(Command::DismissPicker);
+        assert!(app.float().is_some());
+        app.close_float();
         assert_eq!(
             (app.panel(), app.mode()),
             (app.panels.prompt(), Mode::Insert)
@@ -1284,11 +1210,11 @@ mod tests {
         app.keymap = config.keymap;
         app.open("/app".into());
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
-        let mut screen = |app: &mut App| {
+        let mut screen = |app: &mut App, runtime: &mut Runtime| {
             let mut hits = Hits::default();
             terminal
                 .draw(|frame| {
-                    hits = draw(frame, app, Appearance::default(), &mut config.runtime);
+                    hits = draw(frame, app, Appearance::default(), runtime);
                 })
                 .unwrap();
             let text: String = terminal
@@ -1300,7 +1226,7 @@ mod tests {
                 .collect();
             (text, hits)
         };
-        let (body, hits) = screen(&mut app);
+        let (body, hits) = screen(&mut app, &mut config.runtime);
         assert!(body.contains("Sessions  1"));
         assert!(body.contains("+ New session  ,c"));
         assert!(
@@ -1308,9 +1234,10 @@ mod tests {
                 .iter()
                 .any(|(_, cmd)| matches!(cmd, Command::Activate(_, None)))
         );
-        show_picker(&mut app, 1);
-        let (dialog, _) = screen(&mut app);
-        assert!(dialog.trim_end().ends_with("NORMAL   Transcript"));
+        let mut runtime = show_picker(&mut app, 1);
+        let (dialog, _) = screen(&mut app, &mut runtime);
+        // The mode shown is the one that receives the keys.
+        assert!(dialog.trim_end().ends_with("INSERT   Transcript"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
         assert!(!dialog.contains("PICKER"));
@@ -1319,22 +1246,30 @@ mod tests {
     #[test]
     fn picker_keeps_its_query_position_and_fits_small_viewports() {
         let mut app = App::default();
-        let mut runtime = bundled();
         for (width, height) in [(24, 7), (60, 13), (130, 34)] {
             let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut previous = None;
             for count in [40, 2, 0] {
-                show_picker(&mut app, count);
+                let mut runtime = show_picker(&mut app, count);
                 let mut hits = Hits::default();
                 term.draw(|frame| {
                     hits = draw(frame, &mut app, Appearance::default(), &mut runtime)
                 })
                 .unwrap();
-                let area = hits.dialog.unwrap();
+                let area = hits.dialog.unwrap().area;
                 assert!(
                     area.x >= 1 && area.right() < width && area.y >= 1 && area.bottom() < height
                 );
-                assert_eq!(hits.targets.len(), count.min(usize::from(area.height - 4)));
+                let text: String = term
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect();
+                let rows = usize::from(area.height - 4);
+                assert_eq!(text.matches("Item").count(), count.min(rows));
+                assert!(text.contains('├') && text.contains('┤'));
                 let cursor = term.get_cursor_position().unwrap();
                 assert!(area.contains(cursor));
                 if let Some(previous) = previous {
@@ -1347,33 +1282,80 @@ mod tests {
 
     #[test]
     fn a_click_on_the_scrolled_picker_confirms_the_visible_project() {
+        use crossterm::event::{KeyCode::*, KeyEvent};
         let mut app = App::default();
-        show_picker(&mut app, 40);
-        app.dispatch(Command::Move(39));
-        let mut terminal = Terminal::new(TestBackend::new(70, 15)).unwrap();
+        let mut runtime = show_picker(&mut app, 40);
+        let mut editors = Editors::default();
+        let mut keys = crate::float::Pending::default();
         let mut hits = Hits::default();
-        terminal
-            .draw(|frame| hits = draw(frame, &mut app, Appearance::default(), &mut bundled()))
-            .unwrap();
-        let (row, _) = hits.targets.last().unwrap();
+        for code in [Esc, Char('G')] {
+            hits = frame_hits(&mut app, 70, &mut runtime);
+            let event = Event::Key(KeyEvent::from(code));
+            float_event(
+                &mut app,
+                &mut runtime,
+                &mut editors,
+                &mut keys,
+                &hits,
+                event,
+            );
+        }
+        let area = hits.dialog.as_ref().unwrap().area;
+        frame_hits(&mut app, 70, &mut runtime);
         let click = Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: row.x + 1,
-            row: row.y,
+            column: area.x + 5,
+            row: area.bottom() - 2,
             modifiers: KeyModifiers::NONE,
         });
-        let command = input::command(
-            &app,
+        float_event(
+            &mut app,
+            &mut runtime,
+            &mut editors,
+            &mut keys,
             &hits,
-            &mut naive_client::PendingKeys::default(),
-            &click,
-        )
-        .unwrap();
-        assert_eq!(command, Command::Choose(39));
-        assert_eq!(
-            app.dispatch(command),
-            naive_client::Effect::Ui(naive_client::UiEvent::Choose(Some(39)))
+            click,
         );
+        assert_eq!(app.notice(), Some("chose Item 40"));
+        assert!(app.float().is_none());
+    }
+
+    #[test]
+    fn vim_edits_the_filter_while_plain_keys_move_through_the_results() {
+        use crossterm::event::{KeyCode::*, KeyEvent};
+        let mut app = App::default();
+        let mut runtime = show_picker(&mut app, 12);
+        let mut editors = Editors::default();
+        let mut keys = crate::float::Pending::default();
+        let hits = frame_hits(&mut app, 90, &mut runtime);
+        let mut send = |app: &mut App, text: &str| {
+            for ch in text.chars() {
+                let code = match ch {
+                    '\x1b' => Esc,
+                    '\r' => Enter,
+                    ch => Char(ch),
+                };
+                let event = Event::Key(KeyEvent::from(code));
+                float_event(app, &mut runtime, &mut editors, &mut keys, &hits, event);
+            }
+        };
+        // Letters that are mapped in normal mode are text while inserting.
+        send(&mut app, "item jk\x1b");
+        assert_eq!(app.float().unwrap().text, "item jk");
+        assert_eq!(app.float().unwrap().mode, Mode::Normal);
+        // The motion after an operator belongs to Vim, even when it is mapped.
+        send(&mut app, "db");
+        assert_eq!(app.float().unwrap().text, "item k");
+        send(&mut app, "dj");
+        send(&mut app, "ciw1\x1b0");
+        assert_eq!(app.float().unwrap().text, "item 1");
+        send(&mut app, "u");
+        assert_eq!(app.float().unwrap().text, "item k");
+        send(&mut app, "ddpA2\x1bo");
+        let text = &app.float().unwrap().text;
+        assert!(!text.contains('\n') && text.ends_with('2'), "{text:?}");
+        send(&mut app, "ddggjj\r");
+        assert_eq!(app.notice(), Some("chose Item 3"));
     }
 
     #[test]

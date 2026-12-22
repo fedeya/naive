@@ -75,64 +75,129 @@ naive.ui.select = function(items, opts, choose)
 end
 ```
 
-This filter limits selection to discovered directories. The bundled project filter also accepts a typed path outside the list.
+Return `nil` from a filter to use the fuzzy matcher for that query. The bundled project filter does that, and only steps in when you type a path outside the list.
 
-### Floating picker layout
+### Move and edit in the picker
 
-Pickers keep the workspace visible and updating. The [default layout](../runtime/lua/naive/ui/init.lua) keeps the filter in place as results narrow. While the picker is open, clicks and scrolling cannot reach a covered panel. Press `Esc` or click outside to cancel.
+The picker opens in insert mode. Type to filter, then press `Esc` for normal mode. Press `Esc` again or click outside to close it.
 
-Override `naive.ui.picker_layout(ctx)` to place the dialog. The context contains the viewport `width` and `height`, the filtered result `count`, `header` and `prompt`. Return zero-based `x`, `y`, `width` and `height` in cells, including borders. The TUI reserves a one-cell margin and a minimum size of 20 by 5. This example moves all pickers near the top of the screen.
+| Insert mode | Normal mode | Action |
+|---|---|---|
+| `Ctrl-n` / `Ctrl-p`, `Down` / `Up` | The same, or `j` / `k` | Next or previous row |
+| `PageDown` / `PageUp` | `Ctrl-d` / `Ctrl-u` | Half a page |
+| | `gg` / `G` | First or last row |
+| `Ctrl-f` / `Ctrl-b` | `Ctrl-f` / `Ctrl-b` | Scroll the preview |
+| `Enter` | `Enter` | Choose |
+| `Ctrl-c` | `q`, `Esc` or `Ctrl-c` | Close |
+
+Vim edits the filter with the remaining keys, so `ciw`, `dd`, `0` or `u` work as they do in the prompt.
+
+The matcher accepts characters in order, ranks word starts and unbroken runs first, and highlights what matched. Separate terms with spaces to match them in any order.
+
+Everything above lives in the [picker module](../runtime/lua/naive/ui/picker.lua). Change its keys and layout from `init.lua`.
 
 ```lua
-local layout = naive.ui.picker_layout
-naive.ui.picker_layout = function(ctx)
+local picker = require("naive.ui.picker")
+
+-- Close with a single Escape.
+picker.keys.i["<Esc>"] = "close"
+picker.keys.i["<C-y>"] = function(self) naive.notify(tostring(self:current())) end
+picker.keys.n["q"] = nil
+
+-- Move every picker near the top of the screen.
+local layout = picker.layout
+picker.layout = function(ctx)
   local bounds = layout(ctx)
   bounds.y = 2
   return bounds
 end
 ```
 
+A key maps to a name in `picker.actions` or to a function that receives the picker. Use `opts.keys` with the same shape for a single picker. The layout receives the screen size, the `total` rows before filtering, and whether the picker is `loading` or can show a `preview`. Replace `picker.row` to draw rows your own way.
+
 ### Selection API
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
-- `opts.format_item(item)` returns a label and optionally a detail string and a boolean marker. It defaults to `tostring`. The default filter searches the label with a case-insensitive substring match. Supply `opts.filter(items, query)` to return your own ordered array.
+- `opts.format_item(item)` returns a label and optionally a detail string and a boolean marker. It defaults to `tostring`. The fuzzy matcher searches the label. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
+- `opts.preview(item)` returns text or styled lines for a second pane. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
+- Set `opts.keep_open = true` to stay open until the action succeeds. Project pickers use it so you can correct a path.
+- `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
-- `naive.projects.list(done)` discovers directories asynchronously and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Both resolve the path asynchronously.
+- `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Both resolve the path asynchronously.
+- `naive.sessions.list()` returns the open sessions in creation order.
 - `naive.notify(text)` shows a message in the status line.
 
-### Build your own selector
+### Build your own dialog
 
-Use `naive.ui.picker(spec)` to supply display rows and handle selection yourself. Put the following in `lua/shortcuts.lua` next to your `init.lua`, then add `naive.keymap.set("n", "<leader>f", require("shortcuts"))` to `init.lua`.
+The picker is an ordinary user of `naive.ui.float(spec)`. The host paints the dialog, supplies one text field with Vim editing, and reports keys and clicks. Lua decides everything else. Put the following in `lua/shortcuts.lua` next to your `init.lua`, then add `naive.keymap.set("n", "<leader>f", require("shortcuts"))` to `init.lua`.
 
 ```lua
+local ui = require("naive.ui")
+local places = { n = "~/pro/naive", c = "~/.config" }
+
 return function()
-  local paths = { "~/pro/naive", "~/pro/drafo" }
-  local visible = {}
-  naive.ui.picker({
-    prompt = "Jump to directory",
-    action = "open",
-    rows = function(query)
-      local rows = {}
-      visible = {}
-      for _, path in ipairs(paths) do
-        if path:find(query, 1, true) then
-          visible[#visible + 1] = path
-          rows[#rows + 1] = { label = path }
-        end
+  local keys = { q = naive.ui.close }
+  for key, path in pairs(places) do
+    keys[key] = function() naive.projects.open(path) end
+  end
+  naive.ui.float({
+    mode = "normal",
+    keys = { n = keys },
+    render = function(ctx)
+      local lines = {}
+      for key, path in pairs(places) do
+        lines[#lines + 1] = { ui.span(" " .. key .. "  ", "accent", true), ui.span(path) }
       end
-      return rows
-    end,
-    choose = function(index)
-      if index then naive.projects.open(visible[index]) end
+      table.sort(lines, function(a, b) return a[1].text < b[1].text end)
+      return {
+        width = math.min(40, ctx.width), height = #lines + 2,
+        view = ui.frame { ui.text(lines), title = " Jump to ", style = "accent" },
+      }
     end,
   })
 end
 ```
 
-The host calls `rows(query)` when the query or source changes. Each row has a required `label` and optional `detail` and `marked`. `choose(index)` receives a one-based visible row index or `nil` on cancellation. Both APIs accept `header`, `prompt`, `action`, `placeholder` and `empty` for display text. Lua positions the dialog. The TUI owns the filter field, scrolling, keyboard and mouse handling.
+`render(ctx)` runs for every frame. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return the size in cells and a `view`. The dialog is centered unless you also return `x` and `y`. Build the view from `ui.row`, `ui.column` and these nodes.
 
-Register normal-mode mappings during startup. Callbacks run on the UI thread, so keep them short. The runtime retains closures until shutdown and releases the active selector when it closes. A callback error appears in the status line. To load a changed config, [restart the workspace](server.md#attach-detach-and-stop).
+- `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
+- `ui.text(lines, opts)` takes text or lines of spans. Set `background = "selected"` on a line to highlight it. `wrap` and `offset` help with long text. `on_click(row)` and `on_scroll(step)` receive the mouse.
+- `ui.field { placeholder = ... }` places the text field. A dialog can have one.
+- `ui.rule()` draws a line that joins the frame around it.
+
+`keys.i` and `keys.n` map sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>` in each mode. They take priority over Vim, except while it waits for a motion. `on_change(text)` runs after an edit. A dialog stays open until a callback calls `naive.ui.close()`, opens another one or moves to a session. `Esc` closes it if you leave that key unmapped, and `on_close` reports it. An error in `render` also closes it. While it is open, clicks and scrolling cannot reach a covered panel.
+
+Register normal-mode mappings during startup. Callbacks run on the UI thread, so keep them short. The runtime retains closures until shutdown and releases the active dialog when it closes. A callback error appears in the status line. To load a changed config, [restart the workspace](server.md#attach-detach-and-stop).
+
+## Run programs
+
+`naive.system(command, opts, on_exit)` starts a program from any action callback and returns at once. The interface keeps responding while it runs.
+
+```lua
+naive.keymap.set("n", "<leader>gs", function()
+  naive.system({ "git", "status", "--short" }, { timeout = 5000 }, function(result)
+    if result.code ~= 0 then
+      return naive.notify(result.error or result.stderr)
+    end
+    local files = {}
+    for line in result.stdout:gmatch("[^\n]+") do files[#files + 1] = line end
+    naive.ui.select(files, { header = "Changes", empty = "Nothing changed." }, function(file)
+      if file then naive.notify(file) end
+    end)
+  end)
+end, { desc = "git status" })
+```
+
+- `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.
+- `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
+- `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
+- `on_exit(result)` receives `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Without this callback, an `error` appears in the status line.
+- The returned process has a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
+
+A program has no terminal, so interactive ones belong in `naive.terminals.open`. It keeps the [workspace](server.md) alive after you detach and stops with it. If a callback raises an error, the programs it requested never start.
+
+The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen.
 
 ## Text panels available today
 
@@ -313,7 +378,7 @@ require("naive.defaults").setup {
 }
 ```
 
-- Set `vim = true` on a draft input to enable modal editing. In a column, `max_rows` grows the input to fit wrapped text up to that many content rows. Borders add two rows. A fixed height works without `max_rows`. Plain inputs and picker filters keep single-line editing.
+- Set `vim = true` on a draft input to enable modal editing. In a column, `max_rows` grows the input to fit wrapped text up to that many content rows. Borders add two rows. A fixed height works without `max_rows`. Plain inputs keep single-line editing without modes.
 - `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.

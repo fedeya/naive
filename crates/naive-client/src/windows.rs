@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::{Anchor, App, Direction, Mode, Panels, ResourceId, SessionId, TerminalSplit, WindowId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
     pub x: u16,
     pub y: u16,

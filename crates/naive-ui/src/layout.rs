@@ -6,6 +6,8 @@ pub use naive_client::Bounds;
 pub enum View<T> {
     Row(Vec<Node<T>>),
     Column(Vec<Node<T>>),
+    /// A border of one cell around the child. It comes before the views inside.
+    Frame(T, Box<Node<T>>),
     Leaf(T),
 }
 
@@ -97,7 +99,9 @@ impl<T> Node<T> {
         let fixed = if horizontal { self.width } else { self.height };
         let dim = |value: Option<u16>| value.map_or(Dimension::AUTO, |n| length(f32::from(n)));
         let row = matches!(self.view, View::Row(_));
+        let border = f32::from(u8::from(matches!(self.view, View::Frame(..))));
         let style = Style {
+            border: Rect::length(border),
             size: Size {
                 width: dim(self.width),
                 height: dim(self.height),
@@ -119,6 +123,13 @@ impl<T> Node<T> {
             View::Leaf(value) => {
                 let id = tree.new_leaf(style)?;
                 leaves.push((value, id));
+                Ok(id)
+            }
+            View::Frame(value, child) => {
+                let position = leaves.len();
+                let child = child.build(tree, leaves, false)?;
+                let id = tree.new_with_children(style, &[child])?;
+                leaves.insert(position, (value, id));
                 Ok(id)
             }
             View::Row(children) | View::Column(children) => {
@@ -163,5 +174,35 @@ mod tests {
             assert_eq!(top.y + top.height, bottom.y);
             assert_eq!(bottom.y + bottom.height, 17);
         }
+    }
+
+    #[test]
+    fn frames_come_before_their_contents_and_reserve_the_border() {
+        let node = |height, view| Node {
+            width: None,
+            height,
+            view,
+        };
+        let body = View::Column(vec![
+            node(Some(1), View::Leaf("filter")),
+            node(None, View::Leaf("results")),
+        ]);
+        let areas = node(None, View::Frame("frame", Box::new(node(None, body))))
+            .layout(30, 12)
+            .unwrap();
+        let area = |x, y, width, height| Bounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(
+            areas,
+            [
+                ("frame", area(0, 0, 30, 12)),
+                ("filter", area(1, 1, 28, 1)),
+                ("results", area(1, 2, 28, 9)),
+            ]
+        );
     }
 }

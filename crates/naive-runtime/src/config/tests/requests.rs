@@ -70,14 +70,13 @@ async fn a_lua_backend_and_the_default_picker_exchange_an_arbitrary_action() {
                     Effect::None
                 );
                 run(&mut rt, &mut app, window_key(&config.keymap, " r"));
-                assert_eq!(app.picker().unwrap().rows.len(), 2);
-                run(&mut rt, &mut app, Command::Filter("lower".into()));
-                let Effect::Agent(action @ Action::Respond(_)) =
-                    run(&mut rt, &mut app, Command::Confirm)
+                assert_eq!(shown(&mut rt, &mut app).rows.len(), 2);
+                filter(&mut rt, &mut app, "lower");
+                let Effect::Agent(action @ Action::Respond(_)) = press(&mut rt, &mut app, "<CR>")
                 else {
                     panic!()
                 };
-                assert!(app.picker().is_none());
+                assert!(app.float().is_none());
                 assert!(app.current().unwrap().active_turn().unwrap().requests[0].responding);
                 host.send("choices", action).unwrap();
                 replied = true;
@@ -134,9 +133,9 @@ fn a_stale_choice_never_targets_another_request_or_another_run() {
     }
     rt.compose(&mut app, 100, 24);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
-    assert_eq!(app.picker().unwrap().rows.len(), 2);
+    assert_eq!(shown(&mut rt, &mut app).rows.len(), 2);
     emit(&mut rt, &mut app, first, Change::Resolved("a".into()));
-    assert_eq!(run(&mut rt, &mut app, Command::Confirm), Effect::None);
+    assert_eq!(press(&mut rt, &mut app, "<CR>"), Effect::None);
     assert!(!app.current().unwrap().active_turn().unwrap().requests[0].responding);
     rt.compose(&mut app, 100, 24);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
@@ -148,7 +147,7 @@ fn a_stale_choice_never_targets_another_request_or_another_run() {
     );
     let second = start(&mut rt, &mut app);
     emit(&mut rt, &mut app, second, pending_request("b"));
-    assert_eq!(run(&mut rt, &mut app, Command::Confirm), Effect::None);
+    assert_eq!(press(&mut rt, &mut app, "<CR>"), Effect::None);
     assert!(!app.current().unwrap().active_turn().unwrap().requests[0].responding);
 }
 

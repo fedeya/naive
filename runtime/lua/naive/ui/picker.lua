@@ -1,0 +1,422 @@
+-- The bundled picker. The host only supplies the float, its text field and keys.
+local ui = require("naive.ui")
+local fuzzy = require("naive.ui.fuzzy")
+local width = naive.str.width
+
+local M = {}
+
+---@class Naive.PickerEntry
+---@field item any
+---@field label string
+---@field detail string
+---@field marked boolean
+---@field text Naive.FuzzyText
+---@field positions table<integer, true>
+
+---@class Naive.Picker
+---@field opts Naive.SelectOptions<any>
+---@field on_choice fun(item: any)
+---@field items any[]
+---@field entries table<any, Naive.PickerEntry>
+---@field matches Naive.PickerEntry[]
+---@field query string
+---@field selected integer
+---@field top integer First visible row.
+---@field page integer Visible rows.
+---@field float Naive.Float
+---@field loading boolean
+---@field confirm_on_load boolean
+---@field label_width integer
+---@field preview_top integer
+---@field preview_page integer
+local Picker = {}
+Picker.__index = Picker
+
+---@type table<string, Naive.PickerAction>
+M.actions = {
+  next = function(picker) picker:move(1) end,
+  previous = function(picker) picker:move(-1) end,
+  half_page_down = function(picker) picker:move(math.max(1, picker.page // 2)) end,
+  half_page_up = function(picker) picker:move(-math.max(1, picker.page // 2)) end,
+  first = function(picker) picker:select(1) end,
+  last = function(picker) picker:select(#picker.matches) end,
+  confirm = function(picker) picker:confirm() end,
+  close = function(picker) picker:close() end,
+  preview_down = function(picker) picker:scroll_preview(math.max(1, picker.preview_page // 2)) end,
+  preview_up = function(picker) picker:scroll_preview(-math.max(1, picker.preview_page // 2)) end,
+}
+
+-- Vim edits the filter with every key that is not listed here.
+---@type {n: Naive.PickerKeyMap, i: Naive.PickerKeyMap}
+M.keys = {
+  i = {
+    ["<C-n>"] = "next", ["<C-p>"] = "previous",
+    ["<C-j>"] = "next", ["<C-k>"] = "previous",
+    ["<Down>"] = "next", ["<Up>"] = "previous",
+    ["<Tab>"] = "next", ["<S-Tab>"] = "previous",
+    ["<PageDown>"] = "half_page_down", ["<PageUp>"] = "half_page_up",
+    ["<C-f>"] = "preview_down", ["<C-b>"] = "preview_up",
+    ["<CR>"] = "confirm", ["<C-c>"] = "close",
+  },
+  n = {
+    j = "next", k = "previous",
+    ["<C-n>"] = "next", ["<C-p>"] = "previous",
+    ["<C-j>"] = "next", ["<C-k>"] = "previous",
+    ["<Down>"] = "next", ["<Up>"] = "previous",
+    ["<Tab>"] = "next", ["<S-Tab>"] = "previous",
+    gg = "first", G = "last",
+    ["<C-d>"] = "half_page_down", ["<C-u>"] = "half_page_up",
+    ["<PageDown>"] = "half_page_down", ["<PageUp>"] = "half_page_up",
+    ["<C-f>"] = "preview_down", ["<C-b>"] = "preview_up",
+    ["<CR>"] = "confirm", q = "close", ["<Esc>"] = "close", ["<C-c>"] = "close",
+  },
+}
+
+-- Size the dialog for every row, so it holds still while the filter narrows them.
+---@param ctx Naive.PickerContext
+---@return Naive.PickerLayout
+function M.layout(ctx)
+  local rows = ctx.loading and ctx.height or math.max(1, ctx.total)
+  local limit = math.max(5, math.min(ctx.height - 2, 24, math.max(12, ctx.height * 3 // 5)))
+  local side = ctx.preview and ctx.width >= 100
+  local below = ctx.preview and not side and ctx.height >= 26
+  local columns = math.min(ctx.width - 2, side and 140 or 84)
+  local height = math.min(limit, rows + 4)
+  if side then height = math.max(height, math.min(limit, 14)) end
+  local extra = 0
+  if below then
+    height = math.min(height, limit - 7)
+    extra = math.min(limit - height, 9)
+  end
+  return {
+    width = columns,
+    height = height + extra,
+    x = (ctx.width - columns) // 2,
+    y = math.max(0, (ctx.height - limit) // 2),
+    preview = side and "right" or below and "below" or nil,
+    preview_size = side and columns // 2 or extra,
+  }
+end
+
+---@param item any
+---@return Naive.PickerEntry
+function Picker:entry(item)
+  local entry = self.entries[item]
+  if not entry then
+    local label, detail, marked = (self.opts.format_item or tostring)(item)
+    entry = {
+      item = item, label = label, detail = detail or "", marked = marked == true,
+      text = fuzzy.prepare(label), positions = {},
+    }
+    self.entries[item] = entry
+  end
+  return entry
+end
+
+function Picker:filter()
+  local opts, query = self.opts, self.query
+  local custom = opts.filter and opts.filter(self.items, query)
+  ---@type Naive.PickerEntry[], table<Naive.PickerEntry, {score: number, index: integer}>
+  local matches, ranks = {}, {}
+  for index, item in ipairs(custom or self.items) do
+    local entry = self:entry(item)
+    local score, positions = fuzzy.match(entry.text, query)
+    if score or custom then
+      entry.positions = positions
+      matches[#matches + 1] = entry
+      ranks[entry] = { score = score or 0, index = index }
+    end
+  end
+  if not custom and query:find("%S") then
+    table.sort(matches, function(a, b)
+      local left, right = ranks[a], ranks[b]
+      if left.score ~= right.score then return left.score > right.score end
+      return left.index < right.index
+    end)
+  end
+  self.matches = matches
+  local selected = 1
+  if opts.start_on_marked and query == "" then
+    for i, entry in ipairs(matches) do
+      if entry.marked then
+        selected = i
+        break
+      end
+    end
+  end
+  self.top = 1
+  self:select(selected)
+end
+
+---@param items any[]
+function Picker:load(items)
+  -- The list can arrive after another dialog replaced this one.
+  if not naive.ui.is_open(self.float) then return end
+  self.items, self.entries, self.loading = items, {}, false
+  self.label_width = 0
+  for _, item in ipairs(items) do
+    self.label_width = math.max(self.label_width, width(self:entry(item).label))
+  end
+  self:filter()
+  if self.confirm_on_load then self:confirm() end
+end
+
+---@return any item Under the cursor.
+function Picker:current()
+  local entry = self.matches[self.selected]
+  return entry and entry.item
+end
+
+---@param index integer
+function Picker:select(index)
+  self.selected = math.max(1, math.min(index, #self.matches))
+  self.preview_top = 0
+end
+
+---@param step integer
+function Picker:move(step)
+  self.confirm_on_load = false
+  self:select(self.selected + step)
+end
+
+---@param step integer
+function Picker:scroll_preview(step)
+  self.preview_top = math.max(0, self.preview_top + step)
+end
+
+function Picker:confirm()
+  self.confirm_on_load = false
+  local item = self:current()
+  if item == nil then
+    -- Enter can arrive before the list does.
+    self.confirm_on_load = self.loading
+    return
+  end
+  if not self.opts.keep_open then naive.ui.close() end
+  self.on_choice(item)
+end
+
+function Picker:close()
+  naive.ui.close()
+  self.on_choice(nil)
+end
+
+---@param mode "n"|"i"
+---@param keys string
+---@return string|Naive.PickerAction|false|nil action Bound to these keys in this picker.
+function Picker:mapping(mode, keys)
+  local custom = self.opts.keys and self.opts.keys[mode]
+  if custom and custom[keys] ~= nil then return custom[keys] end
+  return M.keys[mode][keys]
+end
+
+---@param entry Naive.PickerEntry
+---@param selected boolean
+---@param columns integer
+---@param label_width integer
+---@return Naive.StyledLine
+function M.row(entry, selected, columns, label_width)
+  ---@type Naive.StyledLine
+  local line = {
+    ui.span(selected and "▌" or " ", "accent"),
+    ui.span(entry.marked and "● " or "  ", "info"),
+  }
+  line.background = selected and "selected" or nil
+  local room = math.max(0, columns - 3)
+  local shows_detail = entry.detail ~= "" and room >= 42
+  local label = naive.str.truncate(entry.label, shows_detail and label_width or room)
+  local run, matched = "", false
+  for i, char in ipairs(fuzzy.chars(label)) do
+    local hit = entry.positions[i] == true
+    if hit ~= matched and run ~= "" then
+      line[#line + 1] = ui.span(run, matched and "accent" or "text", matched or selected)
+      run = ""
+    end
+    run, matched = run .. char, hit
+  end
+  line[#line + 1] = ui.span(run, matched and "accent" or "text", matched or selected)
+  if shows_detail then
+    line[#line + 1] = ui.span(string.rep(" ", label_width - width(label) + 2))
+    -- The end of a path identifies it. Other text reads from its start.
+    local from = entry.detail:find("^[~/]") and "start" or "end"
+    line[#line + 1] = ui.span(naive.str.truncate(entry.detail, room - label_width - 2, from), "muted")
+  end
+  return line
+end
+
+---@param ctx Naive.FloatContext
+---@return Naive.FloatView
+function Picker:render(ctx)
+  local opts, editing = self.opts, ctx.mode == "insert"
+  ---@cast ctx Naive.PickerContext
+  ctx.total, ctx.loading, ctx.preview = #self.items, self.loading, opts.preview ~= nil
+  local bounds = M.layout(ctx)
+  local style = editing and "special" or "accent"
+  local side, below = bounds.preview == "right", bounds.preview == "below"
+  local size = bounds.preview_size or 0
+  local columns = bounds.width - (side and size or 0) - 2
+  self.page = math.max(1, bounds.height - (below and size or 0) - 4)
+  self.top = math.max(1, math.min(self.top, self.selected, #self.matches - self.page + 1))
+  self.top = math.max(self.top, self.selected - self.page + 1)
+
+  ---@type Naive.Lines
+  local rows = {}
+  local label_width = math.min(self.label_width, (columns - 3) * 9 // 20)
+  for i = self.top, math.min(#self.matches, self.top + self.page - 1) do
+    rows[#rows + 1] = M.row(self.matches[i], i == self.selected, columns, label_width)
+  end
+  if #rows == 0 then
+    rows = { { ui.span("   " .. (self.loading and "Loading…" or opts.empty or "No matches."), "muted") } }
+  end
+
+  local prompt = opts.prompt or "Select"
+  local title = { ui.span(" " .. (opts.header or prompt) .. " ", "info", true) }
+  local count = (" %d/%d "):format(#self.matches, #self.items)
+  if self.loading then count = " … " end
+  if opts.header and opts.header ~= prompt
+      and width(opts.header) + width(prompt) + width(count) + 6 <= columns then
+    title[2] = ui.span("· " .. prompt .. " ", "muted")
+  end
+  local hints = { { "Enter", opts.action or "select" } }
+  if editing then
+    local escape = self:mapping("i", "<Esc>")
+    if not escape then
+      hints[2] = { "Esc", "normal" }
+    elseif escape == "close" then
+      hints[2] = { "Esc", "close" }
+    end
+  else
+    hints[2] = { "i", "filter" }
+    hints[3] = { self:mapping("n", "q") == "close" and "q" or "Esc", "close" }
+  end
+  local footer = {}
+  for _, hint in ipairs(hints) do
+    footer[#footer + 1] = ui.span(" " .. hint[1], "text")
+    footer[#footer + 1] = ui.span(" " .. hint[2] .. " ", "muted")
+  end
+
+  local list = ui.frame {
+    ui.column {
+      ui.row {
+        ui.text({ { ui.span(" ❯ ", style, true) } }, { width = 3 }),
+        ui.field { placeholder = opts.placeholder or "Filter…" },
+        height = 1,
+      },
+      ui.rule(),
+      ui.text(rows, {
+        on_click = function(row)
+          local index = self.top + row - 1
+          if not self.matches[index] then return end
+          self:select(index)
+          self:confirm()
+        end,
+        on_scroll = function(step) self:move(step) end,
+      }),
+    },
+    title = title, status = { ui.span(count, "muted") }, footer = footer, style = style,
+  }
+  local view = list
+  if side or below then
+    local item = self:current()
+    local inner = math.max(1, (side and size or bounds.width) - 4)
+    self.preview_page = math.max(1, (side and bounds.height or size) - 2)
+    local lines = item ~= nil and opts.preview and opts.preview(item) or ""
+    self.preview_top = math.min(self.preview_top, M.overflow(lines, inner, self.preview_page))
+    local preview = ui.frame {
+      ui.row {
+        ui.text("", { width = 1 }),
+        ui.text(lines, {
+          wrap = true, offset = self.preview_top,
+          on_scroll = function(step) self:scroll_preview(step * 3) end,
+        }),
+        ui.text("", { width = 1 }),
+      },
+      title = { ui.span(" Preview ", "muted") }, style = "muted",
+    }
+    if side then
+      preview.width = size
+      view = ui.row { list, preview }
+    else
+      preview.height = size
+      view = ui.column { list, preview }
+    end
+  end
+  return { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height, view = view }
+end
+
+---Rows that do not fit in the preview, from an estimate of the wrapped text.
+---@param lines Naive.Lines
+---@param columns integer
+---@param page integer
+---@return integer
+function M.overflow(lines, columns, page)
+  local rows = 0
+  ---@param cells integer
+  local function add(cells) rows = rows + math.max(1, (cells + columns - 1) // columns) end
+  if type(lines) == "string" then
+    for line in (lines .. "\n"):gmatch("(.-)\n") do add(width(line)) end
+  else
+    for _, line in ipairs(lines) do
+      local cells = type(line) == "string" and width(line) or 0
+      if type(line) == "table" then
+        for _, span in ipairs(line) do cells = cells + width(span.text) end
+      end
+      add(cells)
+    end
+  end
+  return math.max(0, rows - page)
+end
+
+---@param picker Naive.Picker
+---@param mode "n"|"i"
+---@return table<string, fun()>
+local function bind(picker, mode)
+  ---@type table<string, fun()>
+  local bound = {}
+  local custom = picker.opts.keys and picker.opts.keys[mode] or {}
+  for _, map in ipairs({ M.keys[mode], custom }) do
+    for keys, action in pairs(map) do
+      if action == false then
+        bound[keys] = nil
+      else
+        local run = type(action) == "string" and M.actions[action] or action
+        assert(type(run) == "function", "unknown picker action: " .. tostring(action))
+        bound[keys] = function() run(picker) end
+      end
+    end
+  end
+  return bound
+end
+
+---@generic T
+---@param items T[]|fun(done: fun(items: T[]))
+---@param opts? Naive.SelectOptions<T>
+---@param on_choice fun(item: T?)
+---@return Naive.Picker
+function M.open(items, opts, on_choice)
+  ---@type Naive.Picker
+  local picker = setmetatable({
+    opts = opts or {}, on_choice = on_choice,
+    items = {}, entries = {}, matches = {}, query = "",
+    selected = 1, top = 1, page = 1, preview_top = 0, preview_page = 1,
+    label_width = 0, loading = true, confirm_on_load = false,
+  }, Picker)
+  picker.float = {
+    render = function(ctx) return picker:render(ctx) end,
+    keys = { n = bind(picker, "n"), i = bind(picker, "i") },
+    on_change = function(query)
+      picker.query, picker.confirm_on_load = query, false
+      picker:filter()
+    end,
+    on_close = function() on_choice(nil) end,
+  }
+  naive.ui.float(picker.float)
+  if type(items) == "function" then
+    items(function(loaded) picker:load(loaded) end)
+  else
+    picker:load(items)
+  end
+  return picker
+end
+
+return M

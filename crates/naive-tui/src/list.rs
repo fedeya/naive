@@ -1,11 +1,11 @@
 //! Paint a visible list window and bind input to the objects in this frame.
 use naive_client::{Command, ItemId, PanelId};
 use naive_ui::List;
-use ratatui::{Frame, layout::Rect, style::Stylize, text::Line, widgets::Block};
+use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 
 use crate::{
     input::{Hits, Scroll},
-    view::{LINE, MINT, PANEL, SELECTED, SKY, TEXT, span_color},
+    view::{LINE, MINT, PANEL, SELECTED, SKY, TEXT, span_line},
 };
 
 pub fn draw(
@@ -68,10 +68,7 @@ pub fn draw(
         };
         frame.render_widget(Block::new().bg(bg), area);
         for (line, rect) in row.lines.iter().zip(area.rows()) {
-            let spans = line
-                .iter()
-                .map(|span| span.text.as_str().fg(span_color(&span.style)));
-            frame.render_widget(Line::from_iter(spans).bg(bg), rect);
+            frame.render_widget(span_line(line).bg(bg), rect);
         }
         hits.targets.push((area, activate(&row.key)));
     }

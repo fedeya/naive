@@ -5,9 +5,11 @@ use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserDa
 
 use naive_client::{
     AgentEvent, App, Change, Command, InputAction, ItemId, LiveTerminal, Msg, OptionSpec, PanelId,
-    Picker, ResourceId, RunId, Session,
+    ResourceId, RunId, Session,
 };
-use naive_ui::{Activity, Bounds, InputView, Node, Overlay, Pane, Span, View, Workspace};
+use naive_ui::{
+    Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, View, Workspace,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Runtime;
@@ -16,6 +18,7 @@ mod input;
 mod list;
 use input::{InputActions, InputSpec};
 use list::ListSpec;
+pub(crate) use list::{line, lines};
 
 pub(super) struct Resource(pub ResourceId);
 
@@ -90,7 +93,8 @@ struct Source {
 impl Scene {
     pub fn invalidate(&mut self, app: &App, msg: &Msg) {
         match msg {
-            Msg::Command(Command::Move(_) | Command::Filter(_)) if app.picker().is_some() => {}
+            // Its callbacks refresh the workspace when they act on it.
+            Msg::Command(Command::Float(..)) => {}
             Msg::Command(Command::Read {
                 window,
                 session,
@@ -111,6 +115,10 @@ impl Scene {
             }
             _ => self.size = None,
         }
+    }
+
+    pub fn refresh(&mut self) {
+        self.size = None;
     }
 
     pub fn modal_input(&self, id: PanelId) -> bool {
@@ -406,33 +414,14 @@ impl Workspace for Runtime {
             .filter(|spans| spans.iter().any(|s| !s.text.is_empty()))
     }
 
-    fn picker_bounds(
-        &self,
-        picker: &Picker,
-        width: u16,
-        height: u16,
-    ) -> std::result::Result<Bounds, String> {
-        let layout = || -> Result<Bounds> {
-            let ui = self
-                .lua
-                .globals()
-                .get::<Table>("naive")?
-                .get::<Table>("ui")?;
-            let ctx = self.lua.create_table()?;
-            ctx.set("width", width)?;
-            ctx.set("height", height)?;
-            ctx.set("count", picker.rows.len())?;
-            ctx.set("header", picker.header.as_str())?;
-            ctx.set("prompt", picker.prompt.as_str())?;
-            let spec = ui.get::<Function>("picker_layout")?.call::<Table>(ctx)?;
-            Ok(Bounds {
-                x: spec.get("x")?,
-                y: spec.get("y")?,
-                width: spec.get("width")?,
-                height: spec.get("height")?,
+    fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
+        let spec = self.float.as_mut()?;
+        spec.compose(&self.lua, app, width, height)
+            .unwrap_or_else(|error| {
+                app.close_float();
+                app.notify(format!("Lua · {error}"));
+                None
             })
-        };
-        layout().map_err(|error| format!("Lua · {error}"))
     }
 
     fn key_preview(&self, app: &App, prefix: &str, width: u16, height: u16) -> Option<Overlay> {
@@ -442,6 +431,7 @@ impl Workspace for Runtime {
                 lines: vec![vec![Span {
                     text: error.to_string().replace(char::is_control, " "),
                     style: "warning".into(),
+                    bold: false,
                 }]],
             })
         })
@@ -543,6 +533,37 @@ pub(super) fn option_list<'a>(
     Ok(items)
 }
 
+/// Outlives a frame in Lua, so it only has plain values and stable handles.
+pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Table> {
+    let active = app.current().is_some_and(|current| current.id == s.id);
+    let item = lua.create_table()?;
+    item.set("id", s.id.index() + 1)?;
+    item.set("active", active)?;
+    if active {
+        item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
+        item.set("requests", request_list(lua, s)?)?;
+        let options = app.options(s.id);
+        let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
+        item.set("options", option_list(lua, options)?)?;
+    }
+    item.set("title", s.title.as_deref())?;
+    item.set("project", project)?;
+    item.set("cwd", s.directory.as_path())?;
+    item.set("provider", app.backend(s.id))?;
+    item.set("status", Activity::of(s).name())?;
+    item.set("saved", s.conversation.is_some())?;
+    let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);
+    let preview: String = text
+        .graphemes(true)
+        .take(80)
+        .take_while(|g| !g.contains(['\r', '\n']))
+        .collect();
+    if !preview.trim().is_empty() {
+        item.set("preview", preview.trim())?;
+    }
+    Ok(item)
+}
+
 fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -> Result<Table> {
     let ctx = lua.create_table()?;
     ctx.set("width", width)?;
@@ -552,31 +573,9 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("active", active.map(|id| id.index() + 1))?;
     let sessions = lua.create_table()?;
     for (s, project) in app.sessions().iter().zip(projects) {
-        let item = lua.create_table()?;
-        item.set("id", s.id.index() + 1)?;
-        item.set("active", Some(s.id) == active)?;
+        let item = session_item(lua, app, s, project)?;
         if Some(s.id) == active {
-            item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
-            item.set("requests", request_list(lua, s)?)?;
-            let options = app.options(s.id);
-            let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
-            item.set("options", option_list(lua, options)?)?;
             ctx.set("session", item.clone())?;
-        }
-        item.set("title", s.title.as_deref())?;
-        item.set("project", project.as_str())?;
-        item.set("cwd", s.directory.as_path())?;
-        item.set("provider", app.backend(s.id))?;
-        item.set("status", Activity::of(s).name())?;
-        item.set("saved", s.conversation.is_some())?;
-        let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);
-        let preview: String = text
-            .graphemes(true)
-            .take(80)
-            .take_while(|g| !g.contains(['\r', '\n']))
-            .collect();
-        if !preview.trim().is_empty() {
-            item.set("preview", preview.trim())?;
         }
         sessions.raw_push(item)?;
     }

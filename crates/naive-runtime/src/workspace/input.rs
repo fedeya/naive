@@ -48,6 +48,7 @@ impl InputSpec {
             Some(Span {
                 text: text(&span, "text", "")?,
                 style: text(&span, "style", "text")?,
+                bold: false,
             })
         } else {
             None

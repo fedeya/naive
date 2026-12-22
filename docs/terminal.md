@@ -61,7 +61,7 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 
 ## Return to a full-screen editor
 
-1. Leave a draft in the composer and press `Esc`. You can also start without an agent by pressing `Esc` at the first project picker.
+1. Leave a draft in the composer and press `Esc`. You can also start without an agent by pressing `Esc` twice at the first project picker.
 2. Press `<leader>o`, enter `~/.config`, and press `Enter`. Naive starts `nvim .` there, without creating an agent thread.
 3. Make an unsaved edit and press `F12`. Check your original draft and reading position. Use `<leader>t` to open a shell in the project. Run a command and return with `Ctrl-\` followed by `Ctrl-n`.
 4. Press `<leader>o` and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.

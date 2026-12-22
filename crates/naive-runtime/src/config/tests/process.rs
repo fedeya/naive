@@ -1,0 +1,168 @@
+use super::*;
+use naive_client::{ProcessSpec, Stream};
+
+fn start(runtime: &mut Runtime) -> Vec<(u64, ProcessSpec)> {
+    let requests = runtime.process_requests().into_iter();
+    requests
+        .map(|request| match request {
+            ProcessRequest::Start(id, spec) => (id, spec),
+            ProcessRequest::Kill(id) => panic!("stopped {id}"),
+        })
+        .collect()
+}
+
+fn setup(source: &str) -> (Runtime, App, Command) {
+    let config = parse(source).unwrap();
+    let key = window_key(&config.keymap, "P");
+    (config.runtime, App::default(), key)
+}
+
+fn exit(id: u64, stdout: &str, error: Option<&str>) -> Msg {
+    let result = ProcessResult {
+        code: error.is_none().then_some(0),
+        stdout: stdout.into(),
+        error: error.map(Into::into),
+        ..Default::default()
+    };
+    Msg::Process(id, ProcessEvent::Exited(result))
+}
+
+#[test]
+fn a_dialog_can_follow_a_process_and_stop_it() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        local ui = require("naive.ui")
+        naive.keymap.set("n", "P", function()
+          local lines, process = {}, nil
+          process = naive.system({ "make", "all" }, {
+            cwd = "~/app", env = { CI = "1" }, stdin = "y", timeout = 1500,
+            on_stdout = function(more)
+              for _, line in ipairs(more) do lines[#lines + 1] = line end
+            end,
+          }, function(result)
+            lines[#lines + 1] = "code " .. result.code .. result.stdout
+          end)
+          naive.ui.float({
+            mode = "normal",
+            keys = { n = { x = function() process:kill() end } },
+            render = function()
+              return { width = 20, height = 5, view = ui.text(table.concat(lines, "|")) }
+            end,
+          })
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    let started = start(&mut runtime);
+    let [(id, spec)] = &started[..] else { panic!() };
+    assert_eq!(spec.argv, ["make", "all"]);
+    assert_eq!(spec.cwd.as_deref(), Some(Path::new("~/app")));
+    assert_eq!(spec.env, [("CI".into(), "1".into())]);
+    assert_eq!(spec.stdin.as_deref(), Some("y"));
+    assert_eq!(spec.timeout.unwrap().as_millis(), 1500);
+    assert!(spec.stream_stdout && !spec.stream_stderr);
+
+    let lines = vec!["one".into(), "two".into()];
+    let output = ProcessEvent::Output(Stream::Stdout, lines);
+    assert!(runtime.update(&mut app, Msg::Process(*id, output)).redraw);
+    press(&mut runtime, &mut app, "x");
+    assert_eq!(runtime.process_requests(), [ProcessRequest::Kill(*id)]);
+    runtime.update(&mut app, exit(*id, "", None));
+    let view = runtime.float(&mut app, 80, 24).unwrap();
+    let FloatNode::Text { lines, .. } = &view.views[0].1 else {
+        panic!()
+    };
+    assert_eq!(lines[0].spans[0].text, "one|two|code 0");
+    // Nothing remains to call after the exit.
+    runtime.update(&mut app, exit(*id, "", Some("late")));
+    assert!(app.notice().is_none());
+}
+
+#[test]
+fn process_failures_are_reported_without_closing_the_dialog_in_use() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.system({ "missing" })
+          naive.system({ "broken" }, {}, function() error("bad callback") end)
+          naive.ui.select({ "one" }, {}, function() end)
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    let started = start(&mut runtime);
+    runtime.update(
+        &mut app,
+        exit(started[0].0, "", Some("missing · not found")),
+    );
+    assert_eq!(app.notice(), Some("missing · not found"));
+    runtime.update(&mut app, exit(started[1].0, "", None));
+    assert!(app.notice().unwrap().contains("bad callback"));
+    assert!(app.float().is_some());
+}
+
+#[test]
+fn a_failed_callback_starts_no_process() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.system({ "never" })
+          error("failed first")
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    assert!(app.notice().unwrap().contains("failed first"));
+    assert!(runtime.process_requests().is_empty());
+}
+
+#[test]
+fn projects_follow_open_sessions_then_each_source_without_repeating() {
+    let mut runtime = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/work/open".into());
+    run(&mut runtime, &mut app, Command::Pick);
+    let zoxide = "/often\n/work/open\n/work/zeta\n";
+    let roots = ["/work/zeta", "/work/new", "/work/alpha"];
+    discovered(&mut runtime, &mut app, 1, zoxide, &roots);
+    let rows = shown(&mut runtime, &mut app).rows;
+    let expected = [
+        "/work/open",
+        "/often",
+        "/work/zeta",
+        "/work/alpha",
+        "/work/new",
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for (row, path) in rows.iter().zip(expected) {
+        assert!(row.ends_with(path), "{row}");
+    }
+}
+
+#[test]
+fn project_sources_can_be_replaced_from_lua() {
+    let config = parse(
+        r#"
+        local projects = require("naive.projects")
+        projects.sources = {
+          projects.command({ "ghq", "list", "--full-path" }),
+          function(done) done({ "/fixed" }) end,
+        }"#,
+    )
+    .unwrap();
+    let (mut runtime, mut app) = (config.runtime, App::default());
+    // Nothing asked for the search roots.
+    assert_eq!(run(&mut runtime, &mut app, Command::Pick), Effect::None);
+    // A list that arrives late cannot confirm the choice of another dialog.
+    press(&mut runtime, &mut app, "<CR>");
+    let old = start(&mut runtime);
+    run(&mut runtime, &mut app, Command::NewSession);
+    assert_eq!(
+        runtime
+            .update(&mut app, exit(old[0].0, "/ghq", None))
+            .effect,
+        Effect::None
+    );
+    assert!(app.float().is_some());
+    let new = start(&mut runtime);
+    assert_eq!(new[0].1.argv[0], "ghq");
+    runtime.update(&mut app, exit(new[0].0, "/ghq\n", None));
+    assert_eq!(shown(&mut runtime, &mut app).rows.len(), 2);
+}

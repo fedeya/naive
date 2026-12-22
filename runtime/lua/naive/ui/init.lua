@@ -12,21 +12,7 @@ function ui.root(render)
   root = render
 end
 
--- Keep the filter in place while the result list shrinks below it.
----@param ctx Naive.PickerContext
----@return Naive.Rect
-function ui.picker_layout(ctx)
-  local width = math.min(ctx.width - 2, 76, math.max(50, ctx.width * 2 // 3))
-  local height = math.min(14, math.max(5, ctx.height // 2))
-  return {
-    x = (ctx.width - width) // 2,
-    y = (ctx.height - height) // 2,
-    width = width,
-    height = math.min(height, 4 + math.max(1, ctx.count)),
-  }
-end
-
----@param kind "row"|"column"|"list"|"input"|"window"
+---@param kind "row"|"column"|"list"|"input"|"window"|"frame"|"field"
 ---@return fun(spec: table): Naive.Node
 local function constructor(kind)
   return function(spec)
@@ -40,6 +26,13 @@ ui.column = constructor("column")
 ui.list = constructor("list")
 ui.input = constructor("input")
 ui.window = constructor("window")
+ui.frame = constructor("frame")
+ui.field = constructor("field")
+
+---@return Naive.Node
+function ui.rule()
+  return { kind = "rule", height = 1 }
+end
 
 ---@param spec Naive.Stack
 ---@return Naive.Node
@@ -51,9 +44,10 @@ end
 
 ---@param text string
 ---@param style? Naive.Style
+---@param bold? boolean
 ---@return Naive.Span
-function ui.span(text, style)
-  return { text = text, style = style }
+function ui.span(text, style, bold)
+  return { text = text, style = style, bold = bold }
 end
 
 ---@param id integer
@@ -66,7 +60,7 @@ function ui.surface(id, opts)
   return node
 end
 
----@param text string
+---@param text Naive.Lines Root views only take a string.
 ---@param opts? Naive.TextOptions
 ---@return Naive.Node
 function ui.text(text, opts)

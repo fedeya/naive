@@ -1,5 +1,9 @@
 use super::*;
-use naive_client::{App, Binding, Command, Effect, Mode, Msg, PendingKeys};
+use naive_client::{
+    App, Binding, Command, Effect, FloatAction, Mode, Msg, PendingKeys, ProcessEvent,
+    ProcessRequest, ProcessResult,
+};
+use naive_ui::{FloatNode, Workspace};
 
 #[test]
 fn inactive_dimming_accepts_zero_and_rejects_invalid_strengths() {
@@ -134,6 +138,104 @@ fn run(runtime: &mut Runtime, app: &mut App, cmd: Command) -> Effect {
     runtime.update(app, Msg::Command(cmd)).effect
 }
 
+/// Press a key that the dialog maps, such as `<CR>`.
+fn press(runtime: &mut Runtime, app: &mut App, key: &str) -> Effect {
+    let float = app.float().expect("an open dialog");
+    let keys = naive_client::parse_keys(key).unwrap();
+    assert_eq!(float.find(&keys), naive_client::KeyMatch::Complete, "{key}");
+    let id = float.id();
+    run(
+        runtime,
+        app,
+        Command::Float(id, FloatAction::Key(keys.concat())),
+    )
+}
+
+fn filter(runtime: &mut Runtime, app: &mut App, text: &str) -> Effect {
+    let float = app.float().expect("an open dialog");
+    let action = FloatAction::Edit {
+        text: text.into(),
+        mode: float.mode,
+    };
+    run(runtime, app, Command::Float(float.id(), action))
+}
+
+fn click(runtime: &mut Runtime, app: &mut App, row: usize) -> Effect {
+    let view = runtime.float(app, 110, 30).unwrap();
+    let results = |(_, node): &(_, FloatNode)| {
+        matches!(
+            node,
+            FloatNode::Text {
+                clickable: true,
+                ..
+            }
+        )
+    };
+    let view = view.views.iter().position(results).unwrap();
+    let id = app.float().unwrap().id();
+    run(
+        runtime,
+        app,
+        Command::Float(id, FloatAction::Click { view, row }),
+    )
+}
+
+/// Finish the bundled project sources: what zoxide prints, then the search roots.
+fn discovered(
+    runtime: &mut Runtime,
+    app: &mut App,
+    id: u64,
+    zoxide: &str,
+    roots: &[&str],
+) -> naive_client::Update {
+    for request in runtime.process_requests() {
+        let ProcessRequest::Start(process, spec) = request else {
+            panic!()
+        };
+        assert_eq!(spec.argv, ["zoxide", "query", "--list"]);
+        let result = ProcessResult {
+            stdout: zoxide.into(),
+            ..Default::default()
+        };
+        let exit = Msg::Process(process, ProcessEvent::Exited(result));
+        assert_eq!(runtime.update(app, exit).effect, Effect::None);
+    }
+    let roots = roots.iter().map(Into::into).collect();
+    runtime.update(app, Msg::Discovered(id, roots))
+}
+
+struct Shown {
+    title: String,
+    rows: Vec<String>,
+    selected: Option<usize>,
+}
+
+/// What the picker displays on a large screen.
+fn shown(runtime: &mut Runtime, app: &mut App) -> Shown {
+    let view = runtime.float(app, 110, 30).expect("an open dialog");
+    let join = |spans: &[naive_ui::Span]| spans.iter().map(|s| s.text.as_str()).collect::<String>();
+    let mut result = Shown {
+        title: String::new(),
+        rows: vec![],
+        selected: None,
+    };
+    for (_, node) in &view.views {
+        match node {
+            FloatNode::Frame { title, .. } if result.title.is_empty() => result.title = join(title),
+            FloatNode::Text {
+                lines,
+                clickable: true,
+                ..
+            } => {
+                result.selected = lines.iter().position(|line| line.background.is_some());
+                result.rows = lines.iter().map(|line| join(&line.spans)).collect();
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
 #[test]
 fn callbacks_keep_state_and_return_original_items_even_with_duplicate_labels() {
     let mut config = parse(
@@ -165,16 +267,17 @@ fn callbacks_keep_state_and_return_original_items_even_with_duplicate_labels() {
     };
     let runtime = &mut config.runtime;
     run(runtime, &mut app, Command::Callback(id));
-    assert_eq!(app.picker().unwrap().prompt, "Review");
-    run(runtime, &mut app, Command::Filter("reverse".into()));
-    assert_eq!(app.picker().unwrap().rows[0].detail, "#2");
-    run(runtime, &mut app, Command::Choose(0));
+    assert!(shown(runtime, &mut app).title.contains("Review"));
+    filter(runtime, &mut app, "reverse");
+    assert!(shown(runtime, &mut app).rows[0].contains("#2"));
+    click(runtime, &mut app, 0);
     assert_eq!(app.notice(), Some("1/2"));
-    assert!(app.picker().is_none());
+    assert!(app.float().is_none());
     run(runtime, &mut app, Command::Callback(id));
-    run(runtime, &mut app, Command::DismissPicker);
+    let id = app.float().unwrap().id();
+    run(runtime, &mut app, Command::Float(id, FloatAction::Close));
     assert_eq!(app.notice(), Some("2/cancel"));
-    assert!(app.picker().is_none());
+    assert!(app.float().is_none());
 }
 
 #[test]
@@ -186,12 +289,17 @@ fn replacement_selector_from_config_module_handles_both_stock_actions() {
         r#"
         return function(source, opts, choose)
           assert(type(source) == "function")
-          naive.ui.picker({
-            prompt = "My " .. opts.action,
-            rows = function(query) return {{ label = "Go " .. query }} end,
-            choose = function(index)
-              if index then choose({ path = "/custom" }) end
+          local ui, query = require("naive.ui"), ""
+          naive.ui.float({
+            render = function(ctx)
+              assert(ctx.mode == "insert" and ctx.text == query)
+              return { width = 30, height = 5, view = ui.frame {
+                ui.column { ui.field {}, ui.text({ "Go " .. query }, { on_click = print }) },
+                title = "My " .. opts.action,
+              } }
             end,
+            on_change = function(text) query = text end,
+            keys = { i = { ["<cr>"] = function() choose({ path = "/custom" }) end } },
           })
         end
     "#,
@@ -206,11 +314,14 @@ fn replacement_selector_from_config_module_handles_both_stock_actions() {
         (2, Command::NewSession, "My create", Mode::Insert),
     ] {
         assert_eq!(run(&mut runtime, &mut app, cmd), Effect::None);
-        assert_eq!(app.picker().unwrap().prompt, prompt);
-        run(&mut runtime, &mut app, Command::Filter("now".into()));
-        assert_eq!(app.picker().unwrap().rows[0].label, "Go now");
+        filter(&mut runtime, &mut app, "now");
+        let dialog = shown(&mut runtime, &mut app);
         assert_eq!(
-            run(&mut runtime, &mut app, Command::Confirm),
+            (dialog.title.as_str(), &*dialog.rows[0]),
+            (prompt, "Go now")
+        );
+        assert_eq!(
+            press(&mut runtime, &mut app, "<CR>"),
             Effect::Open(id, "/custom".into())
         );
         let update = runtime.update(&mut app, Msg::Resolved(id, Ok("/custom".into())));
@@ -230,17 +341,16 @@ fn project_discovery_keeps_open_projects_first_and_preserves_distinct_paths() {
         Effect::Discover(1)
     );
     let paths = ["/z/app", "/a/Beta", "/a/app", "/c/alpha", "/a/app"];
-    runtime.update(&mut app, Msg::Discovered(1, paths.map(Into::into).to_vec()));
-    let rows = &app.picker().unwrap().rows;
+    discovered(&mut runtime, &mut app, 1, "", &paths);
+    let rows = shown(&mut runtime, &mut app).rows;
+    for (row, path) in rows.iter().zip(["/z/app", "/c/alpha", "/a/app", "/a/Beta"]) {
+        assert!(row.ends_with(path), "{row}");
+    }
+    assert!(rows.len() == 4 && rows[0].contains('●') && !rows[2].contains('●'));
+    filter(&mut runtime, &mut app, "APP");
+    assert_eq!(shown(&mut runtime, &mut app).rows.len(), 2);
     assert_eq!(
-        rows.iter().map(|r| r.detail.as_str()).collect::<Vec<_>>(),
-        ["/z/app", "/c/alpha", "/a/app", "/a/Beta"]
-    );
-    assert!(rows[0].marked && !rows[2].marked);
-    run(&mut runtime, &mut app, Command::Filter("APP".into()));
-    assert_eq!(app.picker().unwrap().rows.len(), 2);
-    assert_eq!(
-        run(&mut runtime, &mut app, Command::Choose(1)),
+        click(&mut runtime, &mut app, 1),
         Effect::Open(2, "/a/app".into())
     );
 }
@@ -253,21 +363,23 @@ fn explicit_paths_can_open_before_discovery_and_retry_after_failure() {
         run(&mut runtime, &mut app, Command::NewSession),
         Effect::Discover(1)
     );
-    run(&mut runtime, &mut app, Command::Filter("~/pro/app".into()));
+    filter(&mut runtime, &mut app, "~/pro/app");
     assert_eq!(
-        run(&mut runtime, &mut app, Command::Confirm),
+        press(&mut runtime, &mut app, "<CR>"),
         Effect::Open(2, "~/pro/app".into())
     );
-    assert!(!runtime.update(&mut app, Msg::Discovered(1, vec![])).redraw);
+    // The list can still arrive. It keeps the path that was typed.
+    discovered(&mut runtime, &mut app, 1, "", &["/other"]);
     runtime.update(&mut app, Msg::Resolved(2, Err("missing".into())));
     assert!(app.notice().unwrap().contains("missing"));
-    assert_eq!(app.picker().unwrap().query, "~/pro/app");
-    run(&mut runtime, &mut app, Command::Filter("./app".into()));
+    assert_eq!(app.float().unwrap().text, "~/pro/app");
+    assert!(shown(&mut runtime, &mut app).rows[0].ends_with("~/pro/app"));
+    filter(&mut runtime, &mut app, "./app");
     assert_eq!(
-        run(&mut runtime, &mut app, Command::Confirm),
+        press(&mut runtime, &mut app, "<CR>"),
         Effect::Open(3, "./app".into())
     );
-    run(&mut runtime, &mut app, Command::DismissPicker);
+    press(&mut runtime, &mut app, "<C-c>");
     assert!(
         !runtime
             .update(&mut app, Msg::Resolved(3, Ok("/app".into())))
@@ -281,17 +393,19 @@ fn enter_before_discovery_uses_only_the_matching_live_picker() {
     let mut runtime = parse("").unwrap().runtime;
     let mut app = App::default();
     run(&mut runtime, &mut app, Command::NewSession);
-    run(&mut runtime, &mut app, Command::Confirm);
-    run(&mut runtime, &mut app, Command::DismissPicker);
+    press(&mut runtime, &mut app, "<CR>");
+    press(&mut runtime, &mut app, "<C-c>");
+    let first = runtime.process_requests();
     run(&mut runtime, &mut app, Command::Pick);
-    run(&mut runtime, &mut app, Command::Filter("ñ".into()));
-    run(&mut runtime, &mut app, Command::Confirm);
+    assert_eq!(first.len(), 1);
+    filter(&mut runtime, &mut app, "ñ");
+    press(&mut runtime, &mut app, "<CR>");
     assert!(
         !runtime
             .update(&mut app, Msg::Discovered(1, vec!["/old".into()]))
             .redraw
     );
-    let update = runtime.update(&mut app, Msg::Discovered(2, vec!["/a".into(), "/Ñ".into()]));
+    let update = discovered(&mut runtime, &mut app, 2, "", &["/a", "/Ñ"]);
     assert_eq!(update.effect, Effect::Open(3, "/Ñ".into()));
     runtime.update(&mut app, Msg::Resolved(3, Ok("/Ñ".into())));
     assert_eq!(app.mode(), Mode::Normal);
@@ -327,7 +441,7 @@ fn lua_errors_do_not_apply_pending_opens_or_break_the_next_callback() {
 }
 
 #[test]
-fn async_source_can_build_a_custom_selector_after_input_arrives() {
+fn a_plain_discovery_can_open_a_selector_with_its_results() {
     let mut config = parse(
         r#"
         naive.keymap.set("n", "f", function()
@@ -349,14 +463,11 @@ fn async_source_can_build_a_custom_selector_after_input_arrives() {
         run(runtime, &mut app, Command::Callback(id)),
         Effect::Discover(1)
     );
-    run(runtime, &mut app, Command::Filter("bet".into()));
-    run(runtime, &mut app, Command::Confirm);
-    runtime.update(
-        &mut app,
-        Msg::Discovered(1, vec!["/alpha".into(), "/beta".into()]),
-    );
+    discovered(runtime, &mut app, 1, "", &["/alpha", "/beta"]);
+    filter(runtime, &mut app, "bt");
+    press(runtime, &mut app, "<CR>");
     assert_eq!(app.notice(), Some("/beta"));
-    assert!(app.picker().is_none());
+    assert!(app.float().is_none());
 }
 
 fn leader_callback(map: &Keymap, ch: char) -> Command {
@@ -403,13 +514,11 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
         run(&mut config.runtime, &mut app, action),
         Effect::Discover(3)
     );
-    config
-        .runtime
-        .update(&mut app, Msg::Discovered(3, vec!["/project".into()]));
-    assert_eq!(app.picker().unwrap().rows.len(), 2);
+    discovered(&mut config.runtime, &mut app, 3, "", &["/project"]);
+    assert_eq!(shown(&mut config.runtime, &mut app).rows.len(), 2);
     let shell = app.terminals()[1].spec.clone();
     assert_eq!(
-        run(&mut config.runtime, &mut app, Command::Choose(1)),
+        click(&mut config.runtime, &mut app, 1),
         Effect::Terminal(shell.clone(), None)
     );
     app.show_terminal(shell.clone(), None).unwrap();
@@ -426,13 +535,9 @@ fn open_folder_in_neovim_without_creating_an_agent_session() {
     let mut app = App::default();
     let action = leader_callback(&config.keymap, 'o');
     run(&mut config.runtime, &mut app, action);
-    run(
-        &mut config.runtime,
-        &mut app,
-        Command::Filter("~/.config".into()),
-    );
+    filter(&mut config.runtime, &mut app, "~/.config");
     assert_eq!(
-        run(&mut config.runtime, &mut app, Command::Confirm),
+        press(&mut config.runtime, &mut app, "<CR>"),
         Effect::Open(2, "~/.config".into())
     );
     let update = config
@@ -444,7 +549,7 @@ fn open_folder_in_neovim_without_creating_an_agent_session() {
     assert_eq!(spec.argv, ["nvim", "."]);
     app.show_terminal(spec, None).unwrap();
     assert!(app.saved_state().sessions.is_empty());
-    assert!(app.picker().is_none());
+    assert!(app.float().is_none());
 }
 
 #[test]
@@ -583,12 +688,13 @@ fn window_key(map: &Keymap, keys: &str) -> Command {
 }
 
 mod options;
+mod picker;
+mod process;
 mod requests;
 mod workspace;
 
 #[test]
 fn which_key_uses_live_mappings_at_each_prefix() {
-    use naive_ui::Workspace;
     let config = parse(
         r#"
         naive.g.mapleader = ","
@@ -628,7 +734,6 @@ fn which_key_uses_live_mappings_at_each_prefix() {
 
 #[test]
 fn key_preview_can_be_replaced_or_disabled_in_lua() {
-    use naive_ui::Workspace;
     let config = parse(
         r#"
         naive.g.which_key_delay = 0
@@ -650,31 +755,4 @@ fn key_preview_can_be_replaced_or_disabled_in_lua() {
     let off = parse("require('naive.defaults').setup { which_key = false }").unwrap();
     assert!(off.runtime.key_preview(&app, "[", 40, 6).is_none());
     assert!(parse("naive.g.which_key_delay = -1").is_err());
-}
-
-#[test]
-fn lua_positions_the_picker_independently_of_the_workspace_root() {
-    use naive_ui::{Bounds, Workspace};
-    let config = parse(
-        r#"
-        naive.ui.picker_layout = function(ctx)
-          assert(ctx.header == "Actions" and ctx.prompt == "Choose")
-          return { x = ctx.width // 4, y = ctx.height // 3, width = 40, height = ctx.count + 4 }
-        end
-    "#,
-    )
-    .unwrap();
-    let mut picker = naive_client::Picker::default();
-    picker.header = "Actions".into();
-    picker.prompt = "Choose".into();
-    picker.rows.push(naive_client::Choice::default());
-    assert_eq!(
-        config.runtime.picker_bounds(&picker, 100, 30).unwrap(),
-        Bounds {
-            x: 25,
-            y: 10,
-            width: 40,
-            height: 5
-        }
-    );
 }

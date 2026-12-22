@@ -24,7 +24,7 @@ cargo run --locked
 
 Embedded terminals use libghostty-vt. On macOS the build downloads a verified prebuilt library. On Linux install Zig 0.17 for the default source build. You can run Naive in your existing terminal emulator. See [how the terminal works](docs/terminal.md#how-the-terminal-works-today).
 
-The project picker lists visible directories directly under `~/pro`. You can also enter an absolute path or a path starting with `~/` or `./` to open a directory outside that list. Projects can live outside Git repositories.
+The project picker lists your open projects, the directories you visit most according to [zoxide](https://github.com/ajeetdsouza/zoxide) if you have it, and the visible directories directly under `~/pro`. You can also enter an absolute path or a path starting with `~/` or `./` to open a directory outside that list. Projects can live outside Git repositories. [Change the sources](docs/projects.md#project-sources) in Lua.
 
 On macOS and Linux, set `NAIVE_PROJECTS` to a colon-separated list of search roots.
 
@@ -56,7 +56,7 @@ Codex is the [default Lua adapter](runtime/lua/naive/backends/codex/init.lua). Y
 
 ## Shell and Neovim
 
-To work without an agent, press `Esc` at the initial project picker. The following shortcuts work in normal mode, with or without a session.
+To work without an agent, press `Esc` twice at the initial project picker. The following shortcuts work in normal mode, with or without a session.
 
 | Keys | Action |
 |---|---|
@@ -86,7 +86,7 @@ Ask Codex to read a file in your project. The [transcript](docs/transcript.md) s
 
 `Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
 
-Pickers float over the live workspace. Press `Esc` or click outside the dialog to dismiss it and return to the same panel. Spaces are literal in both the filter and the prompt.
+Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
 Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the focused panel. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
@@ -176,6 +176,7 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 ```sh
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
+cargo run --locked -- --config examples/run.lua
 ```
 
 ### Panel focus
@@ -235,11 +236,11 @@ The monorepo uses a [Cargo workspace](Cargo.toml) with eight crates and one exec
 | Crate | Responsibility |
 | --- | --- |
 | [naive-core](crates/naive-core/src/lib.rs) | Tracks session identity, working directories, draft revisions, turns, transcript items and pending requests. Uses `serde_json` for backend-defined item metadata. |
-| [naive-client](crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, the picker, and commands. Depends only on `naive-core`. |
+| [naive-client](crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, dialog input, and commands. Depends only on `naive-core`. |
 | [naive-runtime](crates/naive-runtime/src/lib.rs) | Loads Lua 5.4 configuration and bundled modules, runs callbacks and composes workspace views. |
 | [naive-ui](crates/naive-ui/src/lib.rs) | Computes pane geometry with Taffy and defines list navigation and visible content for frontends. |
 | [naive-tui](crates/naive-tui/src/lib.rs) | Renders with Ratatui, hosts [interactive terminals](crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
-| [naive-cli](crates/naive-cli/src/main.rs) | Runs the [shared workspace](docs/server.md) and attaches terminals to it, starts Tokio, handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
+| [naive-cli](crates/naive-cli/src/main.rs) | Runs the [shared workspace](docs/server.md) and attaches terminals to it, starts Tokio and [plugin processes](crates/naive-cli/src/process.rs), handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
 | [naive-store](crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
 | [naive-backend](crates/naive-backend/src/lib.rs) | Loads backend modules in separate Lua states and manages their processes, RPC and typed events. |
 

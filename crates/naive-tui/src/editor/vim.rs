@@ -5,7 +5,7 @@ use crate::{
     view::{MINT, MUTED, TEXT},
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use naive_client::{App, Command, Mode};
+use naive_client::{App, Command, Float, FloatAction, Mode};
 use ratatui::{Frame, layout::Rect, style::Stylize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -177,50 +177,123 @@ impl Vim {
             .unwrap_or(s.len());
     }
 
+    /// Waiting for a motion or selecting, so the next key belongs to the editor.
+    pub fn busy(&self) -> bool {
+        self.visual() || self.count != 0 || !self.pending.is_empty()
+    }
+
+    /// Edit the active draft. Workspace keys pass through when Vim has no use for them.
     pub fn handle(&mut self, app: &App, hits: &Hits, event: &Event) -> Option<Edit> {
         use KeyCode::*;
         let draft = app.current()?;
         let insert = app.mode() == Mode::Insert;
+        if let Event::Key(k) = event
+            && k.kind != KeyEventKind::Release
+            && let Char(c) = k.code
+        {
+            if k.modifiers == KeyModifiers::CONTROL
+                && (hits.controls.contains(&(app.panel(), c))
+                    || app.keymap.control(c).is_some()
+                    || c == 'c')
+            {
+                self.cancel();
+                return None;
+            }
+            if !insert && (k.modifiers - KeyModifiers::SHIFT).is_empty() && self.pending.is_empty()
+            {
+                if c == app.keymap.leader() {
+                    self.inserting = false;
+                    return None;
+                }
+                // Nothing to yank. Let the workspace use the key, for example to
+                // approve a request right after sending a prompt.
+                if c == 'y' && self.state.text.is_empty() {
+                    self.cancel();
+                    return None;
+                }
+            }
+        }
+        let editing = self.press(insert, true, event)?;
+        let panel = app.panel();
+        let entered = editing && !insert;
+        Some(if draft.draft != self.state.text {
+            let text = self.state.text.clone();
+            let session = draft.id;
+            Edit::Changed(if entered {
+                Command::ChangeDraft {
+                    panel,
+                    session,
+                    text,
+                }
+            } else {
+                Command::SetDraft { session, text }
+            })
+        } else if entered {
+            Edit::Changed(Command::EditField(panel))
+        } else if insert && !editing {
+            Edit::Changed(Command::Normal)
+        } else {
+            Edit::Cursor
+        })
+    }
+
+    /// Edit the single line of a dialog.
+    pub fn field(&mut self, float: &Float, event: &Event) -> Option<Edit> {
+        let insert = float.mode == Mode::Insert;
+        let editing = self.press(insert, false, event)?;
+        if self.state.text.contains('\n') {
+            // Put after dd adds a line in a draft. Here it stays on the only one.
+            self.state.text.retain(|c| c != '\n');
+            self.state.at = normal(&self.state.text, self.state.at.min(self.state.text.len()));
+        }
+        if editing == insert && self.state.text == float.text {
+            return Some(Edit::Cursor);
+        }
+        Some(Edit::Changed(Command::Float(
+            float.id(),
+            FloatAction::Edit {
+                text: self.state.text.clone(),
+                mode: if editing { Mode::Insert } else { Mode::Normal },
+            },
+        )))
+    }
+
+    /// Apply one event. Returns whether the editor is inserting afterwards, or
+    /// None for a key that it does not use.
+    fn press(&mut self, insert: bool, multiline: bool, event: &Event) -> Option<bool> {
+        use KeyCode::*;
         let s = &self.state.text;
         let i = if insert {
             self.state.at
         } else {
             normal(s, self.state.at)
         };
-        let mut enter = false;
         match event {
             Event::Paste(value) if insert => {
                 let clean = value
                     .replace("\r\n", "\n")
                     .replace('\r', "\n")
-                    .replace(|c: char| c.is_control() && c != '\n', " ");
+                    .replace(|c: char| c.is_control() && !(multiline && c == '\n'), " ");
                 self.replace(i, i, &clean, true);
+                Some(true)
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 let ctrl = k.modifiers == KeyModifiers::CONTROL;
-                if let Char(c) = k.code
-                    && ctrl
-                    && (hits.controls.contains(&(app.panel(), c))
-                        || app.keymap.control(c).is_some()
-                        || c == 'c')
-                {
-                    self.cancel();
-                    return None;
-                }
                 if insert {
                     match k.code {
                         Esc => {
                             self.state.at = if i > start(s, i) { prev(s, i) } else { i };
                             self.inserting = false;
-                            return Some(Edit::Changed(Command::Normal));
+                            return Some(false);
                         }
                         Enter
-                            if k.modifiers
-                                .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+                            if multiline
+                                && k.modifiers
+                                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
                         {
                             self.replace(i, i, "\n", true)
                         }
-                        Char('n') if ctrl => self.replace(i, i, "\n", true),
+                        Char('n') if ctrl && multiline => self.replace(i, i, "\n", true),
                         Enter => {
                             self.inserting = false;
                             return None;
@@ -242,68 +315,43 @@ impl Vim {
                         {
                             self.replace(i, i, &c.to_string(), true)
                         }
-                        _ => return Some(Edit::Cursor),
+                        _ => {}
                     }
-                } else {
-                    self.inserting = false;
-                    let ch = match k.code {
-                        Esc if self.visual() || self.count != 0 || !self.pending.is_empty() => {
-                            self.cancel();
-                            return Some(Edit::Cursor);
-                        }
-                        Char('r') if ctrl => '\u{12}',
-                        Char(c) if (k.modifiers - KeyModifiers::SHIFT).is_empty() => c,
-                        Up => 'k',
-                        Down => 'j',
-                        Left => 'h',
-                        Right => 'l',
-                        Home => '0',
-                        End => '$',
-                        _ => {
-                            self.cancel();
-                            return None;
-                        }
-                    };
-                    if ch == app.keymap.leader() && self.pending.is_empty() {
-                        return None;
+                    return Some(true);
+                }
+                self.inserting = false;
+                let ch = match k.code {
+                    Esc if self.busy() => {
+                        self.cancel();
+                        return Some(false);
                     }
-                    // Nothing to yank. Let the workspace use the key, for example to
-                    // approve a request right after sending a prompt.
-                    if ch == 'y' && s.is_empty() && self.pending.is_empty() {
+                    Char('r') if ctrl => '\u{12}',
+                    Char('o' | 'O') if !multiline => return None,
+                    Char(c) if (k.modifiers - KeyModifiers::SHIFT).is_empty() => c,
+                    Up => 'k',
+                    Down => 'j',
+                    Left => 'h',
+                    Right => 'l',
+                    Home => '0',
+                    End => '$',
+                    _ => {
                         self.cancel();
                         return None;
                     }
-                    self.state.at = i;
-                    enter = self.action(ch)?;
-                    if !enter {
-                        self.state.at = normal(&self.state.text, self.state.at);
-                    }
+                };
+                self.state.at = i;
+                let editing = self.action(ch)?;
+                if !editing {
+                    self.state.at = normal(&self.state.text, self.state.at);
                 }
+                Some(editing)
             }
             Event::Mouse(_) | Event::FocusLost => {
                 self.cancel();
-                return None;
+                None
             }
-            _ => return None,
+            _ => None,
         }
-        let panel = app.panel();
-        Some(if draft.draft != self.state.text {
-            let text = self.state.text.clone();
-            let session = draft.id;
-            Edit::Changed(if enter {
-                Command::ChangeDraft {
-                    panel,
-                    session,
-                    text,
-                }
-            } else {
-                Command::SetDraft { session, text }
-            })
-        } else if enter {
-            Edit::Changed(Command::EditField(panel))
-        } else {
-            Edit::Cursor
-        })
     }
 
     // A local operator consumes its motion before the global keymap sees it.

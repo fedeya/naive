@@ -76,35 +76,32 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert_eq!(label(&mut rt, &mut app), "Codex");
     let model = window_key(&config.keymap, " am");
     run(&mut rt, &mut app, model.clone());
-    assert!(app.picker().is_none() && app.notice().unwrap().contains("not listed"));
+    assert!(app.float().is_none() && app.notice().unwrap().contains("not listed"));
 
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
     // The large model has no "high" level, so its own default applies.
     assert_eq!(label(&mut rt, &mut app), "Codex · LARGE · LOW · WORKSPACE");
     run(&mut rt, &mut app, model);
-    let rows = &app.picker().unwrap().rows;
-    assert_eq!(
-        rows.iter()
-            .map(|r| (r.label.as_str(), r.marked))
-            .collect::<Vec<_>>(),
-        [("LARGE", true), ("SMALL", false)]
-    );
-    run(&mut rt, &mut app, Command::Filter("small".into()));
-    let update = rt.update(&mut app, Msg::Command(Command::Confirm));
-    assert!(update.persist && app.picker().is_none());
+    let rows = shown(&mut rt, &mut app).rows;
+    assert!(rows.len() == 2 && rows[0].contains("● LARGE") && rows[1].contains("  SMALL"));
+    filter(&mut rt, &mut app, "small");
+    let enter = FloatAction::Key("<CR>".into());
+    let command = Command::Float(app.float().unwrap().id(), enter);
+    let update = rt.update(&mut app, Msg::Command(command));
+    assert!(update.persist && app.float().is_none());
     assert_eq!(label(&mut rt, &mut app), "Codex · SMALL · HIGH · WORKSPACE");
 
     // The picker starts on the current value, so a stray Enter keeps it.
     run(&mut rt, &mut app, window_key(&config.keymap, " am"));
-    assert_eq!(app.picker().unwrap().selected, 1);
-    run(&mut rt, &mut app, Command::DismissPicker);
+    assert_eq!(shown(&mut rt, &mut app).selected, Some(1));
+    press(&mut rt, &mut app, "<C-c>");
 
     // The general menu leads to the same picker.
     run(&mut rt, &mut app, window_key(&config.keymap, " aa"));
-    run(&mut rt, &mut app, Command::Filter("perm".into()));
-    run(&mut rt, &mut app, Command::Confirm);
-    run(&mut rt, &mut app, Command::Filter("full".into()));
-    run(&mut rt, &mut app, Command::Confirm);
+    filter(&mut rt, &mut app, "perm");
+    press(&mut rt, &mut app, "<CR>");
+    filter(&mut rt, &mut app, "full");
+    press(&mut rt, &mut app, "<CR>");
     let options = submit(&mut rt, &mut app);
     assert_eq!(
         options.values().collect::<Vec<_>>(),

@@ -29,7 +29,8 @@
 
 ---@class Naive.Projects
 ---@field current fun(): string?
----@field list fun(done: fun(projects: Naive.Project[]))
+---@field list fun(done: fun(projects: Naive.Project[])) Open projects first, then every source in `require("naive.projects")`.
+---@field scan fun(done: fun(paths: string[])) Directories directly under the search roots.
 ---@field open fun(path: string)
 
 ---@class Naive.Session
@@ -56,6 +57,7 @@
 ---@field requests Naive.Request[]
 
 ---@class Naive.Sessions
+---@field list fun(): Naive.Session[] In creation order.
 ---@field create fun(opts: {cwd: string})
 ---@field focus fun(id: Naive.SessionId)
 ---@field submit fun(id: Naive.SessionId)
@@ -118,9 +120,29 @@
 ---@field register fun(id: string, module: string)
 ---@field setup fun(id: string, options: table<string, string>) Default option values for every session.
 
+---@class Naive.ProcessOptions
+---@field cwd? string Defaults to the current project.
+---@field env? table<string, string> Added to the inherited environment.
+---@field stdin? string
+---@field timeout? integer Milliseconds.
+---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
+---@field on_stderr? fun(lines: string[])
+
+---@class Naive.ProcessResult
+---@field code? integer Absent when a signal ended the process or it never started.
+---@field signal? integer
+---@field stdout string
+---@field stderr string
+---@field error? string Why Naive could not start the process or had to stop it.
+
+---@class Naive.Process
+---@field id integer
+---@field kill fun(self: Naive.Process) Stop it with its descendants. `on_exit` still runs.
+
 ---@class Naive.Strings
 ---@field lower fun(text: string): string
 ---@field width fun(text: string): integer Terminal cells.
+---@field truncate fun(text: string, width: integer, from?: "start"|"end"): string Cut the end by default.
 
 ---@class Naive.Host
 ---@field g Naive.Settings
@@ -135,6 +157,7 @@
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript
 ---@field notify fun(message: string)
+---@field system fun(command: string[], opts?: Naive.ProcessOptions, on_exit?: fun(result: Naive.ProcessResult)): Naive.Process Run a program without a shell or a terminal.
 
 ---Backend workers have their own Lua state with only version and json.
 ---@class Naive.Worker

@@ -120,32 +120,36 @@ impl ListSpec {
     }
 }
 
-pub(super) fn lines(value: Value, height: u16) -> Result<Vec<Vec<Span>>> {
-    let plain = |text: mlua::LuaString| {
-        vec![Span {
+/// Plain text or an array of spans.
+pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
+    match value {
+        Value::String(text) => Ok(vec![Span {
             text: clean(text.to_string_lossy()),
             style: "text".into(),
-        }]
-    };
+            bold: false,
+        }]),
+        Value::Table(spans) => spans
+            .sequence_values::<Table>()
+            .map(|span| {
+                let span = span?;
+                Ok(Span {
+                    text: clean(span.get("text")?),
+                    style: span.get::<Option<String>>("style")?.unwrap_or_default(),
+                    bold: span.get("bold")?,
+                })
+            })
+            .collect(),
+        _ => Err(Error::runtime("Expected text or a line of spans")),
+    }
+}
+
+pub(crate) fn lines(value: Value, height: u16) -> Result<Vec<Vec<Span>>> {
     match value {
-        Value::String(s) => Ok(vec![plain(s)]),
+        Value::String(_) => Ok(vec![line(value)?]),
         Value::Table(rows) => rows
             .sequence_values::<Value>()
             .take(height.into())
-            .map(|row| match row? {
-                Value::String(s) => Ok(plain(s)),
-                Value::Table(spans) => spans
-                    .sequence_values::<Table>()
-                    .map(|span| {
-                        let span = span?;
-                        Ok(Span {
-                            text: clean(span.get("text")?),
-                            style: span.get::<Option<String>>("style")?.unwrap_or_default(),
-                        })
-                    })
-                    .collect(),
-                _ => Err(Error::runtime("Expected text or a line of spans")),
-            })
+            .map(|row| line(row?))
             .collect(),
         _ => Err(Error::runtime("Expected text or an array of lines")),
     }

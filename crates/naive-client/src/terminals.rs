@@ -101,7 +101,7 @@ impl App {
         } else {
             None
         };
-        self.close_picker();
+        self.close_float();
         self.terminal_revision += 1;
         if let Some(i) = existing {
             self.terminals.remove(i);

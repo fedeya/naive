@@ -110,6 +110,7 @@ mod attached {
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
     use std::{
         io::{Read, Write},
+        os::unix::fs::PermissionsExt,
         sync::mpsc::{Receiver, channel},
         time::{Duration, Instant},
     };
@@ -135,6 +136,9 @@ mod attached {
             command.env("NAIVE_DATA_DIR", dir.join("data"));
             command.env("NAIVE_PROJECTS", dir.join("projects"));
             command.env_remove("NAIVE_SOCKET");
+            // Never read the directories this user visits.
+            let path = std::env::var("PATH").unwrap();
+            command.env("PATH", format!("{}:{path}", dir.join("bin").display()));
             let child = pty.slave.spawn_command(command).unwrap();
             let mut reader = pty.master.try_clone_reader().unwrap();
             let (tx, output) = channel();
@@ -200,18 +204,25 @@ mod attached {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         fs::create_dir_all(dir.join("projects/alpha")).unwrap();
+        fs::create_dir(dir.join("bin")).unwrap();
+        let zoxide = dir.join("bin/zoxide");
+        fs::write(&zoxide, "#!/bin/sh\necho /visited/beta\n").unwrap();
+        fs::set_permissions(&zoxide, fs::Permissions::from_mode(0o755)).unwrap();
         let workspace = Workspace(dir);
 
         let mut first = Terminal::open(dir, 100);
         first.wait("alpha");
         let mut second = Terminal::open(dir, 80);
-        second.wait("alpha");
+        second.wait("beta");
         first.paste("shared");
         second.wait("shared");
 
         // Start a shell from one terminal, then lose that terminal.
-        first.send("\x1b");
-        std::thread::sleep(Duration::from_millis(200));
+        // The first Escape leaves the filter and the second one the picker.
+        for _ in 0..2 {
+            first.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
         first.send(" t");
         first.wait("F12");
         first.send("VALUE=kept\r");
@@ -238,6 +249,8 @@ mod attached {
 
         // An idle workspace ends with its last terminal.
         let mut last = Terminal::open(dir, 90);
+        last.wait("INSERT");
+        last.send("\x03");
         last.wait("NORMAL");
         last.send("\x03");
         assert!(last.child.wait().unwrap().success());

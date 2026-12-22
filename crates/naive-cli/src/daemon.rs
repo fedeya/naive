@@ -251,7 +251,13 @@ mod tests {
         // A crash leaves the file behind. Only the lock proves it is unused.
         private_run_dir(socket.parent().unwrap()).unwrap();
         drop(UnixListener::bind(&socket).unwrap());
-        assert!(UnixStream::connect(&socket).await.is_err());
+        // Other tests start processes. Between fork and exec they hold a copy.
+        let closed = async {
+            while UnixStream::connect(&socket).await.is_ok() {
+                sleep(RETRY).await;
+            }
+        };
+        timeout(START, closed).await.unwrap();
         let listener = first.listen().unwrap();
         let (client, _) = tokio::join!(UnixStream::connect(&socket), listener.accept());
         client.unwrap();

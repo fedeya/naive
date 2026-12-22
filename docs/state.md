@@ -31,7 +31,7 @@ Local cursor movement ──► Frame scheduler
 
 The host accepts input while workers run. Each worker returns a result to the loop with enough information to identify its target. An update can start I/O, request a frame, do both, or do neither.
 
-The [UI Lua runtime](../crates/naive-runtime/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps the original objects and selection callback in Lua. The client receives display rows when the query or data changes. The [Lua picker layout](ui.md#floating-picker-layout) positions the dialog over the live workspace. Ratatui reuses the filtered rows while the background streams.
+The [UI Lua runtime](../crates/naive-runtime/src/runtime.rs) stays on the UI thread. The host handles an `Effect::Ui` synchronously before it schedules the next draw or starts a worker. A [Lua picker](ui.md#lua-pickers) keeps its items, matches and selection in Lua. The client holds only the dialog's text, mode and mapped keys. Each frame asks Lua for the [visible rows](ui.md#build-your-own-dialog), which it draws from the matches of the last query while the background streams.
 
 ## What we have today
 
@@ -62,7 +62,7 @@ These are observations from source code at specific revisions. They show how eac
 | Owner | State | Lifetime |
 |---|---|---|
 | `naive-core` | Sessions, working directories, draft text and revision, pending submissions, and a local view of backend turns and items | Workspace |
-| `naive-client` | Mode, pending key sequence, active and previous session, picker, navigation history, and unread state | Client |
+| `naive-client` | Mode, pending key sequence, active and previous session, dialog text and mode, navigation history, and unread state | Client |
 | A view in `naive-client` | Selected object, reading position, and whether to follow new output | View instance, even while hidden |
 | `naive-tui` | Draft cursor per view and session, measured rows, render caches, and the last presented frame's click targets | Frontend |
 | Host and adapter tasks | Processes, connections, file handles, queues, and timers | Operation or connection |
@@ -73,7 +73,7 @@ The [current editor](../crates/naive-tui/src/editor.rs) keys its cursor by sessi
 
 One background process keeps the workspace and [persists metadata through SQLite](persistence.md). [Every attached terminal](server.md) sends input to it and shows the same frames, so navigation and focus are shared too. Separate workspaces can [use the same database](persistence.md#separate-workspaces), with one writer per session. Each backend remains authoritative for the conversation it ran.
 
-The [keymap](../crates/naive-client/src/keymap.rs) resolves normal-mode sequences to native actions or callback IDs. Each input stream holds its own partial sequence. The leader is a configurable key. The project picker owns its query, selection, and pending filesystem requests while it has focus. Dismissing it drops those requests from client state and leaves the editing mode intact.
+The [keymap](../crates/naive-client/src/keymap.rs) resolves normal-mode sequences to native actions or callback IDs. Each input stream holds its own partial sequence. The leader is a configurable key. A dialog has its own mode and key sequences. Dismissing it drops its pending filesystem requests and leaves the editing mode intact.
 
 The [split tree](../crates/naive-client/src/windows.rs) belongs to the client. Each active session exposes two typed resource handles, a conversation and its draft. Their identities use the session ID and resource kind and survive the first backend acknowledgment. Taffy places each keyed window group in the Lua layout. The client divides that rectangle among the group's leaves. Each leaf holds a resource reference, anchor, turn cursor and selection. Only the last focused transcript's anchor enters the saved session. The split tree remains local to this client.
 
@@ -91,6 +91,7 @@ The spike uses these [message and effect types](../crates/naive-client/src/lib.r
 enum Msg {
     Command(Command),
     Discovered(u64, Vec<PathBuf>),
+    Process(u64, ProcessEvent),
     Resolved(u64, Result<PathBuf, String>),
     TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
@@ -107,7 +108,7 @@ struct Update {
 ```
 
 1. When a key, click, or plugin action produces a command, resolve its target against the state the user acted on. For a click, use the object bound to the last presented frame.
-2. `App::update(&mut self, msg: Msg) -> Update` applies the change. It delegates to the picker, navigation, or workspace as needed. It performs no I/O and never awaits or calls back into Lua.
+2. `App::update(&mut self, msg: Msg) -> Update` applies the change. It delegates to navigation or the workspace as needed. It performs no I/O and never awaits or calls back into Lua.
 3. The host starts effects and keeps listening for input. Workers return messages through [bounded Tokio channels](https://tokio.rs/tokio/tutorial/channels). Give a resource its own task when it needs to serialize operations, such as writes to a Codex connection. Ordinary panes and sessions can stay plain data.
 4. The next update checks the result's identity. A canceled picker can ignore a stale path resolution. A hidden session must still receive its turn events.
 
@@ -129,7 +130,7 @@ Each [Ratatui draw](https://ratatui.rs/concepts/rendering/) paints the full visi
 
 ## What to validate
 
-The [client tests](../crates/naive-client/src/lib.rs) and [Lua integration tests](../crates/naive-runtime/src/config/tests.rs) cover scan and path-resolution messages. If Enter arrives before discovery finishes, remember the pending choice for that query. Esc must still close the picker immediately. Deliver the old result after opening a new picker and verify that it cannot steal focus or open a project. Exercise this sequence without a terminal or a real filesystem.
+The [client tests](../crates/naive-client/src/lib.rs) and [Lua integration tests](../crates/naive-runtime/src/config/tests.rs) cover scan and path-resolution messages. [Processes started from Lua](ui.md#run-programs) report through the same channel. If Enter arrives before discovery finishes, remember the pending choice for that query. Dismissing the picker must still work immediately. Deliver the old result after opening a new picker and verify that it cannot steal focus or open a project. Exercise this sequence without a terminal or a real filesystem.
 
 Then replay the two-session submission with delayed acknowledgments, interleaved deltas, and an approval request. Keep the stream running while typing in B. With a simulated clock, verify that B's edit appears on a frame before A finishes, A's text is complete, and its approval appears exactly once. Check the final drafts, focus, and emitted effects.
 

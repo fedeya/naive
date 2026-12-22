@@ -1,8 +1,8 @@
 ---@meta
 
----@alias Naive.Style "text"|"muted"|"accent"|"info"|"warning"
+---@alias Naive.Style "text"|"muted"|"accent"|"info"|"warning"|"special"
 ---@alias Naive.Id string|integer
----@alias Naive.Line string|Naive.Span[]
+---@alias Naive.Line string|Naive.Span[]|Naive.StyledLine
 ---@alias Naive.Lines string|Naive.Line[]
 ---@alias Naive.Component fun(ctx: Naive.Context): Naive.Node?
 ---@alias Naive.Root fun(ctx: Naive.Context): Naive.Node
@@ -11,6 +11,12 @@
 ---@class Naive.Span
 ---@field text string
 ---@field style? Naive.Style
+---@field bold? boolean
+
+---Backgrounds only apply inside a float.
+---@class Naive.StyledLine
+---@field [integer] Naive.Span
+---@field background? "selected"
 
 ---@class Naive.Size
 ---@field width? integer
@@ -24,8 +30,8 @@
 
 ---@class Naive.Node: Naive.Size
 ---@field id? integer
----@field text? string
----@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"window"
+---@field text? Naive.Lines
+---@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"
 ---@field key? string
 ---@field title? string
 
@@ -39,6 +45,10 @@
 ---@field key? string
 ---@field title? string
 ---@field scroll? boolean
+---@field wrap? boolean Floats only.
+---@field offset? integer Rows hidden above the view. Floats only.
+---@field on_click? fun(row: integer) One-based row. Floats only.
+---@field on_scroll? fun(step: integer) Floats only.
 
 ---@class Naive.Scroll: Naive.TextOptions
 ---@field key string
@@ -115,33 +125,69 @@
 ---@field statusline? Naive.Component|false
 ---@field which_key? Naive.KeyPreview|false
 
----@class Naive.PickerContext
+---@class Naive.FloatContext
+---@field width integer Screen size.
+---@field height integer
+---@field text string Contents of the text field.
+---@field mode "insert"|"normal"
+
+---@class Naive.FloatView
 ---@field width integer
 ---@field height integer
----@field count integer Filtered results.
----@field header string
----@field prompt string
+---@field x? integer Centered by default.
+---@field y? integer
+---@field view Naive.Node Built from row, column, frame, rule, field and text.
 
----@class Naive.PickerLabels
+---@class Naive.FloatKeys Key sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>`.
+---@field n? table<string, fun()>
+---@field i? table<string, fun()>
+
+---@class Naive.Float
+---@field render fun(ctx: Naive.FloatContext): Naive.FloatView
+---@field keys? Naive.FloatKeys
+---@field text? string Initial contents of the text field.
+---@field mode? "insert"|"normal" Insert by default.
+---@field on_change? fun(text: string)
+---@field on_close? fun() The user dismissed the float without one of its keys.
+
+---@class Naive.Frame: Naive.Size
+---@field [1] Naive.Node
+---@field title? Naive.Line
+---@field status? Naive.Line Right end of the title row.
+---@field footer? Naive.Line
+---@field style? Naive.Style
+
+---@class Naive.Field: Naive.Size
+---@field placeholder? string
+
+---@class Naive.SelectOptions<T>
 ---@field header? string
 ---@field prompt? string
 ---@field placeholder? string
----@field action? string
+---@field action? string What Enter does.
 ---@field empty? string
+---@field format_item? fun(item: T): string, string?, boolean? Label, detail and marker.
+---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
+---@field preview? fun(item: T): Naive.Lines
 ---@field start_on_marked? boolean Without a filter, select the marked row instead of the first one.
+---@field keep_open? boolean Stay until the action succeeds, so a failed one can be corrected.
+---@field keys? Naive.PickerKeys Added to the defaults. False removes a key.
 
----@class Naive.Choice
----@field label string
----@field detail? string
----@field marked? boolean
+---@alias Naive.PickerAction fun(picker: Naive.Picker)
+---@alias Naive.PickerKeyMap table<string, string|Naive.PickerAction|false>
 
----@class Naive.Picker: Naive.PickerLabels
----@field rows fun(query: string): Naive.Choice[]
----@field choose fun(index?: integer) One-based visible index, nil on dismissal.
+---@class Naive.PickerKeys
+---@field n? Naive.PickerKeyMap
+---@field i? Naive.PickerKeyMap
 
----@class Naive.SelectOptions<T>: Naive.PickerLabels
----@field format_item? fun(item: T): string, string?, boolean?
----@field filter? fun(items: T[], query: string): T[]
+---@class Naive.PickerContext: Naive.FloatContext
+---@field total integer Rows before filtering.
+---@field loading boolean
+---@field preview boolean The picker can show a preview.
+
+---@class Naive.PickerLayout: Naive.Rect
+---@field preview? "right"|"below"
+---@field preview_size? integer Columns or rows, borders included.
 
 ---@class Naive.UI
 ---@field panel fun(spec: {title: string, text: string}): integer
@@ -149,14 +195,18 @@
 ---@field row fun(spec: Naive.Children): Naive.Node
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
----@field span fun(text: string, style?: Naive.Style): Naive.Span
----@field text fun(text: string, opts?: Naive.TextOptions): Naive.Node
+---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
+---@field text fun(text: Naive.Lines, opts?: Naive.TextOptions): Naive.Node
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
 ---@field input fun(spec: Naive.Input): Naive.Node
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field window fun(spec: Naive.WindowSpec): Naive.Node
----@field picker fun(spec: Naive.Picker)
----@field picker_layout fun(ctx: Naive.PickerContext): Naive.Rect
+---@field float fun(spec: Naive.Float) Open a dialog, replacing the current one.
+---@field close fun() Close the dialog.
+---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
+---@field frame fun(spec: Naive.Frame): Naive.Node
+---@field rule fun(): Naive.Node
+---@field field fun(spec: Naive.Field): Naive.Node
 ---@field key_preview? Naive.KeyPreview
 local ui = {}
 

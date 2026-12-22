@@ -1,16 +1,28 @@
 //! UI callbacks stay on the UI thread. Workers exchange ordinary Rust values with the client.
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    time::Duration,
+};
 
-use crate::workspace::{RequestTarget, Resource, Scene};
+use crate::float::FloatSpec;
+use crate::workspace::{RequestTarget, Resource, Scene, session_item};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
-    App, Binding, Choice, Command, Effect, InputBuffer, LiveTerminal, Msg, OpenIntent, OptionSpec,
-    Panels, Picker, ResourceId, Response, TerminalSplit, UiEvent, Update, WindowAction,
-    project_name,
+    App, Binding, Command, Effect, FloatAction, InputBuffer, LiveTerminal, Msg, OpenIntent,
+    OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId, Response, Stream,
+    TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 
 /// Lent to action callbacks with the current values of the active session.
 struct SessionOptions(Vec<(OptionSpec, String)>);
+
+#[derive(Default)]
+struct ProcessCallbacks {
+    stdout: Option<Function>,
+    stderr: Option<Function>,
+    exit: Option<Function>,
+}
 
 pub struct Runtime {
     pub(crate) lua: Lua,
@@ -18,8 +30,10 @@ pub struct Runtime {
     run: Function,
     pickers: Table,
     callbacks: Vec<Function>,
-    picker: Option<Table>,
+    pub(crate) float: Option<FloatSpec>,
     discovery: Option<Function>,
+    processes: HashMap<u64, ProcessCallbacks>,
+    requested: Vec<ProcessRequest>,
 }
 
 impl Runtime {
@@ -38,6 +52,12 @@ impl Runtime {
             "width",
             lua.create_function(|_, text: String| {
                 Ok(unicode_width::UnicodeWidthStr::width(text.as_str()))
+            })?,
+        )?;
+        strings.set(
+            "truncate",
+            lua.create_function(|_, (text, width, from): (String, usize, Option<String>)| {
+                Ok(truncate(&text, width, from.as_deref() == Some("start")))
             })?,
         )?;
         api.set("str", strings)?;
@@ -128,9 +148,16 @@ impl Runtime {
             run,
             pickers,
             callbacks: vec![],
-            picker: None,
+            float: None,
             discovery: None,
+            processes: HashMap::new(),
+            requested: vec![],
         })
+    }
+
+    /// Processes to start or stop after an update.
+    pub fn process_requests(&mut self) -> Vec<ProcessRequest> {
+        std::mem::take(&mut self.requested)
     }
 
     pub fn binding(&mut self, function: Function) -> mlua::Result<Binding> {
@@ -198,15 +225,18 @@ impl Runtime {
         let previous = version(app);
         let mut update = app.update(msg);
         while let Effect::Ui(event) = update.effect {
+            // A process in the background has no claim on the dialog in use.
+            let background = matches!(event, UiEvent::Process(..));
             update.effect = self.handle(app, event).unwrap_or_else(|err| {
-                app.close_picker();
+                if !background {
+                    app.close_float();
+                }
                 app.notify(format!("Lua · {err}"));
                 Effect::None
             });
         }
-        if app.picker().is_none() {
-            self.picker = None;
-            self.discovery = None;
+        if app.float().is_none() {
+            self.float = None;
         }
         update.persist |= previous != version(app);
         update
@@ -247,23 +277,51 @@ impl Runtime {
                     .ok_or_else(|| mlua::Error::runtime("Unknown callback"))?;
                 self.call(app, callback, ())
             }
-            UiEvent::Filter => self.refresh(app),
-            UiEvent::Choose(index) => {
-                let Some(spec) = &self.picker else {
-                    return Ok(Effect::None);
-                };
-                self.call(app, spec.get("choose")?, index.map(|i| i + 1))
+            UiEvent::Float(action) => {
+                let mode = app.float().map(|float| float.mode).unwrap_or_default();
+                let handler = self.float.as_ref().and_then(|f| f.handler(&action, mode));
+                match (handler, action) {
+                    (None, _) => Ok(Effect::None),
+                    (Some((callback, _)), FloatAction::Edit { text, .. }) => {
+                        self.call(app, callback, text)
+                    }
+                    (Some((callback, argument)), _) => self.call(app, callback, argument),
+                }
             }
-            UiEvent::Discovered(paths) => {
+            UiEvent::Process(id, event) => self.process(app, id, event),
+            UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
                     return Ok(Effect::None);
                 };
-                let items = self.project_items(app, paths)?;
-                let pending = self.invoke(app, done, items)?;
-                if pending.is_empty() && self.picker.is_some() {
-                    return self.refresh(app);
+                paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
+                self.call(app, done, paths)
+            }
+        }
+    }
+
+    fn process(&mut self, app: &mut App, id: u64, event: ProcessEvent) -> mlua::Result<Effect> {
+        match event {
+            ProcessEvent::Output(stream, lines) => {
+                let callback = self.processes.get(&id).and_then(|c| match stream {
+                    Stream::Stdout => c.stdout.clone(),
+                    Stream::Stderr => c.stderr.clone(),
+                });
+                match callback {
+                    Some(callback) => self.call(app, callback, lines),
+                    None => Ok(Effect::None),
                 }
-                self.apply(app, pending)
+            }
+            ProcessEvent::Exited(result) => {
+                let Some(callback) = self.processes.remove(&id).and_then(|c| c.exit) else {
+                    return Ok(Effect::None);
+                };
+                let exit = self.lua.create_table()?;
+                exit.set("code", result.code)?;
+                exit.set("signal", result.signal)?;
+                exit.set("stdout", result.stdout)?;
+                exit.set("stderr", result.stderr)?;
+                exit.set("error", result.error)?;
+                self.call(app, callback, exit)
             }
         }
     }
@@ -286,7 +344,21 @@ impl Runtime {
         }
         self.lua.set_app_data(app.terminals().to_vec());
         self.lua.set_app_data(std::mem::take(&mut app.panels));
-        let result = self.run.call((callback, self.scene.requests.clone(), args));
+        let result = self.lua.scope(|scope| {
+            let host = self.lua.create_table()?;
+            host.set("requests", self.scene.requests.clone())?;
+            if let Some(float) = self.float.as_ref().filter(|_| app.float().is_some()) {
+                host.set("float", &float.spec)?;
+            }
+            let sessions = scope.create_function(|lua, ()| {
+                let sessions = app.sessions().iter();
+                sessions
+                    .map(|s| session_item(lua, app, s, &app.label(s)))
+                    .collect::<mlua::Result<Vec<_>>>()
+            })?;
+            host.set("sessions", sessions)?;
+            self.run.call((callback, host, args))
+        });
         self.lua.remove_app_data::<PathBuf>();
         self.lua.remove_app_data::<SessionOptions>();
         self.lua.remove_app_data::<Vec<LiveTerminal>>();
@@ -305,7 +377,7 @@ impl Runtime {
     }
 
     fn apply(&mut self, app: &mut App, pending: Table) -> mlua::Result<Effect> {
-        let picker = pending.get::<Option<Table>>("picker")?;
+        let float = pending.get::<Option<Table>>("float")?;
         let discover = pending.get::<Option<Function>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
         let notice = pending.get::<Option<String>>("notice")?;
@@ -313,12 +385,22 @@ impl Runtime {
         let draft = pending.get::<Option<Table>>("draft")?;
         let window = pending.get::<Option<Table>>("window")?;
         let options = pending.get::<Option<Vec<Table>>>("options")?;
+        let float = float.map(|spec| FloatSpec::parse(&spec)).transpose()?;
+        let processes = pending
+            .get::<Option<Vec<Table>>>("processes")?
+            .unwrap_or_default()
+            .iter()
+            .map(parse_process)
+            .collect::<mlua::Result<Vec<_>>>()?;
+        let mut acted = true;
+        if pending.contains_key("close")? {
+            app.close_float();
+        }
         let effect = if let Some(choices) = options {
             if window.is_some()
                 || draft.is_some()
                 || focus.is_some()
                 || open.is_some()
-                || picker.is_some()
                 || discover.is_some()
                 || pending.contains_key("response")?
             {
@@ -330,7 +412,6 @@ impl Runtime {
                 .current()
                 .ok_or_else(|| mlua::Error::runtime("Open a session first"))?
                 .id;
-            app.close_picker();
             let choices = choices
                 .iter()
                 .map(|spec| Ok((spec.get("id")?, spec.get("value")?)))
@@ -349,7 +430,7 @@ impl Runtime {
                 || draft.is_some()
                 || focus.is_some()
                 || open.is_some()
-                || picker.is_some()
+                || float.is_some()
                 || discover.is_some()
             {
                 return Err(mlua::Error::runtime(
@@ -363,13 +444,12 @@ impl Runtime {
                 request: target.id.clone(),
                 action: spec.get("action")?,
             };
-            app.close_picker();
             app.dispatch(Command::Respond(response))
         } else if let Some(spec) = window {
             if draft.is_some()
                 || focus.is_some()
                 || open.is_some()
-                || picker.is_some()
+                || float.is_some()
                 || discover.is_some()
             {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
@@ -388,7 +468,7 @@ impl Runtime {
             };
             app.dispatch(Command::Window(action))
         } else if let Some(draft) = draft {
-            if focus.is_some() || open.is_some() || picker.is_some() || discover.is_some() {
+            if focus.is_some() || open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
                     "Cannot edit or submit a draft and navigate together",
                 ));
@@ -410,7 +490,7 @@ impl Runtime {
                 app.dispatch(Command::SetDraft { session, text })
             }
         } else if let Some(id) = focus {
-            if open.is_some() || picker.is_some() || discover.is_some() {
+            if open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
                     "Cannot focus a session and open another view together",
                 ));
@@ -421,9 +501,9 @@ impl Runtime {
                 .ok_or_else(|| mlua::Error::runtime("Unknown session"))?;
             app.dispatch(naive_client::Command::Focus(session.id))
         } else if let Some(open) = open {
-            if picker.is_some() || discover.is_some() {
+            if float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
-                    "Cannot open a directory and a picker together",
+                    "Cannot open a directory and a dialog together",
                 ));
             }
             let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
@@ -444,90 +524,88 @@ impl Runtime {
             } else {
                 OpenIntent::Resume
             };
-            self.discovery = None;
             app.resolve(open.get("path")?, intent)
-        } else if picker.is_some() || discover.is_some() {
-            let spec = match &picker {
-                Some(table) => table.clone(),
-                None => self.lua.create_table()?,
-            };
-            let mut view = Picker::default();
-            view.prompt = text(&spec, "prompt", "Select")?;
-            view.header = text(&spec, "header", &view.prompt)?;
-            view.action = text(&spec, "action", "select")?;
-            view.placeholder = text(&spec, "placeholder", "Filter…")?;
-            view.empty = text(&spec, "empty", "No matches.")?;
-            view.start_on_marked = spec.get("start_on_marked")?;
-            if self.picker.is_none()
-                && let Some(loading) = app.picker()
-            {
-                view.inherit_query(loading);
-            }
-            self.picker = picker;
-            self.discovery = discover;
-            let effect = app.show_picker(view, self.discovery.is_some());
-            let selection = self.refresh(app)?;
-            if effect == Effect::None {
-                selection
-            } else {
-                effect
-            }
         } else {
-            app.close_picker();
+            acted = false;
             Effect::None
         };
+        if acted {
+            self.scene.refresh();
+        }
+        if let Some((spec, float)) = float {
+            app.open_float(float);
+            self.float = Some(spec);
+        }
+        // After the dialog, so that opening one keeps its own discovery alive.
+        let effect = match discover {
+            Some(done) => {
+                self.discovery = Some(done);
+                app.discover()
+            }
+            None => effect,
+        };
+        for (request, callbacks) in processes {
+            if let ProcessRequest::Start(id, _) = request {
+                self.processes.insert(id, callbacks);
+            }
+            self.requested.push(request);
+        }
         if let Some(notice) = notice {
             app.notify(notice);
         }
         Ok(effect)
     }
-
-    fn refresh(&self, app: &mut App) -> mlua::Result<Effect> {
-        let (Some(spec), Some(view)) = (&self.picker, app.picker()) else {
-            return Ok(Effect::None);
-        };
-        let rows: Table = spec.get::<Function>("rows")?.call(view.query.as_str())?;
-        let choices = rows
-            .sequence_values::<Table>()
-            .map(|row| {
-                let row = row?;
-                Ok(Choice {
-                    label: row.get::<String>("label")?.replace(char::is_control, " "),
-                    detail: text(&row, "detail", "")?,
-                    marked: row.get("marked")?,
-                })
-            })
-            .collect::<mlua::Result<_>>()?;
-        Ok(app.set_rows(choices))
-    }
-
-    fn project_items(&self, app: &App, mut paths: Vec<PathBuf>) -> mlua::Result<Table> {
-        paths.sort_by_cached_key(|p| project_name(p).to_lowercase());
-        let open = app
-            .sessions()
-            .iter()
-            .map(|session| (&session.directory, true));
-        let mut seen = HashSet::new();
-        let items = self.lua.create_table()?;
-        for (path, active) in open.chain(paths.iter().map(|p| (p, false))) {
-            if !seen.insert(path) {
-                continue;
-            }
-            let item = self.lua.create_table()?;
-            item.set("name", project_name(path).as_ref())?;
-            item.set("path", path.as_path())?;
-            item.set("open", active)?;
-            items.raw_push(item)?;
-        }
-        Ok(items)
-    }
 }
 
-fn text(table: &Table, key: &str, default: &str) -> mlua::Result<String> {
-    Ok(table
-        .get::<Option<mlua::LuaString>>(key)?
-        .map(|s| s.to_string_lossy())
-        .as_deref()
-        .unwrap_or(default)
-        .replace(char::is_control, " "))
+fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks)> {
+    let id = spec.get("id")?;
+    if spec.contains_key("kill")? {
+        return Ok((ProcessRequest::Kill(id), ProcessCallbacks::default()));
+    }
+    let callbacks = ProcessCallbacks {
+        stdout: spec.get("on_stdout")?,
+        stderr: spec.get("on_stderr")?,
+        exit: spec.get("on_exit")?,
+    };
+    let env = spec.get::<Option<BTreeMap<String, String>>>("env")?;
+    let process = ProcessSpec {
+        argv: spec.get("command")?,
+        cwd: spec.get("cwd")?,
+        env: env.unwrap_or_default().into_iter().collect(),
+        stdin: spec.get("stdin")?,
+        timeout: spec
+            .get::<Option<u64>>("timeout")?
+            .map(Duration::from_millis),
+        stream_stdout: callbacks.stdout.is_some(),
+        stream_stderr: callbacks.stderr.is_some(),
+    };
+    Ok((ProcessRequest::Start(id, process), callbacks))
+}
+
+/// Shorten by whole graphemes. The end of a path identifies it, so that side
+/// can stay.
+fn truncate(text: &str, width: usize, from_start: bool) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    if text.width() <= width {
+        return text.into();
+    }
+    let mut left = width.saturating_sub(1);
+    let mut fits = |part: &&str| {
+        let cells = part.width();
+        let fits = cells <= left;
+        left = if fits { left - cells } else { 0 };
+        fits
+    };
+    if width == 0 {
+        String::new()
+    } else if from_start {
+        let mut kept: Vec<_> = text.graphemes(true).rev().take_while(&mut fits).collect();
+        kept.push("…");
+        kept.into_iter().rev().collect()
+    } else {
+        let mut kept: String = text.graphemes(true).take_while(&mut fits).collect();
+        kept.push('…');
+        kept
+    }
 }

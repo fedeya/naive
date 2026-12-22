@@ -374,10 +374,7 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     let (base, _) = screen.render(190);
     let focused = screen.app.panel();
     let saved = screen.app.saved_state();
-    let mut picker = Picker::default();
-    picker.prompt = "Choose project".into();
-    picker.query = "needle".into();
-    screen.app.show_picker(picker, false);
+    screen.runtime = super::tests::show_picker(&mut screen.app, 3);
     let update = screen.runtime.update(
         &mut screen.app,
         Msg::Agent(AgentEvent::Turn {
@@ -390,13 +387,13 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     );
     assert!(update.redraw);
     let (hits, lines) = screen.render(190);
-    let dialog = hits.dialog.unwrap();
+    let dialog = hits.dialog.as_ref().unwrap().area;
     assert!(dialog.x > 0 && dialog.y > 0 && dialog.right() < 190 && dialog.bottom() < 18);
     assert!(lines[0].contains("/project"));
     assert_eq!(lines[1].matches("Transcript · live").count(), 2);
     let text = lines.join("\n");
     assert!(text.contains("Visible stream"), "{text}");
-    assert_eq!(text.matches("needle").count(), 1);
+    assert_eq!(text.matches("Item").count(), 3);
     assert!(text.contains("Test the dialog"));
     assert!(hits.panels.is_empty() && hits.interrupt.is_none());
     // The query and borders are inert. Clicking the sidebar dismisses without focusing it.
@@ -408,17 +405,21 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
             modifiers: KeyModifiers::NONE,
         })
     };
-    assert_eq!(
-        input::command(
-            &screen.app,
+    for (event, open) in [
+        (click(dialog.x + 3, dialog.y + 1), true),
+        (click(2, 2), false),
+    ] {
+        super::tests::float_event(
+            &mut screen.app,
+            &mut screen.runtime,
+            &mut Editors::default(),
+            &mut Default::default(),
             &hits,
-            &mut PendingKeys::default(),
-            &click(dialog.x + 3, dialog.y + 1)
-        ),
-        None
-    );
-    screen.event(&hits, click(2, 2));
-    assert!(screen.app.picker().is_none());
+            event,
+        );
+        assert_eq!(screen.app.float().is_some(), open);
+    }
+    assert!(screen.app.float().is_none());
     assert_eq!(screen.app.panel(), focused);
     assert_eq!(screen.app.saved_state(), saved);
     let (after, _) = screen.render(190);

@@ -1,21 +1,24 @@
 ---@class Naive.Pickers
 local M = {}
 
----@param items Naive.Project[]
+-- A path opens a directory outside the list. Anything else matches by name.
 ---@param query string
----@return Naive.Project[]
-local function directory_filter(items, query)
+---@return Naive.Project[]?
+local function typed_path(_, query)
   if query:match("^[~.]") or query:find("/", 1, true) then
     local name = query:match("([^/]+)/?$") or query
     return { { name = name, path = query } }
   end
-  local matches, needle = {}, naive.str.lower(query)
-  for _, item in ipairs(items) do
-    if naive.str.lower(item.name):find(needle, 1, true) then
-      matches[#matches + 1] = item
-    end
+end
+
+---@param path string
+---@return string
+local function short(path)
+  local home = os.getenv("HOME")
+  if home and home ~= "" and (path == home or path:sub(1, #home + 1) == home .. "/") then
+    return "~" .. path:sub(#home + 1)
   end
-  return matches
+  return path
 end
 
 ---@param source fun(done: fun(items: Naive.Project[]))
@@ -24,8 +27,9 @@ end
 local function directories(source, opts, choose)
   opts.placeholder = "Name or path…"
   opts.empty = "No matches. Try ~/ or an absolute path."
-  opts.format_item = function(item) return item.name, item.path, item.open end
-  opts.filter = directory_filter
+  opts.format_item = function(item) return item.name, short(item.path), item.open end
+  opts.filter = typed_path
+  opts.keep_open = true
   naive.ui.select(source, opts, function(item)
     if item then choose(item) end
   end)
@@ -107,6 +111,10 @@ function M.requests()
     format_item = function(choice)
       local item = choice.request
       return choice.action.label .. " · " .. item.title, item.description
+    end,
+    preview = function(choice)
+      local item = choice.request
+      return item.title .. "\n\n" .. item.description
     end,
   }, function(choice)
     if choice then naive.requests.respond(choice.request, choice.action.id) end

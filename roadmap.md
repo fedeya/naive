@@ -66,7 +66,7 @@ The question is whether it helps for Naive to understand what you copied. One re
 
 Naive should be able to replace Herdr and tmux in daily work, even with a single agent backend.
 
-The [editor round trip](./docs/terminal.md#first-test-return-to-a-running-editor) works across windows and [reconnections](./docs/server.md). Preserve unsaved edits, terminal output, agent progress and reading position throughout.
+The [editor round trip](./docs/terminal.md#return-to-a-full-screen-editor) works across windows and [reconnections](./docs/server.md). Preserve unsaved edits, terminal output, agent progress and reading position throughout.
 
 - Prototype an optional [Neovim bridge](./docs/vision.md#make-neovim-feel-at-home). Open a reference in the right worktree and attach an unsaved selection to a draft without sending it.
 - Extend the [shared background workspace](./docs/server.md), which already keeps agents and terminals running between windows. Let each terminal navigate independently, and define a public protocol for other frontends.

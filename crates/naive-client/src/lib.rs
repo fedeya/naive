@@ -1,12 +1,15 @@
 //! Modal client state shared by frontends. Commands are independent of input devices.
+mod float;
 mod keymap;
 mod panels;
-mod picker;
+mod process;
 mod state;
 mod terminals;
 mod windows;
+pub use float::{Float, FloatAction, FloatId, KeyMatch, key_name, parse_keys, project_name};
 pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
+pub use process::{ProcessEvent, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{LiveTerminal, TerminalSpec, TerminalSplit};
 use windows::Windows;
@@ -18,7 +21,6 @@ pub use naive_core::{
     ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
     ResourceId, Response, RunId, Session, SessionId, Settings, Status, Turn,
 };
-pub use picker::{Choice, Picker, project_name};
 use std::{collections::HashMap, path::PathBuf};
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
@@ -60,10 +62,7 @@ pub enum Command {
     Normal,
     Pick,
     NewSession,
-    DismissPicker,
-    Move(isize),
-    Confirm,
-    Choose(usize),
+    Float(FloatId, FloatAction),
     Callback(usize),
     Focus(SessionId),
     FocusPanel(PanelId),
@@ -84,7 +83,6 @@ pub enum Command {
     Input(PanelId, InputAction),
     Alternate,
     Insert,
-    Filter(String),
     SetDraft {
         session: SessionId,
         text: String,
@@ -127,9 +125,9 @@ pub enum UiEvent {
     Projects,
     NewSession,
     Callback(usize),
-    Filter,
-    Choose(Option<usize>),
+    Float(FloatAction),
     Discovered(Vec<PathBuf>),
+    Process(u64, ProcessEvent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +159,8 @@ pub enum Effect {
 pub enum Msg {
     Command(Command),
     Discovered(u64, Vec<PathBuf>),
+    /// From a process that Lua started.
+    Process(u64, ProcessEvent),
     Resolved(u64, Result<PathBuf, String>),
     TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
@@ -184,7 +184,10 @@ pub struct App {
     pub title_model: Option<String>,
     mode: Mode,
     pub panels: Panels,
-    picker: Option<Picker>,
+    float: Option<Float>,
+    floats: u64,
+    /// The latest project discovery still running.
+    scan: Option<u64>,
     last_focused: HashMap<PathBuf, SessionId>,
     notice: Option<String>,
     workspace: Workspace,
@@ -278,8 +281,8 @@ impl App {
             .is_some_and(|p| p.input.is_some())
     }
 
-    pub fn picker(&self) -> Option<&Picker> {
-        self.picker.as_ref()
+    pub fn float(&self) -> Option<&Float> {
+        self.float.as_ref()
     }
 
     pub fn anchor(&self, session: SessionId) -> Option<Anchor> {
@@ -339,10 +342,11 @@ impl App {
             );
         let effect = match msg {
             Msg::Command(command) => self.dispatch(command),
-            Msg::Discovered(id, paths) if self.picker().and_then(|p| p.scan) == Some(id) => {
-                self.picker.as_mut().unwrap().scan = None;
+            Msg::Discovered(id, paths) if self.scan == Some(id) => {
+                self.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
+            Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Resolved(id, result)
                 if self
                     .opening
@@ -572,39 +576,24 @@ impl App {
         path.to_string_lossy()
     }
 
-    pub fn close_picker(&mut self) {
+    pub fn close_float(&mut self) {
         self.opening = None;
-        self.picker = None;
+        self.scan = None;
+        self.float = None;
     }
 
-    pub fn show_picker(&mut self, mut picker: Picker, discover: bool) -> Effect {
-        self.opening = None;
-        if discover {
-            self.serial += 1;
-            picker.scan = Some(self.serial);
-        }
-        self.picker = Some(picker);
-        if discover {
-            Effect::Discover(self.serial)
-        } else {
-            Effect::None
-        }
+    pub fn open_float(&mut self, mut float: Float) {
+        self.close_float();
+        self.floats += 1;
+        float.id = FloatId(self.floats);
+        self.float = Some(float);
     }
 
-    pub fn set_rows(&mut self, rows: Vec<Choice>) -> Effect {
-        let Some(picker) = &mut self.picker else {
-            return Effect::None;
-        };
-        picker.rows = rows;
-        picker.selected = picker
-            .rows
-            .iter()
-            .position(|row| row.marked && picker.start_on_marked && picker.query.is_empty())
-            .unwrap_or(0);
-        if !picker.searching() && std::mem::take(&mut picker.confirm_on_discovery) {
-            return self.dispatch(Command::Confirm);
-        }
-        Effect::None
+    /// Only the latest discovery reports its projects.
+    pub fn discover(&mut self) -> Effect {
+        self.serial += 1;
+        self.scan = Some(self.serial);
+        Effect::Discover(self.serial)
     }
 
     pub fn resolve(&mut self, path: PathBuf, intent: OpenIntent) -> Effect {
@@ -619,10 +608,6 @@ impl App {
         }
         self.serial += 1;
         self.opening = Some((self.serial, intent));
-        if let Some(picker) = &mut self.picker {
-            picker.scan = None;
-            picker.confirm_on_discovery = false;
-        }
         Effect::Open(self.serial, path)
     }
 
@@ -645,7 +630,7 @@ impl App {
             return Effect::None;
         };
         self.last_focused.insert(session.directory.clone(), id);
-        self.close_picker();
+        self.close_float();
         if self.active != Some(id) {
             self.previous = self.active.replace(id);
             self.windows.visible.clear();
@@ -689,7 +674,7 @@ impl App {
                 if self.terminals.is_empty() {
                     self.notify("No running terminal".into());
                 } else {
-                    self.close_picker();
+                    self.close_float();
                     self.terminal_fullscreen = !self.terminal_fullscreen;
                     if self.mode == Mode::Terminal {
                         self.mode = Mode::Normal;
@@ -729,40 +714,28 @@ impl App {
                 self.panels.select(panel, Some(key));
             }
             Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),
-            Command::DismissPicker => {
-                let visible = self.picker.is_some();
-                self.close_picker();
-                if visible {
-                    return Effect::Ui(UiEvent::Choose(None));
+            Command::Float(id, action) => {
+                let Some(float) = self.float.as_mut().filter(|float| float.id == id) else {
+                    return Effect::None;
+                };
+                // Any further input cancels a directory that is still opening.
+                self.opening = None;
+                match &action {
+                    FloatAction::Close => self.close_float(),
+                    FloatAction::Edit { text, mode } => {
+                        float.mode = *mode;
+                        if float.text == *text {
+                            return Effect::None;
+                        }
+                        float.text.clone_from(text);
+                    }
+                    _ => {}
                 }
+                return Effect::Ui(UiEvent::Float(action));
             }
             Command::Pick => return Effect::Ui(UiEvent::Projects),
             Command::NewSession => return Effect::Ui(UiEvent::NewSession),
             Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
-            Command::Move(by) => {
-                if let Some(picker) = &mut self.picker {
-                    picker.confirm_on_discovery = false;
-                    self.opening = None;
-                    picker.selected = picker
-                        .selected
-                        .saturating_add_signed(by)
-                        .min(picker.rows.len().saturating_sub(1));
-                }
-            }
-            Command::Confirm => {
-                if let Some(picker) = &mut self.picker {
-                    if picker.selected < picker.rows.len() {
-                        let selected = picker.selected;
-                        return self.dispatch(Command::Choose(selected));
-                    }
-                    picker.confirm_on_discovery = picker.searching();
-                }
-            }
-            Command::Choose(index) => {
-                if self.opening.is_none() && self.picker().is_some_and(|p| index < p.rows.len()) {
-                    return Effect::Ui(UiEvent::Choose(Some(index)));
-                }
-            }
             Command::Focus(id) => return self.focus(id),
             Command::Alternate => {
                 self.mode = Mode::Normal;
@@ -777,15 +750,6 @@ impl App {
                 self.mode = Mode::Insert;
             }
             Command::Insert => return self.dispatch(Command::NewSession),
-            Command::Filter(query) => {
-                if let Some(picker) = &mut self.picker {
-                    self.opening = None;
-                    picker.confirm_on_discovery = false;
-                    picker.query = query;
-                    picker.selected = 0;
-                    return Effect::Ui(UiEvent::Filter);
-                }
-            }
             Command::ChangeDraft {
                 panel,
                 session,
@@ -811,7 +775,7 @@ impl App {
                 if self.mode == Mode::Insert
                     && self.panel() == id
                     && self.field_focused()
-                    && self.picker.is_none()
+                    && self.float.is_none()
                 {
                     return Effect::Ui(UiEvent::Input(id, action));
                 }
@@ -938,6 +902,17 @@ impl App {
 }
 
 #[cfg(test)]
+fn dialog(app: &mut App) {
+    app.open_float(Float::new(Mode::Insert, String::new(), Vec::new()));
+}
+
+#[cfg(test)]
+fn dismiss(app: &mut App) {
+    let id = app.float().unwrap().id();
+    app.dispatch(Command::Float(id, FloatAction::Close));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -982,9 +957,9 @@ mod tests {
         let mut app = App::default();
         app.open("/a".into());
         app.open("/b".into());
-        app.show_picker(Picker::default(), true);
+        dialog(&mut app);
         app.resolve("~/pro/other".into(), OpenIntent::Resume);
-        app.dispatch(Command::DismissPicker);
+        dismiss(&mut app);
         app.dispatch(Command::Alternate);
         assert_eq!(app.current().unwrap().directory, PathBuf::from("/a"));
     }
@@ -1162,35 +1137,43 @@ mod async_tests {
     }
 
     #[test]
-    fn pending_enter_belongs_to_one_picker_and_one_query() {
+    fn events_reach_only_the_dialog_and_the_discovery_on_screen() {
         let mut app = App::default();
-        assert_eq!(
-            app.show_picker(Picker::default(), true),
-            Effect::Discover(1)
-        );
-        assert_eq!(app.dispatch(Command::Confirm), Effect::None);
-        app.dispatch(Command::DismissPicker);
-        app.show_picker(Picker::default(), true);
-        app.dispatch(Command::Confirm);
+        dialog(&mut app);
+        let old = app.float().unwrap().id();
+        assert_eq!(app.discover(), Effect::Discover(1));
+        dismiss(&mut app);
+        dialog(&mut app);
+        assert_eq!(app.discover(), Effect::Discover(2));
         assert!(!app.update(Msg::Discovered(1, vec!["/old".into()])).redraw);
         let paths = vec!["/new".into()];
         assert_eq!(
             app.update(Msg::Discovered(2, paths.clone())).effect,
             Effect::Ui(UiEvent::Discovered(paths))
         );
+        let enter = FloatAction::Key("<CR>".into());
         assert_eq!(
-            app.set_rows(vec![Choice::default()]),
-            Effect::Ui(UiEvent::Choose(Some(0)))
+            app.dispatch(Command::Float(old, enter.clone())),
+            Effect::None
+        );
+        let id = app.float().unwrap().id();
+        assert_eq!(
+            app.dispatch(Command::Float(id, enter.clone())),
+            Effect::Ui(UiEvent::Float(enter))
         );
         assert_eq!(
             app.resolve("/new".into(), OpenIntent::Resume),
             Effect::Open(3, "/new".into())
         );
-        app.dispatch(Command::Filter("x".into()));
+        let edit = FloatAction::Edit {
+            text: "x".into(),
+            mode: Mode::Insert,
+        };
+        app.dispatch(Command::Float(id, edit));
         assert!(!app.update(Msg::Resolved(3, Ok("/new".into()))).redraw);
         assert!(app.current().is_none());
         assert_eq!(app.mode(), Mode::Normal);
-        assert!(app.picker().is_some());
+        assert_eq!(app.float().unwrap().text, "x");
     }
 
     #[test]
@@ -1207,7 +1190,8 @@ mod async_tests {
             }),
         );
         edit(&mut app, "follow up");
-        app.show_picker(Picker::default(), true);
+        dialog(&mut app);
+        app.discover();
         assert_eq!(app.mode(), Mode::Normal);
         assert_eq!(
             app.resolve("/work/app".into(), OpenIntent::Create),
@@ -1217,7 +1201,7 @@ mod async_tests {
         assert!(created.persist);
         // Learn what the backend offers before the first prompt.
         assert_eq!(created.effect, Effect::Connect("".into()));
-        assert!(app.picker().is_none());
+        assert!(app.float().is_none());
         assert_eq!(app.mode(), Mode::Insert);
         let second = app.current().unwrap();
         assert!(second.draft.is_empty());
@@ -1242,15 +1226,16 @@ mod async_tests {
         app.open("/a".into());
         app.dispatch(Command::Insert);
         edit(&mut app, "unfinished");
-        app.show_picker(Picker::default(), true);
+        dialog(&mut app);
+        app.discover();
         assert_eq!(
             app.resolve("/a".into(), OpenIntent::Create),
             Effect::Open(2, "/a".into())
         );
-        app.dispatch(Command::DismissPicker);
+        dismiss(&mut app);
         assert!(!app.update(Msg::Resolved(2, Ok("/a".into()))).redraw);
         assert!(!app.update(Msg::Discovered(1, vec![])).redraw);
-        assert!(app.picker().is_none());
+        assert!(app.float().is_none());
         assert_eq!(app.sessions().len(), 1);
         assert_eq!(app.mode(), Mode::Insert);
         assert_eq!(app.current().unwrap().draft, "unfinished");

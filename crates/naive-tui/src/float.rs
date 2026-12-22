@@ -1,0 +1,260 @@
+//! Paint a dialog described by Lua and turn events into actions on it.
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton};
+use crossterm::event::{MouseEvent, MouseEventKind};
+use naive_client::{Bounds, Command, Float, FloatAction, FloatId, KeyMatch, Mode, key_name};
+use naive_ui::{FloatNode, FloatView, Span};
+use ratatui::{
+    Frame,
+    layout::{Position, Rect},
+    style::Stylize,
+    widgets::{Block, BorderType, Clear, Paragraph, Wrap},
+};
+
+use crate::{
+    editor::{Edit, Editors},
+    view::{PANEL, SELECTED, span_color, span_line},
+};
+
+/// The views that react to the mouse in the frame on screen.
+pub struct Dialog {
+    pub area: Rect,
+    field: bool,
+    clicks: Vec<(Rect, usize)>,
+    scrolls: Vec<(Rect, usize)>,
+}
+
+pub fn draw(frame: &mut Frame, float: &Float, view: &FloatView, editors: &mut Editors) -> Dialog {
+    let screen = frame.area();
+    let place = |bounds: &Bounds| {
+        Rect::new(
+            screen.x + bounds.x,
+            screen.y + bounds.y,
+            bounds.width,
+            bounds.height,
+        )
+        .intersection(screen)
+    };
+    let area = place(&view.bounds);
+    let mut dialog = Dialog {
+        area,
+        field: false,
+        clicks: Vec::new(),
+        scrolls: Vec::new(),
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::new().bg(PANEL), area);
+    for (index, (bounds, node)) in view.views.iter().enumerate() {
+        let area = place(bounds);
+        if area.is_empty() {
+            continue;
+        }
+        match node {
+            FloatNode::Frame {
+                title,
+                status,
+                footer,
+                style,
+            } => frame.render_widget(border(area, title, status, footer, style), area),
+            FloatNode::Rule => rule(frame, area),
+            FloatNode::Text {
+                lines,
+                wrap,
+                offset,
+                clickable,
+                scrollable,
+            } => {
+                let text: Vec<_> = lines.iter().map(|line| span_line(&line.spans)).collect();
+                let text = Paragraph::new(text).scroll((*offset, 0));
+                if *wrap {
+                    frame.render_widget(text.wrap(Wrap { trim: false }), area);
+                } else {
+                    frame.render_widget(text, area);
+                    let visible = lines.iter().skip(usize::from(*offset));
+                    for (line, row) in visible.zip(area.rows()) {
+                        if line.background.as_deref() == Some("selected") {
+                            frame.buffer_mut().set_style(row, SELECTED_ROW);
+                        }
+                    }
+                }
+                if *clickable {
+                    dialog.clicks.push((area, index));
+                }
+                if *scrollable {
+                    dialog.scrolls.push((area, index));
+                }
+            }
+            FloatNode::Field { placeholder } => {
+                dialog.field = true;
+                editors.float(float).draw(
+                    frame,
+                    area,
+                    placeholder,
+                    true,
+                    float.mode == Mode::Insert,
+                );
+            }
+        }
+    }
+    dialog
+}
+
+const SELECTED_ROW: ratatui::style::Style = ratatui::style::Style::new().bg(SELECTED);
+
+fn border<'a>(
+    area: Rect,
+    title: &'a [Span],
+    status: &'a [Span],
+    footer: &'a [Span],
+    style: &str,
+) -> Block<'a> {
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(span_color(style));
+    let (title, status, footer) = (span_line(title), span_line(status), span_line(footer));
+    let room = usize::from(area.width.saturating_sub(2));
+    if title.width() + status.width() < room {
+        block = block.title(status.right_aligned());
+    }
+    if footer.width() <= room {
+        block = block.title_bottom(footer.right_aligned());
+    }
+    block.title(title)
+}
+
+fn rule(frame: &mut Frame, area: Rect) {
+    let buffer = frame.buffer_mut();
+    let left = area.x.checked_sub(1).map(|x| (x, "├"));
+    // Take the color of the border that the line touches.
+    let mut color = crate::view::LINE;
+    for (x, joint) in left.into_iter().chain([(area.right(), "┤")]) {
+        if let Some(cell) = buffer.cell_mut(Position::new(x, area.y))
+            && cell.symbol() == "│"
+        {
+            cell.set_symbol(joint);
+            color = cell.fg;
+        }
+    }
+    frame.render_widget("─".repeat(area.width.into()).fg(color), area);
+}
+
+/// Keys pressed so far for a sequence such as `gg`.
+#[derive(Default)]
+pub struct Pending {
+    float: Option<FloatId>,
+    keys: Vec<String>,
+}
+
+pub enum Reply {
+    Command(Command),
+    Redraw,
+    Ignored,
+}
+
+fn canonical(key: &KeyEvent) -> Option<String> {
+    let name = match key.code {
+        KeyCode::Char(ch) => ch.to_string(),
+        KeyCode::Enter => "CR".into(),
+        KeyCode::BackTab => "Tab".into(),
+        KeyCode::Backspace => "BS".into(),
+        KeyCode::Delete => "Del".into(),
+        KeyCode::Esc
+        | KeyCode::Tab
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Home
+        | KeyCode::End
+        | KeyCode::PageUp
+        | KeyCode::PageDown => format!("{:?}", key.code),
+        _ => return None,
+    };
+    key_name(
+        &name,
+        key.modifiers.contains(KeyModifiers::CONTROL),
+        key.modifiers.contains(KeyModifiers::ALT),
+        key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::BackTab,
+    )
+}
+
+/// The dialog receives every event. Nothing below it reacts until it closes.
+pub fn event(
+    float: &Float,
+    dialog: Option<&Dialog>,
+    pending: &mut Pending,
+    editors: &mut Editors,
+    event: &Event,
+) -> Reply {
+    if pending.float != Some(float.id()) {
+        *pending = Pending {
+            float: Some(float.id()),
+            keys: Vec::new(),
+        };
+    }
+    let act = |action| Reply::Command(Command::Float(float.id(), action));
+    if let Event::Mouse(mouse) = event {
+        return dialog
+            .and_then(|dialog| pointer(dialog, mouse))
+            .map_or(Reply::Ignored, act);
+    }
+    let field = dialog.is_some_and(|dialog| dialog.field);
+    if let Event::Key(key) = event {
+        if key.kind == KeyEventKind::Release {
+            return Reply::Ignored;
+        }
+        let busy = field && float.mode == Mode::Normal && editors.float(float).busy();
+        if (!busy || !pending.keys.is_empty())
+            && let Some(name) = canonical(key)
+        {
+            let waiting = !pending.keys.is_empty();
+            pending.keys.push(name);
+            match float.find(&pending.keys) {
+                KeyMatch::Complete => {
+                    let keys = std::mem::take(&mut pending.keys).concat();
+                    return act(FloatAction::Key(keys));
+                }
+                KeyMatch::Partial => return Reply::Ignored,
+                KeyMatch::None => pending.keys.clear(),
+            }
+            if waiting {
+                return Reply::Ignored;
+            }
+        }
+        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+            return Reply::Command(Command::Quit);
+        }
+    }
+    if field && let Some(edit) = editors.float(float).field(float, event) {
+        return match edit {
+            Edit::Changed(command) => Reply::Command(command),
+            Edit::Cursor => Reply::Redraw,
+        };
+    }
+    // A dialog without its own Escape can always be left.
+    if matches!(event, Event::Key(key) if key.code == KeyCode::Esc) {
+        return act(FloatAction::Close);
+    }
+    Reply::Ignored
+}
+
+fn pointer(dialog: &Dialog, mouse: &MouseEvent) -> Option<FloatAction> {
+    let point = Position::new(mouse.column, mouse.row);
+    let under = |views: &[(Rect, usize)]| {
+        let found = views.iter().find(|(area, _)| area.contains(point));
+        found.map(|&(area, view)| (view, usize::from(point.y - area.y)))
+    };
+    let step = match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) if !dialog.area.contains(point) => {
+            return Some(FloatAction::Close);
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            let (view, row) = under(&dialog.clicks)?;
+            return Some(FloatAction::Click { view, row });
+        }
+        MouseEventKind::ScrollUp => -1,
+        MouseEventKind::ScrollDown => 1,
+        _ => return None,
+    };
+    let (view, _) = under(&dialog.scrolls)?;
+    Some(FloatAction::Scroll { view, step })
+}

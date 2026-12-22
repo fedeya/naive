@@ -6,13 +6,34 @@ Start `naive` once. From the same TUI, you can find a project on your machine, p
 
 On first launch, choose a project for a new session. Confirming a directory opens an empty prompt in insert mode. Sending the first prompt starts the Codex thread. Later launches [restore the last active session](persistence.md), draft, and reading position.
 
-The picker lists open projects first, then directories under the configured search roots. You can also enter a path directly. Naive resolves the path before opening it. Several sessions in a directory share one picker entry. Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
+The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions in a directory share one picker entry. Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
 The [default Lua sidebar](ui.md#lua-workspace) shows one entry per session in creation order. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once Codex accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. You can [enable short English titles](../README.md#optional-ai-session-titles) in Lua. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
+## Project sources
+
+The [projects module](../runtime/lua/naive/projects.lua) has an ordered list of sources. By default, [zoxide](https://github.com/ajeetdsouza/zoxide) puts the directories you visit most at the top, and the directories under each `NAIVE_PROJECTS` root follow by name. Repeated paths appear once. Without zoxide, only the roots remain. Naive reads its ranking and never changes it.
+
+A source is a function that calls `done` once with absolute paths. `projects.command` builds one from any program that prints a path per line.
+
+```lua
+local projects = require("naive.projects")
+
+-- Search for repositories as well.
+table.insert(projects.sources, projects.command {
+  "fd", "--hidden", "--type", "d", "--max-depth", "4", "--absolute-path",
+  "--prune", "--format", "{//}", "^\\.git$", os.getenv("HOME") .. "/work",
+})
+
+-- Or use only zoxide.
+projects.sources = { projects.zoxide }
+```
+
+The picker waits for every source, for up to two seconds each. Pass options for [`naive.system`](ui.md#run-programs) as the second argument to change that. You can filter while they load.
+
 ## Modal navigation
 
-The two editing modes are normal and insert. The project picker floats over the dimmed workspace and preserves the current mode. Agent output and visible terminals keep updating. Type to filter, use the arrow keys or mouse wheel to move, then press `Enter` or click a result. Press `Esc` or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
+The two editing modes are normal and insert. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
 
 | Normal mode | Default action | Result |
 |---|---|---|
@@ -44,7 +65,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 
 Use `F12` to toggle the [full-screen terminal](terminal.md) while keeping the current session in place. Moving focus preserves the open session. In **Sessions**, the cursor starts on that session. Use `j` and `k` or the arrow keys to browse. `Enter` opens the highlighted session. `Esc` returns to the current transcript without switching. Clicking a session opens it directly.
 
-Panel shortcuts work while editing. Moving away from the prompt returns to normal mode and preserves the draft and cursor. A direction with no visible neighbor leaves focus and mode unchanged. If the sidebar disappears on resize, its focus returns to the transcript. The project picker keeps focus until dismissed or confirmed. Inside it, `Ctrl-j` and `Ctrl-k` move the selection.
+Panel shortcuts work while editing. Moving away from the prompt returns to normal mode and preserves the draft and cursor. A direction with no visible neighbor leaves focus and mode unchanged. If the sidebar disappears on resize, its focus returns to the transcript. The project picker keeps focus until dismissed or confirmed. Inside it, `Ctrl-j` and `Ctrl-k` also move the selection.
 
 ### Lua configuration
 
