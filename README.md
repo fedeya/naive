@@ -291,6 +291,30 @@ cargo test --locked --workspace
 
 To test just the shared logic, run `cargo test --locked -p naive-core -p naive-client`.
 
+### Try a worktree inside Naive
+
+Run `scripts/dev` from any worktree to build it and open the result. It also works in a terminal inside Naive, so you can try a branch without leaving your usual workspace. `F12` returns to the outer Naive. Every other key except `Ctrl-\` then `Ctrl-n` reaches the one you are trying.
+
+Each worktree has its own sessions and database in its private Git directory, so a branch with a new migration never touches your usual data. Git deletes them with the worktree. Your `init.lua` still applies. Pass `--clean` if the branch does not support it yet, and `scripts/dev stop --force` to end agents or shells left running there.
+
+Add this to `init.lua` to open the worktree of the current session with `<leader>d` or `:dev`.
+
+```lua
+local function dev()
+  naive.terminals.open({
+    cwd = naive.projects.current(),
+    command = { "sh", "-c", [[
+      cd "$(git rev-parse --show-toplevel)" && scripts/dev ||
+        { printf 'Press Enter to close '; read -r _; }
+    ]] },
+  })
+end
+require("naive.commands").add("dev", dev, "Try this worktree")
+naive.keymap.set("n", "<leader>d", dev, { desc = "Try this worktree" })
+```
+
+After a change, quit the inner Naive with `q` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.
+
 ### How the monorepo grows
 
 Session types live in the core. We'll extract `naive-model` when another component needs those types independently of workspace state. Bundled Lua adapters live in [the runtime](runtime/lua/naive/backends/).
