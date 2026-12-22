@@ -26,7 +26,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
             x: 0,
             y: 10,
             width: 120,
-            height: 10
+            height: 9
         }
     );
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 2);
@@ -183,6 +183,8 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
 fn broken_views_leave_usable_native_surfaces_and_can_recover() {
     for broken in [
         "error('bad sidebar')",
+        "return naive.ui.input { key = 'bad', padding = 99, on_submit = print }",
+        "return naive.ui.input { key = 'bad', footer = function() error('bad footer') end, on_submit = print }",
         "return naive.ui.surface(ctx.surfaces.prompt)",
         "return naive.ui.input { key = 'extra', buffer = ctx.draft, on_submit = print }",
         "return naive.ui.input { key = 'bad', initial = 'x', buffer = ctx.draft, on_submit = print }",
@@ -368,7 +370,9 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
         .input
         .as_ref()
         .unwrap();
-    assert!(view.border);
+    assert!(!view.border);
+    assert!(view.footer.is_some());
+    assert_eq!(view.inset(), 2);
     assert_eq!(view.placeholder, "Write a message…");
     run(
         &mut runtime,
@@ -972,7 +976,7 @@ fn modal_composer_grows_at_actual_width_and_caps_visible_rows() {
         let panes = runtime.compose(&mut app, width, 24);
         let prompt = panes.iter().find(|p| p.id == app.panels.prompt()).unwrap();
         assert!(prompt.input.as_ref().unwrap().vim);
-        prompt.bounds.height
+        prompt.bounds.height - u16::from(prompt.input.as_ref().unwrap().margin_top)
     };
     assert_eq!(height("", 100), 3);
     assert_eq!(height("a\nb\n", 100), 5);

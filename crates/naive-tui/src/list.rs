@@ -5,7 +5,7 @@ use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 
 use crate::{
     input::{Hits, Scroll},
-    view::{LINE, NORMAL, PANEL, SELECTED, SKY, TEXT, span_line},
+    palette::Palette,
 };
 
 pub fn draw(
@@ -15,8 +15,9 @@ pub fn draw(
     focused: bool,
     area: Rect,
     hits: &mut Hits,
+    palette: &Palette,
 ) {
-    frame.render_widget(Block::new().bg(PANEL), area);
+    frame.render_widget(Block::new().bg(palette.bg("panel")), area);
     let mut lines = area.rows();
     if let Some(heading) = &list.heading
         && let Some(line) = lines.next()
@@ -24,7 +25,11 @@ pub fn draw(
         frame.render_widget(
             heading
                 .as_str()
-                .fg(if focused { NORMAL } else { TEXT })
+                .fg(if focused {
+                    palette.fg("normal")
+                } else {
+                    palette.fg("text")
+                })
                 .bold(),
             line,
         );
@@ -32,7 +37,7 @@ pub fn draw(
     if let Some(button) = &list.button
         && let Some(line) = lines.next()
     {
-        frame.render_widget(button.as_str().fg(SKY), line);
+        frame.render_widget(button.as_str().fg(palette.fg("info")), line);
         hits.targets.push((line, Command::Activate(panel, None)));
     }
     let (Some(nav), Some(top)) = (&list.navigation, lines.next()) else {
@@ -60,15 +65,15 @@ pub fn draw(
             list.row_height,
         );
         let bg = if focused && nav.selected == row.key {
-            LINE
+            palette.fg("line")
         } else if row.active {
-            SELECTED
+            palette.bg("selected")
         } else {
-            PANEL
+            palette.bg("panel")
         };
         frame.render_widget(Block::new().bg(bg), area);
         for (line, rect) in row.lines.iter().zip(area.rows()) {
-            frame.render_widget(span_line(line).bg(bg), rect);
+            frame.render_widget(palette.line(line).bg(bg), rect);
         }
         hits.targets.push((area, activate(&row.key)));
     }

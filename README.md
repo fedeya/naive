@@ -192,6 +192,8 @@ require("naive.defaults").setup { sidebar = false }
 
 The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same [draft input API](docs/ui.md#draft-inputs) as plugins. Try `cargo run --locked -- --config examples/composer.lua`. Open a session, press `i`, type a draft and press `Ctrl-r` to add a review prefix. Only `Enter` sends it to your configured backend.
 
+Change [colors and message layout](docs/ui.md#colors-and-message-layout) from `init.lua`. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
+
 Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 
 - The [session browser](examples/browser.lua) uses a search field and a list. Press `i`, type a query, and press `Enter` to filter. Use `Ctrl-j` to focus the results and `Enter` to open a session.
@@ -205,7 +207,7 @@ cargo run --locked -- --config examples/run.lua
 
 ### Panel focus
 
-The prompt and the current transcript both keep their full colors when either has focus. In the default layout, the cursor and border color show when the prompt has focus. Naive dims the other panels, including [Lua panels](docs/ui.md#text-panels-available-today). Errors and requests for input stay bright.
+The prompt and the current transcript both keep their full colors when either has focus. In the default layout, the cursor shows when the prompt has focus. Naive dims the other panels, including [Lua panels](docs/ui.md#text-panels-available-today). Errors and requests for input stay bright.
 
 Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (strongest). The default is `0.4`. For a subtler effect, try this setting.
 

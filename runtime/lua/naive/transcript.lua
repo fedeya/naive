@@ -49,4 +49,13 @@ end)
 ---@type table<string, Naive.TextFormat>
 local formats = { message = "markdown", thinking = "markdown", edit = "diff" }
 
-return { register = register, renderers = renderers, formats = formats }
+-- Adjacent gaps collapse to the larger of the two.
+local blocks = {
+  prompt = {
+    background = "prompt", prefix = ui.span("› ", "muted", true),
+    margin = 1, padding = 1, top = 1, bottom = 1, before = 1, after = 1,
+  },
+  message = { margin = 2, before = 1 },
+}
+
+return { register = register, renderers = renderers, formats = formats, blocks = blocks, gutter = 2 }

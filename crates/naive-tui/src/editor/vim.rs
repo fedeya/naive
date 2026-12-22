@@ -1,9 +1,6 @@
 //! The buffer lives in the session. Cursor offsets below are UTF-8 grapheme boundaries.
 use super::Edit;
-use crate::{
-    input::Hits,
-    view::{MUTED, NORMAL, TEXT, VISUAL},
-};
+use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
 use ratatui::{Frame, layout::Rect, style::Stylize};
@@ -517,7 +514,15 @@ impl Vim {
         Some(false)
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, hint: &str, focused: bool, insert: bool) {
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        hint: &str,
+        focused: bool,
+        insert: bool,
+        palette: &Palette,
+    ) {
         if area.is_empty() {
             return;
         }
@@ -546,10 +551,10 @@ impl Vim {
             .min(lines.len().saturating_sub(h))
             .max((cursor.0 + 1).saturating_sub(h));
         if s.is_empty() {
-            frame.render_widget(hint.fg(MUTED), area);
+            frame.render_widget(hint.fg(palette.fg("muted")), area);
         }
         for ((begin, line), row) in lines.into_iter().skip(self.top).zip(area.rows()) {
-            frame.render_widget(line.fg(TEXT), row);
+            frame.render_widget(line.fg(palette.fg("text")), row);
             if let Some(origin) = self.visual {
                 let a = origin.min(at).max(begin);
                 let b = next(s, origin.max(at)).min(begin + line.len());
@@ -558,7 +563,7 @@ impl Vim {
                     let right = left + s[a..b].width();
                     for col in left..right.min(width) {
                         frame.buffer_mut()[(row.x + col as u16, row.y)]
-                            .set_bg(crate::view::SELECTED);
+                            .set_bg(palette.bg("selected"));
                     }
                 }
             }
@@ -572,7 +577,11 @@ impl Vim {
                 frame.set_cursor_position(pos);
             } else {
                 frame.buffer_mut()[pos]
-                    .set_bg(if self.visual() { VISUAL } else { NORMAL })
+                    .set_bg(if self.visual() {
+                        palette.fg("visual")
+                    } else {
+                        palette.fg("normal")
+                    })
                     .set_fg(ratatui::style::Color::Black);
             }
         }

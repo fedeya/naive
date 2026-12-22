@@ -9,6 +9,8 @@ use mlua::{Function, Lua, Table, Value, chunk::ChunkMode};
 use naive_client::{DEFAULT_LEADER, Keymap, Panels};
 use naive_ui::Appearance;
 
+mod theme;
+
 pub struct Config {
     pub runtime: Runtime,
     pub backends: naive_backend::Registry,
@@ -91,6 +93,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         ))
         .set_mode(ChunkMode::Text)
         .exec()?;
+    runtime.theme = theme::parse(&lua)?.into();
     let panels = lua.remove_app_data::<Panels>().unwrap();
     let edits: Table = finish.call(())?;
     let value = settings.get::<String>("mapleader")?;

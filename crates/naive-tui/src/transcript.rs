@@ -3,12 +3,18 @@
 use std::collections::{BTreeSet, HashMap};
 
 use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
-use naive_ui::{TextFormat, TextRow, Workspace};
-use ratatui::{Frame, layout::Rect, style::Stylize, text::Line};
+use naive_ui::{MessageStyle, TextFormat, TextRow, Workspace};
+use ratatui::{
+    Frame,
+    layout::{Margin, Rect},
+    style::Stylize,
+    text::Line,
+};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     input::{Hits, Scroll, WHEEL, wheel_steps},
-    view::{AMBER, LILAC, MINT, SELECTED, background_color, span_color, text_span},
+    palette::Palette,
 };
 
 #[derive(Default)]
@@ -32,6 +38,15 @@ struct Layout {
 struct Row {
     anchor: Anchor,
     line: TextRow,
+    part: Part,
+}
+
+enum Part {
+    Tool,
+    Gap,
+    Padding,
+    First,
+    Continued,
 }
 
 impl Row {
@@ -39,23 +54,25 @@ impl Row {
         Self {
             anchor,
             line: TextRow::plain(anchor.offset, text),
+            part: Part::Tool,
         }
     }
 }
 
 /// Place formatted text inside an item.
-fn body(at: Anchor, text: &str, format: TextFormat, width: usize) -> impl Iterator<Item = Row> {
-    format.rows(text, width).into_iter().map(move |line| Row {
+fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
+    lines.into_iter().map(move |line| Row {
         anchor: Anchor {
             offset: line.offset,
             ..at
         },
         line,
+        part: Part::Tool,
     })
 }
 
 impl Layout {
-    fn refresh(&mut self, session: &Session, width: usize, ui: &impl Workspace) {
+    fn refresh(&mut self, session: &Session, width: u16, ui: &impl Workspace) {
         if self.history != session.history_revision {
             *self = Self {
                 history: session.history_revision,
@@ -70,15 +87,16 @@ impl Layout {
                     item: 0,
                     offset: 0,
                 };
-                // The space between turns belongs to the end of the previous one.
-                if let Some(last) = self.rows.last().map(|row| row.anchor) {
-                    let offset = last.offset + 1;
-                    let gap = Anchor { offset, ..last };
-                    self.rows.push(Row::plain(gap, String::new()));
-                }
-                self.rows.push(Row::plain(anchor, "You".into()));
-                let format = ui.transcript_format("prompt");
-                self.rows.extend(body(anchor, &turn.prompt, format, width));
+                let gap = trailing_gap(&self.rows);
+                message(
+                    &mut self.rows,
+                    anchor,
+                    "prompt",
+                    &turn.prompt,
+                    gap,
+                    width,
+                    ui,
+                );
                 self.rows.len()
             });
             for (index, item) in turn.items.iter().enumerate() {
@@ -92,11 +110,13 @@ impl Layout {
                     self.tools.insert(anchor);
                 }
                 if index == self.active.len() {
-                    append_item(&mut self.rows, anchor, item, session, width, ui);
+                    let gap = trailing_gap(&self.rows);
+                    append_item(&mut self.rows, anchor, item, gap, width, ui);
                     self.active.push((item.revision, self.rows.len() - start));
                 } else if self.active[index].0 != item.revision {
                     let mut replacement = Vec::new();
-                    append_item(&mut replacement, anchor, item, session, width, ui);
+                    let gap = trailing_gap(&self.rows[..start]);
+                    append_item(&mut replacement, anchor, item, gap, width, ui);
                     let end = start + self.active[index].1;
                     self.active[index] = (item.revision, replacement.len());
                     self.rows.splice(start..end, replacement);
@@ -112,6 +132,91 @@ impl Layout {
     }
 }
 
+fn trailing_gap(rows: &[Row]) -> usize {
+    if rows.is_empty() {
+        return usize::MAX; // No leading gap before the first block.
+    }
+    rows.iter()
+        .rev()
+        .take_while(|r| matches!(r.part, Part::Gap))
+        .count()
+}
+
+// Measure and paint with the same insets. On narrow splits, drop the prefix
+// before letting the decorations consume the last content cell.
+struct Geometry {
+    margin: u16,
+    padding: u16,
+    prefix: u16,
+    width: u16,
+}
+
+impl Geometry {
+    fn new(style: &MessageStyle, width: u16) -> Self {
+        let margin = u16::from(style.margin).min(width.saturating_sub(1) / 2);
+        let width = width - margin * 2;
+        let padding = u16::from(style.padding).min(width.saturating_sub(1) / 2);
+        let width = width - padding * 2;
+        let prefix = style.prefix.text.width();
+        let prefix = if prefix < usize::from(width) {
+            prefix as u16
+        } else {
+            0
+        };
+        Self {
+            margin,
+            padding,
+            prefix,
+            width: width - prefix,
+        }
+    }
+}
+
+fn message(
+    rows: &mut Vec<Row>,
+    anchor: Anchor,
+    kind: &str,
+    text: &str,
+    gap: usize,
+    width: u16,
+    ui: &impl Workspace,
+) {
+    let theme = ui.theme();
+    let style = if kind == "prompt" {
+        &theme.prompt
+    } else {
+        &theme.message
+    };
+    let geometry = Geometry::new(style, width);
+    let lines = ui
+        .transcript_format(kind)
+        .message_rows(text, geometry.width.into());
+    let blank = |offset, part| Row {
+        anchor: Anchor { offset, ..anchor },
+        line: TextRow::plain(offset, String::new()),
+        part,
+    };
+    let before = usize::from(style.before).saturating_sub(gap);
+    let start = before + usize::from(style.top);
+    rows.extend((0..before).map(|n| blank(n, Part::Gap)));
+    rows.extend((before..start).map(|n| blank(n, Part::Padding)));
+    // Offset zero always starts the block. Retain byte positions within the
+    // message so a resize can find the same text after wrapping.
+    for (i, mut row) in body(anchor, lines).enumerate() {
+        row.anchor.offset = if start == 0 && i == 0 {
+            0
+        } else {
+            row.anchor.offset + start.saturating_sub(1)
+        };
+        row.part = if i == 0 { Part::First } else { Part::Continued };
+        rows.push(row);
+    }
+    let end = rows.last().unwrap().anchor.offset + 1;
+    let after = end + usize::from(style.bottom);
+    rows.extend((end..after).map(|n| blank(n, Part::Padding)));
+    rows.extend((after..after + usize::from(style.after)).map(|n| blank(n, Part::Gap)));
+}
+
 /// Enough of a pending change to judge it without expanding the item.
 const DIFF_PREVIEW: usize = 16;
 
@@ -120,21 +225,16 @@ fn append_item(
     rows: &mut Vec<Row>,
     anchor: Anchor,
     item: &Item,
-    session: &Session,
-    width: usize,
+    gap: usize,
+    width: u16,
     ui: &impl Workspace,
 ) {
-    let format = ui.transcript_format(&item.info.kind);
     if !item.info.is_tool() {
-        let label = if item.info.kind == "prompt" {
-            "You".into()
-        } else {
-            crate::view::backend_label(session.provider_or("Agent"))
-        };
-        rows.push(Row::plain(anchor, label));
-        rows.extend(body(anchor, &item.text, format, width));
+        message(rows, anchor, &item.info.kind, &item.text, gap, width, ui);
         return;
     }
+    let width = usize::from(width - 2 * gutter(&ui.theme(), width));
+    let format = ui.transcript_format(&item.info.kind);
     let (icon, status) = match item.info.status {
         ItemStatus::Running => ("●", " · running"),
         ItemStatus::Completed => ("✓", ""),
@@ -156,7 +256,7 @@ fn append_item(
         if item.text.is_empty() {
             return;
         }
-        let mut diff: Vec<_> = body(anchor, &item.text, format, width).collect();
+        let mut diff: Vec<_> = body(anchor, format.rows(&item.text, width)).collect();
         let hidden = diff.len().saturating_sub(DIFF_PREVIEW);
         if hidden > 1 {
             diff.truncate(DIFF_PREVIEW);
@@ -164,6 +264,7 @@ fn append_item(
             diff.push(Row {
                 anchor: Anchor { offset, ..anchor },
                 line: TextRow::muted(offset, format!("… {hidden} more lines")),
+                part: Part::Tool,
             });
         }
         rows.extend(diff);
@@ -186,6 +287,7 @@ fn append_item(
                 rows.push(Row {
                     anchor: Anchor { offset, ..anchor },
                     line: TextRow::muted(offset, format!("  {}", row.text)),
+                    part: Part::Tool,
                 });
             }
             return;
@@ -239,6 +341,14 @@ impl<'a> Rows<'a> {
         &chunk[index - start]
     }
 
+    // Every block has at least one content row after its optional spacing.
+    fn first_content(&self, mut index: usize) -> usize {
+        while matches!(self.get(index).part, Part::Padding | Part::Gap) {
+            index += 1;
+        }
+        index
+    }
+
     fn position(&self, at: Anchor) -> usize {
         let index = self
             .chunks
@@ -255,7 +365,7 @@ impl Layout {
         width: usize,
         expanded: &BTreeSet<Anchor>,
         ui: &impl Workspace,
-    ) -> Rows<'_> {
+    ) -> (Rows<'_>, &BTreeSet<Anchor>) {
         for &header in expanded {
             let item = &session.turns[header.turn].items[header.item - 1];
             let cached = self.bodies.entry(header).or_default();
@@ -268,7 +378,7 @@ impl Layout {
                     output
                 };
                 let format = ui.transcript_format(&item.info.kind);
-                cached.rows = body(header, text, format, width).collect();
+                cached.rows = body(header, format.rows(text, width)).collect();
                 cached.revision = item.revision;
             }
         }
@@ -284,8 +394,12 @@ impl Layout {
                 });
         }
         rows.push(&self.rows[from..]);
-        rows
+        (rows, &self.tools)
     }
+}
+
+fn gutter(theme: &naive_ui::Theme, width: u16) -> u16 {
+    theme.gutter.min(width.saturating_sub(1) / 2)
 }
 
 impl Transcripts {
@@ -307,13 +421,18 @@ impl Transcripts {
         hits: &mut Hits,
         ui: &impl Workspace,
     ) -> Option<Scroll> {
+        // Reserve the gutter inside each split, outside the wrapped text.
+        let outer = area;
+        let palette = Palette(ui.theme());
+        let theme = &palette.0;
+        let area = outer.inner(Margin::new(gutter(theme, outer.width), 0));
         if area.is_empty() {
             return None;
         }
         let session = app.current()?;
-        let layout = self.0.entry((session.id, area.width)).or_default();
+        let layout = self.0.entry((session.id, outer.width)).or_default();
         if !layout.used {
-            layout.refresh(session, area.width.into(), ui);
+            layout.refresh(session, outer.width, ui);
         }
         if layout.rows.is_empty() {
             return None;
@@ -321,7 +440,7 @@ impl Transcripts {
         let state = app.panels.window(window);
         let empty = BTreeSet::new();
         let expanded = state.map_or(&empty, |v| &v.expanded);
-        let rows = layout.project(session, area.width.into(), expanded, ui);
+        let (rows, tools) = layout.project(session, area.width.into(), expanded, ui);
         let bottom = rows.len.saturating_sub(area.height.into());
         let position = app.view_anchor(window, session.id);
         let top = position.map_or(bottom, |p| rows.position(p).min(bottom));
@@ -330,16 +449,23 @@ impl Transcripts {
             .get((top + usize::from(area.height)).min(rows.len) - 1)
             .anchor;
         let header = |at: Anchor| Anchor { offset: 0, ..at };
-        let block = |target: Anchor, toggle: bool| Command::Block {
-            window,
-            session: session.id,
-            target,
-            toggle,
-            top: if target < first || target > last {
-                target
+        let page = usize::from(area.height);
+        let block = |target: Anchor, toggle: bool| {
+            let start = rows.position(target);
+            let focus = rows.first_content(start);
+            // A block can begin on screen while its first text is below it.
+            let top = if start < top || focus >= top + page {
+                rows.get(start.max((focus + 1).saturating_sub(page))).anchor
             } else {
                 first
-            },
+            };
+            Command::Block {
+                window,
+                session: session.id,
+                target,
+                toggle,
+                top,
+            }
         };
         let read = |start: usize| Command::Read {
             window,
@@ -347,7 +473,7 @@ impl Transcripts {
             anchor: (start < bottom).then(|| rows.get(start).anchor),
         };
         let scroll = Scroll {
-            area,
+            area: outer,
             up: read(top.saturating_sub(1)),
             down: read(top + 1),
             wheel_up: wheel_steps(area.height)
@@ -358,7 +484,6 @@ impl Transcripts {
                 .collect(),
             end: read(bottom),
         };
-        let page = usize::from(area.height);
         if top > 0 {
             hits.transcript
                 .push((window, Binding::ScrollUp, scroll.up.clone()));
@@ -385,7 +510,8 @@ impl Transcripts {
             offset: usize::MAX,
             ..selected
         });
-        let previous = if start < top {
+        let highlight = rows.first_content(start);
+        let previous = if highlight < top {
             Some(start)
         } else {
             start.checked_sub(1)
@@ -411,53 +537,67 @@ impl Transcripts {
             }
             let row = rows.get(top + index);
             let label = row.line.text.as_str();
-            let mut line = match (row.anchor.item, row.anchor.offset) {
-                (0, 0) => Line::from(label.fg(MINT).bold()),
-                (i, 0) => {
-                    let item = &session.turns[row.anchor.turn].items[i - 1];
-                    if item.info.kind == "prompt" {
-                        Line::from(label.fg(MINT).bold())
-                    } else if item.info.kind == "message" {
-                        Line::from(label.fg(LILAC).bold())
-                    } else {
-                        if state.is_some() && item.is_foldable() {
-                            hits.targets.push((rect, block(row.anchor, true)));
-                        }
-                        match ui.transcript_summary(
-                            item,
-                            expanded.contains(&row.anchor),
-                            area.width,
-                        ) {
-                            Some(spans) => Line::from_iter(
-                                spans.into_iter().map(|s| s.text.fg(span_color(&s.style))),
-                            ),
-                            None => Line::from(label.fg(AMBER)),
-                        }
-                    }
+            let item = row
+                .anchor
+                .item
+                .checked_sub(1)
+                .map(|i| &session.turns[row.anchor.turn].items[i]);
+            let mut content = rect;
+            if !matches!(row.part, Part::Tool | Part::Gap) {
+                let style = if item.is_none_or(|i| i.info.kind == "prompt") {
+                    &theme.prompt
+                } else {
+                    &theme.message
+                };
+                let geometry = Geometry::new(style, outer.width);
+                let band = Rect::new(outer.x, rect.y, outer.width, 1)
+                    .inner(Margin::new(geometry.margin, 0));
+                if let Some(name) = &style.background {
+                    frame.render_widget(Line::from(" ").bg(palette.bg(name)), band);
                 }
-                _ => {
-                    let line = Line::from_iter(row.line.spans().map(text_span));
+                content = band.inner(Margin::new(geometry.padding, 0));
+                if matches!(row.part, Part::First) && geometry.prefix > 0 {
+                    // A trailing space reserves cells without styling the gap.
+                    let mut prefix = palette.span(&style.prefix);
+                    prefix.content = style.prefix.text.trim_end_matches(' ').into();
+                    frame.render_widget(prefix, content);
+                }
+                content.x += geometry.prefix;
+                content.width = geometry.width;
+            }
+            let mut line =
+                if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
+                    if state.is_some() && item.is_foldable() {
+                        hits.targets.push((rect, block(row.anchor, true)));
+                    }
+                    match ui.transcript_summary(item, expanded.contains(&row.anchor), area.width) {
+                        Some(spans) => Line::from_iter(
+                            spans.into_iter().map(|s| s.text.fg(palette.fg(&s.style))),
+                        ),
+                        None => Line::from(label.fg(palette.fg("warning"))),
+                    }
+                } else {
+                    let line = Line::from_iter(row.line.spans().map(|s| palette.text(s)));
                     match row.line.background {
-                        Some(name) => line.bg(background_color(name)),
+                        Some(name) => line.bg(palette.bg(name)),
                         None => line,
                     }
-                }
-            };
+                };
             if state.is_some_and(|v| v.selected(row.anchor.turn))
-                || (state.is_some() && app.panel() == window && selected == row.anchor)
+                || (state.is_some() && app.panel() == window && top + index == highlight)
             {
-                line = line.bg(SELECTED);
+                line = line.bg(palette.bg("selected"));
             }
-            frame.render_widget(line, rect);
+            frame.render_widget(line, content);
         }
         if state.is_some() {
             use std::ops::Bound::{Excluded, Unbounded};
-            if layout.tools.contains(&selected) {
+            if tools.contains(&selected) {
                 hits.transcript
                     .push((window, Binding::ToggleFold, block(selected, true)));
             }
-            let previous = layout.tools.range(..selected).next_back();
-            let next = layout.tools.range((Excluded(selected), Unbounded)).next();
+            let previous = tools.range(..selected).next_back();
+            let next = tools.range((Excluded(selected), Unbounded)).next();
             for (binding, at) in [(Binding::PreviousTool, previous), (Binding::NextTool, next)] {
                 if let Some(&at) = at {
                     hits.transcript.push((window, binding, block(at, false)));
@@ -505,8 +645,8 @@ mod tests {
             "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight".into(),
         ));
         let ui = bundled();
-        let mut render = |app: &App, width| {
-            let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
+        let mut render = |app: &App, width: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(width + 4, 4)).unwrap();
             let mut scroll = None;
             terminal
                 .draw(|frame| {
@@ -521,7 +661,7 @@ mod tests {
                     layouts.finish_frame();
                 })
                 .unwrap();
-            let first = terminal.backend().buffer()[(0, 0)].symbol().to_owned();
+            let first = terminal.backend().buffer()[(2, 0)].symbol().to_owned();
             (scroll.unwrap(), first)
         };
         let (scroll, _) = render(&app, 20);
@@ -577,16 +717,16 @@ mod tests {
         let ui = bundled();
         let mut layout = Layout::default();
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 5);
+        assert_eq!(layout.rows.len(), 7);
         let reply = layout.rows.last().unwrap().line.text.as_ptr();
         app.update(event(Change::Delta {
             item: "call".into(),
             text: "🍊".repeat(10000) + "\nfirst\nsecond\x1b\n",
         }));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 7);
-        assert_eq!(layout.rows[3].line.text, "  first");
-        assert_eq!(layout.rows[4].line.text, "  second ");
+        assert_eq!(layout.rows.len(), 9);
+        assert_eq!(layout.rows[5].line.text, "  first");
+        assert_eq!(layout.rows[6].line.text, "  second ");
         assert!(layout.rows.iter().all(|r| !r.line.text.contains('\x1b')));
         assert!(
             layout
@@ -596,11 +736,11 @@ mod tests {
         );
         app.update(tool(ItemStatus::Failed, Some("error".into())));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 6);
-        assert!(layout.rows[2].line.text.contains("failed"));
-        assert_eq!(layout.rows[3].line.text, "  error");
-        assert_eq!(layout.rows[5].line.text, "response");
-        assert_eq!(layout.rows[5].line.text.as_ptr(), reply);
+        assert_eq!(layout.rows.len(), 8);
+        assert!(layout.rows[4].line.text.contains("failed"));
+        assert_eq!(layout.rows[5].line.text, "  error");
+        assert_eq!(layout.rows[7].line.text, "response");
+        assert_eq!(layout.rows[7].line.text.as_ptr(), reply);
     }
 
     #[test]
@@ -635,8 +775,8 @@ mod tests {
         let mut layout = Layout::default();
         app.update(thought(ItemStatus::Running, "Thinking…", ""));
         let current = app.current().unwrap();
-        layout.refresh(current, 10, &ui);
-        assert_eq!(layout.rows.len(), 3);
+        layout.refresh(current, 14, &ui);
+        assert_eq!(layout.rows.len(), 5);
         assert!(layout.tools.is_empty());
         let item = &current.turns[0].items[0];
         assert_eq!(
@@ -648,27 +788,27 @@ mod tests {
             "Thinking…",
             "first\nabcdefghijk",
         ));
-        layout.refresh(app.current().unwrap(), 10, &ui);
-        assert_eq!(layout.rows.len(), 5);
-        assert_eq!(layout.rows[3].line.text, "  abcdefgh");
-        assert_eq!(layout.rows[4].line.text, "  ijk");
-        assert_eq!(layout.rows[4].line.spans().next().unwrap().1.tone, "muted");
+        layout.refresh(app.current().unwrap(), 14, &ui);
+        assert_eq!(layout.rows.len(), 7);
+        assert_eq!(layout.rows[5].line.text, "  abcdefgh");
+        assert_eq!(layout.rows[6].line.text, "  ijk");
+        assert_eq!(layout.rows[6].line.spans().next().unwrap().1.tone, "muted");
         app.update(thought(
             ItemStatus::Completed,
             "Thought for 12s",
             "**Done**",
         ));
         let session = app.current().unwrap();
-        layout.refresh(session, 10, &ui);
-        assert_eq!(layout.rows.len(), 3);
+        layout.refresh(session, 14, &ui);
+        assert_eq!(layout.rows.len(), 5);
         let item = &session.turns[0].items[0];
         assert_eq!(
             ui.transcript_summary(item, false, 30).unwrap()[0].text,
             "▸ Thought for 12s"
         );
         let expanded = layout.tools.clone();
-        let rows = layout.project(session, 10, &expanded, &ui);
-        assert_eq!(rows.get(3).line.text, "Done");
+        let (rows, _) = layout.project(session, 10, &expanded, &ui);
+        assert_eq!(rows.get(5).line.text, "Done");
     }
 
     #[test]
@@ -715,18 +855,18 @@ mod tests {
             rows.iter().map(|r| r.line.text.clone()).collect()
         };
         let rows = texts(&app);
-        assert_eq!(rows[1], "keep *this* as typed");
-        assert_eq!(rows[3], "/app/a.rs");
-        assert_eq!(rows[5], " 1 +line 0");
-        assert_eq!(rows[3 + DIFF_PREVIEW], "… 26 more lines");
+        assert_eq!(rows[..4], ["", "keep *this* as typed", "", ""]);
+        assert_eq!(rows[5], "/app/a.rs");
+        assert_eq!(rows[7], " 1 +line 0");
+        assert_eq!(rows[5 + DIFF_PREVIEW], "… 26 more lines");
         assert_eq!(rows[rows.len() - 2..], ["Done", "• one"]);
         // An accepted change folds into its header.
         app.update(edit(ItemStatus::Completed));
-        assert_eq!(texts(&app).len(), 6);
+        assert_eq!(texts(&app).len(), 8);
         app.update(event(Change::Finished(naive_client::Outcome::Completed)));
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        assert_eq!(texts(&app)[5..], ["• one", "", "You", "next"]);
+        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", "", ""]);
     }
 }

@@ -2,20 +2,21 @@
 
 **Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. The native fallback shows a single header for successful commands. Running, failed and interrupted commands can also show up to two lines from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
 
-Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to move between blocks. Each prompt, reply, tool and thinking block has its own header. The focused conversation starts at the latest block while following output and the first visible block after scrolling. If that header is above the screen, `k` brings it back into view.
+Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to move between blocks. Each prompt, reply, tool call and thinking block is a separate stop. The focused conversation starts at the latest block while following output and the first visible block after scrolling. If the start of that block is above the screen, `k` brings it back into view.
 
 Use `Ctrl-d` and `Ctrl-u` to scroll down and up three rows at a time, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
 
 Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
 
 ```text
-Codex   I'll check how position is restored.
+I'll check how position is restored.
   ▸ Read    crates/naive-store/src/sessions.rs
   ▸ Search  anchor_item in crates/
   ▾ Shell   cargo test -p naive-store                  failed · exit 101
       thread 'restore_anchor' panicked at src/tests.rs:116
       assertion failed: left == right
-Codex   The old position now points at a tool call.
+
+The old position now points at a tool call.
 ```
 
 A successful read takes one line. A failure shows a short diagnostic even when the rest is folded. Clicking a header focuses its window and toggles that item. The commands `transcript.toggle_fold`, `transcript.previous_tool` and `transcript.next_tool` are remappable with `naive.keymap.set`. A second split can keep following the agent.
@@ -73,7 +74,9 @@ end)
 
 ## Text formats
 
-Replies render as Markdown while they arrive. Headings, emphasis, lists, tasks, quotes, tables and code blocks have their own look, and `diff` blocks get colors. Words wrap under their list marker, and tables shrink their widest columns to fit. Line breaks stay where the agent put them. A web link shows its address, while a link to a file only shows its label. Code has no syntax highlighting yet.
+![Example conversation with a highlighted Rust block and the composer in insert mode](transcript.png)
+
+Your messages use a slightly lighter background with a `›` mark and one row of padding above and below the text. A blank row separates them from the reply. Replies render as Markdown while they arrive. Headings, emphasis, lists, tasks, quotes, tables and code blocks have their own look, and `diff` blocks get colors. Words wrap under their list marker, and tables shrink their widest columns to fit. Line breaks stay where the agent put them. A web link shows its address, while a link to a file only shows its label. Fenced code blocks use the language after the opening fence, such as `rust`, `py`, `ts` or `sh`. Highlighting starts before the closing fence arrives. Missing and unknown languages keep the plain code background.
 
 `naive.transcript.formats` maps each item kind to `"markdown"`, `"diff"` or `"text"`. Kinds without an entry show their text unchanged. Use the kind `prompt` for your own messages. Set these in `init.lua`.
 
@@ -92,7 +95,7 @@ A Codex reasoning item starts as `· Thinking…`. If the model supplies no summ
 
 ## File edits
 
-Every changed file becomes an item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff, with line numbers and colors. While an edit waits for approval, up to 16 rows of the diff stay above the request. New and deleted files appear as a diff of all their lines. Codex reports several files as one item. The decoders for [Codex](../runtime/lua/naive/backends/codex/edit.lua) and [Claude Code](../runtime/lua/naive/backends/claude/tools.lua) also serve history. Claude Code sends the old and new text, so the adapter reads the file to show the preview with its line numbers.
+Every changed file becomes an item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff, with line numbers and colors. When the file extension identifies a language, Naive highlights each line independently and keeps the green and red change backgrounds. While an edit waits for approval, up to 16 rows of the diff stay above the request. New and deleted files appear as a diff of all their lines. Codex reports several files as one item. The decoders for [Codex](../runtime/lua/naive/backends/codex/edit.lua) and [Claude Code](../runtime/lua/naive/backends/claude/tools.lua) also serve history. Claude Code sends the old and new text, so the adapter reads the file to show the preview with its line numbers.
 
 ## Verification and remaining work
 

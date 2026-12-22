@@ -1,3 +1,4 @@
+use crate::palette::Palette;
 use naive_ui::{InputView, Workspace};
 use ratatui::{
     Frame,
@@ -23,25 +24,6 @@ use naive_client::{
     ViewState,
 };
 
-pub(crate) const AMBER: Color = Color::Rgb(255, 196, 118);
-const BG: Color = Color::Rgb(18, 19, 25);
-pub(crate) const PANEL: Color = Color::Rgb(28, 30, 39);
-pub(crate) const LINE: Color = Color::Rgb(63, 67, 82);
-pub(crate) const TEXT: Color = Color::Rgb(226, 227, 236);
-pub(crate) const MUTED: Color = Color::Rgb(151, 155, 177);
-pub(crate) const MINT: Color = Color::Rgb(107, 229, 187);
-pub(crate) const LILAC: Color = Color::Rgb(193, 163, 255);
-pub(crate) const SKY: Color = Color::Rgb(133, 198, 255);
-pub(crate) const SELECTED: Color = Color::Rgb(32, 55, 54);
-pub(crate) const NORMAL: Color = SKY;
-pub(crate) const INSERT: Color = MINT;
-pub(crate) const VISUAL: Color = LILAC;
-pub(crate) const TERMINAL: Color = AMBER;
-const CORAL: Color = Color::Rgb(255, 135, 145);
-const CODE: Color = Color::Rgb(37, 40, 52);
-const ADDED: Color = Color::Rgb(24, 51, 43);
-const REMOVED: Color = Color::Rgb(62, 33, 42);
-
 pub fn render(
     frame: &mut Frame,
     app: &mut App,
@@ -51,9 +33,13 @@ pub fn render(
     layout: &mut impl Workspace,
     children: &mut std::collections::HashMap<naive_client::TerminalSpec, crate::terminal::Terminal>,
 ) -> Hits {
+    let palette = &Palette(layout.theme());
     let mut hits = Hits::default();
     let area = frame.area();
-    frame.render_widget(Block::new().bg(BG).fg(TEXT), area);
+    frame.render_widget(
+        Block::new().bg(palette.bg("base")).fg(palette.fg("text")),
+        area,
+    );
     if area.width < 24 || area.height < 7 {
         frame.render_widget("naive · Ctrl-C", area);
         return hits;
@@ -70,21 +56,22 @@ pub fn render(
                 } else {
                     crate::terminal::Presentation::Normal
                 };
-            child.draw(frame, area, spec, presentation);
+            child.draw(frame, area, spec, presentation, palette);
         }
     }
     // Lua can fail to draw the dialog, which closes it.
     if let Some(view) = layout.float(app, area.width, area.height)
         && let Some(float) = app.float()
     {
-        dim_background(frame.buffer_mut(), area, appearance.inactive_dim);
+        dim_background(palette, frame.buffer_mut(), area, appearance.inactive_dim);
         // Only the dialog contributes input targets while it is visible.
         hits = Hits {
-            dialog: Some(crate::float::draw(frame, float, &view, editors)),
+            dialog: Some(crate::float::draw(frame, float, &view, editors, palette)),
             ..Hits::default()
         };
     } else {
         dim_inactive(
+            palette,
             frame.buffer_mut(),
             &hits.panels,
             &app.panels,
@@ -105,9 +92,12 @@ pub(super) fn key_preview(
     if area.width < 24 || area.height < 7 {
         return None;
     }
+    let palette = &Palette(workspace.theme());
     let view = workspace.key_preview(app, prefix, area.width - 4, area.height - 4)?;
-    let rows: Vec<_> = view.lines.iter().map(|row| span_line(row)).collect();
-    let title = Line::from(format!(" {} ", view.title)).fg(SKY).bold();
+    let rows: Vec<_> = view.lines.iter().map(|row| palette.line(row)).collect();
+    let title = Line::from(format!(" {} ", view.title))
+        .fg(palette.fg("info"))
+        .bold();
     let width = rows
         .iter()
         .map(Line::width)
@@ -125,8 +115,8 @@ pub(super) fn key_preview(
     );
     let block = Block::bordered()
         .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(LINE)
-        .bg(PANEL)
+        .border_style(palette.fg("line"))
+        .bg(palette.bg("panel"))
         .title(title);
     frame.render_widget(ratatui::widgets::Clear, rect);
     frame.render_widget(block, rect);
@@ -134,7 +124,7 @@ pub(super) fn key_preview(
     Some(rect)
 }
 
-fn header_line(frame: &mut Frame, app: &App, header: Rect) {
+fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
     let heading = match app.current() {
         Some(session) => session.directory.to_string_lossy(),
         None => "Home".into(),
@@ -145,12 +135,20 @@ fn header_line(frame: &mut Frame, app: &App, header: Rect) {
     };
     let [brand, title] =
         Layout::horizontal([Length(7 + badge.len() as u16), Fill(1)]).areas(header);
-    frame.render_widget(Block::new().bg(PANEL), header);
+    frame.render_widget(Block::new().bg(palette.bg("panel")), header);
     frame.render_widget(
-        Line::from(vec!["  naive".fg(MINT).bold(), badge.fg(MUTED)]),
+        Line::from(vec![
+            "  naive".fg(palette.fg("accent")).bold(),
+            badge.fg(palette.fg("muted")),
+        ]),
         brand,
     );
-    path_line(frame, Line::from(heading).fg(TEXT), title);
+    path_line(
+        palette,
+        frame,
+        Line::from(heading).fg(palette.fg("text")),
+        title,
+    );
 }
 
 fn blend(color: Color, target: Color, amount: f32) -> Color {
@@ -161,14 +159,15 @@ fn blend(color: Color, target: Color, amount: f32) -> Color {
     Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb))
 }
 
-fn dim_background(buffer: &mut Buffer, area: Rect, amount: f32) {
+fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, amount: f32) {
     if amount == 0.0 {
         return;
     }
+    let bg = palette.bg("base");
     for pos in area.positions() {
         let cell = &mut buffer[pos];
         if matches!(cell.fg, Color::Rgb(..)) {
-            cell.fg = blend(cell.fg, BG, amount);
+            cell.fg = blend(cell.fg, bg, amount);
         } else {
             // Embedded programs may use the terminal palette instead of RGB.
             cell.modifier.insert(ratatui::style::Modifier::DIM);
@@ -177,15 +176,26 @@ fn dim_background(buffer: &mut Buffer, area: Rect, amount: f32) {
     }
 }
 
-fn dim_inactive(buffer: &mut Buffer, panels: &[(PanelId, Rect)], registry: &Panels, amount: f32) {
+fn dim_inactive(
+    palette: &Palette,
+    buffer: &mut Buffer,
+    panels: &[(PanelId, Rect)],
+    registry: &Panels,
+    amount: f32,
+) {
     let focus = registry.focused();
     if amount == 0.0 || !panels.iter().any(|(id, _)| *id == focus) {
         return;
     }
     let black = Color::Rgb(0, 0, 0);
-    let bg = blend(BG, black, amount * 0.75);
-    let panel = blend(PANEL, black, amount * 0.75);
-    let text = blend(TEXT, LINE, amount);
+    let original_bg = palette.bg("base");
+    let original_panel = palette.bg("panel");
+    let original_text = palette.fg("text");
+    let line = palette.fg("line");
+    let alert = palette.fg("warning");
+    let bg = blend(original_bg, black, amount * 0.75);
+    let panel = blend(original_panel, black, amount * 0.75);
+    let text = blend(original_text, line, amount);
     let conversation = [registry.prompt(), registry.transcript()];
     for &(id, area) in panels {
         if id == focus || (conversation.contains(&focus) && conversation.contains(&id)) {
@@ -195,30 +205,31 @@ fn dim_inactive(buffer: &mut Buffer, panels: &[(PanelId, Rect)], registry: &Pane
             let cell = &mut buffer[pos];
             // Keep session highlights and requests for attention distinct.
             cell.bg = match cell.bg {
-                BG => bg,
-                PANEL => panel,
+                c if c == original_bg => bg,
+                c if c == original_panel => panel,
                 other => other,
             };
             cell.fg = match cell.fg {
-                AMBER | LINE => cell.fg,
-                TEXT => text,
-                other => blend(other, LINE, amount),
+                c if c == alert || c == line => c,
+                c if c == original_text => text,
+                other => blend(other, line, amount),
             };
         }
     }
 }
 
 // Keep the directory name visible even when a long root doesn't fit.
-fn path_line(frame: &mut Frame, line: Line, area: Rect) {
+fn path_line(palette: &Palette, frame: &mut Frame, line: Line, area: Rect) {
     if line.width() > usize::from(area.width) {
         frame.render_widget(line.right_aligned(), area);
-        frame.render_widget("…".fg(MUTED), area);
+        frame.render_widget("…".fg(palette.fg("muted")), area);
     } else {
         frame.render_widget(line, area);
     }
 }
 
 fn text_panel(
+    palette: &Palette,
     frame: &mut Frame,
     id: PanelId,
     panel: &Panel,
@@ -228,10 +239,18 @@ fn text_panel(
     let inner = if panel.key.is_some() {
         area
     } else {
-        let border = if id == focused { NORMAL } else { LINE };
+        let border = if id == focused {
+            palette.fg("normal")
+        } else {
+            palette.fg("line")
+        };
         let block = Block::bordered()
             .border_style(border)
-            .title(format!(" {} ", panel.title).fg(if id == focused { NORMAL } else { TEXT }));
+            .title(format!(" {} ", panel.title).fg(if id == focused {
+                palette.fg("normal")
+            } else {
+                palette.fg("text")
+            }));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner
@@ -269,6 +288,7 @@ fn workspace(
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
+    let palette = &Palette(layout.theme());
     let panes = layout.compose(app, body.width, body.height);
     editors.prune(app);
     let mut status = None;
@@ -286,7 +306,7 @@ fn workspace(
         );
         if id == app.panels.header() {
             has_header = true;
-            header_line(frame, app, area);
+            header_line(palette, frame, app, area);
             hits.targets.push((area, Command::Pick));
             continue;
         }
@@ -309,19 +329,26 @@ fn workspace(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                let inner = input_area(frame, app, id, area, &view, false);
-                field(frame, draft, inner, &view.placeholder, editing(app, id));
+                let inner = input_area(palette, frame, app, id, area, &view, false);
+                field(
+                    palette,
+                    frame,
+                    draft,
+                    inner,
+                    &view.placeholder,
+                    editing(app, id),
+                );
             }
             hits.targets.push((area, Command::Insert));
             hits.enter.push((id, Command::Insert));
         } else if let Some(list) = &pane.list {
-            crate::list::draw(frame, id, list, id == app.panel(), area, hits);
+            crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
         } else if let Some(panel) = app.panels.get(id) {
             if let Some(view) = &pane.input {
                 if view.vim && id == app.panel() && app.mode() == Mode::Normal {
                     visual = editors.vim(app).is_some_and(|editor| editor.visual());
                 }
-                let inner = input_area(frame, app, id, area, view, visual);
+                let inner = input_area(palette, frame, app, id, area, view, visual);
                 if view.vim {
                     hits.vim = Some(id);
                     if let Some(editor) = editors.vim(app) {
@@ -331,17 +358,25 @@ fn workspace(
                             &view.placeholder,
                             app.panel() == id && app.float().is_none(),
                             app.mode() == Mode::Insert,
+                            palette,
                         );
                     }
                 } else if let Some(input) = editors.input(app, id) {
-                    field(frame, input, inner, &view.placeholder, editing(app, id));
+                    field(
+                        palette,
+                        frame,
+                        input,
+                        inner,
+                        &view.placeholder,
+                        editing(app, id),
+                    );
                 }
                 hits.controls
                     .extend(view.controls.iter().map(|&ch| (id, ch)));
                 hits.targets.push((area, Command::EditField(id)));
                 hits.enter.push((id, Command::EditField(id)));
             } else {
-                let scroll = text_panel(frame, id, panel, app.panel(), area);
+                let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
                 if panel.scrollable {
                     hits.scrolls.push((id, scroll));
                 }
@@ -359,8 +394,15 @@ fn workspace(
                     let [heading, rest] = Layout::vertical([Length(1), Fill(1)]).areas(content);
                     let title = &app.panels.get(id).unwrap().title;
                     let label = format!("  {title} · {}", window_position(view));
-                    let color = if id == app.panel() { NORMAL } else { TEXT };
-                    frame.render_widget(Line::from(label).fg(color).bg(PANEL), heading);
+                    let color = if id == app.panel() {
+                        palette.fg("normal")
+                    } else {
+                        palette.fg("text")
+                    };
+                    frame.render_widget(
+                        Line::from(label).fg(color).bg(palette.bg("panel")),
+                        heading,
+                    );
                     content = rest;
                 } else if (!multiple || id == app.panel())
                     && (view.cursor.is_some() || view.zoomed || view.anchor.is_some())
@@ -370,13 +412,14 @@ fn workspace(
             }
             transcript(frame, app, layout, content, id, hits, transcripts);
         } else {
-            welcome(frame, content);
+            welcome(palette, frame, content);
             hits.targets.push((content, Command::NewSession));
         }
     }
     transcripts.finish_frame();
     if let Some(status) = status
-        && let Some(project) = status_line(frame, app, status, visual, has_header, position)
+        && let Some(project) =
+            status_line(palette, frame, app, status, visual, has_header, position)
     {
         hits.targets.push((project, Command::Pick));
     }
@@ -391,6 +434,7 @@ fn transcript(
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
+    let palette = &Palette(layout.theme());
     let Some(current) = app.current() else { return };
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
@@ -409,21 +453,14 @@ fn transcript(
             Length(u16::from(turn.active() && can_interrupt)),
         ])
         .areas(content);
-        if let Some(scroll) = transcripts.draw(
-            frame,
-            history.inner(Margin::new(2, 0)),
-            app,
-            id,
-            hits,
-            layout,
-        ) {
+        if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
             hits.scrolls.push((id, scroll));
         }
         if let Some(message) = alert {
             let safe = message.replace(char::is_control, " ");
             frame.render_widget(
                 Paragraph::new(format!("  {safe}"))
-                    .fg(AMBER)
+                    .fg(palette.fg("warning"))
                     .wrap(ratatui::widgets::Wrap { trim: false }),
                 message_area,
             );
@@ -448,20 +485,22 @@ fn transcript(
             let stop = Command::Interrupt(turn.id);
             hits.interrupt = Some(stop.clone());
             hits.targets.push((right, stop));
-            frame.render_widget(label.fg(MUTED), right);
+            frame.render_widget(label.fg(palette.fg("muted")), right);
         }
     } else if let Some(setup) = &current.setup {
         if matches!(setup, Setup::Failed(_)) {
             hits.enter.push((id, Command::SubmitDraft(current.id)));
         }
         frame.render_widget(
-            Paragraph::new(setup_lines(current, setup))
+            Paragraph::new(setup_lines(palette, current, setup))
                 .wrap(ratatui::widgets::Wrap { trim: false }),
             content.inner(Margin::new(2, 0)),
         );
     } else {
         match &current.history {
-            History::Loading => frame.render_widget("  Loading history…".fg(MUTED), content),
+            History::Loading => {
+                frame.render_widget("  Loading history…".fg(palette.fg("muted")), content)
+            }
             History::Failed(reason) => {
                 hits.enter.push((id, Command::Focus(current.id)));
                 let message = format!(
@@ -471,52 +510,12 @@ fn transcript(
                 frame.render_widget(
                     Paragraph::new(message)
                         .wrap(ratatui::widgets::Wrap { trim: false })
-                        .fg(AMBER),
+                        .fg(palette.fg("warning")),
                     content.inner(Margin::new(2, 0)),
                 );
             }
-            _ => welcome(frame, content),
+            _ => welcome(palette, frame, content),
         }
-    }
-}
-
-pub(super) fn span_line(spans: &[naive_ui::Span]) -> Line<'_> {
-    Line::from_iter(
-        spans
-            .iter()
-            .map(|span| styled(&span.text, &span.style, span.bold, span.italic)),
-    )
-}
-
-pub(super) fn text_span((text, style): (&str, naive_ui::TextStyle)) -> ratatui::text::Span<'_> {
-    styled(text, style.tone, style.bold, style.italic)
-}
-
-fn styled<'a>(text: &'a str, tone: &str, bold: bool, italic: bool) -> ratatui::text::Span<'a> {
-    let text = text.fg(span_color(tone));
-    let text = if bold { text.bold() } else { text };
-    if italic { text.italic() } else { text }
-}
-
-pub(super) fn background_color(name: &str) -> Color {
-    match name {
-        "selected" => SELECTED,
-        "code" => CODE,
-        "added" => ADDED,
-        "removed" => REMOVED,
-        _ => Color::Reset,
-    }
-}
-
-pub(super) fn span_color(style: &str) -> Color {
-    match style {
-        "muted" => MUTED,
-        "accent" => MINT,
-        "info" => SKY,
-        "warning" => AMBER,
-        "special" => LILAC,
-        "removed" => CORAL,
-        _ => TEXT,
     }
 }
 
@@ -525,6 +524,7 @@ fn editing(app: &App, id: PanelId) -> bool {
 }
 
 fn input_area(
+    palette: &Palette,
     frame: &mut Frame,
     app: &App,
     id: PanelId,
@@ -533,11 +533,18 @@ fn input_area(
     visual: bool,
 ) -> Rect {
     let focused = app.panel() == id;
-    if view.border {
+    // Keep the margin in the pane bounds so directional navigation crosses it.
+    let mut area = area;
+    area.y += u16::from(view.margin_top);
+    area.height -= u16::from(view.margin_top);
+    if let Some(name) = &view.background {
+        frame.render_widget(Block::new().bg(palette.bg(name)), area);
+    }
+    let area = if view.border {
         let border = if focused && app.float().is_none() {
-            mode_style(app.mode(), visual).1
+            mode_style(palette, app.mode(), visual).1
         } else {
-            MUTED
+            palette.fg("muted")
         };
         let mut block = Block::bordered().border_style(border);
         let mut title = Line::default();
@@ -545,14 +552,14 @@ fn input_area(
             title.push_span(format!(" {} ", view.label).fg(border));
         }
         if let Some(badge) = &view.badge {
-            title.push_span(format!("{} ", badge.text).fg(span_color(&badge.style)));
+            title.push_span(format!("{} ", badge.text).fg(palette.fg(&badge.style)));
         }
         block = block.title(title);
         if !view.hint.is_empty() {
             block = block.title(
                 Line::from(format!(" {} ", view.hint))
                     .right_aligned()
-                    .fg(SKY),
+                    .fg(palette.fg("info")),
             );
         }
         let inner = block.inner(area).inner(Margin::new(1, 0));
@@ -560,15 +567,28 @@ fn input_area(
         inner
     } else {
         area
+    };
+    let mut inner = area.inner(Margin::new(view.padding.into(), 0));
+    inner.y += u16::from(view.top);
+    inner.height -= u16::from(view.top) + u16::from(view.bottom);
+    if let Some(footer) = &view.footer {
+        inner.height -= 1;
+        let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+        let left = palette.line(&footer.left);
+        let used = left.width().min(row.width.into()) as u16;
+        let right = Rect::new(row.x + used, row.y, row.width - used, 1);
+        frame.render_widget(left, row);
+        frame.render_widget(palette.line(&footer.right).right_aligned(), right);
     }
+    inner
 }
 
 /// Takes the place of the conversation until the session has a directory.
-fn setup_lines<'a>(session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
+fn setup_lines<'a>(palette: &Palette, session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
     let (title, color, detail, hint) = match setup {
         Setup::Running { since, step } => (
             format!("◌ Preparing this session · {}s", since.elapsed().as_secs()),
-            SKY,
+            palette.fg("info"),
             step.as_deref(),
             if session.queued() {
                 "Your message goes out as soon as it is ready."
@@ -578,22 +598,22 @@ fn setup_lines<'a>(session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
         ),
         Setup::Failed(reason) => (
             "! Could not prepare this session".into(),
-            AMBER,
+            palette.fg("warning"),
             Some(reason.as_str()),
             "Press Enter to try again, or run :here to work in the project directory.",
         ),
     };
     let mut lines = vec![Line::from(title).fg(color)];
     let detail = detail.map(|text| text.replace(char::is_control, " "));
-    lines.extend(detail.map(|text| Line::from(format!("  {text}")).fg(TEXT)));
-    lines.extend([Line::default(), Line::from(hint).fg(MUTED)]);
+    lines.extend(detail.map(|text| Line::from(format!("  {text}")).fg(palette.fg("text"))));
+    lines.extend([Line::default(), Line::from(hint).fg(palette.fg("muted"))]);
     lines
 }
 
-fn welcome(frame: &mut Frame, area: Rect) {
+fn welcome(palette: &Palette, frame: &mut Frame, area: Rect) {
     let text = vec![
-        Line::from("the terminal is dead.").fg(MUTED),
-        Line::from("yet here you are.").fg(MINT),
+        Line::from("the terminal is dead.").fg(palette.fg("muted")),
+        Line::from("yet here you are.").fg(palette.fg("accent")),
     ];
     frame.render_widget(
         Paragraph::new(text).centered(),
@@ -601,15 +621,22 @@ fn welcome(frame: &mut Frame, area: Rect) {
     );
 }
 
-fn field(frame: &mut Frame, input: &Input, area: Rect, hint: &str, focused: bool) {
+fn field(
+    palette: &Palette,
+    frame: &mut Frame,
+    input: &Input,
+    area: Rect,
+    hint: &str,
+    focused: bool,
+) {
     if area.is_empty() {
         return;
     }
     let scroll = input.visual_scroll(usize::from(area.width - 1));
     let line = if input.value().is_empty() {
-        hint.fg(MUTED)
+        hint.fg(palette.fg("muted"))
     } else {
-        input.value().fg(TEXT)
+        input.value().fg(palette.fg("text"))
     };
     frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), area);
     if focused {
@@ -617,12 +644,12 @@ fn field(frame: &mut Frame, input: &Input, area: Rect, hint: &str, focused: bool
     }
 }
 
-fn mode_style(mode: Mode, visual: bool) -> (&'static str, Color) {
+fn mode_style(palette: &Palette, mode: Mode, visual: bool) -> (&'static str, Color) {
     match mode {
-        Mode::Normal if visual => (" VISUAL ", VISUAL),
-        Mode::Normal => (" NORMAL ", NORMAL),
-        Mode::Insert => (" INSERT ", INSERT),
-        Mode::Terminal => (" TERMINAL ", TERMINAL),
+        Mode::Normal if visual => (" VISUAL ", palette.fg("visual")),
+        Mode::Normal => (" NORMAL ", palette.fg("normal")),
+        Mode::Insert => (" INSERT ", palette.fg("insert")),
+        Mode::Terminal => (" TERMINAL ", palette.fg("terminal")),
     }
 }
 
@@ -639,15 +666,16 @@ fn window_position(view: &ViewState) -> String {
     position
 }
 
-fn project_path(directory: &std::path::Path) -> Line<'static> {
+fn project_path(palette: &Palette, directory: &std::path::Path) -> Line<'static> {
     let short = std::env::home_dir()
         .and_then(|home| directory.strip_prefix(home).ok())
         .map(|tail| std::path::Path::new("~").join(tail));
     let path = short.as_deref().unwrap_or(directory);
-    Line::from(path.to_string_lossy().replace(char::is_control, " ")).fg(TEXT)
+    Line::from(path.to_string_lossy().replace(char::is_control, " ")).fg(palette.fg("text"))
 }
 
 fn status_details(
+    palette: &Palette,
     app: &App,
     position: Option<String>,
     color: Color,
@@ -665,9 +693,9 @@ fn status_details(
     if pending > 0 {
         let alert = format!("  {pending} awaiting input ");
         if alert.len() <= available {
-            right.push_span(alert.fg(AMBER));
+            right.push_span(alert.fg(palette.fg("warning")));
         } else {
-            right.push_span(format!(" {pending} pending ").fg(AMBER));
+            right.push_span(format!(" {pending} pending ").fg(palette.fg("warning")));
         }
     }
     if app.notice().is_some() {
@@ -689,15 +717,19 @@ fn status_details(
             "Prompt" | "Transcript" | "Sessions" | "Requests" | "Terminal" | ""
         )
     {
-        detail(&panel.title, MUTED);
+        detail(&panel.title, palette.fg("muted"));
     }
     if !app.terminals().is_empty() {
-        detail(&format!("Terminals · {}", app.terminals().len()), SKY);
+        detail(
+            &format!("Terminals · {}", app.terminals().len()),
+            palette.fg("info"),
+        );
     }
     right
 }
 
 fn status_line(
+    palette: &Palette,
     frame: &mut Frame,
     app: &App,
     area: Rect,
@@ -706,26 +738,26 @@ fn status_line(
     position: Option<String>,
 ) -> Option<Rect> {
     let mode = app.float().map_or(app.mode(), |float| float.mode);
-    let (mode, color) = mode_style(mode, visual);
-    frame.render_widget(Block::new().bg(PANEL), area);
+    let (mode, color) = mode_style(palette, mode, visual);
+    frame.render_widget(Block::new().bg(palette.bg("panel")), area);
     let [badge, rest] = Layout::horizontal([Length(mode.len() as u16), Fill(1)]).areas(area);
-    frame.render_widget(mode.fg(BG).bg(color).bold(), badge);
+    frame.render_widget(mode.fg(palette.bg("base")).bg(color).bold(), badge);
 
     let project = match app.current() {
         _ if has_header || app.notice().is_some() => Line::default(),
         Some(session) => Line::from(format!("  #{}  ", session.id.index() + 1))
             .fg(color)
             .bold(),
-        None => Line::from("  Home").fg(TEXT),
+        None => Line::from("  Home").fg(palette.fg("text")),
     };
     // Keep the end of the directory visible before adding optional details.
     let available = usize::from(rest.width).saturating_sub(project.width() + 6);
-    let right = status_details(app, position, color, available);
+    let right = status_details(palette, app, position, color, available);
     let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(rest);
     frame.render_widget(right, details);
     if let Some(notice) = app.notice() {
         frame.render_widget(
-            format!("  {}", notice.replace(char::is_control, " ")).fg(TEXT),
+            format!("  {}", notice.replace(char::is_control, " ")).fg(palette.fg("text")),
             left,
         );
         return None;
@@ -738,27 +770,16 @@ fn status_line(
     frame.render_widget(project, session);
     let path = app
         .current()
-        .map(|s| project_path(&s.directory))
+        .map(|s| project_path(palette, &s.directory))
         .unwrap_or_default();
     let width = path.width().min(usize::from(directory.width)) as u16;
-    path_line(frame, path, directory);
+    path_line(palette, frame, path, directory);
     Some(Rect::new(
         left.x,
         left.y,
         session.width + width,
         left.height,
     ))
-}
-
-pub(super) fn backend_label(name: &str) -> String {
-    if name.is_empty() {
-        return "Agent".into();
-    }
-    let mut label = name.replace(char::is_control, " ");
-    if let Some(first) = label.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    label
 }
 
 #[cfg(test)]
@@ -833,7 +854,8 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn composer_matches_status_color_across_modes() {
+    fn composer_keeps_neutral_padding_and_aligns_the_cursor_across_modes() {
+        let palette = &Palette(bundled().theme());
         let mut app = App::default();
         app.open("/project".into());
         let mut runtime = bundled();
@@ -845,10 +867,14 @@ pub(super) mod tests {
             text: "x".into(),
         });
         let mut hits = Hits::default();
-        for expected in [MINT, SKY, LILAC] {
-            if expected == SKY {
+        for expected in [
+            palette.fg("accent"),
+            palette.fg("info"),
+            palette.fg("special"),
+        ] {
+            if expected == palette.fg("info") {
                 app.dispatch(Command::Normal);
-            } else if expected == LILAC {
+            } else if expected == palette.fg("special") {
                 let key = Event::Key(crossterm::event::KeyCode::Char('v').into());
                 editors.vim(&app).unwrap().handle(&app, &hits, &key);
             }
@@ -871,10 +897,23 @@ pub(super) mod tests {
                 .iter()
                 .find(|(id, _)| *id == app.panel())
                 .unwrap();
-            assert_eq!(buffer[(area.x, area.y)].fg, expected);
+            assert_eq!(area.height, 4);
+            assert_eq!(buffer[(area.x, area.y)].bg, palette.bg("base"));
+            let area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+            let cell = |dy: u16| &buffer[(area.x + 2, area.y + dy)];
+            for x in area.left()..area.right() {
+                assert_eq!(buffer[(x, area.y)].symbol(), " ");
+                assert_eq!(buffer[(x, area.y)].bg, palette.bg("composer"));
+                assert_eq!(buffer[(x, area.bottom() - 1)].bg, palette.bg("composer"));
+            }
+            assert_eq!(cell(1).symbol(), "x");
             assert_eq!(buffer[(0, 15)].bg, expected);
             if app.mode() == Mode::Normal {
-                assert_eq!(buffer[(area.x + 2, area.y + 1)].bg, expected);
+                assert_eq!(cell(1).bg, expected);
+            } else {
+                assert_eq!(cell(1).bg, palette.bg("composer"));
+                let cursor = terminal.get_cursor_position().unwrap();
+                assert_eq!((cursor.x, cursor.y), (area.x + 3, area.y + 1));
             }
         }
     }
@@ -903,6 +942,7 @@ pub(super) mod tests {
 
     #[test]
     fn dimming_follows_panel_identity_and_restores_the_original_colors() {
+        let palette = &Palette(bundled().theme());
         let mut app = App::default();
         app.open("/work".into());
         let first = app.panels.add_text("Notes", "Read");
@@ -923,14 +963,14 @@ pub(super) mod tests {
                 assert_eq!(cell.symbol(), "R");
                 (cell.fg, cell.bg)
             };
-            assert_eq!(buffer[(2, 15)].bg, NORMAL);
+            assert_eq!(buffer[(2, 15)].bg, palette.fg("normal"));
             (colors(first), colors(second))
         };
-        let active = (TEXT, BG);
+        let active = (palette.fg("text"), palette.bg("base"));
         let (left, dimmed) = draw(first, Appearance::default());
         assert_eq!(left, active);
-        assert_ne!(dimmed.0, TEXT);
-        assert_ne!(dimmed.1, BG);
+        assert_ne!(dimmed.0, palette.fg("text"));
+        assert_ne!(dimmed.1, palette.bg("base"));
         assert_eq!(draw(second, Appearance::default()), (dimmed, active));
         assert_eq!(
             draw(
@@ -946,6 +986,7 @@ pub(super) mod tests {
 
     #[test]
     fn prompt_and_transcript_share_full_colors_only_while_either_has_focus() {
+        let palette = &Palette(bundled().theme());
         let mut app = App::default();
         app.open("/work".into());
         let prompt = app.panels.prompt();
@@ -961,20 +1002,21 @@ pub(super) mod tests {
             assert_eq!(app.panel(), focus);
             let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
             for cell in &mut buffer.content {
-                cell.set_fg(TEXT).set_bg(BG);
+                cell.set_fg(palette.fg("text")).set_bg(palette.bg("base"));
             }
-            dim_inactive(&mut buffer, &panels, &app.panels, 0.4);
+            dim_inactive(palette, &mut buffer, &panels, &app.panels, 0.4);
             for (id, area) in panels {
                 let cell = &buffer[(area.x, area.y)];
                 let bright = (id == notes) == (focus == notes);
-                assert_eq!(cell.fg == TEXT, bright);
-                assert_eq!(cell.bg == BG, bright);
+                assert_eq!(cell.fg == palette.fg("text"), bright);
+                assert_eq!(cell.bg == palette.bg("base"), bright);
             }
         }
     }
 
     #[test]
     fn dimming_preserves_alerts_and_the_current_session_highlight() {
+        let palette = &Palette(bundled().theme());
         let mut app = App::default();
         let notes = app.panels.add_text("Notes", "Read");
         app.dispatch(Command::FocusPanel(notes));
@@ -985,11 +1027,11 @@ pub(super) mod tests {
         ];
         buffer[(0, 0)]
             .set_symbol("!")
-            .set_fg(AMBER)
-            .set_bg(SELECTED);
-        dim_inactive(&mut buffer, &panels, &app.panels, 1.0);
-        assert_eq!(buffer[(0, 0)].fg, AMBER);
-        assert_eq!(buffer[(0, 0)].bg, SELECTED);
+            .set_fg(palette.fg("warning"))
+            .set_bg(palette.bg("selected"));
+        dim_inactive(palette, &mut buffer, &panels, &app.panels, 1.0);
+        assert_eq!(buffer[(0, 0)].fg, palette.fg("warning"));
+        assert_eq!(buffer[(0, 0)].bg, palette.bg("selected"));
     }
 
     #[test]

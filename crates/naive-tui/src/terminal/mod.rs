@@ -205,6 +205,7 @@ impl Terminal {
         area: Rect,
         spec: &TerminalSpec,
         presentation: Presentation,
+        palette: &crate::palette::Palette,
     ) {
         if let Err(e) = self.resize(size(area.as_size())) {
             self.warning = Some(format!("Resize failed · {e}"));
@@ -217,7 +218,14 @@ impl Terminal {
         ) {
             self.warning = Some(format!("Render failed · {e}"));
         }
-        render::bar(frame, area, spec, self.warning.as_deref(), presentation);
+        render::bar(
+            frame,
+            area,
+            spec,
+            self.warning.as_deref(),
+            presentation,
+            palette,
+        );
     }
 
     pub fn reset_prefix(&mut self) {

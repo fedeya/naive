@@ -49,6 +49,7 @@ pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
     let digits = if width < digits + 16 { 0 } else { digits };
     let mut writer = Writer::default();
     let mut hunk: Option<Hunk> = None;
+    let mut language = "";
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let start = offset;
@@ -56,7 +57,7 @@ pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
         let line = line.trim_end_matches(['\n', '\r']);
         if let Some(next) = Hunk::parse(line) {
             hunk = Some(next);
-            content(&mut writer, line, start, width, None, MUTED, None);
+            content(&mut writer, line, start, width, None, (MUTED, None), "");
             continue;
         }
         hunk = hunk.filter(|h| h.old_left + h.new_left > 0);
@@ -85,11 +86,33 @@ pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
             '\\' => (MUTED, None),
             _ => (TextStyle::default(), None),
         };
+        // Adapters supply a path before each file. Unified diffs can also
+        // identify it in the file headers, including deletions to /dev/null.
+        if hunk.is_none() && (style == FILE || line.starts_with("--- ") || line.starts_with("+++ "))
+        {
+            let path = line.split('\t').next().unwrap_or_default();
+            if !path.ends_with("/dev/null") {
+                language = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+            }
+        }
         let gutter = (digits > 0 && hunk.is_some()).then(|| {
             let number = number.map(|n| n.to_string()).unwrap_or_default();
             format!("{number:>digits$} ")
         });
-        content(&mut writer, line, start, width, gutter, style, background);
+        let syntax = if hunk.is_some() && matches!(sign, ' ' | '+' | '-') {
+            language
+        } else {
+            ""
+        };
+        content(
+            &mut writer,
+            line,
+            start,
+            width,
+            gutter,
+            (style, background),
+            syntax,
+        );
     }
     writer.rows
 }
@@ -100,8 +123,8 @@ fn content(
     start: usize,
     width: usize,
     gutter: Option<String>,
-    style: TextStyle,
-    background: Option<&'static str>,
+    (style, background): (TextStyle, Option<&'static str>),
+    language: &str,
 ) {
     // On a colored row only the sign needs its color.
     let sign = usize::from(background.is_some());
@@ -116,7 +139,12 @@ fn content(
         style,
     };
     let runs = [part(0, sign, style), part(sign, line.len(), rest)];
-    let glyphs = glyphs(&runs);
+    let mut glyphs = glyphs(&runs);
+    if !language.is_empty() && !glyphs.is_empty() {
+        // Highlight each changed line independently. Old and new lines
+        // are interleaved, and hunks can start in the middle of a file.
+        super::syntax::highlight(&mut glyphs[1..], language);
+    }
     let mut gutter = gutter.unwrap_or_default();
     for range in wrap(&glyphs, width.saturating_sub(gutter.len()).max(1), false) {
         let source = glyphs.get(range.start).map_or(start, |g| g.source);
@@ -133,6 +161,30 @@ mod tests {
         TextFormat,
         tests::{ordered, texts},
     };
+
+    #[test]
+    fn syntax_follows_the_file_and_leaves_gutters_and_signs_alone() {
+        let diff = "/app/a.rs\n@@ -1 +1 @@\n-let x = 1;\n+let x = 2;\n--- a/b.py\n+++ b/b.py\n@@ -0,0 +1 @@\n+def run():\n/app/c.unknown\n@@ -0,0 +1 @@\n+def run():";
+        let rows = TextFormat::Diff.rows(diff, 30);
+        ordered(&rows);
+        for (row, sign, tone) in [(&rows[2], "-", "removed"), (&rows[3], "+", "accent")] {
+            let spans: Vec<_> = row.spans().map(|(s, style)| (s, style.tone)).collect();
+            assert_eq!(
+                &spans[..3],
+                &[("1 ", "muted"), (sign, tone), ("let", "syntax.keyword")]
+            );
+        }
+        assert!(
+            rows[7]
+                .spans()
+                .any(|(s, style)| s == "def" && style.tone == "syntax.keyword")
+        );
+        assert!(
+            rows[10]
+                .spans()
+                .any(|(s, style)| s == "def run():" && style.tone.is_empty())
+        );
+    }
 
     #[test]
     fn hunk_counts_separate_changes_from_file_headers() {

@@ -1,7 +1,7 @@
 ---@meta
 
----@alias Naive.Style "text"|"muted"|"accent"|"info"|"warning"|"special"|"removed"
----@alias Naive.Background "selected"|"code"|"added"|"removed"
+---@alias Naive.Style string A color or style name from ui.theme.
+---@alias Naive.Background string A name from ui.theme.backgrounds.
 ---@alias Naive.TextFormat "text"|"markdown"|"diff"
 ---@alias Naive.Id string|integer
 ---@alias Naive.Line string|Naive.Span[]|Naive.StyledLine
@@ -64,6 +64,10 @@
 ---@field resource Naive.Conversation|Naive.TerminalResource
 ---@field follow? boolean
 
+---@class Naive.InputFooter
+---@field left? Naive.Line
+---@field right? Naive.Line
+
 ---@class Naive.Input: Naive.Size
 ---@field key string
 ---@field title? string
@@ -73,6 +77,12 @@
 ---@field initial? string
 ---@field placeholder? string
 ---@field border? boolean
+---@field background? Naive.Background
+---@field padding? integer Columns inside each side.
+---@field top? integer Blank rows above the text.
+---@field bottom? integer Blank rows below the footer or text.
+---@field margin_top? integer Blank rows outside the background.
+---@field footer? fun(width: integer): Naive.InputFooter Width excludes borders and padding.
 ---@field label? string
 ---@field badge? Naive.Span
 ---@field hint? string
@@ -201,7 +211,13 @@
 ---@field preview? "right"|"below"
 ---@field preview_size? integer Columns or rows, borders included.
 
+---@class Naive.Theme
+---@field colors table<string, string> Named foreground colors in #RRGGBB.
+---@field backgrounds table<string, string> Named background colors in #RRGGBB.
+---@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
+
 ---@class Naive.UI
+---@field theme Naive.Theme
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
 ---@field row fun(spec: Naive.Children): Naive.Node
@@ -254,7 +270,19 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.TranscriptRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): {summary: Naive.Line}
 
+---@class Naive.MessageStyle
+---@field background? Naive.Background
+---@field prefix? Naive.Span First line only. Continuations align with the text.
+---@field margin? integer Columns outside each side.
+---@field padding? integer Columns inside each side.
+---@field top? integer Rows inside the background.
+---@field bottom? integer Rows inside the background.
+---@field before? integer Rows before the block.
+---@field after? integer Rows after the block.
+
 ---@class Naive.Transcript
+---@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
+---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>
 ---@field formats table<string, Naive.TextFormat> By kind. Prompts use `prompt`.

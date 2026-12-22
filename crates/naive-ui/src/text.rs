@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthStr;
 
 mod diff;
 mod markdown;
+mod syntax;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextFormat {
@@ -88,6 +89,27 @@ impl TextFormat {
             "diff" => Self::Diff,
             _ => return None,
         })
+    }
+
+    /// Prefer word boundaries in plain conversation text. Tool output
+    /// keeps its fixed columns through the regular plain formatter.
+    pub fn message_rows(self, text: &str, width: usize) -> Vec<TextRow> {
+        if self != Self::Plain {
+            return self.rows(text, width);
+        }
+        let runs = [Run {
+            text: text.into(),
+            source: 0..text.len(),
+            style: TextStyle::default(),
+        }];
+        let glyphs = glyphs(&runs);
+        wrap(&glyphs, width.max(1), true)
+            .into_iter()
+            .map(|range| {
+                let start = glyphs.get(range.start).map_or(text.len(), |g| g.source);
+                TextRow::plain(start + 1, glyphs[range].iter().map(|g| g.text).collect())
+            })
+            .collect()
     }
 
     /// There is always at least one row.
@@ -247,6 +269,16 @@ mod tests {
     /// Scrolling needs every row to have a later position than the previous one.
     pub(super) fn ordered(rows: &[TextRow]) {
         assert!(rows.windows(2).all(|w| w[0].offset < w[1].offset));
+    }
+
+    #[test]
+    fn plain_messages_keep_words_together_without_interpreting_markdown() {
+        let text = "try *this* word.\n\n🍊";
+        let rows = TextFormat::Plain.message_rows(text, 15);
+        ordered(&rows);
+        assert_eq!(texts(&rows), ["try *this* ", "word.", "", "🍊"]);
+        assert_eq!(rows[1].offset, text.find("word").unwrap() + 1);
+        assert_eq!(rows[3].offset, text.find('🍊').unwrap() + 1);
     }
 
     #[test]

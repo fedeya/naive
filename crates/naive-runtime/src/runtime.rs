@@ -26,6 +26,7 @@ struct ProcessCallbacks {
 }
 
 pub struct Runtime {
+    pub(crate) theme: std::rc::Rc<naive_ui::Theme>,
     pub(crate) lua: Lua,
     pub(crate) scene: Scene,
     /// Functions that read the sessions. Empty outside a call.
@@ -185,6 +186,7 @@ impl Runtime {
         lua.load("require('naive.defaults').setup()").exec()?;
         Ok(Self {
             scene: Scene::default(),
+            theme: Default::default(),
             lua,
             lent,
             run,

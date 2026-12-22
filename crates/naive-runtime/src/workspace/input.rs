@@ -2,7 +2,7 @@
 use super::Resource;
 use mlua::{AnyUserData, Error, Function, Result, Table};
 use naive_client::{Keymap, ResourceId, SessionId};
-use naive_ui::{InputView, Span};
+use naive_ui::{Bounds, Footer, InputView, Span};
 use std::collections::BTreeMap;
 
 pub(super) struct InputSpec {
@@ -13,6 +13,7 @@ pub(super) struct InputSpec {
     pub initial: String,
     pub actions: InputActions,
     pub view: InputView,
+    footer: Option<Function>,
 }
 
 pub(super) struct InputActions {
@@ -67,16 +68,24 @@ impl InputSpec {
                 }
             }
         }
+        let footer = node.get::<Option<Function>>("footer")?;
         Ok(Self {
             view: InputView {
                 vim,
                 controls: controls.keys().copied().collect(),
                 placeholder: text(node, "placeholder", &title)?,
                 border: node.get("border")?,
+                background: node.get("background")?,
+                margin_top: node.get::<Option<u8>>("margin_top")?.unwrap_or_default(),
+                padding: node.get::<Option<u8>>("padding")?.unwrap_or_default(),
+                top: node.get::<Option<u8>>("top")?.unwrap_or_default(),
+                bottom: node.get::<Option<u8>>("bottom")?.unwrap_or_default(),
+                footer: footer.as_ref().map(|_| Footer::default()),
                 label: text(node, "label", "")?,
                 badge,
                 hint: text(node, "hint", "")?,
             },
+            footer,
             key,
             max_rows: node.get("max_rows")?,
             title,
@@ -87,5 +96,29 @@ impl InputSpec {
                 controls,
             },
         })
+    }
+
+    pub fn layout(&mut self, bounds: Bounds) -> Result<()> {
+        let width = bounds.width.saturating_sub(2 * self.view.inset());
+        if width == 0 || bounds.height <= self.view.extra_rows() {
+            return Err(Error::runtime(
+                "Input decoration leaves no room for editing",
+            ));
+        }
+        if let Some(render) = &self.footer {
+            let result = render.call::<Table>(width)?;
+            let side = |key: &str| -> Result<Vec<Span>> {
+                Ok(result
+                    .get::<Option<mlua::Value>>(key)?
+                    .map(super::line)
+                    .transpose()?
+                    .unwrap_or_default())
+            };
+            self.view.footer = Some(Footer {
+                left: side("left")?,
+                right: side("right")?,
+            });
+        }
+        Ok(())
     }
 }
