@@ -351,15 +351,21 @@ fn a_new_session_can_use_another_agent_until_its_first_prompt() {
 }
 
 #[test]
-fn composer_has_no_footer_even_with_backend_options() {
+fn composer_shows_backend_options_without_session_status() {
     let mut rt = parse("").unwrap().runtime;
     let mut app = App::default();
     app.default_backend = "codex".into();
     app.open("/a".into());
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
-    for width in [24, 50, 110] {
+    for (width, expected) in [
+        (24, "LOW · WORKSPACE"),
+        (50, "Codex · LARGE · LOW · WORKSPACE"),
+    ] {
         let panes = rt.compose(&mut app, width, 24);
         let input = panes.iter().find_map(|p| p.input.as_ref()).unwrap();
-        assert!(input.footer.is_none());
+        let footer = input.footer.as_ref().unwrap();
+        let label: String = footer.right.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(label, expected);
+        assert!(footer.left.is_empty());
     }
 }

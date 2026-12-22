@@ -443,9 +443,10 @@ fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
     assert_eq!(lines[gap - 1].trim(), "Last line");
     assert!(lines[gap].trim().is_empty());
     assert_eq!(
-        lines[usize::from(area.bottom() - 1)].trim(),
+        lines[usize::from(area.bottom() - 2)].trim(),
         "Inspect the output"
     );
+    assert_eq!(lines[usize::from(area.bottom() - 1)].trim(), "Agent");
 }
 
 #[test]
