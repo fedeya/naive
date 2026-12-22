@@ -5,7 +5,7 @@ use crate::{
     view::{MUTED, NORMAL, TEXT, VISUAL},
 };
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use naive_client::{App, Command, Float, FloatAction, Mode};
+use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
 use ratatui::{Frame, layout::Rect, style::Stylize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -193,7 +193,10 @@ impl Vim {
         {
             if k.modifiers == KeyModifiers::CONTROL
                 && (hits.controls.contains(&(app.panel(), c))
-                    || app.keymap.control(c).is_some()
+                    || app
+                        .keymap
+                        .control(c)
+                        .is_some_and(|action| !insert || matches!(action, Binding::Panel(_)))
                     || c == 'c')
             {
                 self.cancel();
@@ -647,6 +650,16 @@ mod tests {
         fn text(&self) -> &str {
             &self.app.current().unwrap().draft
         }
+    }
+
+    #[test]
+    fn scroll_binding_preserves_insert_mode_line_deletion() {
+        let mut editor = Editor::new();
+        editor.keys("keep");
+        editor.control('n');
+        editor.keys("discard");
+        editor.control('u');
+        assert_eq!(editor.text(), "keep\n");
     }
 
     #[test]

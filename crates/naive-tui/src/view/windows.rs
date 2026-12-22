@@ -1,5 +1,5 @@
 use super::*;
-use crate::input;
+use crate::{Input, Tui, View, input};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -157,6 +157,92 @@ fn optional_header_owns_the_project_without_duplicating_it() {
 }
 
 #[test]
+fn transcript_pages_by_visible_height_and_arrows_move_one_row() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "answer".into(),
+                text: (0..90).map(|n| format!("line {n:02}\n")).collect(),
+            },
+        }),
+    );
+    let (hits, _) = screen.render(120);
+    let panel = screen.app.panel();
+    let page = usize::from(
+        hits.scrolls
+            .iter()
+            .find(|(id, _)| *id == panel)
+            .unwrap()
+            .1
+            .area
+            .height,
+    );
+    let ctrl = |ch| Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL));
+    let mut step = |event| {
+        let (hits, _) = screen.render(120);
+        screen.event(&hits, event);
+        screen.app.view_anchor(panel, run.session).map(|a| a.offset)
+    };
+    let row = "line 00\n".len();
+    let first = step(Event::Key(KeyCode::Up.into())).unwrap();
+    assert_eq!(step(ctrl('b')), Some(first - page * row));
+    assert_eq!(
+        step(Event::Key(KeyCode::Up.into())),
+        Some(first - (page + 1) * row)
+    );
+    assert_eq!(
+        step(Event::Key(KeyCode::Down.into())),
+        Some(first - page * row)
+    );
+    assert_eq!(
+        step(Event::Key(KeyCode::Down.into())),
+        Some(first - (page - 1) * row)
+    );
+    assert_eq!(step(ctrl('f')), None);
+}
+
+#[test]
+fn block_motion_crosses_turns_and_skips_wrapped_bodies() {
+    let mut screen = Screen::new();
+    let run = screen.start("First");
+    for change in [
+        Change::Final {
+            item: "answer".into(),
+            text: "long answer ".repeat(200),
+        },
+        Change::Finished(Outcome::Completed),
+    ] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+    }
+    screen.start("Second");
+    let mut motion = |key: &str| {
+        screen.keys(key);
+        let view = screen.app.panels.window(screen.app.panel()).unwrap();
+        let at = view.block.unwrap();
+        (at.turn, at.item)
+    };
+    assert_eq!(motion("k"), (0, 1));
+    assert_eq!(motion("k"), (0, 0));
+    assert_eq!(motion("j"), (0, 1));
+    assert_eq!(motion("j"), (1, 0));
+    assert_eq!(motion("gg"), (0, 0));
+    assert!(screen.render(120).1.join("").contains("First"));
+    screen.keys("G");
+    assert_eq!(
+        screen.app.view_anchor(screen.app.panel(), run.session),
+        None
+    );
+    assert!(screen.render(120).1.join("").contains("Second"));
+}
+
+#[test]
 fn wheel_and_stream_target_distinct_windows_after_resizing() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect the output");
@@ -218,11 +304,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     );
 }
 
-#[tokio::test]
-async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
-    use crate::{Input, Tui, View};
-    use futures_util::FutureExt;
-
+async fn scrolling_tui() -> (App, Runtime, Tui, impl Fn(Event)) {
     let mut app = App::default();
     app.open("/app".into());
     let session = app.current().unwrap().id;
@@ -241,8 +323,58 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
         notice: None,
         close,
     };
-    let send = |event| inputs.try_send(Input::Event(1, event)).ok().unwrap();
     inputs.try_send(Input::Attach(1, view)).ok().unwrap();
+    assert!(tui.next_command(&mut app).await.is_none());
+    tui.draw(&mut app, &mut runtime);
+    let send = move |event| inputs.try_send(Input::Event(1, event)).ok().unwrap();
+    (app, runtime, tui, send)
+}
+
+#[tokio::test]
+async fn smooth_scroll_uses_fresh_rows_and_yields_to_new_input() {
+    use tokio::time::{Duration, timeout};
+
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui().await;
+    let session = app.current().unwrap().id;
+    let ctrl = |ch| Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL));
+    send(ctrl('u'));
+    let mut offsets = Vec::new();
+    for _ in 0..3 {
+        let cmd = timeout(Duration::from_secs(1), tui.next_command(&mut app))
+            .await
+            .unwrap()
+            .unwrap();
+        app.dispatch(cmd);
+        tui.draw(&mut app, &mut runtime);
+        offsets.push(app.anchor(session).unwrap().offset);
+    }
+    let row = "line 100\n".len();
+    assert_eq!(
+        offsets,
+        [offsets[0], offsets[0] - row, offsets[0] - 2 * row]
+    );
+    assert!(tui.motion.is_none());
+
+    for (key, expected) in [('d', offsets[1]), ('u', offsets[2])] {
+        send(ctrl(key));
+        let cmd = tui.next_command(&mut app).await.unwrap();
+        app.dispatch(cmd);
+        tui.draw(&mut app, &mut runtime);
+        assert_eq!(app.anchor(session).unwrap().offset, expected);
+    }
+    send(Event::Key(KeyCode::Char('G').into()));
+    let cmd = tui.next_command(&mut app).await.unwrap();
+    app.dispatch(cmd);
+    assert_eq!(app.anchor(session), None);
+    assert!(tui.motion.is_none());
+}
+
+#[tokio::test]
+async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
+    use futures_util::FutureExt;
+
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui().await;
+    let session = app.current().unwrap().id;
     let wheel = Event::Mouse(MouseEvent {
         kind: MouseEventKind::ScrollUp,
         column: 60,
@@ -258,7 +390,6 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
         command
     };
     let top = |app: &App| app.anchor(session).unwrap().offset;
-    next(&mut app);
 
     // One at a time.
     for _ in 0..4 {
@@ -597,6 +728,17 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     let right = screen.app.panel();
     screen.keys("[i");
     screen.keys("za");
+    // Crossing expanded output takes a single motion in either direction.
+    screen.keys("j");
+    assert_eq!(
+        screen.app.panels.window(right).unwrap().block.unwrap().item,
+        2
+    );
+    screen.keys("k");
+    assert_eq!(
+        screen.app.panels.window(right).unwrap().block.unwrap().item,
+        1
+    );
     let (hits, lines) = screen.render(121);
     let left = hits.panels[1].0;
     assert_ne!(left, right);
@@ -608,7 +750,7 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
         .iter()
         .find(|(_, cmd)| {
             matches!(cmd,
-        Command::Tool {window, target, ..} if *window == left && target.item == 2)
+        Command::Block {window, target, ..} if *window == left && target.item == 2)
         })
         .unwrap();
     screen.event(

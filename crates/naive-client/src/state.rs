@@ -183,7 +183,12 @@ impl App {
         for view in self.panels.views_mut() {
             if view.resource == ResourceId::Conversation(session.id) {
                 view.expanded.retain(exists);
-                view.tool = view.tool.filter(exists);
+                view.block = view.block.filter(|a| {
+                    session
+                        .turns
+                        .get(a.turn)
+                        .is_some_and(|t| a.item <= t.items.len())
+                });
                 view.cursor = view.cursor.filter(turn);
                 view.selection = view.selection.filter(turn);
             }

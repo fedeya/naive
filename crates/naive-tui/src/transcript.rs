@@ -327,8 +327,8 @@ impl Transcripts {
         let last = rows
             .get((top + usize::from(area.height)).min(rows.len) - 1)
             .anchor;
-        let begin = Anchor { offset: 0, ..first };
-        let tool = |target: Anchor, toggle: bool| Command::Tool {
+        let header = |at: Anchor| Anchor { offset: 0, ..at };
+        let block = |target: Anchor, toggle: bool| Command::Block {
             window,
             session: session.id,
             target,
@@ -356,32 +356,53 @@ impl Transcripts {
                 .collect(),
             end: read(bottom),
         };
-        // Find the keyboard target in the displayed viewport, even when the
-        // header is just above it and the first row belongs to its output.
-        let mut visible = Vec::new();
-        for n in top..(top + usize::from(area.height)).min(rows.len) {
-            let anchor = rows.get(n).anchor;
-            if anchor.item != 0
-                && (anchor.offset == 0 || n == top)
-                && session.turns[anchor.turn].items[anchor.item - 1]
-                    .info
-                    .is_tool()
-            {
-                visible.push(Anchor {
-                    offset: 0,
-                    ..anchor
-                });
-            }
+        let page = usize::from(area.height);
+        if top > 0 {
+            hits.transcript
+                .push((window, Binding::ScrollUp, scroll.up.clone()));
         }
-        let selected = state.and_then(|v| {
-            v.tool.filter(|a| visible.contains(a)).or_else(|| {
-                if position.is_none() {
-                    visible.last().copied()
-                } else {
-                    visible.first().copied()
-                }
-            })
+        if top < bottom {
+            hits.transcript
+                .push((window, Binding::ScrollDown, scroll.down.clone()));
+        }
+        for (binding, start) in [
+            (Binding::PageUp, top.saturating_sub(page)),
+            (Binding::PageDown, top + page),
+        ] {
+            hits.transcript.push((window, binding, read(start)));
+        }
+
+        let selected = state
+            .and_then(|v| v.block)
+            .filter(|a| *a >= header(first) && *a <= last)
+            .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
+        // The row before the header and the row after the body belong to
+        // adjacent blocks, regardless of wrapping or expanded tool output.
+        let start = rows.position(selected);
+        let end = rows.position(Anchor {
+            offset: usize::MAX,
+            ..selected
         });
+        let previous = if start < top {
+            Some(start)
+        } else {
+            start.checked_sub(1)
+        };
+        let next = (end + 1 < rows.len).then_some(end + 1);
+        for (binding, index) in [
+            (Binding::FirstBlock, Some(0)),
+            (Binding::Up, previous),
+            (Binding::Down, next),
+        ] {
+            let Some(index) = index else { continue };
+            let target = header(rows.get(index).anchor);
+            let command = if state.is_some() {
+                block(target, false)
+            } else {
+                read(rows.position(target))
+            };
+            hits.transcript.push((window, binding, command));
+        }
         for (index, rect) in area.rows().enumerate() {
             if top + index >= rows.len {
                 break;
@@ -398,7 +419,7 @@ impl Transcripts {
                         Line::from(label.fg(LILAC).bold())
                     } else {
                         if state.is_some() {
-                            hits.targets.push((rect, tool(row.anchor, true)));
+                            hits.targets.push((rect, block(row.anchor, true)));
                         }
                         match ui.transcript_summary(
                             item,
@@ -421,7 +442,7 @@ impl Transcripts {
                 }
             };
             if state.is_some_and(|v| v.selected(row.anchor.turn))
-                || (app.panel() == window && selected == Some(row.anchor))
+                || (state.is_some() && app.panel() == window && selected == row.anchor)
             {
                 line = line.bg(SELECTED);
             }
@@ -429,18 +450,15 @@ impl Transcripts {
         }
         if state.is_some() {
             use std::ops::Bound::{Excluded, Unbounded};
-            if let Some(target) = selected {
-                hits.tools
-                    .push((window, Binding::ToggleFold, tool(target, true)));
+            if layout.tools.contains(&selected) {
+                hits.transcript
+                    .push((window, Binding::ToggleFold, block(selected, true)));
             }
-            let previous = layout.tools.range(..selected.unwrap_or(begin)).next_back();
-            let next = layout
-                .tools
-                .range((Excluded(selected.unwrap_or(last)), Unbounded))
-                .next();
+            let previous = layout.tools.range(..selected).next_back();
+            let next = layout.tools.range((Excluded(selected), Unbounded)).next();
             for (binding, at) in [(Binding::PreviousTool, previous), (Binding::NextTool, next)] {
                 if let Some(&at) = at {
-                    hits.tools.push((window, binding, tool(at, false)));
+                    hits.transcript.push((window, binding, block(at, false)));
                 }
             }
         }

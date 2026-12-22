@@ -101,7 +101,7 @@ pub enum Command {
     Interrupt(RunId),
     Respond(Response),
     Window(WindowAction),
-    Tool {
+    Block {
         window: WindowId,
         session: SessionId,
         target: Anchor,
@@ -341,7 +341,7 @@ impl App {
         }
         let mut redraw = true;
         // Streaming chunks and cursor motion never trigger a database write.
-        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. } | Command::Tool { window, session, .. })
+        let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. } | Command::Block { window, session, .. })
             if self.active == Some(*session) && *window == self.panels.transcript())
             || matches!(
                 &msg,
@@ -889,7 +889,7 @@ impl App {
                 if let Some(view) = self.panels.window_mut(self.panel()) {
                     view.cursor = None;
                     view.selection = None;
-                    view.tool = None;
+                    view.block = None;
                 }
                 self.mode = Mode::Normal;
                 self.focus_panel(self.panels.transcript());
@@ -1084,7 +1084,7 @@ impl App {
                     self.notice = Some(reason.into());
                 }
             }
-            Command::Tool {
+            Command::Block {
                 window,
                 session,
                 target,
@@ -1097,12 +1097,21 @@ impl App {
                     && self
                         .current()
                         .and_then(|s| s.turns.get(target.turn))
-                        .and_then(|t| t.items.get(target.item.checked_sub(1)?))
-                        .is_some_and(|item| item.info.is_tool())
+                        .is_some_and(|turn| {
+                            if toggle {
+                                target
+                                    .item
+                                    .checked_sub(1)
+                                    .and_then(|i| turn.items.get(i))
+                                    .is_some_and(|item| item.info.is_tool())
+                            } else {
+                                target.item <= turn.items.len()
+                            }
+                        })
                     && let Some(view) = self.panels.window_mut(window)
                     && view.resource == ResourceId::Conversation(session)
                 {
-                    view.tool = Some(target);
+                    view.block = Some(target);
                     view.anchor = Some(top);
                     view.cursor = None;
                     view.selection = None;
