@@ -259,6 +259,23 @@ local function connect(rpc)
   rpc:on("*", notification)
 
   ---@param run Naive.Run
+  ---@param text string
+  ---@param done fun(error?: string)
+  function api.steer(run, text, done)
+    local thread = threads[run.session]
+    local a = active[thread]
+    if not a or a.run ~= run or not a.turn then return done("Turn is no longer active") end
+    rpc:request("turn/steer", {
+      threadId = thread, expectedTurnId = a.turn, input = { { type = "text", text = text } },
+    }, function(result, err)
+      if err or type(result) ~= "table" or result.turnId ~= a.turn then
+        return done(error_message(err, "Codex did not confirm the active turn"))
+      end
+      done()
+    end)
+  end
+
+  ---@param run Naive.Run
   function api.interrupt(run)
     local thread = threads[run.session]
     local a = active[thread]
@@ -357,7 +374,7 @@ end
 local backend = {
   connect = connect,
   command = { "codex", "app-server", "--stdio" },
-  capabilities = { history = true, interrupt = true, respond = true },
+  capabilities = { history = true, interrupt = true, steer = true, respond = true },
   title = require("naive.backends.codex.title"),
 }
 

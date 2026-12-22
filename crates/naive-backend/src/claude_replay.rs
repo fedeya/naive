@@ -89,6 +89,14 @@ impl Agent {
         prompt["uuid"].as_str().unwrap().into()
     }
 
+    fn steer(&mut self, text: &str) -> String {
+        self.workspace.set_draft(self.session, text.into());
+        let action = self.workspace.steer(self.session).unwrap();
+        self.act(action);
+        assert_eq!(self.sent.last().unwrap()["message"]["content"], text);
+        self.prompt()
+    }
+
     fn begin(&mut self) {
         let uuid = self.prompt();
         self.receive(json!({"type":"command_lifecycle","command_uuid":uuid,"state":"queued"}));
@@ -549,4 +557,67 @@ fn only_a_few_idle_conversations_keep_their_process() {
         }
     }
     assert_eq!(closed, [2]);
+}
+
+#[test]
+fn steer_during_a_tool_call_is_absorbed_by_the_running_prompt() {
+    let mut agent = Agent::new();
+    assert!(agent.protocol.capabilities.steer);
+    let run = agent.submit("read");
+    let original = agent.prompt();
+    agent.begin();
+    agent.tool("read", "Read", &json!({"file_path":"/app/notes"}));
+    let id = agent.steer("summarize");
+    assert_ne!(id, original);
+    assert_eq!(agent.started.len(), 1);
+    agent.receive(json!({"type":"command_lifecycle","command_uuid":id,"state":"queued"}));
+    agent.receive(json!({"type":"user","uuid":original,"isReplay":true}));
+    assert_eq!(
+        agent.workspace.get(agent.session).unwrap().draft,
+        "summarize"
+    );
+    agent.output("read", "notes", false, Value::Null);
+    agent.receive(json!({"type":"user","uuid":id,"isReplay":true}));
+    agent.receive(json!({"type":"command_lifecycle","command_uuid":id,"state":"started"}));
+    assert!(agent.workspace.get(agent.session).unwrap().draft.is_empty());
+    agent.assistant(json!({"type":"text","text":"summary"}));
+    agent.receive(json!({"type":"result","user_message_uuid":original,"is_error":false}));
+    assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert_eq!(agent.turn().id, run);
+    assert_eq!(agent.turn().items.len(), 3);
+    assert_eq!(agent.turn().items[1].text, "summarize");
+    assert_eq!(agent.turn().items[2].text, "summary");
+}
+
+#[test]
+fn queued_steer_can_start_after_the_first_result() {
+    let mut agent = Agent::new();
+    agent.submit("one");
+    agent.begin();
+    let original = agent.prompt();
+    agent.assistant(json!({"type":"text","text":"first"}));
+    let id = agent.steer("two");
+    agent.receive(json!({"type":"result","user_message_uuid":original,"is_error":false}));
+    assert_eq!(agent.turn().status, Status::Running);
+    agent.receive(json!({"type":"command_lifecycle","command_uuid":id,"state":"started"}));
+    agent.receive(json!({"type":"user","uuid":id,"isReplay":true}));
+    agent.receive(json!({"type":"result","user_message_uuid":original,"is_error":false}));
+    assert_eq!(agent.turn().status, Status::Running);
+    agent.finish();
+    assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert_eq!(agent.turn().items[1].text, "two");
+    assert_eq!(agent.turn().items[2].text, "done");
+}
+
+#[test]
+fn cancelled_steer_preserves_the_draft_and_releases_the_previous_result() {
+    let mut agent = Agent::new();
+    agent.submit("one");
+    agent.begin();
+    let original = agent.prompt();
+    let id = agent.steer("two");
+    agent.receive(json!({"type":"result","user_message_uuid":original,"is_error":false}));
+    agent.receive(json!({"type":"command_lifecycle","command_uuid":id,"state":"cancelled"}));
+    assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert_eq!(agent.workspace.get(agent.session).unwrap().draft, "two");
 }

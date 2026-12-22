@@ -44,6 +44,7 @@ pub struct Submission {
 pub struct Capabilities {
     pub history: bool,
     pub interrupt: bool,
+    pub steer: bool,
     pub respond: bool,
 }
 
@@ -54,6 +55,10 @@ pub enum Action {
         conversation: ConversationRef,
     },
     Submit(Submission),
+    Steer {
+        run: RunId,
+        text: String,
+    },
     Interrupt(RunId),
     Respond(Response),
 }
@@ -74,6 +79,7 @@ pub enum AgentEvent {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Started(ConversationRef),
+    Steered(Result<(), String>),
     Item(ItemSnapshot),
     Delta { item: String, text: String },
     Final { item: String, text: String },
@@ -132,6 +138,7 @@ pub struct Turn {
     pub requests: Vec<Request>,
     pub notice: Option<String>,
     draft_revision: u64,
+    steering: Option<(u64, String)>,
 }
 
 impl Turn {
@@ -158,6 +165,7 @@ impl Turn {
             requests: Vec::new(),
             notice: None,
             draft_revision,
+            steering: None,
         }
     }
 
@@ -214,6 +222,7 @@ impl Turn {
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
         self.requests.clear();
+        self.steering = None;
         self.notice = None;
     }
 }
@@ -223,7 +232,9 @@ impl Action {
         match self {
             Self::LoadHistory { session, .. } => *session,
             Self::Submit(s) => s.run.session,
-            Self::Interrupt(run) | Self::Respond(Response { run, .. }) => run.session,
+            Self::Steer { run, .. }
+            | Self::Interrupt(run)
+            | Self::Respond(Response { run, .. }) => run.session,
         }
     }
 }
@@ -267,6 +278,19 @@ impl Session {
         })
     }
 
+    pub(crate) fn steer(&mut self) -> Option<Action> {
+        let turn = self.turns.last_mut()?;
+        if turn.status != Status::Running || turn.steering.is_some() || self.draft.trim().is_empty()
+        {
+            return None;
+        }
+        turn.steering = Some((self.draft_revision, self.draft.clone()));
+        Some(Action::Steer {
+            run: turn.id,
+            text: self.draft.clone(),
+        })
+    }
+
     pub(crate) fn apply(&mut self, run: RunId, change: Change) -> bool {
         let Some(turn) = self.turns.last_mut().filter(|t| t.id == run && t.active()) else {
             return false;
@@ -284,6 +308,28 @@ impl Session {
                 }
             }
             Change::Started(_) => return false,
+            Change::Steered(result) => {
+                let Some((revision, text)) = turn.steering.take() else {
+                    return false;
+                };
+                match result {
+                    Ok(()) => {
+                        if self.draft_revision == revision {
+                            self.draft.clear();
+                        }
+                        turn.notice = None;
+                        turn.snapshot(ItemSnapshot {
+                            id: format!("naive:steer:{revision}"),
+                            info: ItemInfo {
+                                kind: "prompt".into(),
+                                ..ItemInfo::message(ItemStatus::Completed)
+                            },
+                            text: Some(text),
+                        });
+                    }
+                    Err(reason) => turn.notice = Some(reason),
+                }
+            }
             Change::Item(snapshot) => turn.snapshot(snapshot),
             Change::Delta { item, text } => turn.write(item, text, false),
             Change::Final { item, text } => turn.write(item, text, true),

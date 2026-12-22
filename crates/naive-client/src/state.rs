@@ -162,7 +162,7 @@ impl App {
             a.item
                 .checked_sub(1)
                 .and_then(|item| session.turns.get(a.turn)?.items.get(item))
-                .is_some_and(|item| item.info.kind != "message")
+                .is_some_and(|item| item.info.is_tool())
         };
         let turn = |n: &usize| *n < session.turns.len();
         for view in self.panels.views_mut() {

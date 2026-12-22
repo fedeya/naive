@@ -88,6 +88,7 @@
 ---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
 ---@field history? fun(native_id: string, done: Naive.HistoryDone)
+---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string)
 ---@field decline? fun(run: Naive.Run, request_id: string)
@@ -117,6 +118,6 @@
 ---@class Naive.Backend
 ---@field program? string What `naive doctor` looks for. Defaults to the first word of `command`.
 ---@field command? string[]
----@field capabilities? {history?: boolean, interrupt?: boolean, respond?: boolean, decline?: boolean}
+---@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean, decline?: boolean}
 ---@field connect fun(rpc: Naive.Rpc): Naive.Handlers
 ---@field title? fun(model: string, project: string, prompt: string): Naive.TitleJob

@@ -127,7 +127,7 @@ fn snapshot(lua: &Lua, spec: Table) -> Result<ItemSnapshot> {
         _ => return Err(mlua::Error::runtime("Invalid item status")),
     };
     let kind = required(&spec, "kind")?;
-    let title = if kind == "message" {
+    let title = if matches!(kind.as_str(), "message" | "prompt") {
         String::new()
     } else {
         required(&spec, "title")?
@@ -398,6 +398,7 @@ impl Protocol {
         let capabilities = Capabilities {
             history: check("history")?,
             interrupt: check("interrupt")?,
+            steer: check("steer")?,
             respond: respond || legacy_decline,
         };
         if let Some(initialize) = api.get::<Option<Function>>("initialize")? {
@@ -570,6 +571,27 @@ impl Protocol {
                         response.request,
                         response.action,
                     ))?;
+                }
+            }
+            Action::Steer { run, text } => {
+                let Some(handle) = self.runs.get(&run) else {
+                    return Ok(vec![]);
+                };
+                let mut pending = Some(run);
+                let done = self
+                    .lua
+                    .create_function_mut(move |lua, error: Option<String>| {
+                        let Some(run) = pending.take() else {
+                            return Ok(());
+                        };
+                        let change = Change::Steered(error.map_or(Ok(()), Err));
+                        push(lua, Output::Event(AgentEvent::Turn { run, change }));
+                        Ok(())
+                    })?;
+                if let Some(f) = self.api.get::<Option<Function>>("steer")? {
+                    f.call::<()>((handle.clone(), text, done))?;
+                } else {
+                    done.call::<()>("Unsupported operation · steer")?;
                 }
             }
             Action::Interrupt(run) => {

@@ -23,6 +23,7 @@
 ---@field session_id? string
 ---@field message {id: string, content: string|Naive.ClaudeBlock[]}
 ---@field parent_tool_use_id? string
+---@field attachment? {type: string, prompt: unknown, source_uuid?: string, commandMode?: string}
 ---@field isReplay? boolean
 ---@field isMeta? boolean
 ---@field isSidechain? boolean
@@ -72,6 +73,7 @@
 ---@field text string
 ---@field uuid string Identifies the prompt in everything that Claude Code reports.
 ---@field sent boolean
+---@field steering? {uuid: string, done: fun(error?: string), previous?: Naive.ClaudeMessage}
 ---@field begun boolean
 ---@field interrupted boolean
 ---@field spoke boolean
@@ -200,15 +202,22 @@ local function connect()
   end
 
   ---@param conversation Naive.ClaudeConversation
+  ---@param id string
+  ---@param text string
+  local function user_message(conversation, id, text)
+    conversation.process:send({
+      type = "user", uuid = id, parent_tool_use_id = worker.json.null,
+      message = { role = "user", content = text },
+    })
+  end
+
+  ---@param conversation Naive.ClaudeConversation
   local function send(conversation)
     local turn = conversation.turn
     if not turn then return end
     if turn.interrupted then return finish(conversation, "interrupted") end
     turn.sent = true
-    conversation.process:send({
-      type = "user", uuid = turn.uuid, parent_tool_use_id = worker.json.null,
-      message = { role = "user", content = turn.text },
-    })
+    user_message(conversation, turn.uuid, turn.text)
   end
 
   ---@param turn Naive.ClaudeTurn
@@ -285,13 +294,19 @@ local function connect()
     end
     local prompt = str(message.user_message_uuid)
     if prompt and prompt ~= turn.uuid then return end
+    -- Claude may finish the original answer before starting the queued input.
+    -- Keep routing the continuation to the same run until it has its own result.
+    if turn.steering and not turn.interrupted then
+      turn.steering.previous = message
+      return
+    end
     if turn.interrupted or (str(message.terminal_reason) or ""):sub(1, 7) == "aborted" then
       finish(conversation, "interrupted")
     elseif message.is_error then
       finish(conversation, "failed", reason)
     else
       -- Some slash commands only answer here.
-      if not turn.spoke and str(message.result) then turn.run:final("result", message.result) end
+      if not turn.spoke and str(message.result) then turn.run:final("result:" .. turn.uuid, message.result) end
       finish(conversation, "completed")
     end
   end
@@ -455,6 +470,22 @@ local function connect()
       return
     end
     if not turn then return end
+    local pending = turn.steering
+    if pending and ((kind == "command_lifecycle" and message.command_uuid == pending.uuid)
+        or (kind == "user" and message.isReplay == true and message.uuid == pending.uuid)) then
+      if message.session_id ~= conversation.id then return end
+      if message.state == "cancelled" then
+        turn.steering = nil
+        pending.done("Claude Code cancelled the queued message")
+        if pending.previous then result(conversation, pending.previous) end
+      elseif kind == "user" or message.state == "started" then
+        turn.steering = nil
+        -- Input absorbed after a tool call still belongs to the original UUID.
+        if pending.previous then turn.uuid, turn.spoke = pending.uuid, false end
+        pending.done()
+      end
+      return
+    end
     if kind == "command_lifecycle" and message.command_uuid == turn.uuid then
       if message.state == "started" then
         begin(conversation, message)
@@ -525,6 +556,20 @@ local function connect()
   end
 
   api.history = history
+
+  ---@param run Naive.Run
+  ---@param text string
+  ---@param done fun(error?: string)
+  function api.steer(run, text, done)
+    local conversation = conversations[run.session]
+    local turn = conversation and conversation.turn
+    if not turn or turn.run ~= run or not turn.begun or turn.interrupted or turn.steering then
+      return done("Claude Code cannot accept input right now")
+    end
+    local id = uuid()
+    turn.steering = { uuid = id, done = done }
+    user_message(conversation, id, text)
+  end
 
   ---@param run Naive.Run
   function api.interrupt(run)
@@ -607,7 +652,7 @@ backend = {
       stdin = title.input(project, prompt),
     }
   end,
-  capabilities = { history = true, interrupt = true, respond = true },
+  capabilities = { history = true, interrupt = true, steer = true, respond = true },
 }
 
 return backend

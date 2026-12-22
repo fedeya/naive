@@ -645,7 +645,7 @@ fn turns(
         for item in &turn.items {
             let entry = transcript_item(lua, item)?;
             // The output of a tool can be far longer than the conversation.
-            if output || item.info.kind == "message" {
+            if output || !item.info.is_tool() {
                 entry.set("text", item.text.as_str())?;
             }
             items.raw_push(entry)?;

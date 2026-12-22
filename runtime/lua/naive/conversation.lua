@@ -78,7 +78,10 @@ function M.preview(session, size)
     block("prompt")
     add("❯ " .. turn.prompt, "accent", true)
     for _, item in ipairs(turn.items) do
-      if item.kind ~= "message" then
+      if item.kind == "prompt" then
+        block("prompt")
+        add("❯ " .. (item.text or ""), "accent", true)
+      elseif item.kind ~= "message" then
         block("tool")
         lines[#lines + 1] = summary(item)
       elseif item.text and item.text:find("%S") then

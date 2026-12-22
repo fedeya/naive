@@ -47,7 +47,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 |---|---|
 | `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
 | `program` | Optional executable for `naive doctor` to look for when there is no `command`. |
-| `capabilities` | Set `history`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
+| `capabilities` | Set `history`, `steer`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
 | `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
 | `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state by default. Set `output` to a JSON filename or omit it for JSON on stdout. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
 
@@ -57,6 +57,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `submit(run, text, cwd, native_id, options)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
 | `history(native_id, done)` | Complete with `done(turns)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
+| `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive displays accepted input and clears the unchanged draft. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
 
@@ -109,7 +110,7 @@ Store the run handle with its corresponding remote turn. The host binds the hand
 
 ### Transcript items
 
-Use one ID per item within a turn. The first event establishes its position. Later snapshots replace metadata in place. Set `kind` to `"message"` for assistant text. For other kinds, supply a nonempty `title` for the compact display. The optional `data` table holds JSON-compatible metadata. Keep output in `text`.
+Use one ID per item within a turn. The first event establishes its position. Later snapshots replace metadata in place. Set `kind` to `"message"` for assistant text and `"prompt"` for additional user messages in history. For other kinds, supply a nonempty `title` for the compact display. The optional `data` table holds JSON-compatible metadata. Keep output in `text`.
 
 ```lua
 run:item {

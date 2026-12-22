@@ -61,6 +61,10 @@ fn failure(action: Action, reason: String) -> Box<AgentEvent> {
                 reason,
             },
         },
+        Action::Steer { run, .. } => AgentEvent::Turn {
+            run,
+            change: Change::Steered(Err(reason)),
+        },
         Action::Interrupt(run) => AgentEvent::Turn {
             run,
             change: Change::Notice(reason),

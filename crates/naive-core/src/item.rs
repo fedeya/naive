@@ -17,6 +17,10 @@ pub struct ItemInfo {
 }
 
 impl ItemInfo {
+    pub fn is_tool(&self) -> bool {
+        !matches!(self.kind.as_str(), "message" | "prompt")
+    }
+
     pub fn message(status: ItemStatus) -> Self {
         Self {
             kind: "message".into(),

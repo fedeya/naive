@@ -455,7 +455,8 @@ fn paged_history_is_read_before_resuming_and_sending() {
     let first = p.receive(
         json!({"id":1,"result":{"data":[{"status":"completed","items":[
         {"type":"userMessage","content":[{"type":"text","text":"hello"}]},
-        {"type":"agentMessage","id":"msg","text":"world"}
+        {"type":"agentMessage","id":"msg","text":"world"},
+        {"type":"userMessage","id":"more","content":[{"type":"text","text":"follow up"}]}
     ]}],"nextCursor":"cursor"}}),
     );
     assert!(
@@ -471,6 +472,8 @@ fn paged_history_is_read_before_resuming_and_sending() {
     let saved = ws.get(session).unwrap();
     assert_eq!(saved.turns[0].prompt, "hello");
     assert_eq!(saved.turns[0].items[0].text, "world");
+    assert_eq!(saved.turns[0].items[1].info.kind, "prompt");
+    assert_eq!(saved.turns[0].items[1].text, "follow up");
     assert_eq!(
         saved.turns[1].status,
         Status::Finished(Outcome::Interrupted)
@@ -787,4 +790,38 @@ fn empty_output_clears_partials_and_unresolved_tools_stop_at_turn_end() {
     assert_eq!(items[0].info.status, ItemStatus::Declined);
     assert!(items[0].text.is_empty());
     assert_eq!(items[1].info.status, ItemStatus::Interrupted);
+}
+
+#[test]
+fn steer_requires_confirmation_for_the_same_turn() {
+    let (mut p, run) = starting();
+    assert!(p.0.capabilities.steer);
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let steer = || Action::Steer {
+        run,
+        text: "also test".into(),
+    };
+    let output = p.command(steer());
+    assert!(
+        matches!(&output[..], [Output::Send(request)] if request == &json!({
+            "id":3,"method":"turn/steer","params":{
+                "threadId":"a","expectedTurnId":"current","input":[{"type":"text","text":"also test"}]
+            }
+        }))
+    );
+    for msg in [
+        json!({"id":3,"error":{"code":-32600,"message":"rejected"}}),
+        json!({"id":4,"result":{"turnId":"other"}}),
+    ] {
+        assert!(
+            matches!(&p.receive(msg)[..], [Output::Event(AgentEvent::Turn {
+            run: id, change: Change::Steered(Err(_))
+        })] if *id == run)
+        );
+        assert!(matches!(&p.command(steer())[..], [Output::Send(_)]));
+    }
+    let output = p.receive(json!({"id":5,"result":{"turnId":"current"}}));
+    assert!(matches!(&output[..], [Output::Event(AgentEvent::Turn {
+        run: id, change: Change::Steered(Ok(()))
+    })] if *id == run));
 }
