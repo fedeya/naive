@@ -145,6 +145,24 @@ fn one_callback_can_set_several_options() {
 }
 
 #[test]
+fn shared_defaults_cover_every_backend_and_its_own_values_win() {
+    let config = parse(
+        r#"
+        naive.backends.setup("claude", { permissions = "plan" })
+        naive.backends.setup("*", { permissions = "full", reasoning = "high" })
+        naive.backends.setup("codex", { reasoning = "low" })
+        "#,
+    )
+    .unwrap();
+    let value = |backend: &str, id: &str| config.backends.options[backend][id].clone();
+    assert_eq!(value("codex", "permissions"), "full");
+    assert_eq!(value("codex", "reasoning"), "low");
+    assert_eq!(value("claude", "permissions"), "plan");
+    assert_eq!(value("claude", "reasoning"), "high");
+    assert_eq!(config.backends.options.len(), 2);
+}
+
+#[test]
 fn unknown_settings_are_reported() {
     for (source, expected) in [
         (r#"naive.backends.setup("codx", {})"#, "Unknown backend"),

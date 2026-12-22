@@ -26,6 +26,10 @@ pub struct Registry {
     providers: HashMap<String, Provider>,
 }
 
+/// The name that `naive.backends.setup` takes to cover every backend. It is not
+/// a valid backend ID.
+const EVERY: &str = "*";
+
 /// Values passed to `naive.backends.setup` while init.lua runs.
 #[derive(Default)]
 struct Defaults(HashMap<String, Settings>);
@@ -135,9 +139,17 @@ impl Registry {
         let mut names: Vec<_> = providers.keys().cloned().collect();
         names.sort();
         lua.set_app_data(Names(names));
-        let options = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
+        let mut options = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
+        let shared = options.remove(EVERY).unwrap_or_default();
         if let Some(name) = options.keys().find(|name| !providers.contains_key(*name)) {
             return Err(mlua::Error::runtime(format!("Unknown backend · {name}")));
+        }
+        // A backend's own values win, whichever call came first.
+        for name in providers.keys().filter(|_| !shared.is_empty()) {
+            let own = options.entry(name.clone()).or_default();
+            for (id, value) in &shared {
+                own.entry(id.clone()).or_insert_with(|| value.clone());
+            }
         }
         Ok(Self {
             default,

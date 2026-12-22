@@ -225,31 +225,24 @@ naive.g.backend = "claude"
 
 The prompt border shows what the next turn will use, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your account with each agent.
 
-| Codex permissions | Value | What Codex can do |
-|---|---|---|
-| Read only | `read-only` | Reads files. Asks before changing anything. |
-| Edit project | `workspace` | Edits files and runs commands inside the project. Asks for network access and other folders. This is the default. |
-| Full access | `full` | Runs without a sandbox and never asks. |
+Codex and Claude Code share the same names for permissions.
 
-| Claude Code permissions | Value | What Claude can do |
-|---|---|---|
-| Ask | `manual` | Reads files. Asks before edits and most commands. |
-| Edit project | `acceptEdits` | Edits files inside the project. Asks for most commands. |
-| Plan | `plan` | Proposes a plan and waits for your approval before changing anything. |
-| Auto | `auto` | Lets Claude Code check each action by itself. |
-| Full access | `bypassPermissions` | Never asks. |
+| Permissions | Value | Codex | Claude Code |
+|---|---|---|---|
+| Read only | `read-only` | Reads files. Asks before changing anything. | Reads files. Asks before edits and most commands. |
+| Edit project | `workspace` | Edits files and runs commands inside the project. Asks for network access and other folders. This is the default. | Edits files inside the project. Asks for most commands. |
+| Full access | `full` | Runs without a sandbox and never asks. | Never asks. |
+| Plan | `plan` | Not available. | Proposes a plan and waits for your approval before changing anything. |
+| Auto | `auto` | Not available. | Checks each action by itself. |
 
-The rules in your Claude Code settings still apply. Its commands run without a sandbox unless you enable the one in Claude Code.
+The rules in your Claude Code settings still apply. Claude's commands run without a sandbox unless you enable the one in Claude Code.
 
-Set your own defaults in `init.lua`. Each entry is optional.
+Set your own defaults in `init.lua`. Each entry is optional. `"*"` covers every agent, and the values for a single agent take priority over it.
 
 ```lua
-naive.backends.setup("codex", {
-  model = "gpt-6.2-sol",
-  reasoning = "high",
-  permissions = "workspace",
-})
-naive.backends.setup("claude", { model = "opus", permissions = "acceptEdits" })
+naive.backends.setup("*", { reasoning = "high", permissions = "workspace" })
+naive.backends.setup("codex", { model = "gpt-6.2-sol" })
+naive.backends.setup("claude", { model = "opus", permissions = "plan" })
 ```
 
 A session follows these defaults until you choose a value for it. Without a default, the model and reasoning come from the configuration of each agent, and so do the permissions for Claude Code. If a model lacks the chosen reasoning level, Naive uses the next valid default. Naive sends these values with every turn, so they take priority over a project's own settings for Codex or Claude Code. [Other backends](docs/backends.md#session-options) can publish their own options.
