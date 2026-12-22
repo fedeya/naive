@@ -116,9 +116,9 @@ The proposed [Lua UI](ui.md) will read a consistent view of the model. Plugin ac
 
 ## Sending a draft while switching projects
 
-1. You press Enter in A. The update captures A's session ID, draft revision, text, and context under a new request ID. The host sends that snapshot.
+1. You press Enter in A. The update captures A's session ID, draft revision, text, and context under a new request ID. The editor clears and the transcript shows the pending prompt as the host sends that snapshot.
 2. You focus B and start typing. A receives a delta. The adapter routes it by connection, thread, turn, and item. A's activity indicator can change while B keeps focus.
-3. A's acknowledgment arrives. Only clear A's draft if its revision still matches the submitted revision. Preserve any newer edits, including edits that happen to restore the original text. On failure, preserve the draft and report the error without retrying automatically.
+3. A's acknowledgment arrives. Remove the pending label in A. On failure, restore the submitted text only if the draft revision has not changed. Preserve newer edits, including edits that happen to restore the original text. Never retry automatically.
 
 ## When to draw
 

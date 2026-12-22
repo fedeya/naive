@@ -57,7 +57,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `submit(run, text, cwd, native_id, options)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
 | `history(native_id, done, cursor, limit)` | Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
-| `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive displays accepted input and clears the unchanged draft. |
+| `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive shows the pending message immediately and updates its status in place. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
 
@@ -106,7 +106,7 @@ The [Codex options](../runtime/lua/naive/backends/codex/options.lua) read `confi
 
 Store the run handle with its corresponding remote turn. The host binds the handle to one local session and turn. `run.session` is a numeric local ID. Keep different sessions independent while responses interleave.
 
-- Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment can clear the original draft. A changed draft survives.
+- Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment removes the pending label from the prompt. The editor is already available for the next draft.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
 - Publish a [transcript item](#transcript-items) with `run:item(snapshot)`.
 - Use [interactive requests](#interactive-requests) to offer a choice during a turn.

@@ -147,7 +147,7 @@ impl Vim {
 
     pub fn sync(&mut self, text: &str) {
         if self.state.text != text {
-            // Acknowledgment or an external edit starts a new undo history.
+            // Submission or an external edit starts a new undo history.
             *self = Self::default();
             self.state.text = text.into();
             self.state.at = text.len();

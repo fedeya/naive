@@ -94,6 +94,19 @@ impl Screen {
         };
         submission.run
     }
+
+    fn confirm(&mut self, run: naive_client::RunId) {
+        self.runtime.update(
+            &mut self.app,
+            Msg::Agent(AgentEvent::Turn {
+                run,
+                change: Change::Started(naive_client::ConversationRef {
+                    provider: "codex".into(),
+                    native_id: "local".into(),
+                }),
+            }),
+        );
+    }
 }
 
 #[test]
@@ -274,6 +287,7 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
     screen.app.default_backend = "codex".into();
     screen.app.open("/work".into());
     let run = screen.start("Check this");
+    screen.confirm(run);
     for change in [
         Change::Final {
             item: "reply".into(),
@@ -324,6 +338,7 @@ fn lua_can_restyle_the_same_terminal_without_replacing_the_editor() {
 fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
     let mut screen = Screen::new();
     let run = screen.start("First line\nsecond line");
+    screen.confirm(run);
     for (delta, reply) in [("He", "He"), ("llo", "Hello")] {
         screen.runtime.update(
             &mut screen.app,
@@ -547,21 +562,78 @@ async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
 }
 
 #[test]
+fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
+    let mut screen = Screen::new();
+    let session = screen.app.current().unwrap().id;
+    screen.app.dispatch(Command::Insert);
+    screen.app.dispatch(Command::SetDraft {
+        session,
+        text: "Inspect".into(),
+    });
+    let (hits, _) = screen.render(60);
+    let enter = Event::Key(KeyEvent::from(KeyCode::Enter));
+    let cmd = input::command(&screen.app, &hits, &mut PendingKeys::default(), &enter).unwrap();
+    let update = screen.runtime.update(&mut screen.app, Msg::Command(cmd));
+    assert!(update.redraw);
+    let Effect::Agent(Action::Submit(submission)) = update.effect else {
+        panic!()
+    };
+    let run = submission.run;
+    let (_, lines) = screen.render(60);
+    let prompt = lines
+        .iter()
+        .position(|row| row.contains("Inspect"))
+        .unwrap();
+    assert!(lines[prompt + 1].contains("Sending…"), "{lines:?}");
+    assert_eq!(lines.join("").matches("Inspect").count(), 1);
+    assert!(screen.app.current().unwrap().draft.is_empty());
+    assert_eq!(screen.app.saved_state().sessions[0].draft, "Inspect");
+
+    let event = |change| Msg::Agent(AgentEvent::Turn { run, change });
+    screen.confirm(run);
+    let (_, lines) = screen.render(60);
+    assert!(!lines.join("").contains("Sending…"));
+    assert!(screen.app.saved_state().sessions[0].draft.is_empty());
+
+    screen.app.update(Msg::BackendCapabilities(
+        "codex".into(),
+        naive_client::Capabilities {
+            history: true,
+            interrupt: true,
+            steer: true,
+            respond: true,
+        },
+    ));
+    screen.app.dispatch(Command::SetDraft {
+        session,
+        text: "Check tests".into(),
+    });
+    assert!(matches!(
+        screen.app.dispatch(Command::SubmitDraft(session)),
+        Effect::Agent(Action::Steer { .. })
+    ));
+    let (_, lines) = screen.render(60);
+    let follow = lines
+        .iter()
+        .position(|row| row.contains("Check tests"))
+        .unwrap();
+    assert!(lines[follow + 1].contains("Sending…"));
+    screen.runtime.update(
+        &mut screen.app,
+        event(Change::Steered(Err("Rejected".into()))),
+    );
+    let (_, lines) = screen.render(60);
+    assert!(lines[follow + 1].contains("Send failed"), "{lines:?}");
+    assert_eq!(screen.app.current().unwrap().draft, "Check tests");
+}
+
+#[test]
 fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect");
     let (_, lines) = screen.render(24);
-    assert!(!lines.join("").contains("sending"));
-    screen.runtime.update(
-        &mut screen.app,
-        Msg::Agent(AgentEvent::Turn {
-            run,
-            change: Change::Started(naive_client::ConversationRef {
-                provider: "codex".into(),
-                native_id: "local".into(),
-            }),
-        }),
-    );
+    assert!(lines.join("").contains("Sending…"));
+    screen.confirm(run);
     for width in [24, 60] {
         let (hits, lines) = screen.render(width);
         let (target, _) = hits

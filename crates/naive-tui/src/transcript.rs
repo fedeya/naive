@@ -34,7 +34,7 @@ struct Layout {
     rows: Vec<Row>,
     // Finished turns form an immutable prefix at this width.
     finished: usize,
-    prompt_end: Option<usize>,
+    prompt: Option<(ItemStatus, std::ops::Range<usize>)>,
     // Revision and row count per active item.
     active: Vec<(u64, usize)>,
     tools: BTreeSet<Anchor>,
@@ -87,7 +87,15 @@ impl Layout {
         }
         self.used = true;
         for (turn_index, turn) in session.turns.iter().enumerate().skip(self.finished) {
-            let mut start = *self.prompt_end.get_or_insert_with(|| {
+            if let Some((status, range)) = &self.prompt
+                && *status != turn.prompt_status
+            {
+                self.rows.truncate(range.start);
+                self.active.clear();
+                self.prompt = None;
+            }
+            let (_, range) = self.prompt.get_or_insert_with(|| {
+                let start = self.rows.len();
                 let anchor = Anchor {
                     turn: turn_index,
                     item: 0,
@@ -97,14 +105,15 @@ impl Layout {
                 message(
                     &mut self.rows,
                     anchor,
-                    "prompt",
+                    Some(turn.prompt_status),
                     &turn.prompt,
                     gap,
                     width,
                     ui,
                 );
-                self.rows.len()
+                (turn.prompt_status, start..self.rows.len())
             });
+            let mut start = range.end;
             for (index, item) in turn.items.iter().enumerate() {
                 let anchor = Anchor {
                     turn: turn_index,
@@ -131,7 +140,7 @@ impl Layout {
             }
             if !turn.active() {
                 self.finished += 1;
-                self.prompt_end = None;
+                self.prompt = None;
                 self.active.clear();
             }
         }
@@ -181,17 +190,17 @@ impl Geometry {
 fn message(
     rows: &mut Vec<Row>,
     anchor: Anchor,
-    kind: &str,
+    prompt: Option<ItemStatus>,
     text: &str,
     gap: usize,
     width: u16,
     ui: &impl Workspace,
 ) {
     let theme = ui.theme();
-    let style = if kind == "prompt" {
-        &theme.prompt
+    let (kind, style) = if prompt.is_some() {
+        ("prompt", &theme.prompt)
     } else {
-        &theme.message
+        ("message", &theme.message)
     };
     let geometry = Geometry::new(style, width);
     let lines = ui
@@ -218,8 +227,21 @@ fn message(
         rows.push(row);
     }
     let end = rows.last().unwrap().anchor.offset + 1;
-    let after = end + usize::from(style.bottom);
-    rows.extend((end..after).map(|n| blank(n, Part::Padding)));
+    let delivery = match prompt {
+        Some(ItemStatus::Running) => Some("Sending…"),
+        Some(ItemStatus::Failed | ItemStatus::Declined) => Some("Send failed"),
+        Some(ItemStatus::Interrupted) => Some("Not confirmed"),
+        _ => None,
+    };
+    let mut padding = end;
+    if let Some(label) = delivery {
+        let mut row = blank(end, Part::Padding);
+        row.line = TextRow::muted(end, label.into());
+        rows.push(row);
+        padding += 1;
+    }
+    let after = (end + usize::from(style.bottom)).max(padding);
+    rows.extend((padding..after).map(|n| blank(n, Part::Padding)));
     rows.extend((after..after + usize::from(style.after)).map(|n| blank(n, Part::Gap)));
 }
 
@@ -236,7 +258,8 @@ fn append_item(
     ui: &impl Workspace,
 ) {
     if !item.info.is_tool() {
-        message(rows, anchor, &item.info.kind, &item.text, gap, width, ui);
+        let prompt = (item.info.kind == "prompt").then_some(item.info.status);
+        message(rows, anchor, prompt, &item.text, gap, width, ui);
         return;
     }
     let width = usize::from(width - 2 * gutter(&ui.theme(), width));
@@ -876,6 +899,10 @@ mod tests {
                 text: Some(format!("/app/a.rs\n@@ -0,0 +1,40 @@\n{added}")),
             }))
         };
+        app.update(event(Change::Started(naive_client::ConversationRef {
+            provider: "codex".into(),
+            native_id: "local".into(),
+        })));
         app.update(edit(ItemStatus::Running));
         app.update(event(Change::Delta {
             item: "reply".into(),
@@ -902,6 +929,6 @@ mod tests {
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", ""]);
+        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", "Sending…"]);
     }
 }
