@@ -55,7 +55,18 @@ local blocks = {
     background = "prompt", prefix = ui.span("› ", "muted", true),
     margin = 1, padding = 1, top = 1, bottom = 1, before = 1, after = 1,
   },
-  message = { margin = 2, before = 1 },
+  message = { margin = 2, before = 1, after = 1 },
 }
 
-return { register = register, renderers = renderers, formats = formats, blocks = blocks, gutter = 2 }
+-- One cell beside the interrupt action, even on narrow splits.
+---@type Naive.Line[]
+local frames = {}
+for i, dot in ipairs({ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }) do
+  frames[i] = { ui.span(dot, "accent") }
+end
+
+return {
+  register = register, renderers = renderers, formats = formats,
+  blocks = blocks, gutter = 2,
+  spinner = { interval = 90, frames = frames },
+}

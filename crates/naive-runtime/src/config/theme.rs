@@ -1,5 +1,5 @@
 use mlua::{Error, Lua, Result, Table};
-use naive_ui::{MessageStyle, Paint, Span, Theme};
+use naive_ui::{MessageStyle, Paint, Span, Spinner, Theme};
 
 fn colors(table: Table) -> Result<std::collections::HashMap<String, [u8; 3]>> {
     table
@@ -43,6 +43,24 @@ fn block(spec: Table) -> Result<MessageStyle> {
     })
 }
 
+fn spinner(spec: Table) -> Result<Spinner> {
+    let interval = spec.get::<u32>("interval")?;
+    let frames = spec
+        .get::<Table>("frames")?
+        .sequence_values()
+        .map(|frame| crate::workspace::line(frame?))
+        .collect::<Result<Vec<_>>>()?;
+    if interval < 16 || frames.is_empty() {
+        return Err(Error::runtime(
+            "A spinner needs at least one frame and an interval of at least 16 ms",
+        ));
+    }
+    Ok(Spinner {
+        interval: std::time::Duration::from_millis(interval.into()),
+        frames,
+    })
+}
+
 pub(super) fn parse(lua: &Lua) -> Result<Theme> {
     let api: Table = lua.globals().get("naive")?;
     let theme: Table = api.get::<Table>("ui")?.get("theme")?;
@@ -77,6 +95,10 @@ pub(super) fn parse(lua: &Lua) -> Result<Theme> {
     Ok(Theme {
         styles,
         backgrounds: colors(theme.get("backgrounds")?)?,
+        spinner: transcript
+            .get::<Option<Table>>("spinner")?
+            .map(spinner)
+            .transpose()?,
         gutter: transcript.get("gutter")?,
         prompt: block(blocks.get("prompt")?)?,
         message: block(blocks.get("message")?)?,

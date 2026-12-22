@@ -352,6 +352,56 @@ fn streaming_replies_have_one_gap_after_the_prompt_and_no_speaker_labels() {
 }
 
 #[test]
+fn a_single_gap_separates_replies_from_consecutive_tools() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    let read = |name: &str| {
+        Change::Item(ItemSnapshot {
+            id: name.into(),
+            info: ItemInfo {
+                kind: "command".into(),
+                status: ItemStatus::Completed,
+                title: format!("Read {name}"),
+                data: serde_json::json!({}),
+            },
+            text: None,
+        })
+    };
+    for change in [
+        Change::Final {
+            item: "intro".into(),
+            text: "Checking both files.".into(),
+        },
+        read("alpha"),
+        read("beta"),
+        Change::Final {
+            item: "reply".into(),
+            text: "Both match.".into(),
+        },
+    ] {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+        screen.render(60);
+    }
+    let (_, lines) = screen.render(60);
+    let rows: Vec<_> = lines[4..10].iter().map(|s| s.trim()).collect();
+    assert_eq!(
+        rows,
+        [
+            "Checking both files.",
+            "",
+            "▸ Read alpha",
+            "▸ Read beta",
+            "",
+            "Both match."
+        ]
+    );
+}
+
+#[test]
 fn a_full_conversation_leaves_a_gap_above_the_quiet_composer() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect the output");
@@ -467,6 +517,64 @@ async fn scrolling_tui() -> (App, Runtime, Tui, impl Fn(Event)) {
     tui.draw(&mut app, &mut runtime);
     let send = move |event| inputs.try_send(Input::Event(1, event)).ok().unwrap();
     (app, runtime, tui, send)
+}
+
+#[tokio::test]
+async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
+    use tokio::time::{Duration, timeout};
+    let (mut app, mut runtime, mut tui, _send) = scrolling_tui().await;
+    let run = app.current().unwrap().active_turn().unwrap().id;
+    assert!(tui.hits.redraw_at.is_some());
+    assert_eq!(
+        timeout(Duration::from_secs(1), tui.next_command(&mut app))
+            .await
+            .unwrap(),
+        None
+    );
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.redraw_at.is_some());
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Completed),
+        }),
+    );
+    tui.draw(&mut app, &mut runtime);
+    assert!(tui.hits.redraw_at.is_none());
+}
+
+#[test]
+fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    let (_, lines) = screen.render(24);
+    assert!(!lines.join("").contains("sending"));
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Started(naive_client::ConversationRef {
+                provider: "codex".into(),
+                native_id: "local".into(),
+            }),
+        }),
+    );
+    for width in [24, 60] {
+        let (hits, lines) = screen.render(width);
+        let (target, _) = hits
+            .targets
+            .iter()
+            .find(|(_, cmd)| *cmd == Command::Interrupt(run))
+            .unwrap();
+        let row = &lines[usize::from(target.y)];
+        let label = if width < 40 { "stop" } else { "interrupt" };
+        let prefix: String = row.chars().take(usize::from(target.x)).collect();
+        assert_eq!(prefix.trim().chars().count(), 1);
+        assert!(prefix.ends_with(' '));
+        assert!(row.trim_end().ends_with(label), "{row}");
+        assert!(!lines.join("").contains("working"));
+    }
 }
 
 #[tokio::test]
@@ -726,6 +834,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
             }),
         );
         let (hits, lines) = screen.render(120);
+        assert!(hits.redraw_at.is_none());
         let text = lines.join("");
         assert_eq!(text.matches("Review · Inspect changes").count(), 1);
         assert_eq!(text.matches("n Decline").count(), 1);
@@ -771,7 +880,9 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
                 change: Change::Resolved("check".into()),
             }),
         );
-        assert!(!screen.render(120).1.join("").contains("Inspect changes"));
+        let (hits, lines) = screen.render(120);
+        assert!(hits.redraw_at.is_some());
+        assert!(!lines.join("").contains("Inspect changes"));
     }
 }
 
@@ -805,6 +916,7 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     assert_eq!(text.matches("Item").count(), 3);
     assert!(text.contains("Test the dialog"));
     assert!(hits.panels.is_empty() && hits.interrupt.is_none());
+    assert!(hits.redraw_at.is_none());
     // The query and borders are inert. Clicking the sidebar dismisses without focusing it.
     let click = |column, row| {
         Event::Mouse(MouseEvent {

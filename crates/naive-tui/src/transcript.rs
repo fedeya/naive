@@ -2,7 +2,9 @@
 //! item, so wrapping at a different width never changes what the user selected.
 use std::collections::{BTreeSet, HashMap};
 
-use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
+use naive_client::{
+    Anchor, App, Binding, Command, Item, ItemStatus, RunId, Session, SessionId, WindowId,
+};
 use naive_ui::{MessageStyle, TextFormat, TextRow, Workspace};
 use ratatui::{
     Frame,
@@ -10,6 +12,7 @@ use ratatui::{
     style::Stylize,
     text::Line,
 };
+use tokio::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -18,7 +21,10 @@ use crate::{
 };
 
 #[derive(Default)]
-pub struct Transcripts(HashMap<(SessionId, u16), Layout>);
+pub struct Transcripts {
+    layouts: HashMap<(SessionId, u16), Layout>,
+    animation: Option<(RunId, Instant)>,
+}
 
 #[derive(Default)]
 struct Layout {
@@ -359,6 +365,12 @@ impl<'a> Rows<'a> {
 }
 
 impl Layout {
+    // Keep the gap cached for the next block, but don't draw it above the composer.
+    fn visible_rows(&self) -> &[Row] {
+        let end = self.rows.len().saturating_sub(trailing_gap(&self.rows));
+        &self.rows[..end]
+    }
+
     fn project(
         &mut self,
         session: &Session,
@@ -393,7 +405,7 @@ impl Layout {
                     r.anchor.turn == header.turn && r.anchor.item == header.item
                 });
         }
-        rows.push(&self.rows[from..]);
+        rows.push(&self.visible_rows()[from..]);
         (rows, &self.tools)
     }
 }
@@ -403,8 +415,31 @@ fn gutter(theme: &naive_ui::Theme, width: u16) -> u16 {
 }
 
 impl Transcripts {
+    // Use elapsed time so incoming tokens never speed up or postpone the spinner.
+    pub fn spinner_frame(
+        &mut self,
+        run: RunId,
+        spinner: &naive_ui::Spinner,
+        hits: &mut Hits,
+    ) -> usize {
+        if spinner.frames.len() == 1 {
+            return 0;
+        }
+        let now = Instant::now();
+        let (active, start) = self.animation.get_or_insert((run, now));
+        if *active != run {
+            *active = run;
+            *start = now;
+        }
+        let interval = spinner.interval.as_millis();
+        let elapsed = (now - *start).as_millis();
+        let remaining = interval - elapsed % interval;
+        hits.redraw_at = Some(now + std::time::Duration::from_millis(remaining as u64));
+        ((elapsed / interval) % spinner.frames.len() as u128) as usize
+    }
+
     pub fn finish_frame(&mut self) {
-        self.0.retain(|_, layout| {
+        self.layouts.retain(|_, layout| {
             layout
                 .bodies
                 .retain(|_, body| std::mem::take(&mut body.used));
@@ -430,7 +465,7 @@ impl Transcripts {
             return None;
         }
         let session = app.current()?;
-        let layout = self.0.entry((session.id, outer.width)).or_default();
+        let layout = self.layouts.entry((session.id, outer.width)).or_default();
         if !layout.used {
             layout.refresh(session, outer.width, ui);
         }
@@ -717,14 +752,14 @@ mod tests {
         let ui = bundled();
         let mut layout = Layout::default();
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 7);
-        let reply = layout.rows.last().unwrap().line.text.as_ptr();
+        assert_eq!(layout.visible_rows().len(), 7);
+        let reply = layout.visible_rows().last().unwrap().line.text.as_ptr();
         app.update(event(Change::Delta {
             item: "call".into(),
             text: "🍊".repeat(10000) + "\nfirst\nsecond\x1b\n",
         }));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 9);
+        assert_eq!(layout.visible_rows().len(), 9);
         assert_eq!(layout.rows[5].line.text, "  first");
         assert_eq!(layout.rows[6].line.text, "  second ");
         assert!(layout.rows.iter().all(|r| !r.line.text.contains('\x1b')));
@@ -736,7 +771,7 @@ mod tests {
         );
         app.update(tool(ItemStatus::Failed, Some("error".into())));
         layout.refresh(app.current().unwrap(), 40, &ui);
-        assert_eq!(layout.rows.len(), 8);
+        assert_eq!(layout.visible_rows().len(), 8);
         assert!(layout.rows[4].line.text.contains("failed"));
         assert_eq!(layout.rows[5].line.text, "  error");
         assert_eq!(layout.rows[7].line.text, "response");
@@ -850,7 +885,7 @@ mod tests {
         let mut layout = Layout::default();
         let mut texts = |app: &App| -> Vec<String> {
             layout.refresh(app.current().unwrap(), 40, &ui);
-            let rows = &layout.rows;
+            let rows = layout.visible_rows();
             assert!(rows.windows(2).all(|w| w[0].anchor < w[1].anchor));
             rows.iter().map(|r| r.line.text.clone()).collect()
         };
@@ -867,6 +902,6 @@ mod tests {
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", "", ""]);
+        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", ""]);
     }
 }

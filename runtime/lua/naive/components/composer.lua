@@ -15,9 +15,10 @@ return function(ctx)
     local fields = { conversation.agent(session.provider) }
     for _, option in ipairs(session.options) do fields[#fields + 1] = option.label end
     local left, right = {}, {}
-    if session.status ~= "done" then
+    local status = session.status
+    if status ~= "done" and status ~= "working" and status ~= "sending" then
       local icon = conversation.icon(session)
-      local text = icon.text .. " " .. session.status:gsub("_", " ")
+      local text = icon.text .. " " .. status:gsub("_", " ")
       if naive.str.width(fields[#fields]) + naive.str.width(text) + 2 > width then
         text = icon.text
       end

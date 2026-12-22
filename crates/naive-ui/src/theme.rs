@@ -7,9 +7,15 @@ use crate::Span;
 pub struct Theme {
     pub styles: HashMap<String, Paint>,
     pub backgrounds: HashMap<String, [u8; 3]>,
+    pub spinner: Option<Spinner>,
     pub gutter: u16,
     pub prompt: MessageStyle,
     pub message: MessageStyle,
+}
+
+pub struct Spinner {
+    pub interval: std::time::Duration,
+    pub frames: Vec<Vec<Span>>,
 }
 
 #[derive(Clone, Copy, Default)]

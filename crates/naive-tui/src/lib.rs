@@ -161,6 +161,7 @@ impl Tui {
     }
 
     pub fn draw(&mut self, app: &mut App, workspace: &mut impl naive_ui::Workspace) {
+        self.hits.redraw_at = None;
         if self.screen.is_empty() {
             // A half-typed sequence belongs to whoever left.
             self.cancel_prefix();
@@ -287,6 +288,11 @@ impl Tui {
                         {
                             return Some(Command::Prefetch(self.prefetch.take().unwrap().0));
                         }
+                        _ = sleep_until(self.hits.redraw_at.unwrap_or_else(Instant::now)),
+                            if self.hits.redraw_at.is_some() => {
+                                self.hits.redraw_at = None;
+                                return None;
+                            }
                         _ = sleep_until(self.preview_at.unwrap_or_else(Instant::now)),
                             if self.preview_at.is_some() =>
                         {
