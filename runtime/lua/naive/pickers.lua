@@ -85,8 +85,8 @@ function M.choose_session(sessions, header)
   table.sort(sessions, M.session_order)
 
   naive.ui.select(sessions, {
-    header = header, prompt = "Switch session", action = "open",
-    placeholder = "Title or project…", empty = "No matching session.",
+    prompt = header, action = "open", expanded = true,
+    placeholder = "Search by title or project…", empty = "No matching sessions.",
     search_detail = true,
     format_item = function(session)
       return conversation.title(session),

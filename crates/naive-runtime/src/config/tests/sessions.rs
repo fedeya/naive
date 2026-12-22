@@ -110,8 +110,53 @@ fn preview(runtime: &mut Runtime, app: &mut App) -> String {
 
 fn titles(runtime: &mut Runtime, app: &mut App) -> Vec<String> {
     let rows = shown(runtime, app).rows;
-    let title = |row: &String| row.chars().skip(3).take(6).collect();
-    rows.iter().map(title).collect()
+    rows.iter()
+        .step_by(2)
+        .map(|row| row.chars().skip(4).collect())
+        .collect()
+}
+
+#[test]
+fn session_search_keeps_its_size_and_moves_the_preview_on_resize() {
+    let (mut runtime, mut app, key) = restored(2);
+    run(&mut runtime, &mut app, key);
+    let wide = runtime.float(&mut app, 180, 48).unwrap();
+    assert!(wide.bounds.width > 140 && wide.bounds.height > 24);
+    let preview = |view: &naive_ui::FloatView| {
+        view.views.iter().find_map(|(area, node)| {
+            matches!(node, FloatNode::Text { wrap: true, .. }).then_some(*area)
+        })
+    };
+    assert!(preview(&wide).unwrap().x > 80);
+    filter(&mut runtime, &mut app, "project-2");
+    assert_eq!(
+        runtime.float(&mut app, 180, 48).unwrap().bounds,
+        wide.bounds
+    );
+    let narrow = runtime.float(&mut app, 80, 24).unwrap();
+    assert!(preview(&narrow).unwrap().y > narrow.bounds.y + 4);
+    let small = runtime.float(&mut app, 48, 14).unwrap();
+    assert!(preview(&small).is_none());
+    assert!(small.views.iter().any(|(_, node)| {
+        matches!(node, FloatNode::Text { clickable: true, lines, .. }
+            if lines.len() == 2 && lines[1].spans.iter().any(|s| s.text == "project-2" && s.bold))
+    }));
+}
+
+#[test]
+fn either_line_opens_the_same_session_after_scrolling() {
+    for row in [0, 1] {
+        let (mut runtime, mut app, key) = restored(20);
+        run(&mut runtime, &mut app, key);
+        for _ in 0..15 {
+            press(&mut runtime, &mut app, "<Down>");
+        }
+        let dialog = shown(&mut runtime, &mut app);
+        assert!(dialog.rows[0].ends_with("task 14"));
+        assert!(dialog.rows[1].contains("project-14"));
+        click(&mut runtime, &mut app, row);
+        assert_eq!(app.current().unwrap().id.index(), 13);
+    }
 }
 
 #[test]
@@ -749,7 +794,7 @@ fn side_question_uses_a_fresh_conversation_without_steering_the_parent() {
     command_line(&mut rt, &mut app, "parent");
     assert_eq!(active(&app), 1);
     command_line(&mut rt, &mut app, "children");
-    assert_eq!(shown(&mut rt, &mut app).rows.len(), 1);
+    assert_eq!(titles(&mut rt, &mut app).len(), 1);
     press(&mut rt, &mut app, "<CR>");
     assert_eq!(active(&app), 2);
     command_line(&mut rt, &mut app, "promote");

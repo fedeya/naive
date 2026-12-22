@@ -75,10 +75,33 @@ M.keys = {
   },
 }
 
+-- Keep room for the conversation even when there are only a few results.
+---@param ctx Naive.PickerContext
+---@return Naive.PickerLayout
+local function expanded_layout(ctx)
+  local columns = math.max(3, ctx.width - 2 * math.max(1, ctx.width // 24))
+  local height = math.max(5, ctx.height - 2 * math.max(1, ctx.height // 12))
+  local placement, size
+  if ctx.preview and columns >= 88 then
+    placement, size = "right", columns * 11 // 20
+  elseif ctx.preview and height >= 18 then
+    -- Leave whole pairs of lines for the list above the preview.
+    local items = math.min(math.max(1, ctx.total), (height - 4) // 4)
+    placement, size = "below", height - 4 - items * 2
+  end
+  return {
+    width = columns, height = height,
+    x = math.max(0, (ctx.width - columns) // 2),
+    y = math.max(0, (ctx.height - height) // 2),
+    preview = placement, preview_size = size,
+  }
+end
+
 -- Size the dialog for every row, so it holds still while the filter narrows them.
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
 function M.layout(ctx)
+  if ctx.expanded then return expanded_layout(ctx) end
   local rows = ctx.loading and ctx.height or math.max(1, ctx.total)
   local limit = math.max(5, math.min(ctx.height - 2, 24, math.max(12, ctx.height * 3 // 5)))
   local side = ctx.preview and ctx.width >= 100
@@ -256,16 +279,17 @@ end
 ---@param selected boolean
 ---@param columns integer
 ---@param label_width integer
+---@param stacked? boolean
 ---@return Naive.StyledLine
-function M.row(entry, selected, columns, label_width)
+function M.row(entry, selected, columns, label_width, stacked)
   ---@type Naive.StyledLine
   local line = {
-    ui.span(selected and "▌" or " ", "accent"),
+    ui.span((selected and "▌" or " ") .. (stacked and " " or ""), "accent"),
     entry.icon, ui.span(" "),
   }
   line.background = selected and "selected" or nil
-  local room = math.max(0, columns - 3)
-  local shows_detail = entry.detail ~= "" and room >= 42
+  local room = math.max(0, columns - (stacked and 5 or 3))
+  local shows_detail = not stacked and entry.detail ~= "" and room >= 42
   local label = naive.str.truncate(entry.label, shows_detail and label_width or room)
   highlight(line, label, entry, 0, "text", selected)
   if shows_detail then
@@ -281,18 +305,35 @@ function M.row(entry, selected, columns, label_width)
   return line
 end
 
+---@param entry Naive.PickerEntry
+---@param selected boolean
+---@param columns integer
+---@return Naive.StyledLine
+local function detail_row(entry, selected, columns)
+  ---@type Naive.StyledLine
+  local line = { ui.span(selected and "▌   " or "    ", "accent") }
+  line.background = selected and "selected" or nil
+  local detail = naive.str.truncate(entry.detail, math.max(0, columns - 5))
+  highlight(line, detail, entry, #fuzzy.chars(entry.label) + 1, "muted", false)
+  return line
+end
+
 ---@param ctx Naive.FloatContext
 ---@return Naive.FloatView
 function Picker:render(ctx)
   local opts, editing = self.opts, ctx.mode == "insert"
   ---@cast ctx Naive.PickerContext
   ctx.total, ctx.loading, ctx.preview = #self.items, self.loading, opts.preview ~= nil
+  ctx.expanded = opts.expanded == true
   local bounds = M.layout(ctx)
   local style = editing and "accent" or "info"
   local side, below = bounds.preview == "right", bounds.preview == "below"
   local size = bounds.preview_size or 0
   local columns = bounds.width - (side and size or 0) - 2
-  self.page = math.max(1, bounds.height - (below and size or 0) - 4)
+  local available = bounds.height - (below and size or 0) - 4
+  local stacked = ctx.expanded and available >= 2
+  local row_height = stacked and 2 or 1
+  self.page = math.max(1, available // row_height)
   self.top = math.max(1, math.min(self.top, self.selected, #self.matches - self.page + 1))
   self.top = math.max(self.top, self.selected - self.page + 1)
 
@@ -302,7 +343,9 @@ function Picker:render(ctx)
   local share = math.max((columns - 3) * 9 // 20, columns - 5 - self.detail_width)
   local label_width = math.min(self.label_width, share)
   for i = self.top, math.min(#self.matches, self.top + self.page - 1) do
-    rows[#rows + 1] = M.row(self.matches[i], i == self.selected, columns, label_width)
+    local entry, selected = self.matches[i], i == self.selected
+    rows[#rows + 1] = M.row(entry, selected, columns, label_width, stacked)
+    if stacked then rows[#rows + 1] = detail_row(entry, selected, columns) end
   end
   if #rows == 0 then
     rows = { { ui.span("   " .. (self.loading and "Loading…" or opts.empty or "No matches."), "muted") } }
@@ -344,7 +387,8 @@ function Picker:render(ctx)
       ui.rule(),
       ui.text(rows, {
         on_click = function(row)
-          local index = self.top + row - 1
+          if row > #rows then return end
+          local index = self.top + (row - 1) // row_height
           if not self.matches[index] then return end
           self:select(index)
           self:confirm()
@@ -360,7 +404,18 @@ function Picker:render(ctx)
     local inner = math.max(1, (side and size or bounds.width) - 4)
     self.preview_page = math.max(1, (side and bounds.height or size) - 2)
     local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
-    self.preview_top = math.min(self.preview_top, M.overflow(lines, inner, self.preview_page))
+    local overflow = M.overflow(lines, inner, self.preview_page)
+    self.preview_top = math.min(self.preview_top, overflow)
+    local heading = "Preview"
+    local scroll_hint
+    if ctx.expanded and item ~= nil then
+      heading = naive.str.truncate(self.matches[self.selected].label, inner)
+      local mode = editing and "i" or "n"
+      if overflow > 0 and self:mapping(mode, "<C-b>") == "preview_up"
+          and self:mapping(mode, "<C-f>") == "preview_down" then
+        scroll_hint = { ui.span(" Ctrl-b/f", "text"), ui.span(" scroll ", "muted") }
+      end
+    end
     local preview = ui.frame {
       ui.row {
         ui.text("", { width = 1 }),
@@ -370,7 +425,8 @@ function Picker:render(ctx)
         }),
         ui.text("", { width = 1 }),
       },
-      title = { ui.span(" Preview ", "muted") }, style = "muted",
+      title = { ui.span(" " .. heading .. " ", ctx.expanded and "info" or "muted", ctx.expanded) },
+      footer = scroll_hint, style = "muted",
     }
     if side then
       preview.width = size
