@@ -122,17 +122,25 @@ local function decode(lines)
   for line in lines do
     -- Most lines are bookkeeping. Skip them without decoding.
     if line:find('"type":"user"', 1, true) or line:find('"type":"assistant"', 1, true)
+        or line:find('"type":"queued_command"', 1, true)
         or line:find('"subtype":"local_command"', 1, true) then
       local entry = worker.json.decode(line) --[[@as Naive.ClaudeMessage?]]
       local id = entry and entry.uuid
       if entry and id and entry.subtype == "local_command" then
         answer(id, entry.content)
-      elseif entry and type(entry.message) == "table" and id and not seen[id]
+      elseif entry and id and not seen[id]
           and not (entry.isSidechain == true or entry.isMeta == true or entry.isCompactSummary == true) then
         seen[id] = true
-        if entry.type == "assistant" and worker.json.is_array(entry.message.content) then
+        local attachment = entry.attachment
+        if turn and entry.type == "attachment" and attachment and attachment.type == "queued_command"
+            and attachment.commandMode == "prompt" and tools.str(attachment.prompt) then
+          turn.items[#turn.items + 1] = {
+            id = attachment.source_uuid or id, kind = "prompt", status = "completed", text = attachment.prompt,
+          }
+        elseif entry.type == "assistant" and type(entry.message) == "table"
+            and worker.json.is_array(entry.message.content) then
           assistant(entry)
-        elseif entry.type == "user" then
+        elseif entry.type == "user" and type(entry.message) == "table" then
           user(entry)
         end
       end

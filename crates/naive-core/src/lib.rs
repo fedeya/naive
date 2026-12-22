@@ -372,6 +372,10 @@ impl Workspace {
         self.sessions.get_mut(id.0)?.submit()
     }
 
+    pub fn steer(&mut self, id: SessionId) -> Option<Action> {
+        self.sessions.get_mut(id.0)?.steer()
+    }
+
     /// Reserve a single reply until the provider resolves it or dispatch fails.
     pub fn respond(&mut self, response: Response) -> Option<Action> {
         let turn = self

@@ -7,6 +7,7 @@
 {"type":"user","uuid":"r1","toolUseResult":{"filePath":"/app/notes.txt","structuredPatch":[{"oldStart":7,"oldLines":1,"newStart":7,"newLines":1,"lines":["-a","+b"]}]},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"updated"}]}}
 {"type":"user","uuid":"r2","toolUseResult":"Error","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"The user declined this action."}]}}
 {"type":"assistant","uuid":"s1","isSidechain":true,"message":{"id":"side","content":[{"type":"text","text":"from a subagent"}]}}
+{"type":"attachment","uuid":"attach","attachment":{"type":"queued_command","commandMode":"prompt","source_uuid":"steer","prompt":"skip the build"}}
 {"type":"assistant","uuid":"a5","message":{"id":"m2","content":[{"type":"text","text":"Done"}]}}
 {"type":"assistant","uuid":"a5","message":{"id":"m2","content":[{"type":"text","text":"Done"}]}}
 {"type":"user","uuid":"n1","promptSource":"system","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>build finished</task-notification>"}}

@@ -210,6 +210,7 @@ async fn history_reads_what_claude_code_saved() {
                 "/app/notes.txt\n@@ -7,1 +7,1 @@\n-a\n+b"
             ),
             ("t2", ItemStatus::Declined, ""),
+            ("steer", ItemStatus::Completed, "skip the build"),
             ("m2:1", ItemStatus::Completed, "Done"),
             ("m3:1", ItemStatus::Completed, "The build passed"),
             ("p1", ItemStatus::Completed, "First plan"),

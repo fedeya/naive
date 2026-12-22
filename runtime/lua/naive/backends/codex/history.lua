@@ -6,12 +6,21 @@ local edit = require("naive.backends.codex.edit")
 ---@return Naive.HistoricalTurn?
 local function decode(turn)
   if not worker.json.is_array(turn.items) then return nil end
-  ---@type string[], Naive.ItemSnapshot[]
-  local prompts, items = {}, {}
-  for _, item in ipairs(turn.items) do
+  ---@type string?, Naive.ItemSnapshot[]
+  local prompt, items = nil, {}
+  for index, item in ipairs(turn.items) do
     if item.type == "userMessage" and type(item.content) == "table" then
+      local parts = {}
       for _, part in ipairs(item.content) do
-        if type(part.text) == "string" then prompts[#prompts + 1] = part.text end
+        if type(part.text) == "string" then parts[#parts + 1] = part.text end
+      end
+      local text = table.concat(parts, "\n")
+      if not prompt then
+        prompt = text
+      elseif text ~= "" then
+        items[#items + 1] = {
+          id = item.id or ("naive:steer:" .. index), kind = "prompt", status = "completed", text = text,
+        }
       end
     elseif item.type == "agentMessage" and type(item.id) == "string" and type(item.text) == "string" then
       items[#items + 1] = { id = item.id, kind = "message", status = "completed", text = item.text }
@@ -26,7 +35,7 @@ local function decode(turn)
   local status = turn.status
   if status ~= "completed" and status ~= "failed" then status = "interrupted" end
   return {
-    prompt = table.concat(prompts, "\n"), items = items, status = status,
+    prompt = prompt or "", items = items, status = status,
     error = type(turn.error) == "table" and turn.error.message or nil,
   }
 end

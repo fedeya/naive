@@ -23,7 +23,10 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
               *'"method":"thread/start"'*) reply '{"thread":{"id":"remote"}}' ;;
               *'"method":"turn/start"'*)
                 reply '{"turn":{"id":"turn"}}'
-                echo '{"method":"item/agentMessage/delta","params":{"threadId":"remote","turnId":"turn","itemId":"item","delta":"streamed"}}'
+                echo '{"method":"item/agentMessage/delta","params":{"threadId":"remote","turnId":"turn","itemId":"item","delta":"streamed"}}' ;;
+              *'"method":"turn/steer"'*)
+                reply '{"turnId":"turn"}'
+                echo '{"method":"item/agentMessage/delta","params":{"threadId":"remote","turnId":"turn","itemId":"after","delta":"continued"}}'
                 echo '{"method":"turn/completed","params":{"threadId":"remote","turn":{"id":"turn","status":"completed"}}}' ;;
               *) exit 2 ;;
             esac
@@ -52,7 +55,16 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     timeout(Duration::from_secs(5), async {
         while ws.get(id).unwrap().active_turn().is_some() || options.is_empty() {
             match events.recv().await.unwrap() {
-                Event::Agent(event) => assert!(ws.apply(event)),
+                Event::Agent(event) => {
+                    let streaming = matches!(&event, naive_core::AgentEvent::Turn {
+                        change: naive_core::Change::Delta { item, .. }, ..
+                    } if item == "item");
+                    assert!(ws.apply(event));
+                    if streaming {
+                        ws.set_draft(id, "Keep going".into());
+                        host.send("localtest", ws.steer(id).unwrap()).unwrap();
+                    }
+                }
                 Event::Disconnected(_, reason) => panic!("{reason}"),
                 Event::Options(name, published) => {
                     assert_eq!(name, "localtest");
@@ -60,7 +72,7 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
                 }
                 Event::Capabilities(name, caps) => {
                     assert_eq!(name, "localtest");
-                    assert!(caps.interrupt && caps.respond && caps.history);
+                    assert!(caps.interrupt && caps.steer && caps.respond && caps.history);
                 }
             }
         }
@@ -75,6 +87,9 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
     let turn = session.latest().unwrap();
     assert_eq!(turn.status, Status::Finished(Outcome::Completed));
     assert_eq!(turn.items[0].text, "streamed");
+    assert_eq!(turn.items[1].text, "Keep going");
+    assert_eq!(turn.items[2].text, "continued");
+    assert!(session.draft.is_empty());
 }
 
 #[tokio::test]

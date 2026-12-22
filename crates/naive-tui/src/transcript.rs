@@ -87,7 +87,7 @@ impl Layout {
                     item: index + 1,
                     offset: 0,
                 };
-                if item.info.kind != "message"
+                if item.info.is_tool()
                     && self.active.get(index).is_none_or(|v| v.0 != item.revision)
                 {
                     self.tools.insert(anchor);
@@ -126,8 +126,12 @@ fn append_item(
     ui: &impl Workspace,
 ) {
     let format = ui.transcript_format(&item.info.kind);
-    if item.info.kind == "message" {
-        let label = crate::view::backend_label(session.provider_or("Agent"));
+    if !item.info.is_tool() {
+        let label = if item.info.kind == "prompt" {
+            "You".into()
+        } else {
+            crate::view::backend_label(session.provider_or("Agent"))
+        };
         rows.push(Row::plain(anchor, label));
         rows.extend(body(anchor, &item.text, format, width));
         return;
@@ -342,7 +346,9 @@ impl Transcripts {
             let anchor = rows.get(n).anchor;
             if anchor.item != 0
                 && (anchor.offset == 0 || n == top)
-                && session.turns[anchor.turn].items[anchor.item - 1].info.kind != "message"
+                && session.turns[anchor.turn].items[anchor.item - 1]
+                    .info
+                    .is_tool()
             {
                 visible.push(Anchor {
                     offset: 0,
@@ -369,7 +375,9 @@ impl Transcripts {
                 (0, 0) => Line::from(label.fg(MINT).bold()),
                 (i, 0) => {
                     let item = &session.turns[row.anchor.turn].items[i - 1];
-                    if item.info.kind == "message" {
+                    if item.info.kind == "prompt" {
+                        Line::from(label.fg(MINT).bold())
+                    } else if item.info.kind == "message" {
                         Line::from(label.fg(LILAC).bold())
                     } else {
                         if state.is_some() {

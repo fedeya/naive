@@ -352,7 +352,7 @@ impl App {
                         | Command::Alternate
                 ) | Msg::Resolved(_, Ok(_))
                     | Msg::Agent(AgentEvent::Turn {
-                        change: Change::Started(_) | Change::Finished(_),
+                        change: Change::Started(_) | Change::Steered(Ok(())) | Change::Finished(_),
                         ..
                     })
                     | Msg::Agent(AgentEvent::History { result: Ok(_), .. })
@@ -702,6 +702,11 @@ impl App {
     }
 
     fn send(&mut self, id: SessionId) -> Effect {
+        if self.capabilities(id).is_some_and(|c| c.steer)
+            && let Some(action) = self.workspace.steer(id)
+        {
+            return Effect::Agent(action);
+        }
         let Some(mut submission) = self.workspace.submit(id) else {
             return Effect::None;
         };
@@ -1020,7 +1025,7 @@ impl App {
                         .current()
                         .and_then(|s| s.turns.get(target.turn))
                         .and_then(|t| t.items.get(target.item.checked_sub(1)?))
-                        .is_some_and(|item| item.info.kind != "message")
+                        .is_some_and(|item| item.info.is_tool())
                     && let Some(view) = self.panels.window_mut(window)
                     && view.resource == ResourceId::Conversation(session)
                 {
@@ -1132,6 +1137,66 @@ mod async_tests {
     fn event(app: &mut App, run: RunId, change: Change) -> bool {
         app.update(Msg::Agent(AgentEvent::Turn { run, change }))
             .redraw
+    }
+
+    #[test]
+    fn steer_keeps_the_turn_and_only_clears_the_acknowledged_draft() {
+        let mut app = App::default();
+        app.open("/a".into());
+        let run = send(&mut app, "start");
+        let provider = app.backend(run.session).to_owned();
+        event(
+            &mut app,
+            run,
+            Change::Started(ConversationRef {
+                provider: provider.clone(),
+                native_id: "thread".into(),
+            }),
+        );
+        edit(&mut app, "more");
+        assert_eq!(app.dispatch(Command::Submit), Effect::None);
+        app.update(Msg::BackendCapabilities(
+            provider,
+            Capabilities {
+                history: true,
+                interrupt: true,
+                respond: true,
+                steer: true,
+            },
+        ));
+        let steer = Effect::Agent(Action::Steer {
+            run,
+            text: "more".into(),
+        });
+        assert_eq!(app.dispatch(Command::Submit), steer);
+        assert_eq!(app.dispatch(Command::Submit), Effect::None);
+        event(&mut app, run, Change::Steered(Err("rejected".into())));
+        assert_eq!(app.current().unwrap().draft, "more");
+        assert_eq!(app.dispatch(Command::SubmitDraft(run.session)), steer);
+        edit(&mut app, "next");
+        event(&mut app, run, Change::Steered(Ok(())));
+        let session = app.current().unwrap();
+        assert_eq!(session.draft, "next");
+        let turn = session.active_turn().unwrap();
+        assert_eq!(turn.id, run);
+        assert_eq!(turn.items.len(), 1);
+        assert_eq!(turn.items[0].text, "more");
+        assert!(!turn.items[0].info.is_tool());
+        assert!(matches!(
+            app.dispatch(Command::Submit),
+            Effect::Agent(Action::Steer { .. })
+        ));
+        let update = app.update(Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Steered(Ok(())),
+        }));
+        assert!(update.persist);
+        assert!(app.current().unwrap().draft.is_empty());
+        edit(&mut app, "late");
+        app.dispatch(Command::Submit);
+        event(&mut app, run, Change::Finished(Outcome::Completed));
+        event(&mut app, run, Change::Steered(Ok(())));
+        assert_eq!(app.current().unwrap().draft, "late");
     }
 
     #[test]
