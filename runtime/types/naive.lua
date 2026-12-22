@@ -170,6 +170,7 @@
 ---@field str Naive.Strings
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript
+---@field quit fun() Leave the workspace as with the normal quit key.
 ---@field notify fun(message: string)
 ---@field system fun(command: string[], opts?: Naive.ProcessOptions, on_exit?: fun(result: Naive.ProcessResult)): Naive.Process Run a program without a shell or a terminal.
 

@@ -92,6 +92,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 
 | Normal mode | Action |
 |---|---|
+| `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `<leader>n` | Choose a project and start a new session in insert mode. You can also click **+ New session**. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Clicking the header also opens this picker. |
@@ -200,7 +201,7 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 
 ### Model, reasoning and permissions
 
-The prompt border shows what the next turn will use, such as `Codex · GPT-6.2-Sol · high · Edit project`. Press `<leader>am`, `<leader>ar` or `<leader>ap` to change it. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your Codex account.
+The prompt border shows what the next turn will use, such as `Codex · GPT-6.2-Sol · high · Edit project`. In normal mode, type `:set model=` to see available models. Choose one with the arrow keys and press `Enter`. You can also type a complete command such as `:set reasoning=high` or `:set permissions=workspace`. The direct shortcuts are `<leader>am`, `<leader>ar` and `<leader>ap`. The choice is saved with the session and applies from the next prompt. The models and their reasoning levels come from your Codex account.
 
 | Permissions | Value | What Codex can do |
 |---|---|---|

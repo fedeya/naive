@@ -214,6 +214,7 @@
 ---@field input fun(spec: Naive.Input): Naive.Node
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field window fun(spec: Naive.WindowSpec): Naive.Node
+---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float fun(spec: Naive.Float) Open a dialog, replacing the current one.
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.

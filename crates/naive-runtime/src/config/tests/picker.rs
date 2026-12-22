@@ -143,3 +143,47 @@ fn a_broken_dialog_closes_and_reports_the_error() {
         assert!(app.notice().unwrap().contains(expected));
     }
 }
+
+#[test]
+fn command_line_runs_lua_actions_without_a_session_and_shows_remapped_keys() {
+    let config = parse(
+        r#"
+        naive.g.mapleader = ","
+        local function greet() naive.notify("hello") end
+        require("naive.commands").add("hello", greet, "Say hello")
+        naive.keymap.set("n", "<leader>h", greet)
+        "#,
+    )
+    .unwrap();
+    let (mut rt, mut app) = (config.runtime, App::default());
+    let panel = window_key(&config.keymap, ":");
+    run(&mut rt, &mut app, panel.clone());
+    filter(&mut rt, &mut app, "hello");
+    let row = &shown(&mut rt, &mut app).rows[0];
+    assert!(row.contains("Say hello") && row.contains(",h"));
+    press(&mut rt, &mut app, "<Esc>");
+    assert!(app.float().is_none() && app.notice().is_none());
+
+    run(&mut rt, &mut app, panel);
+    filter(&mut rt, &mut app, "hello");
+    press(&mut rt, &mut app, "<CR>");
+    assert!(app.float().is_none());
+    assert_eq!(app.notice(), Some("hello"));
+}
+
+#[test]
+fn command_line_prefers_exact_names_and_quits_through_the_workspace() {
+    let config = parse(r#"require("naive.commands").add("s", function() end)"#).unwrap();
+    let (mut rt, mut app) = (config.runtime, App::default());
+    let panel = window_key(&config.keymap, ":");
+    run(&mut rt, &mut app, panel);
+    filter(&mut rt, &mut app, "s");
+    assert_eq!(labels(&shown(&mut rt, &mut app))[0], "s");
+    filter(&mut rt, &mut app, "set ");
+    assert!(shown(&mut rt, &mut app).rows[0].contains("Open a session"));
+    filter(&mut rt, &mut app, "quit!");
+    assert_eq!(press(&mut rt, &mut app, "<CR>"), Effect::None);
+    filter(&mut rt, &mut app, "quit");
+    assert_eq!(press(&mut rt, &mut app, "<CR>"), Effect::Quit);
+    assert!(app.float().is_none());
+}

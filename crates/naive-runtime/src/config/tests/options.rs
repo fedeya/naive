@@ -215,3 +215,47 @@ fn y_approves_only_requests_that_offer_it() {
     let effect = run(&mut rt, &mut app, approve);
     assert!(matches!(effect, Effect::Agent(Action::Respond(r)) if r.action == "approve"));
 }
+
+#[test]
+fn command_line_completes_settings_and_applies_only_on_enter() {
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/a".into());
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+
+    let panel = window_key(&config.keymap, ":");
+    run(&mut rt, &mut app, panel.clone());
+    filter(&mut rt, &mut app, "se");
+    press(&mut rt, &mut app, "<Tab>");
+    assert_eq!(app.float().unwrap().text, "set ");
+    let menu = shown(&mut rt, &mut app);
+    assert!(menu.title.contains("Commands"));
+    assert!(menu.rows[0].contains("model") && menu.rows[0].contains("large"));
+    filter(&mut rt, &mut app, "set mo");
+    press(&mut rt, &mut app, "<Tab>");
+    assert_eq!(app.float().unwrap().text, "set model=");
+    let choices = shown(&mut rt, &mut app);
+    assert!(choices.rows[0].contains("● large"));
+    press(&mut rt, &mut app, "<Down>");
+    press(&mut rt, &mut app, "<Tab>");
+    assert_eq!(app.float().unwrap().text, "set model=small");
+    assert!(app.current().unwrap().options.is_empty());
+    press(&mut rt, &mut app, "<CR>");
+    assert!(app.float().is_none());
+
+    run(&mut rt, &mut app, panel.clone());
+    filter(&mut rt, &mut app, "set reasoning=ultra");
+    press(&mut rt, &mut app, "<CR>");
+    assert!(shown(&mut rt, &mut app).rows[0].contains("No matching value"));
+    filter(&mut rt, &mut app, "set reasoning=high");
+    press(&mut rt, &mut app, "<CR>");
+    run(&mut rt, &mut app, panel);
+    filter(&mut rt, &mut app, "set permissions full");
+    press(&mut rt, &mut app, "<CR>");
+    let options = submit(&mut rt, &mut app);
+    assert_eq!(options["model"], "small");
+    assert_eq!(options["reasoning"], "high");
+    assert_eq!(options["permissions"], "full");
+}
