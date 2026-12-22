@@ -52,14 +52,14 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 5);
+    assert_eq!(panes.len(), 4);
     assert_eq!(
-        panes[1].bounds,
+        panes[0].bounds,
         Bounds {
             x: 0,
-            y: 1,
+            y: 0,
             width: 29,
-            height: 22
+            height: 23
         }
     );
     assert!(app.panels.get(old).is_none());
@@ -212,7 +212,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         run(runtime, &mut app, Command::FocusPanel(prompt));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 5);
+        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 4);
     }
 }
 
@@ -581,7 +581,7 @@ fn declarative_conversation_views_have_typed_resources_and_independent_defaults(
     app.open("/a".into());
     let session = app.current().unwrap().id;
     let panes = rt.compose(&mut app, 100, 20);
-    let (plan, live) = (panes[1].id, panes[2].id);
+    let (plan, live) = (panes[0].id, panes[1].id);
     assert_ne!(plan, live);
     let view = app.panels.window(plan).unwrap();
     assert_eq!(
@@ -602,7 +602,7 @@ fn declarative_conversation_views_have_typed_resources_and_independent_defaults(
     );
     rt.compose(&mut app, 55, 20);
     let panes = rt.compose(&mut app, 100, 20);
-    assert_eq!(panes[1].id, plan);
+    assert_eq!(panes[0].id, plan);
     assert_eq!(app.view_anchor(plan, session), None);
     assert!(app.notice().is_none());
 }

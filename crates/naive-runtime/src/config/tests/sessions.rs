@@ -161,7 +161,7 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
 
     let order = |runtime: &mut Runtime, app: &mut App| {
         let panes = runtime.compose(app, 100, 20);
-        let sidebar = panes[1].list.as_ref().unwrap();
+        let sidebar = panes[0].list.as_ref().unwrap();
         sidebar
             .rows
             .iter()

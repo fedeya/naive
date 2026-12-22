@@ -20,6 +20,7 @@ use crate::{
 };
 use naive_client::{
     App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Session, Setup, Status,
+    ViewState,
 };
 
 pub(crate) const AMBER: Color = Color::Rgb(255, 196, 118);
@@ -271,6 +272,7 @@ fn workspace(
     let panes = layout.compose(app, body.width, body.height);
     editors.prune(app);
     let mut status = None;
+    let mut has_header = false;
     let mut visual = false;
     let mut conversations = Vec::new();
     for pane in panes {
@@ -283,6 +285,7 @@ fn workspace(
             bounds.height,
         );
         if id == app.panels.header() {
+            has_header = true;
             header_line(frame, app, area);
             hits.targets.push((area, Command::Pick));
             continue;
@@ -346,27 +349,24 @@ fn workspace(
         }
     }
     let multiple = conversations.len() > 1;
+    let mut position = None;
     for (id, mut content) in conversations {
         if app.current().is_some() {
-            if let Some(view) = app.panels.window(id)
-                && (multiple || view.cursor.is_some() || view.zoomed)
-                && content.height >= 4
-            {
-                let [heading, rest] = Layout::vertical([Length(1), Fill(1)]).areas(content);
-                let title = &app.panels.get(id).unwrap().title;
-                let position = match (view.selection, view.cursor) {
-                    (Some(start), Some(end)) => {
-                        format!("turns {}–{}", start.min(end) + 1, start.max(end) + 1)
-                    }
-                    (_, Some(turn)) => format!("turn {}", turn + 1),
-                    _ if view.anchor.is_some() => "reading".into(),
-                    _ => "live".into(),
-                };
-                let zoom = if view.zoomed { " · zoom" } else { "" };
-                let label = format!("  {title} · {position}{zoom}");
-                let color = if id == app.panel() { NORMAL } else { TEXT };
-                frame.render_widget(Line::from(label).fg(color).bg(PANEL), heading);
-                content = rest;
+            if let Some(view) = app.panels.window(id) {
+                if content.height >= 4
+                    && (multiple || (status.is_none() && (view.cursor.is_some() || view.zoomed)))
+                {
+                    let [heading, rest] = Layout::vertical([Length(1), Fill(1)]).areas(content);
+                    let title = &app.panels.get(id).unwrap().title;
+                    let label = format!("  {title} · {}", window_position(view));
+                    let color = if id == app.panel() { NORMAL } else { TEXT };
+                    frame.render_widget(Line::from(label).fg(color).bg(PANEL), heading);
+                    content = rest;
+                } else if (!multiple || id == app.panel())
+                    && (view.cursor.is_some() || view.zoomed || view.anchor.is_some())
+                {
+                    position = Some(window_position(view));
+                }
             }
             transcript(frame, app, layout, content, id, hits, transcripts);
         } else {
@@ -375,8 +375,10 @@ fn workspace(
         }
     }
     transcripts.finish_frame();
-    if let Some(status) = status {
-        status_line(frame, app, status, visual);
+    if let Some(status) = status
+        && let Some(project) = status_line(frame, app, status, visual, has_header, position)
+    {
+        hits.targets.push((project, Command::Pick));
     }
 }
 
@@ -624,9 +626,33 @@ fn mode_style(mode: Mode, visual: bool) -> (&'static str, Color) {
     }
 }
 
-fn status_line(frame: &mut Frame, app: &App, area: Rect, visual: bool) {
-    let mode = app.float().map_or(app.mode(), |float| float.mode);
-    let (mode, color) = mode_style(mode, visual);
+fn window_position(view: &ViewState) -> String {
+    let mut position = match (view.selection, view.cursor) {
+        (Some(start), Some(end)) => format!("turns {}–{}", start.min(end) + 1, start.max(end) + 1),
+        (_, Some(turn)) => format!("turn {}", turn + 1),
+        _ if view.anchor.is_some() => "reading".into(),
+        _ => "live".into(),
+    };
+    if view.zoomed {
+        position.push_str(" · zoom");
+    }
+    position
+}
+
+fn project_path(directory: &std::path::Path) -> Line<'static> {
+    let short = std::env::home_dir()
+        .and_then(|home| directory.strip_prefix(home).ok())
+        .map(|tail| std::path::Path::new("~").join(tail));
+    let path = short.as_deref().unwrap_or(directory);
+    Line::from(path.to_string_lossy().replace(char::is_control, " ")).fg(TEXT)
+}
+
+fn status_details(
+    app: &App,
+    position: Option<String>,
+    color: Color,
+    available: usize,
+) -> Line<'static> {
     let pending = app
         .sessions()
         .iter()
@@ -635,28 +661,93 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect, visual: bool) {
                 && s.active_turn().is_some_and(|t| !t.requests.is_empty())
         })
         .count();
-    let alert = if pending > 0 {
-        format!("  {pending} awaiting input")
-    } else {
-        String::new()
+    let mut right = Line::default();
+    if pending > 0 {
+        let alert = format!("  {pending} awaiting input ");
+        if alert.len() <= available {
+            right.push_span(alert.fg(AMBER));
+        } else {
+            right.push_span(format!(" {pending} pending ").fg(AMBER));
+        }
+    }
+    if app.notice().is_some() {
+        return right;
+    }
+    let mut detail = |text: &str, tone| {
+        let span = format!("  {text} ").fg(tone);
+        if right.width() + span.width() <= available {
+            right.push_span(span);
+        }
     };
-    let mut line = Line::from(vec![
-        mode.fg(BG).bg(color).bold(),
-        alert.fg(AMBER),
-        "  ".into(),
-    ])
-    .bg(PANEL);
-    if app.current().is_some() && app.notice().is_none() {
-        let panel = app.panels.get(app.panel()).expect("registered focus");
-        line.push_span(panel.title.as_str().fg(color).bold());
-        line.push_span("   ");
+    if let Some(position) = position {
+        detail(&position, color);
     }
+    if let Some(panel) = app.panels.get(app.panel())
+        && app.current().is_some()
+        && !matches!(
+            panel.title.as_str(),
+            "Prompt" | "Transcript" | "Sessions" | "Requests" | "Terminal" | ""
+        )
+    {
+        detail(&panel.title, MUTED);
+    }
+    if !app.terminals().is_empty() {
+        detail(&format!("Terminals · {}", app.terminals().len()), SKY);
+    }
+    right
+}
+
+fn status_line(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    visual: bool,
+    has_header: bool,
+    position: Option<String>,
+) -> Option<Rect> {
+    let mode = app.float().map_or(app.mode(), |float| float.mode);
+    let (mode, color) = mode_style(mode, visual);
+    frame.render_widget(Block::new().bg(PANEL), area);
+    let [badge, rest] = Layout::horizontal([Length(mode.len() as u16), Fill(1)]).areas(area);
+    frame.render_widget(mode.fg(BG).bg(color).bold(), badge);
+
+    let project = match app.current() {
+        _ if has_header || app.notice().is_some() => Line::default(),
+        Some(session) => Line::from(format!("  #{}  ", session.id.index() + 1))
+            .fg(color)
+            .bold(),
+        None => Line::from("  Home").fg(TEXT),
+    };
+    // Keep the end of the directory visible before adding optional details.
+    let available = usize::from(rest.width).saturating_sub(project.width() + 6);
+    let right = status_details(app, position, color, available);
+    let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(rest);
+    frame.render_widget(right, details);
     if let Some(notice) = app.notice() {
-        line.push_span(notice.replace(char::is_control, " ").fg(TEXT));
-    } else if !app.terminals().is_empty() {
-        line.push_span(format!("Terminals · {}", app.terminals().len()).fg(SKY));
+        frame.render_widget(
+            format!("  {}", notice.replace(char::is_control, " ")).fg(TEXT),
+            left,
+        );
+        return None;
     }
-    frame.render_widget(line, area);
+    if has_header {
+        return None;
+    }
+    let [session, directory] =
+        Layout::horizontal([Length(project.width() as u16), Fill(1)]).areas(left);
+    frame.render_widget(project, session);
+    let path = app
+        .current()
+        .map(|s| project_path(&s.directory))
+        .unwrap_or_default();
+    let width = path.width().min(usize::from(directory.width)) as u16;
+    path_line(frame, path, directory);
+    Some(Rect::new(
+        left.x,
+        left.y,
+        session.width + width,
+        left.height,
+    ))
 }
 
 pub(super) fn backend_label(name: &str) -> String {
@@ -832,7 +923,7 @@ pub(super) mod tests {
                 assert_eq!(cell.symbol(), "R");
                 (cell.fg, cell.bg)
             };
-            assert_eq!(buffer[(2, 0)].fg, MINT);
+            assert_eq!(buffer[(2, 15)].bg, NORMAL);
             (colors(first), colors(second))
         };
         let active = (TEXT, BG);
@@ -906,7 +997,7 @@ pub(super) mod tests {
         use crossterm::event::KeyCode::Char;
         let mut app = App::default();
         app.open("/work".into());
-        let text = "a\nb\nc\nd\ne\nf\ng\nh\ni";
+        let text = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
         let first = app.panels.add_text("Notes", text);
         let second = app.panels.add_text("Notes", text);
         let hits = panel_hits(&mut app, 110);
@@ -1077,7 +1168,7 @@ pub(super) mod tests {
         let click = Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 1,
-            row: 4,
+            row: updated.panels[0].1.y + 3,
             modifiers: KeyModifiers::NONE,
         });
         assert!(send(&mut runtime, &mut app, &updated, click).persist);
@@ -1336,7 +1427,7 @@ pub(super) mod tests {
                     .chars()
                     .skip(usize::from(width) * usize::from(height - 1))
                     .collect();
-                assert_eq!(status.trim(), "NORMAL   Transcript");
+                assert_eq!(status.trim(), "NORMAL   #1  /a");
                 (hits, text)
             };
             let (base, _) = screen("");
@@ -1400,7 +1491,7 @@ pub(super) mod tests {
         let mut runtime = show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app, &mut runtime);
         // The mode shown is the one that receives the keys.
-        assert!(dialog.trim_end().ends_with("INSERT   Transcript"));
+        assert!(dialog.trim_end().ends_with("INSERT   #1  /app"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
         assert!(!dialog.contains("PICKER"));
