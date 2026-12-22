@@ -21,14 +21,17 @@ local function render(session, state)
   end
   local settled = session.stage == "settled"
   local icon = conversation.icon(session)
+  local padding = string.rep("  ", math.min(3, session.depth or 0))
+  local indent = session.parent and padding .. "↳ " or ""
   return {
     {
       ui.span(state.selected and "▸ " or session.active and "› " or "  ", "accent"),
+      ui.span(indent, "muted"),
       settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
       ui.span(conversation.title(session),
         session.active and "accent" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. session.project, "muted") },
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. session.project, "muted") },
   }
 end
 

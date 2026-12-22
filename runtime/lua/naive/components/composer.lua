@@ -1,3 +1,4 @@
+local side = require("naive.side")
 local ui = require("naive.ui")
 
 ---@param ctx Naive.Context
@@ -23,6 +24,7 @@ return function(ctx)
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
     ---@param text string
     on_submit = function(text)
+      if side.submit(id, text) then return end
       -- Picking up a settled session puts it back on the list.
       if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end
       naive.sessions.submit(id)

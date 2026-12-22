@@ -12,6 +12,35 @@ function M.by_activity(a, b)
   return a.id > b.id
 end
 
+-- Keep children with their parent within each stage. A child in a different
+-- stage stays visible even if its parent is folded under Settled.
+---@param sessions Naive.Session[]
+local function nested(sessions)
+  table.sort(sessions, M.by_activity)
+  local children = {}
+  for _, session in ipairs(sessions) do
+    if session.parent then children[session.parent] = {} end
+  end
+  if not next(children) then return sessions end
+  local present = {}
+  for _, session in ipairs(sessions) do present[session.id] = true end
+  local roots = {}
+  for _, session in ipairs(sessions) do
+    local list = session.parent and present[session.parent] and children[session.parent] or roots
+    list[#list + 1] = session
+  end
+  local rows = {}
+  local function append(list, depth)
+    for _, session in ipairs(list) do
+      session.depth = depth
+      rows[#rows + 1] = session
+      if children[session.id] then append(children[session.id], depth + 1) end
+    end
+  end
+  append(roots, 0)
+  return rows
+end
+
 ---Both lists follow the order of the sidebar.
 ---@param sessions Naive.Session[]
 ---@return Naive.Session[] open
@@ -23,9 +52,7 @@ function M.split(sessions)
     local list = session.stage == "settled" and settled or open
     list[#list + 1] = session
   end
-  table.sort(open, M.by_activity)
-  table.sort(settled, M.by_activity)
-  return open, settled
+  return nested(open), nested(settled)
 end
 
 ---The session under the cursor in the sidebar, or else the current one.

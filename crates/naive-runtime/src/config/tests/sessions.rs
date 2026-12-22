@@ -23,6 +23,8 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         updated_at: 0,
         options: Default::default(),
         backend: None,
+        uuid: naive_client::Uuid::now_v7(),
+        parent_uuid: None,
         stage: None,
         deleted: false,
     });
@@ -688,4 +690,124 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
     assert_eq!(s.turns[1].prompt, "recent");
     assert_eq!(s.summary.result, Some(naive_client::LastResult::Failed));
     assert!(!s.summary.unread());
+}
+
+fn composer(rt: &mut Runtime, app: &mut App, text: &str) -> Effect {
+    let session = app.current().unwrap().id;
+    rt.compose(app, 100, 24);
+    run(rt, app, Command::Insert);
+    run(
+        rt,
+        app,
+        Command::SetDraft {
+            session,
+            text: text.into(),
+        },
+    );
+    rt.compose(app, 100, 24);
+    run(rt, app, Command::Submit)
+}
+
+fn command_line(rt: &mut Runtime, app: &mut App, name: &str) -> Effect {
+    let panel = window_key(&parse("").unwrap().keymap, ":");
+    run(rt, app, panel);
+    filter(rt, app, name);
+    press(rt, app, "<CR>")
+}
+
+#[test]
+fn side_question_uses_a_fresh_conversation_without_steering_the_parent() {
+    let (mut rt, mut app, _) = restored(1);
+    let parent = app.current().unwrap().id;
+    let Effect::Agent(Action::Submit(task)) = composer(&mut rt, &mut app, "keep working") else {
+        panic!()
+    };
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: task.run,
+            change: Change::Started(conversation(1)),
+        }),
+    );
+    let effect = composer(&mut rt, &mut app, "/side why?\nexplain");
+    let Effect::Agent(Action::Submit(child)) = effect else {
+        panic!("{effect:?} {:?}", app.notice())
+    };
+    assert_eq!(child.conversation, None);
+    assert_ne!(child.run.session, parent);
+    assert_eq!(child.directory, task.directory);
+    assert!(child.text.starts_with("why?\nexplain"));
+    assert!(child.text.contains("User: hello"));
+    assert!(child.text.contains("Assistant: hi"));
+    assert!(child.text.contains("User: keep working"));
+    assert!(!child.text.contains("a long output"));
+    assert!(app.sessions()[0].draft.is_empty());
+    assert_eq!(app.sessions()[0].active_turn().unwrap().id, task.run);
+    assert_eq!(app.current().unwrap().parent, Some(parent));
+    assert_eq!(ids(&mut rt, &mut app), [1, 2]);
+    assert!(sidebar(&mut rt, &mut app)[1].1.contains('↳'));
+    command_line(&mut rt, &mut app, "parent");
+    assert_eq!(active(&app), 1);
+    command_line(&mut rt, &mut app, "children");
+    assert_eq!(shown(&mut rt, &mut app).rows.len(), 1);
+    press(&mut rt, &mut app, "<CR>");
+    assert_eq!(active(&app), 2);
+    command_line(&mut rt, &mut app, "promote");
+    assert_eq!(app.current().unwrap().parent, None);
+    assert_eq!(app.current().unwrap().active_turn().unwrap().id, child.run);
+}
+
+#[test]
+fn bare_side_opens_an_empty_prompt_and_preserves_unrelated_drafts() {
+    let (mut rt, mut app, _) = restored(1);
+    let parent = app.current().unwrap().id;
+    composer(&mut rt, &mut app, "/side");
+    assert_eq!(active(&app), 2);
+    assert!(app.current().unwrap().turns.is_empty());
+    assert!(app.current().unwrap().draft.is_empty());
+    assert_eq!(app.mode(), naive_client::Mode::Insert);
+    run(&mut rt, &mut app, Command::Focus(parent));
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session: parent,
+            text: "unfinished".into(),
+        },
+    );
+    command_line(&mut rt, &mut app, "side");
+    assert_eq!(active(&app), 3);
+    assert_eq!(app.sessions()[0].draft, "unfinished");
+    let Effect::Agent(Action::Submit(task)) = composer(&mut rt, &mut app, "/sideways") else {
+        panic!()
+    };
+    assert_eq!(task.text, "/sideways");
+    assert_eq!(app.sessions().len(), 3);
+}
+
+#[test]
+fn side_context_keeps_the_latest_unicode_characters_and_inherits_the_checkout() {
+    let (_, original, _) = restored(1);
+    let mut state = original.saved_state();
+    let source = &mut state.sessions[0];
+    source.project = Some("/work/root".into());
+    source.options.insert("model".into(), "small".into());
+    let (mut app, first) = App::restore(state);
+    let mut rt = parse("").unwrap().runtime;
+    run(&mut rt, &mut app, first);
+    let reply = "🍊".repeat(8100);
+    history(&mut rt, &mut app, 1, "old prompt", &reply);
+    let Effect::Agent(Action::Submit(submission)) = composer(&mut rt, &mut app, "/side why?")
+    else {
+        panic!("{:?}", app.notice())
+    };
+    assert_eq!(
+        submission.text.split_once("> ").unwrap().1,
+        "🍊".repeat(8000)
+    );
+    assert_eq!(submission.options["model"], "small");
+    assert_eq!(
+        app.current().unwrap().project(),
+        std::path::Path::new("/work/root")
+    );
 }

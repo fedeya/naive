@@ -8,7 +8,21 @@ On first launch, choose a project for a new session. Confirming a directory open
 
 The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
-The [default Lua sidebar](ui.md#lua-workspace) shows the most recently updated sessions first. Creating a session, editing its draft, or starting or finishing a turn moves it to the top. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity. Each entry shows activity, the session title, and the project. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+The [default Lua sidebar](ui.md#lua-workspace) shows children under their parent within each section. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity. Each entry shows activity, the session title, and the project. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+
+## Side chats
+
+Type `/side How does the parser handle empty input?` in the prompt and press Enter. Naive opens a child session and sends the question there. The parent can keep working. Both sessions use the same working directory, so changes to files are visible to both. The child starts with the same agent and option choices.
+
+The first prompt quotes up to 8,000 characters of recent messages from the last three turns, considering the latest 100 items. Tool output and reasoning are excluded. This starts a fresh conversation with the quoted text visible in its history. Replies stay in the child.
+
+Use `/side` alone to start with an empty prompt and no copied context. If you already have a draft, run `:side` in normal mode to keep it in the parent. Wait for checkout setup to finish before opening a side chat.
+
+- `:parent` returns to the immediate parent.
+- `:children` opens a picker with previews of direct children, including settled ones.
+- `:promote` makes the current session independent and keeps its own children.
+
+Deleting a parent makes its direct children independent. Settling a parent leaves its children in their current section.
 
 ## Clean up the sidebar
 

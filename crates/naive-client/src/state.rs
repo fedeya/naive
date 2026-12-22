@@ -2,7 +2,7 @@
 //! tasks, command queues, pending approvals or copies of provider messages.
 use std::path::PathBuf;
 
-use naive_core::Record;
+use naive_core::{Record, Uuid};
 
 use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
 
@@ -17,6 +17,8 @@ pub struct SavedState {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SavedSession {
+    pub uuid: Uuid,
+    pub parent_uuid: Option<Uuid>,
     pub directory: PathBuf,
     /// Absent when the session runs in the project itself.
     pub project: Option<PathBuf>,
@@ -75,10 +77,18 @@ impl App {
         (app, first)
     }
 
+    pub fn session_by_uuid(&self, uuid: Uuid) -> Option<SessionId> {
+        self.live_sessions().find(|s| s.uuid == uuid).map(|s| s.id)
+    }
+
     fn add(&mut self, record: SavedSession) -> SessionId {
+        let parent = record
+            .parent_uuid
+            .and_then(|uuid| self.session_by_uuid(uuid));
         let id = self.workspace.restore(
             record.directory,
             Record {
+                uuid: Some(record.uuid),
                 project: record.project,
                 pending: record.pending,
                 draft: record.draft,
@@ -89,6 +99,7 @@ impl App {
                 updated_at: record.updated_at,
                 options: record.options,
                 backend: record.backend,
+                parent,
                 stage: record.stage,
                 deleted: record.deleted,
             },
@@ -142,6 +153,10 @@ impl App {
                         updated_at: record.updated_at,
                         options: record.options,
                         backend: record.backend,
+                        uuid: Some(record.uuid),
+                        parent: record
+                            .parent_uuid
+                            .and_then(|uuid| self.session_by_uuid(uuid)),
                         stage: record.stage,
                         deleted: false,
                     },
@@ -292,6 +307,8 @@ impl App {
                     updated_at: s.updated_at,
                     options: s.options.clone(),
                     backend: s.backend.clone(),
+                    uuid: s.uuid,
+                    parent_uuid: s.parent.map(|id| self.sessions()[id.index()].uuid),
                     stage: s.stage.clone(),
                     deleted: s.deleted,
                     anchor: self.anchor(s.id),
@@ -346,6 +363,8 @@ mod tests {
                     updated_at: 0,
                     options: Settings::new(),
                     backend: None,
+                    uuid: Uuid::now_v7(),
+                    parent_uuid: None,
                     stage: None,
                     deleted: false,
                 }],

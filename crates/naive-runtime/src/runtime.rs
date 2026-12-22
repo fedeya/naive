@@ -519,7 +519,13 @@ impl Runtime {
         if pending.contains_key("quit")? {
             return Ok(app.dispatch(Command::Quit));
         }
-        let organized = !stages.is_empty() || !deleted.is_empty();
+        let promote = pending.get::<Option<usize>>("promote")?;
+        if let Some(id) = promote
+            && !app.promote(session_id(app, id)?)
+        {
+            return Ok(Effect::None);
+        }
+        let organized = promote.is_some() || !stages.is_empty() || !deleted.is_empty();
         if organized {
             self.scene.refresh();
         }
@@ -675,29 +681,41 @@ impl Runtime {
                     "Cannot open a directory and a dialog together",
                 ));
             }
-            let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
-                if argv.iter().any(|s| s.contains('\0'))
-                    || argv.first().is_some_and(String::is_empty)
-                {
-                    return Err(mlua::Error::runtime("Invalid terminal command"));
-                }
-                let split = open
-                    .get::<Option<String>>("split")?
-                    .map(|direction| TerminalSplit {
-                        target: app.panel(),
-                        side_by_side: direction == "right",
-                    });
-                OpenIntent::Terminal(argv, split)
-            } else if open.get::<bool>("create")? {
-                OpenIntent::Create {
-                    project: project_path(&open)?,
-                    backend: open.get("backend")?,
-                    prepare: open.get::<Option<bool>>("prepare")?.unwrap_or_default(),
-                }
+            if let Some(parent) = open.get::<Option<usize>>("inherit")? {
+                app.create_child(
+                    session_id(app, parent)?,
+                    open.get("prompt")?,
+                    open.get("consume")?,
+                )
             } else {
-                OpenIntent::Resume
-            };
-            app.resolve(open.get("path")?, intent)
+                let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
+                    if argv.iter().any(|s| s.contains('\0'))
+                        || argv.first().is_some_and(String::is_empty)
+                    {
+                        return Err(mlua::Error::runtime("Invalid terminal command"));
+                    }
+                    let split =
+                        open.get::<Option<String>>("split")?
+                            .map(|direction| TerminalSplit {
+                                target: app.panel(),
+                                side_by_side: direction == "right",
+                            });
+                    OpenIntent::Terminal(argv, split)
+                } else if open.get::<bool>("create")? {
+                    OpenIntent::Create {
+                        parent: open
+                            .get::<Option<usize>>("parent")?
+                            .map(|id| session_id(app, id))
+                            .transpose()?,
+                        project: project_path(&open)?,
+                        backend: open.get("backend")?,
+                        prepare: open.get::<Option<bool>>("prepare")?.unwrap_or_default(),
+                    }
+                } else {
+                    OpenIntent::Resume
+                };
+                app.resolve(open.get("path")?, intent)
+            }
         } else {
             acted = organized;
             Effect::None

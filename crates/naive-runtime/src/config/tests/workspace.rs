@@ -349,6 +349,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     let open = app.resolve(
         "/project".into(),
         naive_client::OpenIntent::Create {
+            parent: None,
             project: None,
             backend: None,
             prepare: false,

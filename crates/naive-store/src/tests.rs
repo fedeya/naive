@@ -33,6 +33,8 @@ fn two_projects() -> SavedState {
                 updated_at: 123456789,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: None,
+                uuid: naive_client::Uuid::now_v7(),
+                parent_uuid: None,
                 stage: Some("settled".into()),
                 deleted: false,
             },
@@ -51,6 +53,8 @@ fn two_projects() -> SavedState {
                 updated_at: 0,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: Some("other".into()),
+                uuid: naive_client::Uuid::now_v7(),
+                parent_uuid: None,
                 stage: None,
                 deleted: false,
             },
@@ -105,6 +109,14 @@ async fn version_two_adopts_migration_history_without_replaying_the_schema() {
     legacy_database(dir.path(), 2).await;
     let mut db = Store::open(dir.path()).await.unwrap();
     let state = db.load().await.unwrap();
+    assert_eq!(state.sessions[0].uuid.get_version_num(), 7);
+    assert_eq!(state.sessions[0].parent_uuid, None);
+    assert!(
+        sqlx::query("UPDATE sessions SET uuid=NULL WHERE id=0")
+            .execute(&mut db.connection)
+            .await
+            .is_err()
+    );
     assert_eq!(state.sessions[0].title.as_deref(), Some("Existing title"));
     assert_eq!(state.sessions[0].draft, "next draft");
     assert_eq!(
@@ -291,7 +303,7 @@ async fn switching_references_keeps_old_links_and_rolls_back_cross_session_bindi
     let mut db = Store::open(dir.path()).await.unwrap();
     let first = two_projects();
     db.save(&SavedState::default(), &first).await.unwrap();
-    let mut switched = two_projects();
+    let mut switched = db.load().await.unwrap();
     switched.sessions[0].conversation = Some(reference("another", "a"));
     db.save(&first, &switched).await.unwrap();
     assert_eq!(db.load().await.unwrap(), switched);
@@ -300,12 +312,12 @@ async fn switching_references_keeps_old_links_and_rolls_back_cross_session_bindi
         .await
         .unwrap();
     assert_eq!(count, 2);
-    let mut collision = two_projects();
+    let mut collision = db.load().await.unwrap();
     collision.sessions[0].draft.clear();
     collision.sessions[1].conversation = Some(reference("codex", "a"));
     assert!(db.save(&switched, &collision).await.is_err());
     assert_eq!(db.load().await.unwrap(), switched);
-    let mut detached = two_projects();
+    let mut detached = db.load().await.unwrap();
     detached.sessions[0].conversation = None;
     db.save(&switched, &detached).await.unwrap();
     assert_eq!(db.load().await.unwrap(), detached);
@@ -709,4 +721,54 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
         app.dispatch(first),
         Effect::Agent(Action::LoadHistory { limit: 1, .. })
     ));
+}
+
+#[tokio::test]
+async fn session_uuids_link_children_across_client_orders_promotion_and_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    let mut b = Client::open(dir.path()).await;
+    a.app.open("/a".into());
+    b.app.open("/b".into());
+    let parent = b.app.current().unwrap().id;
+    let uuid = b.app.current().unwrap().uuid;
+    assert_eq!(uuid.get_version_num(), 7);
+    b.app.create_child(parent, None, None);
+    let child = b.app.current().unwrap().id;
+    let child_uuid = b.app.current().unwrap().uuid;
+    assert_ne!(child_uuid, uuid);
+    a.save().await;
+    b.save().await;
+    a.sync().await;
+    b.sync().await;
+    let assert_link = |app: &App| {
+        let session = &app.sessions()[app.session_by_uuid(child_uuid).unwrap().index()];
+        assert_eq!(session.parent, Some(app.session_by_uuid(uuid).unwrap()));
+    };
+    assert_link(&a.app);
+    assert_link(&b.app);
+    assert_link(&Client::open(dir.path()).await.app);
+    assert!(b.app.promote(child));
+    b.save().await;
+    a.sync().await;
+    assert_eq!(a.app.sessions()[2].parent, None);
+    b.app.create_child(parent, None, None);
+    let second = b.app.current().unwrap().uuid;
+    b.edit(3, "keep me");
+    b.save().await;
+    a.sync().await;
+    assert!(b.app.delete(parent));
+    b.save().await;
+    a.sync().await;
+    let c = Client::open(dir.path()).await;
+    for app in [&a.app, &b.app, &c.app] {
+        assert!(app.session_by_uuid(uuid).is_none());
+        for key in [child_uuid, second] {
+            let session = &app.sessions()[app.session_by_uuid(key).unwrap().index()];
+            assert_eq!(session.parent, None);
+            if key == second {
+                assert_eq!(session.draft, "keep me");
+            }
+        }
+    }
 }

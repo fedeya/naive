@@ -36,6 +36,9 @@
 
 ---@class Naive.Session
 ---@field id Naive.SessionId
+---@field uuid string Stable UUIDv7 across clients and restarts.
+---@field parent? Naive.SessionId Direct parent in this client.
+---@field depth? integer Indentation assigned by the bundled session list.
 ---@field active boolean
 ---@field title? string
 ---@field preview? string
@@ -75,13 +78,23 @@
 ---@field conversation Naive.Conversation
 ---@field requests Naive.Request[]
 
+---@class Naive.CreateSession
+---@field cwd? string Omit with parent to inherit its checkout, agent and options.
+---@field parent? Naive.SessionId
+---@field project? string
+---@field backend? string
+---@field prepare? boolean
+---@field prompt? string Send on creation in an inherited checkout.
+---@field consume? string Clear this exact active parent draft on creation.
+
 ---@class Naive.Sessions
 ---@field list fun(): Naive.Session[] In creation order.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
----@field create fun(opts: {cwd: string, project?: string, backend?: string, prepare?: boolean}) Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
+---@field promote fun(id: Naive.SessionId) Remove the link to the parent.
+---@field create fun(opts: Naive.CreateSession) Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
 ---@field prepare fun(id: Naive.SessionId) Start the checkout source for a waiting session. Does nothing if already running or ready.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.

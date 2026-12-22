@@ -239,6 +239,11 @@ function naive.sessions.set_stage(id, name)
   table.insert(pending.stages, { id = session_id(id), name = name })
 end
 ---@param id Naive.SessionId
+function naive.sessions.promote(id)
+  request("promote", session_id(id))
+end
+
+---@param id Naive.SessionId
 function naive.sessions.delete(id)
   assert(pending, "call this function from an action callback")
   pending.deleted = pending.deleted or {}
@@ -253,10 +258,16 @@ local function check_backend(name)
   error("unknown backend: " .. tostring(name))
 end
 
----@param opts {cwd: string, project?: string, backend?: string, prepare?: boolean}
+---@param opts Naive.CreateSession
 function naive.sessions.create(opts)
+  local parent = opts.parent and session_id(opts.parent)
+  if not opts.cwd then
+    assert(parent and not (opts.project or opts.backend or opts.prepare), "expected a directory or a parent session")
+    return request("open", { inherit = parent, prompt = opts.prompt, consume = opts.consume })
+  end
+  assert(not (opts.prompt or opts.consume), "prompt and consume require an inherited directory")
   if opts.backend then check_backend(opts.backend) end
-  request("open", { path = opts.cwd, create = true, project = opts.project, backend = opts.backend, prepare = opts.prepare })
+  request("open", { path = opts.cwd, create = true, parent = parent, project = opts.project, backend = opts.backend, prepare = opts.prepare })
 end
 
 ---@param id Naive.SessionId
