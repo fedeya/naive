@@ -685,6 +685,13 @@ impl Runtime {
             app.open_float(float);
             self.float = Some(spec);
         }
+        if let Some(id) = pending.get::<Option<usize>>("prefetch")? {
+            app.set_picker_target(if id == 0 {
+                None
+            } else {
+                Some(session_id(app, id)?)
+            });
+        }
         // After the dialog, so that opening one keeps its own discovery alive.
         let effect = match discover {
             Some(done) => {

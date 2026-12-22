@@ -17,8 +17,9 @@ pub use windows::{Bounds, ViewState, WindowAction};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
-    ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
-    ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Status, Turn,
+    ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Outcome, Request,
+    RequestAction, ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Status,
+    Summary, Turn,
 };
 use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};
@@ -65,6 +66,7 @@ pub enum Command {
     Float(FloatId, FloatAction),
     Callback(usize),
     Focus(SessionId),
+    Prefetch(SessionId),
     FocusPanel(PanelId),
     ScrollPanel {
         panel: PanelId,
@@ -206,6 +208,9 @@ pub struct App {
     previous: Option<SessionId>,
     /// When each session last had focus, as a count of visits.
     visits: HashMap<SessionId, u64>,
+    history_cache: Vec<SessionId>,
+    picker_target: Option<SessionId>,
+    prefetching: Option<SessionId>,
     serial: u64,
     opening: Option<(u64, OpenIntent)>,
     /// Sessions whose directory Lua has to prepare.
@@ -467,6 +472,29 @@ impl App {
                         .workspace
                         .get(session)
                         .is_some_and(|s| s.conversation.is_none() && s.title.is_none());
+                let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
+                let mut prepended = 0;
+                if let AgentEvent::History { result, .. } = &event {
+                    if self.prefetching == Some(session) {
+                        self.prefetching = None;
+                    }
+                    if older {
+                        match result {
+                            Ok(turns) => prepended = turns.len(),
+                            Err(reason) if self.active == Some(session) => {
+                                self.notify(format!("Could not load older turns · {reason}"))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let finished = matches!(
+                    &event,
+                    AgentEvent::Turn {
+                        change: Change::Finished(_),
+                        ..
+                    }
+                );
                 let loaded = matches!(&event, AgentEvent::History { result: Ok(_), .. });
                 // A reload keeps earlier items in place, so only the first load
                 // has a saved position to translate.
@@ -475,11 +503,19 @@ impl App {
                     .get(session)
                     .is_some_and(|s| s.turns.is_empty());
                 let applied = self.workspace.apply(event);
+                if applied && self.active == Some(session) && (finished || loaded) {
+                    self.mark_current_read();
+                }
                 if applied && loaded {
-                    if first {
+                    if prepended > 0 {
+                        self.prepend_positions(session, prepended);
+                    } else if first {
                         self.resolve_anchor(session);
                     }
                     self.prune_views(session);
+                }
+                if applied && (finished || loaded) {
+                    self.touch_history(session);
                 }
                 redraw = applied && (visible || !content);
                 if initial && applied {
@@ -532,6 +568,7 @@ impl App {
                 if self.active.is_some_and(|id| self.backend(id) == provider) {
                     self.notice = Some(reason.clone());
                 }
+                self.mark_current_read();
                 self.offline.insert(provider, reason);
                 Effect::None
             }
@@ -609,6 +646,7 @@ impl App {
     fn forget(&mut self, id: SessionId) {
         self.workspace.delete(id);
         self.close_windows(id);
+        self.history_cache.retain(|&key| key != id);
         self.anchors.remove(&id);
         self.pending_anchor_ids.remove(&id);
         self.visits.remove(&id);
@@ -701,6 +739,7 @@ impl App {
         self.opening = None;
         self.scan = None;
         self.float = None;
+        self.picker_target = None;
     }
 
     pub fn open_float(&mut self, mut float: Float) {
@@ -809,6 +848,87 @@ impl App {
         self.visits.get(&id).copied().unwrap_or_default()
     }
 
+    pub fn set_picker_target(&mut self, session: Option<SessionId>) {
+        self.picker_target = session;
+    }
+
+    pub fn prefetch_target(&self) -> Option<SessionId> {
+        let id = if self.float.is_some() {
+            self.picker_target?
+        } else {
+            let panel = self.panels.get(self.panel())?;
+            if panel.key.as_deref() != Some("sessions") {
+                return None;
+            }
+            let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {
+                return None;
+            };
+            self.sessions()
+                .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
+                .id
+        };
+        let s = self.workspace.get(id)?;
+        (self.active != Some(id)
+            && s.outdated()
+            && !self.offline.contains_key(self.backend(id))
+            && !self
+                .prefetching
+                .and_then(|id| self.workspace.get(id))
+                .is_some_and(|s| s.history == History::Loading))
+        .then_some(id)
+    }
+
+    /// Keep recent conversations hot. Live sessions and the one on screen are pinned.
+    fn touch_history(&mut self, id: SessionId) {
+        const CAPACITY: usize = 8;
+        self.history_cache.retain(|&key| key != id);
+        self.history_cache.push(id);
+        while self.history_cache.len() > CAPACITY {
+            let Some(i) = self.history_cache.iter().position(|&key| {
+                Some(key) != self.active
+                    && self.workspace.get(key).is_none_or(|s| {
+                        !s.busy() && !s.loading_older && s.history != History::Loading
+                    })
+            }) else {
+                break;
+            };
+            let key = self.history_cache.remove(i);
+            let anchor = self.anchor(key);
+            let item = anchor
+                .and_then(|a| {
+                    self.workspace
+                        .get(key)?
+                        .turns
+                        .get(a.turn)?
+                        .items
+                        .get(a.item.checked_sub(1)?)
+                })
+                .map(|i| i.id.clone());
+            // A secondary split can be reading older turns while the primary follows output.
+            let positioned = anchor.is_some()
+                || self.panels.views_mut().any(|v| {
+                    v.resource == ResourceId::Conversation(key)
+                        && (v.anchor.is_some() || !v.expanded.is_empty())
+                });
+            if self.workspace.unload_history(key, positioned)
+                && let Some(item) = item
+            {
+                self.pending_anchor_ids.insert(key, item);
+            }
+        }
+    }
+
+    fn earlier(&mut self, id: SessionId, anchor: Option<Anchor>) -> Effect {
+        if self.active == Some(id)
+            && anchor.is_some_and(|a| a.turn < 3)
+            && !self.offline.contains_key(self.backend(id))
+            && let Some(action) = self.workspace.load_older(id)
+        {
+            return Effect::Agent(action);
+        }
+        Effect::None
+    }
+
     /// Read a conversation without focusing its session.
     pub fn load_history(&mut self, id: SessionId) -> Effect {
         if self.offline.contains_key(self.backend(id)) {
@@ -817,6 +937,12 @@ impl App {
         self.workspace
             .load_history(id)
             .map_or(Effect::None, Effect::Agent)
+    }
+
+    fn mark_current_read(&mut self) {
+        if let Some(s) = self.current() {
+            self.workspace.mark_read(s.id, s.summary.completed_at);
+        }
     }
 
     fn focus(&mut self, id: SessionId) -> Effect {
@@ -832,6 +958,8 @@ impl App {
             self.windows.visible.clear();
         }
         self.visit(id);
+        self.touch_history(id);
+        self.mark_current_read();
         self.panels
             .set_transcript(self.windows.last.get(&id).copied());
         self.focus_panel(
@@ -864,7 +992,9 @@ impl App {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Effect {
-        self.notice = None;
+        if !matches!(command, Command::Prefetch(_)) {
+            self.notice = None;
+        }
         match command {
             Command::EnterTerminal(id) => self.enter_terminal(id),
             Command::ToggleTerminal => {
@@ -934,6 +1064,12 @@ impl App {
             Command::NewSession => return Effect::Ui(UiEvent::NewSession),
             Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
             Command::Focus(id) => return self.focus(id),
+            Command::Prefetch(id) => {
+                if self.prefetch_target() == Some(id) {
+                    self.prefetching = Some(id);
+                    return self.load_history(id);
+                }
+            }
             Command::Alternate => {
                 self.mode = Mode::Normal;
                 if let Some(id) = self.previous {
@@ -1082,6 +1218,10 @@ impl App {
             Command::Window(action) => {
                 if let Err(reason) = self.window_action(action) {
                     self.notice = Some(reason.into());
+                } else if action == WindowAction::PreviousTurn
+                    && let Some(id) = self.active
+                {
+                    return self.earlier(id, self.view_anchor(self.panel(), id));
                 }
             }
             Command::Block {
@@ -1119,13 +1259,17 @@ impl App {
                         view.expanded.insert(target);
                     }
                     self.focus_panel(window);
+                    return self.earlier(session, Some(top));
                 }
             }
             Command::Read {
                 window,
                 session,
                 anchor,
-            } => self.read_window(window, session, anchor),
+            } => {
+                self.read_window(window, session, anchor);
+                return self.earlier(session, anchor);
+            }
         }
         Effect::None
     }
@@ -1412,6 +1556,7 @@ mod async_tests {
             let (mut app, first) = App::restore(state);
             app.dispatch(first);
             let update = app.update(Msg::Agent(AgentEvent::History {
+                older: None,
                 session: app.current().unwrap().id,
                 conversation: conversation.clone(),
                 result: Ok(vec![naive_core::HistoricalTurn {

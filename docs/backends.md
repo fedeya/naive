@@ -56,10 +56,12 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `initialize(ready)` | Optional handshake. Call `ready()` on success. The host queues actions until then. |
 | `submit(run, text, cwd, native_id, options)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
-| `history(native_id, done)` | Complete with `done(turns)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
+| `history(native_id, done, cursor, limit)` | Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
 | `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive displays accepted input and clears the unchanged draft. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
+
+The first request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
 
 History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 

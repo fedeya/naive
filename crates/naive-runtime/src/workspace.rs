@@ -46,7 +46,7 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
             },
         )?;
         item.set("id", request.id.as_str())?;
-        item.set("turn", turn.id.index + 1)?;
+        item.set("turn", session.turns.len())?;
         item.set("kind", request.kind.as_str())?;
         item.set("title", request.title.as_str())?;
         item.set("description", request.description.as_str())?;
@@ -645,9 +645,9 @@ fn turns(
     let latest = &session.turns[session.turns.len().saturating_sub(last)..];
     let total: usize = latest.iter().map(|turn| turn.items.len()).sum();
     let mut skip = total.saturating_sub(items);
-    for turn in latest {
+    for (index, turn) in latest.iter().enumerate() {
         let spec = lua.create_table()?;
-        spec.set("index", turn.id.index + 1)?;
+        spec.set("index", session.turns.len() - latest.len() + index + 1)?;
         spec.set("prompt", turn.prompt.as_str())?;
         let (status, error) = match &turn.status {
             Status::Sending => ("sending", None),
@@ -700,6 +700,14 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("provider", app.backend(s.id))?;
     item.set("status", Activity::of(s).name())?;
     item.set("ready", s.setup.is_none())?;
+    item.set("unread", s.summary.unread())?;
+    item.set(
+        "finished",
+        s.summary.result.is_some()
+            && s.setup.is_none()
+            && s.active_turn().is_none()
+            && !matches!(s.history, History::Failed(_)),
+    )?;
     item.set("saved", s.conversation.is_some())?;
     item.set("stage", s.stage.as_deref())?;
     let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);

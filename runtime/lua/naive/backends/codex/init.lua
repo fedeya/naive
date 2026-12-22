@@ -175,8 +175,10 @@ local function connect(rpc)
 
   ---@param thread string
   ---@param done Naive.HistoryDone
-  function api.history(thread, done)
-    history(rpc, thread, done)
+  ---@param cursor? string
+  ---@param limit integer
+  function api.history(thread, done, cursor, limit)
+    history(rpc, thread, done, cursor, limit)
   end
 
   ---@param p Naive.CodexEvent

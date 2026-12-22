@@ -539,10 +539,8 @@ impl App {
                 let last = self
                     .workspace
                     .get(session)
-                    .and_then(|s| s.latest())
-                    .ok_or("No turns yet")?
-                    .id
-                    .index;
+                    .and_then(|s| s.turns.len().checked_sub(1))
+                    .ok_or("No turns yet")?;
                 self.panels.window_mut(id).unwrap().navigate(action, last);
             }
             SplitRight | SplitDown => {
