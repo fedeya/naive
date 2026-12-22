@@ -35,7 +35,8 @@ pub(super) enum Presentation {
 }
 
 pub(super) struct Terminal {
-    child: Box<dyn Child + Send + Sync>,
+    /// Present until the terminal closes.
+    child: Option<Box<dyn Child + Send + Sync>>,
     master: Box<dyn MasterPty + Send>,
     emulator: Emulator,
     renderer: render::Renderer,
@@ -127,7 +128,7 @@ impl Terminal {
         // Neither a long paste nor a busy background command should block the UI.
         let (tx, rx) = sync::sync_channel::<Vec<u8>>(256);
         let terminal = Self {
-            child,
+            child: Some(child),
             master: pair.master,
             emulator,
             renderer,
@@ -259,10 +260,15 @@ fn replies(term: &mut Emulator) -> Vec<u8> {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait()
-            && self.child.kill().is_ok()
+        if let Some(mut child) = self.child.take()
+            && let Ok(None) = child.try_wait()
+            && child.kill().is_ok()
         {
-            let _ = self.child.wait();
+            // The system can hold a killed program until its last output is
+            // read or the PTY closes, which happens after this returns.
+            let _ = thread::Builder::new()
+                .name("naive-pty-exit".into())
+                .spawn(move || child.wait());
         }
     }
 }
@@ -338,6 +344,28 @@ mod tests {
         assert!(output.starts_with("12 48"));
         assert!(output.contains("24 96"));
         assert!(output.ends_with("same shell"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_does_not_wait_for_output_that_nobody_reads() {
+        for script in ["echo ready; sleep 60", "while :; do echo busy; done"] {
+            let (done, closed) = sync::channel();
+            thread::spawn(move || {
+                let spec = TerminalSpec {
+                    cwd: std::env::temp_dir(),
+                    argv: ["/bin/sh", "-c", script].map(Into::into).into(),
+                };
+                let (tx, mut rx) = mpsc::channel(1);
+                let terminal = Terminal::spawn(&spec, Size::new(80, 25), tx, None).unwrap();
+                assert!(!rx.blocking_recv().unwrap().bytes.is_empty());
+                drop(rx);
+                drop(terminal);
+                let _ = done.send(());
+            });
+            let limit = std::time::Duration::from_secs(5);
+            assert!(closed.recv_timeout(limit).is_ok(), "{script}");
+        }
     }
 
     #[cfg(unix)]
