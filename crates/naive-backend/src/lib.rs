@@ -204,6 +204,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/codex/command.lua"),
             ),
             (
+                "naive.backends.codex.mcp",
+                include_str!("../../../runtime/lua/naive/backends/codex/mcp.lua"),
+            ),
+            (
                 "naive.backends.codex.edit",
                 include_str!("../../../runtime/lua/naive/backends/codex/edit.lua"),
             ),

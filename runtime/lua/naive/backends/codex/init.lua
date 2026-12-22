@@ -10,6 +10,11 @@
 ---@field kind? {type: string}
 
 ---@class Naive.CodexItem
+---@field server? string
+---@field tool? string
+---@field arguments? unknown
+---@field result? {content: {type: string, text?: string}[], structuredContent?: unknown}
+---@field error? {message: string}
 ---@field changes? Naive.CodexChange[]
 ---@field command? string
 ---@field cwd? string
@@ -72,6 +77,7 @@
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
+local mcp = require("naive.backends.codex.mcp")
 local edit = require("naive.backends.codex.edit")
 local history = require("naive.backends.codex.history")
 local options = require("naive.backends.codex.options")
@@ -257,6 +263,9 @@ local function connect(rpc)
         end
       elseif item.type == "commandExecution" then
         local snapshot = command(item)
+        if snapshot then run:item(snapshot) end
+      elseif item.type == "mcpToolCall" then
+        local snapshot = mcp(item)
         if snapshot then run:item(snapshot) end
       elseif item.type == "fileChange" then
         patch(item)
