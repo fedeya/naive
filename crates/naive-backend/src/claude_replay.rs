@@ -178,6 +178,44 @@ fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn thinking_is_separate_from_answers_and_skips_signatures_and_hidden_blocks() {
+    let mut agent = Agent::new();
+    agent.submit("review");
+    agent.begin();
+    let stream = |event: Value| json!({"type":"stream_event","event":event});
+    agent.receive(stream(
+        json!({"type":"message_start","message":{"id":"msg"}}),
+    ));
+    agent.receive(stream(
+        json!({"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}),
+    ));
+    agent.receive(stream(
+        json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"draft"}}),
+    ));
+    agent.receive(stream(json!({"type":"content_block_delta","delta":{"type":"signature_delta","signature":"ignored"}})));
+    let first = &agent.turn().items[0];
+    assert_eq!(first.info.kind, "thinking");
+    assert_eq!(first.info.status, ItemStatus::Running);
+    assert_eq!(first.text, "draft");
+    agent.receive(stream(json!({"type":"content_block_stop"})));
+    agent.assistant(json!({"type":"thinking","thinking":"final","signature":"ignored"}));
+    agent.assistant(json!({"type":"redacted_thinking","data":"ignored"}));
+    agent.assistant(json!({"type":"thinking","thinking":""}));
+    agent.receive(stream(json!({"type":"content_block_start","content_block":{"type":"thinking","thinking":"another"}})));
+    agent.receive(stream(json!({"type":"content_block_stop"})));
+    agent.finish();
+    let items = &agent.turn().items;
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0].text, "final");
+    assert_eq!(items[0].info.status, ItemStatus::Completed);
+    assert_eq!(items[1].text, "another");
+    assert_eq!(items[1].info.status, ItemStatus::Completed);
+    // A thinking block alone must not suppress the CLI's result.
+    assert_eq!(items[2].info.kind, "message");
+    assert_eq!(items[2].text, "done");
+}
+
+#[test]
 fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     let mut agent = Agent::new();
     agent.submit("fix it");

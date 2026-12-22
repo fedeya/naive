@@ -39,9 +39,13 @@ end
 register("command", tool)
 register("tool", tool)
 register("edit", tool)
+register("thinking", function(item, view)
+  local title = item.status == "interrupted" and "Thinking interrupted" or item.title
+  return { summary = { ui.span((view.expanded and "▾ " or "▸ ") .. title, "muted") } }
+end)
 
 -- How to display the text of each kind. The others show it unchanged.
 ---@type table<string, Naive.TextFormat>
-local formats = { message = "markdown", edit = "diff" }
+local formats = { message = "markdown", thinking = "markdown", edit = "diff" }
 
 return { register = register, renderers = renderers, formats = formats }

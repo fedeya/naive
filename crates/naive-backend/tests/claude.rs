@@ -190,6 +190,7 @@ async fn history_reads_what_claude_code_saved() {
             ("again", &Outcome::Failed("Usage limit reached".into())),
             ("cut off", &Outcome::Interrupted),
             ("/context", &Outcome::Completed),
+            ("think", &Outcome::Interrupted),
         ]
     );
     let items: Vec<_> = turns[0]
@@ -211,6 +212,7 @@ async fn history_reads_what_claude_code_saved() {
             ),
             ("t2", ItemStatus::Declined, ""),
             ("steer", ItemStatus::Completed, "skip the build"),
+            ("m2:thinking:1", ItemStatus::Completed, "Check the edit"),
             ("m2:1", ItemStatus::Completed, "Done"),
             ("m3:1", ItemStatus::Completed, "The build passed"),
             ("p1", ItemStatus::Completed, "First plan"),
@@ -218,6 +220,7 @@ async fn history_reads_what_claude_code_saved() {
         ]
     );
     assert_eq!(turns[4].items[0].text.as_deref(), Some("## Usage"));
+    assert_eq!(turns[5].items[0].info.kind, "thinking");
     // Neither a missing file nor an ID with shell syntax finds anything.
     for id in ["unknown", "'; echo /etc/hosts; '"] {
         assert!(load(id).await.unwrap_err().contains("no longer has"));

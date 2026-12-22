@@ -103,8 +103,8 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between draft lines, browse sessions or scroll the transcript according to focus. The mouse wheel works over the transcript while editing too. |
 | `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `u` to undo and `Ctrl-r` to redo. |
-| `[i` / `]i` | Select the previous or next tool in the focused conversation. |
-| `za` | Toggle the highlighted tool output. Clicking a tool header does the same. Each split keeps its own folds. |
+| `[i` / `]i` | Select the previous or next tool or thinking block in the focused conversation. |
+| `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
 | `G` or `End` | In the transcript, follow new output again. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `y` / `n` | Approve or decline the first pending request. In the prompt, these work while the draft is empty. |
@@ -112,6 +112,8 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
 | `<leader>ag` | Choose the agent for a new session. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
+
+When Codex shares a reasoning summary or Claude Code shares thinking text, the transcript previews the latest two lines under `Thinking…`. The block folds when complete. Press `za` to read it again. Naive shows elapsed seconds when available and restores the text if the agent saved it in history.
 
 One turn can run per session. While Codex or Claude Code is working, type a follow-up and press `Enter` to steer it. Naive keeps the draft until the agent accepts the message. Claude Code can pick it up after a tool call or continue with it immediately after the current answer. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
 

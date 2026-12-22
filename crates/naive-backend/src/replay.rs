@@ -362,7 +362,8 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
     let mut p = Protocol::default();
     describe(
         &mut p,
-        json!({"sandbox_workspace_write":{"network_access":true,"writable_roots":["/cache"]}}),
+        json!({"model_reasoning_summary":"none",
+            "sandbox_workspace_write":{"network_access":true,"writable_roots":["/cache"]}}),
         json!({"id":2,"error":{"code":1,"message":"offline"}}),
     );
     let mut ws = Workspace::default();
@@ -394,6 +395,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
         panic!()
     };
     assert_eq!(turn["params"]["effort"], "high");
+    assert_eq!(turn["params"]["summary"], "none");
     assert_eq!(turn["params"]["sandboxPolicy"], json!({"type":"readOnly"}));
 
     // The thread is already open, so only the turn can carry the change.
@@ -665,6 +667,76 @@ fn older_decline_handlers_receive_only_the_original_request_id() {
     assert!(
         matches!(&events[..], [Output::Event(AgentEvent::Turn { change: Change::Resolved(id), .. })] if id == "old")
     );
+}
+
+#[test]
+fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
+    use naive_core::ItemStatus;
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    submit(&mut ws, session, &mut p);
+    let start = p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    assert!(matches!(&start[..], [Output::Send(r)] if r["params"]["summary"]=="auto"));
+    let mut receive = |method: &str, mut params: Value| {
+        params["threadId"] = json!("a");
+        params["turnId"] = json!("current");
+        p.receive(json!({"method":method,"params":params}))
+    };
+    let empty = json!({"type":"reasoning","id":"empty","summary":[],"content":["ignored"]});
+    let summary = json!({"type":"reasoning","id":"r","summary":["First","Second"],
+        "content":["ignored"],"startedAtMs":500,"completedAtMs":12500});
+    receive("item/started", json!({"item":empty}));
+    receive(
+        "item/reasoning/textDelta",
+        json!({"itemId":"empty","delta":"ignored"}),
+    );
+    receive("item/completed", json!({"item":empty}));
+    receive(
+        "item/started",
+        json!({"item":{"id":"r","type":"reasoning","summary":[]}}),
+    );
+    for (index, delta) in [(0, "Fir"), (0, "st"), (1, "draft")] {
+        receive(
+            "item/reasoning/summaryTextDelta",
+            json!({"itemId":"r","summaryIndex":index,"delta":delta}),
+        );
+    }
+    let apply = |ws: &mut Workspace, output: Vec<Output>| {
+        for out in output {
+            let Output::Event(event) = out else { panic!() };
+            assert!(ws.apply(event));
+        }
+    };
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
+    );
+    let items = &ws.get(session).unwrap().latest().unwrap().items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].info.kind, "thinking");
+    assert_eq!(items[0].info.status, ItemStatus::Running);
+    assert_eq!(items[0].text, "First\n\ndraft");
+    apply(
+        &mut ws,
+        p.receive(json!({"method":"item/completed","params":{
+        "threadId":"a","turnId":"current","item":summary}})),
+    );
+    let live = &ws.get(session).unwrap().latest().unwrap().items[0];
+    assert_eq!(live.info.title, "Thought for 12s");
+    assert_eq!(live.info.status, ItemStatus::Completed);
+    assert_eq!(live.text, "First\n\nSecond");
+
+    let (mut saved, id, mut p) = restored();
+    apply(
+        &mut saved,
+        p.receive(json!({"id":1,"result":{"data":[
+        {"status":"completed","items":[empty,summary]}]}})),
+    );
+    let items = &saved.get(id).unwrap().turns[0].items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].info, live.info);
+    assert_eq!(items[0].text, live.text);
 }
 
 #[test]
