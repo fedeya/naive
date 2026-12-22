@@ -17,6 +17,9 @@
 ---@field commandActions? Naive.CodexAction[]
 ---@field exitCode? integer
 ---@field durationMs? integer
+---@field startedAtMs? integer
+---@field completedAtMs? integer
+---@field summary? string[]
 ---@field aggregatedOutput? string
 ---@field type string
 ---@field id string
@@ -37,6 +40,7 @@
 ---@field item? Naive.CodexItem
 ---@field itemId? string
 ---@field delta? string
+---@field summaryIndex? integer
 ---@field command? string
 ---@field serverName? string
 ---@field reason? string
@@ -51,6 +55,7 @@
 
 ---@class Naive.CodexConfig
 ---@field workspace? table
+---@field summary? string
 
 ---@class Naive.CodexOpening
 ---@field run Naive.Run
@@ -60,9 +65,11 @@
 ---@field turn? string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
 ---@field requests table<string, {id: Naive.RpcId, method: string, params: Naive.CodexEvent}>
+---@field thoughts table<string, Naive.Thought>
 ---@field edits table<string, string> Titles of patches by item ID.
 
 local worker = naive --[[@as Naive.Worker]]
+local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local edit = require("naive.backends.codex.edit")
 local history = require("naive.backends.codex.history")
@@ -226,12 +233,26 @@ local function connect(rpc)
         description = label,
         actions = actions(method, p),
       })
+    elseif method == "item/reasoning/summaryTextDelta" then
+      local key = p.itemId
+      if type(key) == "string" and key:find("%S") and type(p.delta) == "string" then
+        a.thoughts[key] = a.thoughts[key] or thinking.start()
+        thinking.delta(run, key, a.thoughts[key], p.delta, p.summaryIndex)
+      end
     elseif method == "item/agentMessage/delta" or method == "item/commandExecution/outputDelta" then
       if type(p.itemId) == "string" and type(p.delta) == "string" then run:delta(p.itemId, p.delta) end
     elseif method == "item/started" or method == "item/completed" then
       local item = p.item
       if type(item) ~= "table" then return end
-      if item.type == "commandExecution" then
+      if item.type == "reasoning" and type(item.id) == "string" and item.id:find("%S") then
+        if method == "item/started" then
+          a.thoughts[item.id] = thinking.start()
+        else
+          local snapshot = thinking.codex(item, a.thoughts[item.id])
+          a.thoughts[item.id] = nil
+          if snapshot then run:item(snapshot) end
+        end
+      elseif item.type == "commandExecution" then
         local snapshot = command(item)
         if snapshot then run:item(snapshot) end
       elseif item.type == "fileChange" then
@@ -311,7 +332,7 @@ local function connect(rpc)
   ---@param chosen table<string, string>
   local function start_turn(run, thread, text, chosen)
     ---@type Naive.CodexTurnState
-    local a = { run = run, early = {}, requests = {}, edits = {} }
+    local a = { run = run, early = {}, requests = {}, edits = {}, thoughts = {} }
     active[thread] = a
     local params = options.turn(chosen, config)
     params.threadId, params.input = thread, { { type = "text", text = text } }

@@ -80,6 +80,12 @@ naive.transcript.formats.message = "text" -- See exactly what the agent wrote.
 
 The [formatters](../crates/naive-ui/src/text.rs) keep the source position of every row. Changing the width or the format preserves your reading position. Dialogs can use them through [`naive.ui.markdown` and `naive.ui.diff`](ui.md#build-your-own-dialog).
 
+## Thinking
+
+Codex reasoning summaries and Claude Code thinking blocks use the foldable `thinking` kind. Naive requests `auto` summaries from Codex by default and honors `model_reasoning_summary` from the Codex configuration. Empty or redacted blocks, signatures and raw Codex reasoning content stay out of the transcript.
+
+The first visible text opens a muted two-row preview. The completed block folds into a header such as `▸ Thought for 12s`. Use `[i` and `]i` to select a block and `za` to read the full text as Markdown. History shows only the text and timing the backend saved. Live timing uses the elapsed time between events when timestamps are unavailable.
+
 ## File edits
 
 Every changed file becomes an item of kind `edit`, such as `Edit    app/src/main.rs  +2 -1`. Expand it with `za` to see the full path and the diff, with line numbers and colors. While an edit waits for approval, up to 16 rows of the diff stay above the request. New and deleted files appear as a diff of all their lines. Codex reports several files as one item. The decoders for [Codex](../runtime/lua/naive/backends/codex/edit.lua) and [Claude Code](../runtime/lua/naive/backends/claude/tools.lua) also serve history. Claude Code sends the old and new text, so the adapter reads the file to show the preview with its line numbers.

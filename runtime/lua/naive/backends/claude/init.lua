@@ -4,6 +4,7 @@
 ---@field name string
 ---@field input table
 ---@field text? string
+---@field thinking? string
 ---@field tool_use_id string
 ---@field content? unknown
 ---@field is_error? boolean
@@ -78,8 +79,9 @@
 ---@field interrupted boolean
 ---@field spoke boolean
 ---@field message? string The message that is arriving.
----@field streaming? string The text block that is arriving.
----@field counts table<string, {streamed: integer, final: integer}> Text blocks by message.
+---@field streaming? string The text or thinking block that is arriving.
+---@field thoughts table<string, Naive.Thought>
+---@field counts table<string, {streamed: integer, final: integer}> Text and thinking blocks counted separately per message.
 ---@field items table<string, Naive.ItemSnapshot> Tools without a result.
 ---@field requests table<string, Naive.ClaudePending>
 
@@ -97,6 +99,7 @@
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
+local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
 local options = require("naive.backends.claude.options")
 local tools = require("naive.backends.claude.tools")
@@ -183,6 +186,13 @@ local function connect()
     local turn = conversation.turn
     if not turn then return end
     conversation.turn = nil
+    if status == "completed" then
+      -- A streamed block may have no corresponding assistant snapshot.
+      for id, thought in pairs(turn.thoughts) do
+        local item = thinking.complete(id, nil, thought)
+        if item then turn.run:item(item) end
+      end
+    end
     turn.run:finish(status, reason)
     retire()
   end
@@ -224,7 +234,7 @@ local function connect()
   ---@param id string
   ---@param kind "streamed"|"final"
   ---@return string
-  local function text_id(turn, id, kind)
+  local function block_id(turn, id, kind)
     local count = turn.counts[id] or { streamed = 0, final = 0 }
     turn.counts[id] = count
     count[kind] = count[kind] + 1
@@ -237,11 +247,28 @@ local function connect()
     if event.type == "message_start" then
       turn.message = event.message.id
     elseif event.type == "content_block_start" then
-      local text = event.content_block.type == "text"
-      turn.streaming = text and text_id(turn, turn.message, "streamed") or nil
-    elseif event.type == "content_block_delta" and turn.streaming and event.delta.type == "text_delta" then
-      turn.spoke = true
-      turn.run:delta(turn.streaming, event.delta.text)
+      local block = event.content_block
+      turn.streaming = nil
+      if block.type == "text" then
+        turn.streaming = block_id(turn, turn.message, "streamed")
+      elseif block.type == "thinking" then
+        local id = block_id(turn, turn.message .. ":thinking", "streamed")
+        turn.streaming = id
+        turn.thoughts[id] = thinking.start()
+        if str(block.thinking) then thinking.delta(turn.run, id, turn.thoughts[id], block.thinking) end
+      end
+    elseif event.type == "content_block_delta" and turn.streaming then
+      local id, delta = turn.streaming, event.delta
+      if turn.thoughts[id] and delta.type == "thinking_delta" then
+        thinking.delta(turn.run, id, turn.thoughts[id], delta.thinking)
+      elseif not turn.thoughts[id] and delta.type == "text_delta" then
+        turn.spoke = true
+        turn.run:delta(id, delta.text)
+      end
+    elseif event.type == "content_block_stop" then
+      local thought = turn.streaming and turn.thoughts[turn.streaming]
+      if thought then thought.stopped = os.time() end
+      turn.streaming = nil
     end
   end
 
@@ -251,8 +278,13 @@ local function connect()
     -- The result of the turn repeats this error.
     if str(message.error) then return end
     for _, block in ipairs(message.message.content --[[@as Naive.ClaudeBlock[] ]]) do
-      if block.type == "text" then
-        local id = text_id(turn, message.message.id, "final")
+      if block.type == "thinking" then
+        local id = block_id(turn, message.message.id .. ":thinking", "final")
+        local item = thinking.complete(id, block.thinking, turn.thoughts[id])
+        turn.thoughts[id] = nil
+        if item then turn.run:item(item) end
+      elseif block.type == "text" then
+        local id = block_id(turn, message.message.id, "final")
         if str(block.text) then
           turn.spoke = true
           turn.run:final(id, block.text)
@@ -615,7 +647,7 @@ local function connect()
     conversation.used = clock
     conversation.turn = {
       run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
-      counts = {}, items = {}, requests = {},
+      counts = {}, items = {}, requests = {}, thoughts = {},
     }
     local launch = options.launch(chosen)
     if not conversation.process then

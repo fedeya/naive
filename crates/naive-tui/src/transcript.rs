@@ -175,6 +175,19 @@ fn append_item(
         let text = &item.text;
         let start = text.ceil_char_boundary(text.len().saturating_sub(1024));
         let tail = text[start..].trim_end();
+        if item.info.kind == "thinking" {
+            // Follow the last two wrapped rows even in a long paragraph.
+            let preview = TextFormat::Plain.rows(tail, width.saturating_sub(2));
+            let skip = preview.len().saturating_sub(2);
+            for row in preview.into_iter().skip(skip) {
+                let offset = start + row.offset;
+                rows.push(Row {
+                    anchor: Anchor { offset, ..anchor },
+                    line: TextRow::muted(offset, format!("  {}", row.text)),
+                });
+            }
+            return;
+        }
         let from = tail.rmatch_indices('\n').nth(1).map_or(0, |(i, _)| i + 1);
         let mut offset = 1 + start + from;
         for line in tail[from..].split('\n') {
@@ -568,6 +581,64 @@ mod tests {
         assert_eq!(layout.rows[3].line.text, "  error");
         assert_eq!(layout.rows[5].line.text, "response");
         assert_eq!(layout.rows[5].line.text.as_ptr(), reply);
+    }
+
+    #[test]
+    fn thinking_previews_the_latest_rows_and_expands_as_markdown() {
+        use naive_client::{ItemInfo, ItemSnapshot};
+        let mut app = App::default();
+        app.open("/app".into());
+        let session = app.current().unwrap().id;
+        app.dispatch(Command::SetDraft {
+            session,
+            text: "test".into(),
+        });
+        let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+            panic!()
+        };
+        let thought = |status, title: &str, text: &str| {
+            Msg::Agent(AgentEvent::Turn {
+                run: submission.run,
+                change: Change::Item(ItemSnapshot {
+                    id: "r".into(),
+                    info: ItemInfo {
+                        kind: "thinking".into(),
+                        title: title.into(),
+                        status,
+                        data: Default::default(),
+                    },
+                    text: Some(text.into()),
+                }),
+            })
+        };
+        let ui = bundled();
+        let mut layout = Layout::default();
+        app.update(thought(
+            ItemStatus::Running,
+            "Thinking…",
+            "first\nabcdefghijk",
+        ));
+        layout.refresh(app.current().unwrap(), 10, &ui);
+        assert_eq!(layout.rows.len(), 5);
+        assert_eq!(layout.rows[3].line.text, "  abcdefgh");
+        assert_eq!(layout.rows[4].line.text, "  ijk");
+        assert_eq!(layout.rows[4].line.spans().next().unwrap().1.tone, "muted");
+        app.update(thought(
+            ItemStatus::Completed,
+            "Thought for 12s",
+            "**Done**",
+        ));
+        let session = app.current().unwrap();
+        layout.refresh(session, 10, &ui);
+        assert_eq!(layout.rows.len(), 3);
+        let item = &session.turns[0].items[0];
+        assert_eq!(
+            ui.transcript_summary(item, false, 30).unwrap()[0].text,
+            "▸ Thought for 12s"
+        );
+        let expanded = layout.tools.clone();
+        let rows = layout.project(session, 10, &expanded, &ui);
+        assert_eq!(rows.get(3).line.text, "Done");
     }
 
     #[test]

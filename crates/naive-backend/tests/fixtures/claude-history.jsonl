@@ -8,6 +8,7 @@
 {"type":"user","uuid":"r2","toolUseResult":"Error","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"The user declined this action."}]}}
 {"type":"assistant","uuid":"s1","isSidechain":true,"message":{"id":"side","content":[{"type":"text","text":"from a subagent"}]}}
 {"type":"attachment","uuid":"attach","attachment":{"type":"queued_command","commandMode":"prompt","source_uuid":"steer","prompt":"skip the build"}}
+{"type":"assistant","uuid":"thought","message":{"id":"m2","content":[{"type":"thinking","thinking":"Check the edit","signature":"ignored"},{"type":"redacted_thinking","data":"ignored"}]}}
 {"type":"assistant","uuid":"a5","message":{"id":"m2","content":[{"type":"text","text":"Done"}]}}
 {"type":"assistant","uuid":"a5","message":{"id":"m2","content":[{"type":"text","text":"Done"}]}}
 {"type":"user","uuid":"n1","promptSource":"system","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>build finished</task-notification>"}}
@@ -26,4 +27,6 @@
 {"type":"user","uuid":"m1","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>ignore</local-command-caveat>"}}
 {"type":"user","uuid":"u5","message":{"role":"user","content":"<command-name>/context</command-name>\n<command-args></command-args>"}}
 {"type":"system","subtype":"local_command","uuid":"o1","content":"<local-command-stdout>## Usage</local-command-stdout>"}
+{"type":"user","uuid":"u6","message":{"role":"user","content":"think"}}
+{"type":"assistant","uuid":"a10","message":{"id":"m7","content":[{"type":"thinking","thinking":"Still checking"}]}}
 {"type":"assistant","truncated

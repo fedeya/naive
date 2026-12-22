@@ -64,6 +64,7 @@ end
 function M.describe(rpc, state, publish)
   rpc:request("config/read", { includeLayers = false }, function(result)
     local config = type(result) == "table" and type(result.config) == "table" and result.config or {}
+    state.summary = str(config.model_reasoning_summary)
     state.workspace = type(config.sandbox_workspace_write) == "table" and config.sandbox_workspace_write or nil
     local wanted, effort = str(config.model), str(config.model_reasoning_effort)
     ---@type Naive.OptionChoice[], string?, table<string, boolean>
@@ -147,7 +148,8 @@ function M.turn(options, state)
     if worker.json.is_array(extra.writable_roots) then policy.writableRoots = extra.writable_roots end
   end
   return {
-    model = options.model, effort = options.reasoning, sandboxPolicy = policy,
+    model = options.model, effort = options.reasoning, summary = state.summary or "auto",
+    sandboxPolicy = policy,
     approvalPolicy = level.approval, approvalsReviewer = "user",
   }
 end

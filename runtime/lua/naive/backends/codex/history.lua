@@ -1,4 +1,5 @@
 local worker = naive --[[@as Naive.Worker]]
+local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local edit = require("naive.backends.codex.edit")
 -- Reading saved messages must not acquire a live writer on a restored thread.
@@ -24,6 +25,9 @@ local function decode(turn)
       end
     elseif item.type == "agentMessage" and type(item.id) == "string" and type(item.text) == "string" then
       items[#items + 1] = { id = item.id, kind = "message", status = "completed", text = item.text }
+    elseif item.type == "reasoning" then
+      local snapshot = thinking.codex(item)
+      if snapshot then items[#items + 1] = snapshot end
     elseif item.type == "commandExecution" then
       local snapshot = command(item)
       if snapshot then items[#items + 1] = snapshot end

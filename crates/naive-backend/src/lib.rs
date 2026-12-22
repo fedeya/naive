@@ -240,6 +240,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/claude/tools.lua"),
             ),
             (
+                "naive.backends.thinking",
+                include_str!("../../../runtime/lua/naive/backends/thinking.lua"),
+            ),
+            (
                 "naive.backends.diff",
                 include_str!("../../../runtime/lua/naive/backends/diff.lua"),
             ),

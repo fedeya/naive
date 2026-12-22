@@ -1,6 +1,7 @@
 -- Read a conversation from the file where Claude Code keeps it. The CLI has no
 -- command for this, and its own SDK reads the same file.
 local worker = naive --[[@as Naive.Worker]]
+local thinking = require("naive.backends.thinking")
 local tools = require("naive.backends.claude.tools")
 
 ---@param id string
@@ -59,7 +60,12 @@ local function decode(lines)
     if not turn then return end
     local message = entry.message
     for _, block in ipairs(message.content --[[@as Naive.ClaudeBlock[] ]]) do
-      if block.type == "text" and tools.str(block.text) then
+      if block.type == "thinking" then
+        local key = message.id .. ":thinking"
+        counts[key] = (counts[key] or 0) + 1
+        local item = thinking.complete(key .. ":" .. counts[key], block.thinking)
+        if item then turn.items[#turn.items + 1] = item end
+      elseif block.type == "text" and tools.str(block.text) then
         if entry.isApiErrorMessage == true then
           turn.status, turn.error = "failed", block.text
         else
@@ -146,12 +152,14 @@ local function decode(lines)
       end
     end
   end
-  -- A tool without a result was cut off.
+  -- A tool without a result or a turn with only thinking was cut off.
   for _, past in ipairs(turns) do
+    local answered = false
     for _, item in ipairs(past.items) do
+      if item.kind ~= "thinking" then answered = true end
       if item.status == "running" and past.status == "completed" then past.status = "interrupted" end
     end
-    if #past.items == 0 and past.status == "completed" then past.status = "interrupted" end
+    if not answered and past.status == "completed" then past.status = "interrupted" end
   end
   return turns
 end
