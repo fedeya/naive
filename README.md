@@ -97,7 +97,9 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Clicking the header also opens this picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
-| `[s` / `]s` | Move to the previous or next session in creation order. |
+| `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
+| `<leader>D` | Delete the session after confirming. |
+| `[s` / `]s` | Move to the previous or next session in creation order, skipping settled ones. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between draft lines, browse sessions or scroll the transcript according to focus. The mouse wheel works over the transcript while editing too. |
 | `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `u` to undo and `Ctrl-r` to redo. |

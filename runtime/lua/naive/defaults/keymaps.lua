@@ -1,6 +1,7 @@
 ---@type Naive.Pickers
 local pickers = require("naive.pickers")
 local commands = require("naive.commands")
+local sessions = require("naive.sessions")
 local map = naive.keymap.set
 
 ---@param id string
@@ -15,6 +16,10 @@ end
 map("n", ":", commands.open, { desc = "Commands" })
 command("new", "<leader>n", pickers.new_session, "New session")
 command("sessions", "<leader>s", pickers.sessions, "Find session")
+command("settle", "<leader>d", sessions.settle, "Settle session")
+command("delete", "<leader>D", sessions.delete, "Delete session")
+map("n", "[s", sessions.previous, { desc = "Previous session" })
+map("n", "]s", sessions.next, { desc = "Next session" })
 command("projects", "<leader>p", pickers.projects, "Switch project")
 command("open", "<leader>o", pickers.open, "Terminal / nvim")
 command("shell", "<leader>t", pickers.shell, "Open shell")

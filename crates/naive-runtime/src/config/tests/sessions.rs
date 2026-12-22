@@ -21,6 +21,8 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         updated_at: 0,
         options: Default::default(),
         backend: None,
+        stage: None,
+        deleted: false,
     });
     let (mut app, first) = App::restore(SavedState {
         sessions: sessions.collect(),
@@ -334,4 +336,178 @@ fn turns_leave_out_tool_output_unless_requested() {
     let mut runtime = config.runtime;
     run(&mut runtime, &mut app, key);
     assert_eq!(app.notice(), Some("2|nil|a long output|hi"));
+}
+
+fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
+    let panes = runtime.compose(app, 100, 24);
+    let rows = &panes[1].list.as_ref().unwrap().rows;
+    let text =
+        |line: &Vec<naive_ui::Span>| line.iter().map(|s| s.text.as_str()).collect::<String>();
+    rows.iter()
+        .map(|row| {
+            let naive_client::ItemId::Integer(id) = row.key else {
+                panic!("{:?}", row.key)
+            };
+            (id, row.lines.iter().map(text).collect::<String>())
+        })
+        .collect()
+}
+
+fn ids(runtime: &mut Runtime, app: &mut App) -> Vec<i64> {
+    let rows = sidebar(runtime, app);
+    rows.into_iter().map(|(id, _)| id).collect()
+}
+
+fn active(app: &App) -> usize {
+    app.current().unwrap().id.index() + 1
+}
+
+/// The bundled actions, with the second session of four in focus.
+fn organized() -> (Runtime, App, [Command; 3]) {
+    let map = parse("").unwrap().keymap;
+    let mut keys = naive_client::PendingKeys::default();
+    let next = {
+        assert_eq!(keys.push(&map, ']'), None);
+        let Some(Binding::Callback(id)) = keys.push(&map, 's') else {
+            panic!("expected a callback")
+        };
+        Command::Callback(id)
+    };
+    let actions = [leader_callback(&map, 'd'), leader_callback(&map, 'D'), next];
+    let (mut runtime, mut app, _) = restored(4);
+    let id = app.sessions()[1].id;
+    run(&mut runtime, &mut app, Command::Focus(id));
+    history(&mut runtime, &mut app, 2, "hello", "hi");
+    assert_eq!(ids(&mut runtime, &mut app), [4, 3, 2, 1]);
+    (runtime, app, actions)
+}
+
+#[test]
+fn settled_sessions_fold_away_until_they_have_new_activity() {
+    let (mut runtime, mut app, [settle, _, next]) = organized();
+    let update = runtime.update(&mut app, Msg::Command(settle.clone()));
+    assert!(update.persist);
+    // The next session in the sidebar takes over.
+    assert_eq!(loading(update.effect), 1);
+    assert_eq!(app.notice(), Some("Settled · task 2"));
+    assert_eq!(active(&app), 1);
+    let rows = sidebar(&mut runtime, &mut app);
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [4, 3, 1, 0]);
+    assert!(rows[3].1.contains("Settled  1"));
+
+    // Cycling leaves it out. It is still one click away.
+    history(&mut runtime, &mut app, 1, "hello", "hi");
+    run(&mut runtime, &mut app, next);
+    assert_eq!(active(&app), 3);
+    history(&mut runtime, &mut app, 3, "hello", "hi");
+    runtime.compose(&mut app, 100, 24);
+    let list = runtime.compose(&mut app, 100, 24)[1].id;
+    let row = |id| Command::Activate(list, Some(naive_client::ItemId::Integer(id)));
+    run(&mut runtime, &mut app, row(0));
+    assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
+    run(&mut runtime, &mut app, row(0));
+    assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0]);
+
+    // Reading it changes nothing, not even after a restart.
+    let second = app.sessions()[1].id;
+    run(&mut runtime, &mut app, Command::Focus(second));
+    let (mut reopened, _) = App::restore(app.saved_state());
+    let mut fresh = parse("").unwrap().runtime;
+    assert_eq!(ids(&mut fresh, &mut reopened), [4, 3, 1, 0, 2]);
+
+    // New activity brings it back, and so does the same key.
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    let draft = Command::SetDraft {
+        session: second,
+        text: "one more thing".into(),
+    };
+    run(&mut runtime, &mut app, draft);
+    assert_eq!(ids(&mut runtime, &mut app), [2, 4, 3, 1]);
+    run(&mut runtime, &mut app, settle.clone());
+    run(&mut runtime, &mut app, Command::Focus(second));
+    assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
+    run(&mut runtime, &mut app, settle);
+    assert_eq!(app.notice(), Some("Reopened · task 2"));
+    assert_eq!(ids(&mut runtime, &mut app), [2, 4, 3, 1]);
+}
+
+#[test]
+fn the_sidebar_cursor_chooses_the_session_and_stays_in_place() {
+    let (mut runtime, mut app, [settle, delete, _]) = organized();
+    let list = runtime.compose(&mut app, 100, 24)[1].id;
+    let select = |id| Command::SelectItem(list, naive_client::ItemId::Integer(id));
+    run(&mut runtime, &mut app, Command::FocusPanel(list));
+    run(&mut runtime, &mut app, select(4));
+    runtime.compose(&mut app, 100, 24);
+    for (expected, left) in [("task 4", vec![3, 2, 1, 0]), ("task 3", vec![2, 1, 0])] {
+        run(&mut runtime, &mut app, settle.clone());
+        assert_eq!(app.notice(), Some(format!("Settled · {expected}").as_str()));
+        assert_eq!(ids(&mut runtime, &mut app), left);
+        assert_eq!((active(&app), app.panel()), (2, list));
+    }
+    // The heading is not a session, so nothing else gets deleted instead.
+    run(&mut runtime, &mut app, select(0));
+    runtime.compose(&mut app, 100, 24);
+    run(&mut runtime, &mut app, delete);
+    assert!(app.float().is_none());
+    assert_eq!(app.notice(), Some("Move to a session first"));
+}
+
+#[test]
+fn deleting_asks_first_and_keeps_the_other_ids() {
+    let (mut runtime, mut app, [settle, delete, _]) = organized();
+    run(&mut runtime, &mut app, delete.clone());
+    press(&mut runtime, &mut app, "<C-n>");
+    press(&mut runtime, &mut app, "<CR>");
+    assert_eq!(app.live_sessions().count(), 4);
+
+    run(&mut runtime, &mut app, delete.clone());
+    let id = app.float().unwrap().id();
+    let enter = Command::Float(id, FloatAction::Key("<CR>".into()));
+    let update = runtime.update(&mut app, Msg::Command(enter));
+    assert!(update.persist);
+    assert_eq!(loading(update.effect), 1);
+    assert_eq!(app.notice(), Some("Deleted · task 2"));
+    assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1]);
+    assert!(app.saved_state().sessions[1].deleted);
+    // It leaves no trace, and there is still a way back.
+    assert_eq!(app.sessions()[1].title, None);
+    history(&mut runtime, &mut app, 1, "hello", "hi");
+    run(&mut runtime, &mut app, Command::Alternate);
+    assert_eq!(active(&app), 4);
+
+    // A running agent would continue without anyone watching.
+    let session = app.current().unwrap().id;
+    let text = "work".into();
+    run(&mut runtime, &mut app, Command::SetDraft { session, text });
+    let Effect::Agent(Action::Submit(submission)) = run(&mut runtime, &mut app, Command::Submit)
+    else {
+        panic!("expected a prompt")
+    };
+    for action in [&settle, &delete] {
+        run(&mut runtime, &mut app, action.clone());
+        assert!(app.notice().unwrap().contains("in progress"));
+        assert!(app.float().is_none());
+    }
+    assert!(!app.delete(submission.run.session));
+    let change = Change::Finished(Outcome::Interrupted);
+    let run_id = submission.run;
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: run_id,
+            change,
+        }),
+    );
+
+    // Deleting every session leaves an empty workspace that still works.
+    for left in (0..3).rev() {
+        run(&mut runtime, &mut app, delete.clone());
+        press(&mut runtime, &mut app, "<CR>");
+        assert_eq!(app.live_sessions().count(), left);
+        assert_eq!(app.current().is_some(), left > 0);
+        runtime.compose(&mut app, 100, 24);
+    }
+    run(&mut runtime, &mut app, delete);
+    assert_eq!(app.notice(), Some("Open a session first"));
 }

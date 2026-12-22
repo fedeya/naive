@@ -229,6 +229,10 @@ local ui = {}
 ---@return Naive.Node
 function ui.list(spec) end
 
+---The item under the cursor while a list has focus.
+---@return {list: string, id?: Naive.Id}?
+function ui.cursor() end
+
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
 ---@param opts Naive.SelectOptions<T>?

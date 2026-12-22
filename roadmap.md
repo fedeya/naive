@@ -135,7 +135,7 @@ Publish `docs/api.md` and type definitions for editors.
 Keep automations running while the TUI is closed.
 
 - Run automation rules in the daemon introduced in phase 2.
-- Implement links, the `stage` field, rules, and a plugin that marks sessions as settled.
+- Implement links, rules, and a plugin that marks sessions as settled. You can already [settle them by hand](docs/projects.md#clean-up-the-sidebar).
 - Support tags and write them to backends that support them.
 - Give each agent an MCP server where plugins can register tools.
 - Give the agent a tool to publish an artifact version in the current turn. Verify that the previous version remains available as the prototype evolves.

@@ -755,7 +755,7 @@ fn key_preview_can_be_replaced_or_disabled_in_lua() {
     app.keymap = config.keymap;
     let overlay = config.runtime.key_preview(&app, "[", 40, 6).unwrap();
     assert_eq!(overlay.title, "Custom");
-    assert_eq!(overlay.lines[0][0].text, "[s");
+    assert_eq!(overlay.lines[0][0].text, "[i");
     let off = parse("require('naive.defaults').setup { which_key = false }").unwrap();
     assert!(off.runtime.key_preview(&app, "[", 40, 6).is_none());
     assert!(parse("naive.g.which_key_delay = -1").is_err());

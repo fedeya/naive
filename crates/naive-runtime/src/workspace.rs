@@ -80,7 +80,9 @@ pub(crate) struct Scene {
     sources: Vec<Source>,
     panes: Vec<Pane>,
     rows_dirty: bool,
+    /// Labels by slot, and the sessions they were computed for.
     projects: Vec<String>,
+    labeled: (usize, usize),
 }
 
 struct Source {
@@ -151,7 +153,10 @@ impl Scene {
     }
 
     fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<()> {
-        if self.projects.len() != app.sessions().len() {
+        // Slots and deletions only add up, so equal counts mean the same sessions.
+        let sessions = (app.sessions().len(), app.live_sessions().count());
+        if self.labeled != sessions {
+            self.labeled = sessions;
             self.projects = app
                 .sessions()
                 .iter()
@@ -595,8 +600,7 @@ pub(super) fn lend<R>(
     };
     lua.scope(|scope| {
         let sessions = scope.create_function(|lua, ()| {
-            let sessions = app.sessions().iter();
-            sessions
+            app.live_sessions()
                 .map(|s| session_item(lua, app, s, &app.label(s)))
                 .collect::<Result<Vec<_>>>()
         })?;
@@ -697,6 +701,10 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("status", Activity::of(s).name())?;
     item.set("ready", s.setup.is_none())?;
     item.set("saved", s.conversation.is_some())?;
+    if let Some(stage) = &s.stage {
+        item.set("stage", stage.name.as_str())?;
+        item.set("staged_at", stage.since)?;
+    }
     let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);
     let preview: String = text
         .graphemes(true)
@@ -717,7 +725,8 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
     let sessions = lua.create_table()?;
-    for (s, project) in app.sessions().iter().zip(projects) {
+    let slots = app.sessions().iter().zip(projects);
+    for (s, project) in slots.filter(|(s, _)| !s.deleted) {
         let item = session_item(lua, app, s, project)?;
         if Some(s.id) == active {
             ctx.set("session", item.clone())?;

@@ -40,6 +40,8 @@ pub struct Panel {
 
 pub struct ListState {
     pub cursor: Option<ItemId>,
+    /// Where the cursor was last drawn, in case its item goes away.
+    pub position: usize,
     active: Option<ItemId>,
     follow_active: bool,
 }
@@ -248,13 +250,14 @@ impl Panels {
         follow_active: bool,
     ) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.list.is_some());
-        let cursor = panel
+        let (cursor, position) = panel
             .list
             .take()
             .filter(|old| !follow_active || old.active == active)
-            .and_then(|old| old.cursor);
+            .map_or((None, 0), |old| (old.cursor, old.position));
         panel.list = Some(ListState {
             cursor,
+            position,
             active,
             follow_active,
         });
@@ -286,6 +289,15 @@ impl Panels {
             && let Some(list) = &mut panel.list
         {
             list.cursor = key;
+        }
+    }
+
+    /// Remember what a frame shows under the cursor.
+    pub fn place_cursor(&mut self, id: PanelId, key: ItemId, position: usize) {
+        self.select(id, Some(key));
+        let panel = self.registry.entries.get_mut(&id);
+        if let Some(list) = panel.and_then(|p| p.list.as_mut()) {
+            list.position = position;
         }
     }
 

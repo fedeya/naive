@@ -153,11 +153,27 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
 - `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Add `project` with an absolute path if the session belongs to another directory. Add `prepare = true` to open it now and let the [checkout source](projects.md#where-new-sessions-run) find its directory. Both resolve the path asynchronously.
-- `naive.sessions.list()` returns every session in creation order. The sidebar sorts a copy by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
+- `naive.sessions.list()` returns every session in creation order, except deleted ones. The sidebar sorts a copy by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
 - `naive.sessions.revision(id)` returns a number that changes with those turns. A dialog renders in every frame, so compare it before reading and formatting a long conversation again.
 - `naive.sessions.load(id, done)` reads a saved conversation without focusing it, then calls `done`, even if that failed.
+- `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
+- `naive.ui.cursor()` returns the `list` key and item `id` under the cursor while a list has focus, so a shortcut can act on a row without opening it.
 - `naive.notify(text)` shows a message in the status line.
+
+### Session stages
+
+A stage is any name you choose. The host saves it as `stage` with the time in `staged_at` and gives it no meaning. The bundled sidebar folds sessions whose stage is `settled` and whose `updated_at` is not newer, so new activity brings them back. This shortcut marks the current session for review.
+
+```lua
+naive.keymap.set("n", "gr", function()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then naive.sessions.set_stage(session.id, "review") end
+  end
+end, { desc = "Mark for review" })
+```
+
+Call `set_stage(id)` without a name to clear it. A session has one stage at a time.
 
 ### Build your own dialog
 
@@ -441,6 +457,8 @@ require("naive.defaults").setup {
   end,
 }
 ```
+
+The **Settled** heading is one of `view.items`, with `id = 0`. It only exists while there are settled sessions. Skip it if you replace `view.render`.
 
 Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The sidebar uses this with `require("naive.pickers").new_session`.
 

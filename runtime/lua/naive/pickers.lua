@@ -1,5 +1,6 @@
 local checkouts = require("naive.checkouts")
 local conversation = require("naive.conversation")
+local organize = require("naive.sessions")
 
 ---@class Naive.Pickers
 local M = {}
@@ -57,8 +58,8 @@ function M.new_session()
   end)
 end
 
--- Waiting sessions first, then the most recently updated. The current one
--- goes last, so Enter always leads somewhere else.
+-- Waiting sessions first, then the most recently updated and the settled ones.
+-- The current one goes last, so Enter always leads somewhere else.
 ---@param a Naive.Session
 ---@param b Naive.Session
 ---@return boolean
@@ -66,6 +67,8 @@ function M.session_order(a, b)
   if a.active ~= b.active then return b.active end
   local waits, other = a.status == "needs_input", b.status == "needs_input"
   if waits ~= other then return waits end
+  local settled, done = organize.is_settled(a), organize.is_settled(b)
+  if settled ~= done then return done end
   if a.updated_at ~= b.updated_at then return a.updated_at > b.updated_at end
   if a.visited ~= b.visited then return a.visited > b.visited end
   return a.id > b.id
@@ -94,7 +97,8 @@ function M.sessions()
     search_detail = true,
     format_item = function(session)
       return conversation.title(session),
-        session.project .. (session.active and " · current" or ""),
+        session.project .. (organize.is_settled(session) and " · settled" or "")
+          .. (session.active and " · current" or ""),
         conversation.icon(session)
     end,
     preview = conversation.preview,

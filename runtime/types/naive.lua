@@ -47,6 +47,8 @@
 ---@field saved boolean
 ---@field updated_at integer Unix microseconds of last activity, or zero when unknown.
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
+---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
+---@field staged_at? integer Unix microseconds when the stage was set.
 
 ---@class Naive.Turn
 ---@field index integer
@@ -82,6 +84,8 @@
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string) Choose who answers the active session. Only before its first prompt.
 ---@field focus fun(id: Naive.SessionId)
+---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
+---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
 ---@field submit fun(id: Naive.SessionId)
 ---@field set_draft fun(id: Naive.SessionId, text: string)
 ---@field options fun(): Naive.SessionOption[] Options of the active session.

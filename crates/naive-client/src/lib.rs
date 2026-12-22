@@ -18,7 +18,7 @@ pub use windows::{Bounds, ViewState, WindowAction};
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
     ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
-    ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Status, Turn,
+    ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Stage, Status, Turn,
 };
 use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};
@@ -228,6 +228,8 @@ pub struct App {
     // Last durable reading position, also used by the legacy transcript surface.
     anchors: HashMap<SessionId, Anchor>,
     pending_anchor_ids: HashMap<SessionId, String>,
+    /// Advances when a session changes stage or is deleted, even without focus.
+    organized: u64,
 }
 
 impl App {
@@ -490,8 +492,15 @@ impl App {
                 }
             }
             Msg::Synced(rows) => {
+                let had_focus = self.active.is_some();
                 redraw = self.sync(rows);
-                self.refresh_history()
+                if had_focus && self.active.is_none() {
+                    let effect = self.focus_recent();
+                    self.notify("Session deleted in another Naive window".into());
+                    effect
+                } else {
+                    self.refresh_history()
+                }
             }
             Msg::StorageFailed => {
                 self.storage_failed = true;
@@ -555,8 +564,71 @@ impl App {
         })
     }
 
+    /// Every slot by index, including those of deleted sessions.
     pub fn sessions(&self) -> &[Session] {
         self.workspace.sessions()
+    }
+
+    pub fn live_sessions(&self) -> impl DoubleEndedIterator<Item = &Session> {
+        self.sessions().iter().filter(|s| !s.deleted)
+    }
+
+    /// Return false and explain why if another client owns the session.
+    pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) -> bool {
+        if self.workspace.get(id).is_none() || !self.claim(id) {
+            return false;
+        }
+        self.workspace.set_stage(id, stage);
+        self.organized += 1;
+        true
+    }
+
+    /// Return false and explain why if the session has to stay. The caller
+    /// decides where the focus goes next.
+    pub fn delete(&mut self, id: SessionId) -> bool {
+        let Some(session) = self.workspace.get(id) else {
+            return false;
+        };
+        if session.busy() {
+            self.notify("Session in progress · interrupt it before deleting".into());
+            return false;
+        }
+        if !self.claim(id) {
+            return false;
+        }
+        self.forget(id);
+        self.organized += 1;
+        true
+    }
+
+    /// Changes with every stage or deletion that needs saving.
+    pub fn organized(&self) -> u64 {
+        self.organized
+    }
+
+    fn forget(&mut self, id: SessionId) {
+        self.workspace.delete(id);
+        self.close_windows(id);
+        self.anchors.remove(&id);
+        self.pending_anchor_ids.remove(&id);
+        self.visits.remove(&id);
+        self.last_focused.retain(|_, last| *last != id);
+        self.previous = self.previous.filter(|previous| *previous != id);
+        if self.active == Some(id) {
+            self.active = None;
+            self.mode = Mode::Normal;
+        }
+    }
+
+    fn recent(&self) -> Option<SessionId> {
+        self.live_sessions()
+            .max_by_key(|s| (self.visited(s.id), s.updated_at, s.id.index()))
+            .map(|s| s.id)
+    }
+
+    /// Return to the last session used, after the active one is gone.
+    pub fn focus_recent(&mut self) -> Effect {
+        self.recent().map_or(Effect::None, |id| self.focus(id))
     }
 
     pub fn capabilities(&self, id: SessionId) -> Option<&Capabilities> {
@@ -604,10 +676,10 @@ impl App {
     }
 
     pub fn adjacent_session(&self, step: isize) -> Option<SessionId> {
-        let index = self.active?.index();
-        let sessions = self.sessions();
+        let sessions: Vec<_> = self.live_sessions().map(|s| s.id).collect();
+        let index = sessions.iter().position(|id| Some(*id) == self.active)?;
         let offset = step.rem_euclid(sessions.len() as isize) as usize;
-        Some(sessions[(index + offset) % sessions.len()].id)
+        Some(sessions[(index + offset) % sessions.len()])
     }
 
     /// Use the shortest distinct suffix, e.g. "client/app" and "server/app".
@@ -616,8 +688,7 @@ impl App {
         for base in path.ancestors().skip(1) {
             if let Ok(suffix) = path.strip_prefix(base)
                 && !self
-                    .sessions()
-                    .iter()
+                    .live_sessions()
                     .any(|other| other.project() != path && other.project().ends_with(suffix))
             {
                 return suffix.to_string_lossy();
@@ -755,7 +826,9 @@ impl App {
         self.last_focused.insert(session.project().to_owned(), id);
         self.close_float();
         if self.active != Some(id) {
-            self.previous = self.active.replace(id);
+            // After a deletion, the earlier session is still the way back.
+            let left = self.active.replace(id).or(self.previous);
+            self.previous = left.filter(|left| *left != id);
             self.windows.visible.clear();
         }
         self.visit(id);

@@ -9,7 +9,7 @@ use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, text_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
-    App, Binding, Command, Effect, FloatAction, History, InputBuffer, LiveTerminal, Msg,
+    App, Binding, Command, Effect, FloatAction, History, InputBuffer, ItemId, LiveTerminal, Msg,
     OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId,
     Response, SessionId, Stream, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
@@ -96,6 +96,28 @@ impl Runtime {
                 })?,
             )?;
         }
+        ui.set(
+            "cursor",
+            lua.create_function(|lua, ()| {
+                let Some(panels) = lua.app_data_ref::<Panels>() else {
+                    return Ok(None);
+                };
+                let Some(panel) = panels.get(panels.focused()) else {
+                    return Ok(None);
+                };
+                let Some(list) = &panel.list else {
+                    return Ok(None);
+                };
+                let item = lua.create_table()?;
+                item.set("list", panel.key.as_deref())?;
+                match &list.cursor {
+                    Some(ItemId::Integer(id)) => item.set("id", *id)?,
+                    Some(ItemId::Text(id)) => item.set("id", id.as_str())?,
+                    None => {}
+                }
+                Ok(Some(item))
+            })?,
+        )?;
         api.set("ui", ui)?;
         let terminals = lua.create_table()?;
         terminals.set(
@@ -235,14 +257,15 @@ impl Runtime {
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.scene.invalidate(app, &msg);
         let version = |app: &App| {
-            app.current().map(|s| {
+            let current = app.current().map(|s| {
                 (
                     s.id,
                     s.draft_revision(),
                     s.options_revision,
                     app.anchor(s.id),
                 )
-            })
+            });
+            (current, app.organized())
         };
         let previous = version(app);
         let mut update = app.update(msg);
@@ -460,12 +483,51 @@ impl Runtime {
                 None => app.report_setup(id, setup.get("step")?),
             }
         }
+        let stages = pending
+            .get::<Option<Vec<Table>>>("stages")?
+            .unwrap_or_default()
+            .iter()
+            .map(|spec| Ok((session_id(app, spec.get("id")?)?, spec.get("name")?)))
+            .collect::<mlua::Result<Vec<_>>>()?;
+        let deleted = pending
+            .get::<Option<Vec<usize>>>("deleted")?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| session_id(app, id))
+            .collect::<mlua::Result<Vec<_>>>()?;
+        let focus = focus.map(|id| session_id(app, id)).transpose()?;
         let mut acted = true;
         if pending.contains_key("close")? {
             app.close_float();
         }
         if pending.contains_key("quit")? {
             return Ok(app.dispatch(Command::Quit));
+        }
+        let organized = !stages.is_empty() || !deleted.is_empty();
+        if organized {
+            self.scene.refresh();
+        }
+        // The rest of the callback assumes that these worked. A refusal has
+        // already explained itself.
+        for (id, stage) in stages {
+            if !app.set_stage(id, stage) {
+                return Ok(Effect::None);
+            }
+        }
+        let opened = app.current().is_some();
+        let refused = deleted.into_iter().any(|id| !app.delete(id));
+        let closed = opened && app.current().is_none();
+        if refused || (closed && focus.is_none()) {
+            let notice = app.notice().map(str::to_owned).or(notice);
+            let effect = if closed {
+                app.focus_recent()
+            } else {
+                Effect::None
+            };
+            if let Some(notice) = notice {
+                app.notify(notice);
+            }
+            return Ok(effect);
         }
         let effect = if let Some(backend) = backend {
             let session = app
@@ -572,7 +634,7 @@ impl Runtime {
                     "Cannot focus a session and open another view together",
                 ));
             }
-            app.dispatch(Command::Focus(session_id(app, id)?))
+            app.dispatch(Command::Focus(id))
         } else if let Some(place) = pending.get::<Option<Table>>("place")? {
             if open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
@@ -611,7 +673,7 @@ impl Runtime {
             };
             app.resolve(open.get("path")?, intent)
         } else {
-            acted = false;
+            acted = organized;
             Effect::None
         };
         if acted {
@@ -661,9 +723,10 @@ fn project_path(spec: &Table) -> mlua::Result<Option<PathBuf>> {
 }
 
 /// Lua counts sessions from one.
-fn session_id(app: &App, id: usize) -> mlua::Result<SessionId> {
+pub(crate) fn session_id(app: &App, id: usize) -> mlua::Result<SessionId> {
     id.checked_sub(1)
         .and_then(|i| app.sessions().get(i))
+        .filter(|session| !session.deleted)
         .map(|session| session.id)
         .ok_or_else(|| mlua::Error::runtime("Unknown session"))
 }

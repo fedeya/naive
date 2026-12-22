@@ -4,12 +4,14 @@ use std::path::PathBuf;
 
 use naive_core::Record;
 
-use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
+use super::{
+    Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings, Stage,
+};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SavedState {
-    /// Sessions are append-only. The index is local to this client. The store
-    /// maps it to a durable ID.
+    /// Deleted sessions leave an empty slot. The index is local to this client.
+    /// The store maps it to a durable ID.
     pub sessions: Vec<SavedSession>,
     pub active: Option<usize>,
     pub previous: Option<usize>,
@@ -32,6 +34,8 @@ pub struct SavedSession {
     pub updated_at: i64,
     pub options: Settings,
     pub backend: Option<String>,
+    pub stage: Option<Stage>,
+    pub deleted: bool,
 }
 
 /// Several clients can display a session, but only one can write to it. Calls
@@ -55,14 +59,19 @@ impl App {
         for record in state.sessions {
             app.add(record);
         }
-        let id_at = |index: usize| app.sessions().get(index).map(|s| s.id);
+        let id_at = |index: usize| {
+            let session = app.sessions().get(index).filter(|s| !s.deleted);
+            session.map(|s| s.id)
+        };
         let previous = state.previous.and_then(id_at);
         app.active = state.active.and_then(id_at);
         app.previous = previous;
         if let Some(id) = previous {
             app.visit(id);
         }
-        let first = app.active.map_or(Command::NewSession, Command::Focus);
+        // Another client may have deleted the active one.
+        let first = app.active.or_else(|| app.recent());
+        let first = first.map_or(Command::NewSession, Command::Focus);
         (app, first)
     }
 
@@ -79,6 +88,8 @@ impl App {
                 updated_at: record.updated_at,
                 options: record.options,
                 backend: record.backend,
+                stage: record.stage,
+                deleted: record.deleted,
             },
         );
         if let Some(anchor) = record.anchor {
@@ -99,24 +110,30 @@ impl App {
         let mut changed = false;
         for (key, record) in rows {
             if let Some(index) = locks.find(key) {
-                if !locks.owned(index)
-                    && let Some(id) = self.sessions().get(index).map(|s| s.id)
-                    && self.workspace.sync(
-                        id,
-                        record.directory,
-                        Record {
-                            project: record.project,
-                            pending: record.pending,
-                            draft: record.draft,
-                            conversation: record.conversation,
-                            title: record.title,
-                            activity: record.activity,
-                            updated_at: record.updated_at,
-                            options: record.options,
-                            backend: record.backend,
-                        },
-                    )
-                {
+                let id = self.sessions().get(index).filter(|s| !s.deleted);
+                let Some(id) = id.map(|s| s.id).filter(|_| !locks.owned(index)) else {
+                    continue;
+                };
+                if record.deleted {
+                    self.forget(id);
+                    changed = true;
+                } else if self.workspace.sync(
+                    id,
+                    record.directory,
+                    Record {
+                        project: record.project,
+                        pending: record.pending,
+                        draft: record.draft,
+                        conversation: record.conversation,
+                        title: record.title,
+                        activity: record.activity,
+                        updated_at: record.updated_at,
+                        options: record.options,
+                        backend: record.backend,
+                        stage: record.stage,
+                        deleted: false,
+                    },
+                ) {
                     self.prune_views(id);
                     changed = true;
                 }
@@ -230,6 +247,8 @@ impl App {
                     updated_at: s.updated_at,
                     options: s.options.clone(),
                     backend: s.backend.clone(),
+                    stage: s.stage.clone(),
+                    deleted: s.deleted,
                     anchor: self.anchor(s.id),
                     anchor_item_id: self.anchor(s.id).and_then(|a| {
                         let index = a.item.checked_sub(1)?;
@@ -280,6 +299,8 @@ mod tests {
                     updated_at: 0,
                     options: Settings::new(),
                     backend: None,
+                    stage: None,
+                    deleted: false,
                 }],
                 active: Some(0),
                 previous: None,

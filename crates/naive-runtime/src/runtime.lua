@@ -23,6 +23,8 @@ local lent = ...
 ---@field backend? string
 ---@field draft? {id: integer, text?: string, submit?: boolean}
 ---@field focus? integer
+---@field stages? {id: integer, name?: string}[]
+---@field deleted? integer[]
 ---@field notice? string
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
@@ -219,6 +221,21 @@ end
 function naive.sessions.focus(id)
   request("focus", session_id(id))
 end
+---@param id Naive.SessionId
+---@param name? string
+function naive.sessions.set_stage(id, name)
+  assert(name == nil or type(name) == "string" and name ~= "", "expected the name of a stage")
+  assert(pending, "call this function from an action callback")
+  pending.stages = pending.stages or {}
+  table.insert(pending.stages, { id = session_id(id), name = name })
+end
+---@param id Naive.SessionId
+function naive.sessions.delete(id)
+  assert(pending, "call this function from an action callback")
+  pending.deleted = pending.deleted or {}
+  table.insert(pending.deleted, session_id(id))
+end
+
 ---@param name string
 local function check_backend(name)
   for _, known in ipairs(naive.backends.list()) do
