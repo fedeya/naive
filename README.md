@@ -101,10 +101,14 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `<leader>D` | Delete the session after confirming. |
 | `[s` / `]s` | Move to the previous or next session in creation order, skipping settled ones. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline and `Esc` keeps focus in the prompt in normal mode. |
-| `k` / `j` | Move between draft lines, browse sessions or scroll the transcript according to focus. The mouse wheel works over the transcript while editing too. |
+| `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
+| `Ctrl-u` / `Ctrl-d` | Scroll the focused transcript up or down three rows at a time. |
+| `Ctrl-b` / `Ctrl-f` | Scroll up or down a full page. |
+| `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
 | `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `u` to undo and `Ctrl-r` to redo. |
 | `[i` / `]i` | Select the previous or next tool or thinking block in the focused conversation. |
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
+| `gg` | Jump to the first block in the transcript. |
 | `G` or `End` | In the transcript, follow new output again. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `y` / `n` | Approve or decline the first pending request. In the prompt, these work while the draft is empty. |

@@ -16,7 +16,7 @@ pub struct Hits {
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,
-    pub tools: Vec<(PanelId, Binding, Command)>,
+    pub transcript: Vec<(PanelId, Binding, Command)>,
     pub controls: Vec<(PanelId, char)>,
     pub vim: Option<PanelId>,
     pub interrupt: Option<Command>,
@@ -147,11 +147,24 @@ pub fn wheel_steps(height: u16) -> std::ops::RangeInclusive<usize> {
     1..=(usize::from(height) / WHEEL).max(1)
 }
 
+#[cfg(test)]
 pub fn command(
     app: &App,
     hits: &Hits,
     pending: &mut PendingKeys,
     event: &Event,
+) -> Option<Command> {
+    resolve(app, hits, pending, event, |action| {
+        binding_command(app, hits, action)
+    })
+}
+
+pub fn resolve(
+    app: &App,
+    hits: &Hits,
+    pending: &mut PendingKeys,
+    event: &Event,
+    binding: impl FnOnce(Binding) -> Option<Command>,
 ) -> Option<Command> {
     if app.mode() != Mode::Normal
         || matches!(event, Event::FocusLost | Event::Paste(_))
@@ -161,7 +174,7 @@ pub fn command(
     }
     match event {
         Event::Key(key) if key.kind != KeyEventKind::Release => {
-            key_command(app, hits, pending, *key)
+            key_command(app, hits, pending, *key, binding)
         }
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => hits
@@ -187,6 +200,7 @@ fn key_command(
     hits: &Hits,
     pending: &mut PendingKeys,
     key: KeyEvent,
+    binding: impl FnOnce(Binding) -> Option<Command>,
 ) -> Option<Command> {
     use KeyCode::*;
     if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -206,14 +220,14 @@ fn key_command(
     {
         pending.clear();
         if matches!(action, Binding::Panel(_)) || app.mode() == Mode::Normal {
-            return binding_command(app, hits, action);
+            return binding(action);
         }
     }
     if app.mode() == Mode::Normal
         && let Char(ch) = key.code
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
     {
-        return binding_command(app, hits, pending.push(&app.keymap, ch)?);
+        return binding(pending.push(&app.keymap, ch)?);
     }
     if key.code == Esc && !pending.prefix().is_empty() {
         pending.clear();
@@ -235,14 +249,14 @@ fn key_command(
             .iter()
             .find(|(panel, _)| *panel == app.panel())
             .map(|(_, cmd)| cmd.clone()),
-        (Mode::Normal, Up) => binding_command(app, hits, Binding::Up),
-        (Mode::Normal, Down) => binding_command(app, hits, Binding::Down),
-        (Mode::Normal, End) => binding_command(app, hits, Binding::Follow),
+        (Mode::Normal, Up) => Some(hits.scroll(app.panel())?.up.clone()),
+        (Mode::Normal, Down) => Some(hits.scroll(app.panel())?.down.clone()),
+        (Mode::Normal, End) => binding(Binding::Follow),
         _ => None,
     }
 }
 
-fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
+pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
     match action {
         Binding::Panel(direction) => {
             // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
@@ -252,8 +266,27 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
                     .unwrap_or(Command::FocusPanel(app.panel())),
             )
         }
-        Binding::ToggleFold | Binding::PreviousTool | Binding::NextTool => hits
-            .tools
+        Binding::Up | Binding::Down
+            if !hits.transcript.iter().any(|(id, _, _)| *id == app.panel()) =>
+        {
+            let scroll = hits.scroll(app.panel())?;
+            Some(if action == Binding::Up {
+                scroll.up.clone()
+            } else {
+                scroll.down.clone()
+            })
+        }
+        Binding::ToggleFold
+        | Binding::FirstBlock
+        | Binding::PreviousTool
+        | Binding::NextTool
+        | Binding::ScrollUp
+        | Binding::ScrollDown
+        | Binding::PageUp
+        | Binding::PageDown
+        | Binding::Up
+        | Binding::Down => hits
+            .transcript
             .iter()
             .find(|(id, b, _)| *id == app.panel() && *b == action)
             .map(|(_, _, cmd)| cmd.clone()),
@@ -273,8 +306,6 @@ fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
         Binding::Insert => None,
         Binding::Quit => Some(Command::Quit),
         Binding::Interrupt => hits.interrupt.clone(),
-        Binding::Up => Some(hits.scroll(app.panel())?.up.clone()),
-        Binding::Down => Some(hits.scroll(app.panel())?.down.clone()),
         Binding::Follow => Some(hits.scroll(app.panel())?.end.clone()),
     }
 }

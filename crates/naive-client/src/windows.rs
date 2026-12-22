@@ -32,7 +32,7 @@ pub struct ViewState {
     pub anchor: Option<Anchor>,
     pub cursor: Option<usize>,
     pub selection: Option<usize>,
-    pub tool: Option<Anchor>,
+    pub block: Option<Anchor>,
     pub expanded: BTreeSet<Anchor>,
 }
 
@@ -44,7 +44,7 @@ impl ViewState {
             anchor,
             cursor: None,
             selection: None,
-            tool: None,
+            block: None,
             expanded: BTreeSet::new(),
         }
     }
@@ -57,7 +57,7 @@ impl ViewState {
     }
 
     fn navigate(&mut self, action: WindowAction, last: usize) {
-        self.tool = None;
+        self.block = None;
         let current = self
             .cursor
             .or(self.anchor.map(|a| a.turn))
@@ -514,7 +514,7 @@ impl App {
             && view.resource == ResourceId::Conversation(session)
         {
             view.anchor = anchor;
-            view.tool = None;
+            view.block = None;
             view.cursor = None;
             view.selection = None;
         }

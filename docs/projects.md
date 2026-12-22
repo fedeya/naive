@@ -116,7 +116,10 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `<leader>D` | `sessions.delete` | Delete that session after confirming. |
 | `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in creation order, skipping settled ones. |
 | `i` | `prompt.insert` | Edit the current prompt. |
-| `k` / `j` | `transcript.up` / `transcript.down` | Scroll the transcript or move the cursor in Sessions. |
+| `k` / `j` | `transcript.up` / `transcript.down` | Move between transcript blocks or move the cursor in Sessions. |
+| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Scroll three rows at a time. |
+| `Ctrl-b` / `Ctrl-f` | `transcript.page_up` / `transcript.page_down` | Scroll a full page. |
+| `gg` | `transcript.first` | Jump to the first transcript block. |
 | `G` | `transcript.follow` | Follow new output. |
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |

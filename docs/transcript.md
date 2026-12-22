@@ -2,7 +2,11 @@
 
 **Available today.** The [transcript](render.md) interleaves messages and commands. The [Lua backend API](backends.md#transcript-items) accepts snapshots and deltas. The native fallback shows a single header for successful commands. Running, failed and interrupted commands can also show up to two lines from the last 1,024 bytes of output. This bounds preview work. The full body supplied by the backend remains in memory.
 
-Press `Ctrl-k` from the prompt to move toward the transcript. The focused conversation highlights a tool header. Use `[i` and `]i` to move between tools and `za` to toggle the output. The keyboard target defaults to the latest visible tool while following and the first visible tool when reading history. Press `G` to follow again.
+Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to move between blocks. Each prompt, reply, tool and thinking block has its own header. The focused conversation starts at the latest block while following output and the first visible block after scrolling. If that header is above the screen, `k` brings it back into view.
+
+Use `Ctrl-d` and `Ctrl-u` to scroll down and up three rows at a time, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
+
+Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
 
 ```text
 Codex   I'll check how position is restored.
