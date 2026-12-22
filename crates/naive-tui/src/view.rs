@@ -18,7 +18,7 @@ use crate::{
     input::{Hits, Scroll},
     transcript::Transcripts,
 };
-use naive_client::{App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Status};
+use naive_client::{App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Status};
 
 pub(crate) const AMBER: Color = Color::Rgb(255, 196, 118);
 const BG: Color = Color::Rgb(18, 19, 25);
@@ -80,7 +80,7 @@ pub fn render(
         dim_inactive(
             frame.buffer_mut(),
             &hits.panels,
-            app.panel(),
+            &app.panels,
             appearance.inactive_dim,
         );
     }
@@ -170,7 +170,8 @@ fn dim_background(buffer: &mut Buffer, area: Rect, amount: f32) {
     }
 }
 
-fn dim_inactive(buffer: &mut Buffer, panels: &[(PanelId, Rect)], focus: PanelId, amount: f32) {
+fn dim_inactive(buffer: &mut Buffer, panels: &[(PanelId, Rect)], registry: &Panels, amount: f32) {
+    let focus = registry.focused();
     if amount == 0.0 || !panels.iter().any(|(id, _)| *id == focus) {
         return;
     }
@@ -178,8 +179,9 @@ fn dim_inactive(buffer: &mut Buffer, panels: &[(PanelId, Rect)], focus: PanelId,
     let bg = blend(BG, black, amount * 0.75);
     let panel = blend(PANEL, black, amount * 0.75);
     let text = blend(TEXT, LINE, amount);
+    let conversation = [registry.prompt(), registry.transcript()];
     for &(id, area) in panels {
-        if id == focus {
+        if id == focus || (conversation.contains(&focus) && conversation.contains(&id)) {
             continue;
         }
         for pos in area.positions() {
@@ -750,18 +752,49 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn prompt_and_transcript_share_full_colors_only_while_either_has_focus() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let prompt = app.panels.prompt();
+        let transcript = app.panels.transcript();
+        let notes = app.panels.add_text("Notes", "Read");
+        let panels = [
+            (prompt, Rect::new(0, 0, 1, 1)),
+            (transcript, Rect::new(1, 0, 1, 1)),
+            (notes, Rect::new(2, 0, 1, 1)),
+        ];
+        for focus in [prompt, transcript, notes] {
+            app.dispatch(Command::FocusPanel(focus));
+            assert_eq!(app.panel(), focus);
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+            for cell in &mut buffer.content {
+                cell.set_fg(TEXT).set_bg(BG);
+            }
+            dim_inactive(&mut buffer, &panels, &app.panels, 0.4);
+            for (id, area) in panels {
+                let cell = &buffer[(area.x, area.y)];
+                let bright = (id == notes) == (focus == notes);
+                assert_eq!(cell.fg == TEXT, bright);
+                assert_eq!(cell.bg == BG, bright);
+            }
+        }
+    }
+
+    #[test]
     fn dimming_preserves_alerts_and_the_current_session_highlight() {
-        let app = App::default();
+        let mut app = App::default();
+        let notes = app.panels.add_text("Notes", "Read");
+        app.dispatch(Command::FocusPanel(notes));
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
         let panels = [
             (app.panels.prompt(), Rect::new(0, 0, 1, 1)),
-            (app.panels.transcript(), Rect::new(1, 0, 1, 1)),
+            (notes, Rect::new(1, 0, 1, 1)),
         ];
         buffer[(0, 0)]
             .set_symbol("!")
             .set_fg(AMBER)
             .set_bg(SELECTED);
-        dim_inactive(&mut buffer, &panels, app.panels.transcript(), 1.0);
+        dim_inactive(&mut buffer, &panels, &app.panels, 1.0);
         assert_eq!(buffer[(0, 0)].fg, AMBER);
         assert_eq!(buffer[(0, 0)].bg, SELECTED);
     }
