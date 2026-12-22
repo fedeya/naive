@@ -4,9 +4,9 @@ The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local 
 
 ## From Enter to a reply
 
-1. The [workspace](../crates/naive-core/src/turn.rs) snapshots the draft, its revision, and the resolved project directory. A session ID and an append-only turn index identify this submission even after focus moves.
+1. The [workspace](../crates/naive-core/src/turn.rs) moves the submitted text from the editor into the transcript and records the draft revision and resolved project directory. The prompt shows **Sending…** until the agent accepts it. Follow-ups sent during a turn appear the same way. A session ID and an append-only turn index identify this submission even after focus moves.
 2. On the first submission or history read, the [adapter](../runtime/lua/naive/backends/codex/init.lua) spawns `codex app-server --stdio`, sends `initialize`, waits for the response, then sends `initialized`. Each new session's first prompt starts a persistent thread with the selected project's `cwd`. Follow-ups reuse its `threadId`. After restarting, Naive [loads the saved history and resumes the thread](persistence.md#restart-behavior).
-3. The [router](../runtime/lua/naive/backends/codex/init.lua) associates each RPC response with the original submission. It buffers early notifications until `turn/start` returns the turn ID. Acknowledgment clears the draft only if its revision is unchanged. A new edit survives even if the user typed the original text again.
+3. The [router](../runtime/lua/naive/backends/codex/init.lua) associates each RPC response with the original submission. It buffers early notifications until `turn/start` returns the turn ID. Acknowledgment removes the pending label in place. Until then, Naive keeps the submitted text as the saved draft unless you edit the next one.
 4. The router checks thread and turn identity. Each `item/agentMessage/delta` appends to one item. The completed agent message replaces the partial text for that item. The final turn status comes from `turn/completed`.
 5. A [shared decoder](../runtime/lua/naive/backends/codex/command.lua) maps live and historical Codex commands to the same item format. `item/commandExecution/outputDelta` appends output by ID. A final aggregate replaces the preview even when there were no deltas. The turn summary can omit commands and never replaces the item list.
 

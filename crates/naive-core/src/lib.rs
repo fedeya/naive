@@ -56,8 +56,8 @@ pub struct Session {
     queued: Option<u64>,
     pub title: Option<String>,
     pub draft: String,
-    // Only user edits advance this counter. An acknowledgment can clear a draft
-    // and a later connection failure can restore it until the next edit.
+    // Only user edits advance this counter. A failed send can restore the
+    // submitted text until the next edit.
     draft_revision: u64,
     pub turns: Vec<Turn>,
     pub conversation: Option<ConversationRef>,

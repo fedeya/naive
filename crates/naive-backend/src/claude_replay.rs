@@ -610,14 +610,13 @@ fn steer_during_a_tool_call_is_absorbed_by_the_running_prompt() {
     assert_eq!(agent.started.len(), 1);
     agent.receive(json!({"type":"command_lifecycle","command_uuid":id,"state":"queued"}));
     agent.receive(json!({"type":"user","uuid":original,"isReplay":true}));
-    assert_eq!(
-        agent.workspace.get(agent.session).unwrap().draft,
-        "summarize"
-    );
+    assert!(agent.workspace.get(agent.session).unwrap().draft.is_empty());
+    assert_eq!(agent.turn().items[1].text, "summarize");
+    assert_eq!(agent.turn().items[1].info.status, ItemStatus::Running);
     agent.output("read", "notes", false, Value::Null);
     agent.receive(json!({"type":"user","uuid":id,"isReplay":true}));
     agent.receive(json!({"type":"command_lifecycle","command_uuid":id,"state":"started"}));
-    assert!(agent.workspace.get(agent.session).unwrap().draft.is_empty());
+    assert_eq!(agent.turn().items[1].info.status, ItemStatus::Completed);
     agent.assistant(json!({"type":"text","text":"summary"}));
     agent.receive(json!({"type":"result","user_message_uuid":original,"is_error":false}));
     assert_eq!(agent.outcome(), &Outcome::Completed);

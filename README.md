@@ -123,7 +123,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 
 Codex shows `Thinking…` during reasoning and the elapsed time when available. If Codex shares a summary or Claude Code shares thinking text, the transcript previews the latest two lines. Press `za` on a folded block to read it again. A dot marks activity with no text to expand.
 
-One turn can run per session. While Codex or Claude Code is working, type a follow-up and press `Enter` to steer it. Naive keeps the draft until the agent accepts the message. Claude Code can pick it up after a tool call or continue with it immediately after the current answer. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
+One turn can run per session. While Codex or Claude Code is working, type a follow-up and press `Enter` to steer it. When Naive sends a message, the editor clears immediately. The transcript shows **Sending…** below the message until the agent accepts it. If delivery fails, Naive restores the text unless you have already edited the next draft. Claude Code can pick it up after a tool call or continue with it immediately after the current answer. The [streaming notes](docs/render.md) cover errors, connection loss, and the tests.
 
 Try [interactive requests](docs/backends.md#interactive-requests) locally with `NAIVE_DATA_DIR="$(mktemp -d)" cargo run --locked -- --config examples/requests.lua`. Choose a project, send some text, then click **Lowercase** or press `Esc`, `Space r`, type `lower` and press `Enter`. The [example backend](examples/lua/choices.lua) formats the reply without starting Codex.
 

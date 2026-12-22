@@ -170,6 +170,7 @@ pub enum Status {
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
+    pub prompt_status: ItemStatus,
     pub status: Status,
     pub items: Vec<Item>,
     // Only active turns need a lookup table for interleaved updates.
@@ -177,7 +178,8 @@ pub struct Turn {
     pub requests: Vec<Request>,
     pub notice: Option<String>,
     draft_revision: u64,
-    steering: Option<(u64, String)>,
+    // Draft revision and index of the unacknowledged prompt item.
+    steering: Option<(u64, usize)>,
 }
 
 impl Turn {
@@ -187,6 +189,7 @@ impl Turn {
 
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
         let mut turn = Self::new(id, source.prompt, 0);
+        turn.prompt_status = ItemStatus::Completed;
         for snapshot in source.items {
             turn.snapshot(snapshot);
         }
@@ -198,6 +201,7 @@ impl Turn {
         Self {
             id,
             prompt,
+            prompt_status: ItemStatus::Running,
             status: Status::Sending,
             items: Vec::new(),
             item_index: HashMap::new(),
@@ -261,7 +265,6 @@ impl Turn {
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
         self.requests.clear();
-        self.steering = None;
         self.notice = None;
     }
 }
@@ -294,6 +297,21 @@ impl Session {
         self.latest().filter(|t| t.active())
     }
 
+    /// Keep unacknowledged input recoverable across restarts until the user edits again.
+    pub fn draft_for_save(&self) -> &str {
+        if let Some(turn) = self.active_turn() {
+            if turn.status == Status::Sending && turn.draft_revision == self.draft_revision {
+                return &turn.prompt;
+            }
+            if let Some((revision, index)) = turn.steering
+                && revision == self.draft_revision
+            {
+                return &turn.items[index].text;
+            }
+        }
+        &self.draft
+    }
+
     pub(crate) fn submit(&mut self) -> Option<Submission> {
         if self.setup.is_some()
             || self.history != History::Ready
@@ -306,14 +324,15 @@ impl Session {
             session: self.id,
             index: self.turns.len(),
         };
+        let text = std::mem::take(&mut self.draft);
         self.turns
-            .push(Turn::new(run, self.draft.clone(), self.draft_revision));
+            .push(Turn::new(run, text.clone(), self.draft_revision));
         self.revision += 1;
         Some(Submission {
             conversation: self.conversation.clone(),
             run,
             directory: self.directory.clone(),
-            text: self.draft.clone(),
+            text,
             options: self.options.clone(),
         })
     }
@@ -324,11 +343,21 @@ impl Session {
         {
             return None;
         }
-        turn.steering = Some((self.draft_revision, self.draft.clone()));
-        Some(Action::Steer {
-            run: turn.id,
-            text: self.draft.clone(),
-        })
+        let text = std::mem::take(&mut self.draft);
+        let index = turn.items.len();
+        turn.items.push(Item {
+            id: format!("naive:steer:{index}"),
+            info: ItemInfo {
+                kind: "prompt".into(),
+                ..ItemInfo::message(ItemStatus::Running)
+            },
+            text: text.clone(),
+            revision: 1,
+        });
+        turn.steering = Some((self.draft_revision, index));
+        turn.notice = None;
+        self.revision += 1;
+        Some(Action::Steer { run: turn.id, text })
     }
 
     pub(crate) fn apply(&mut self, run: RunId, change: Change) -> bool {
@@ -343,32 +372,25 @@ impl Session {
                 self.updated_at = crate::now_micros();
                 self.conversation = Some(reference);
                 turn.status = Status::Running;
-                if self.draft_revision == turn.draft_revision {
-                    self.draft.clear();
-                }
+                turn.prompt_status = ItemStatus::Completed;
             }
             Change::Started(_) => return false,
             Change::Steered(result) => {
-                let Some((revision, text)) = turn.steering.take() else {
+                let Some((revision, index)) = turn.steering.take() else {
                     return false;
                 };
-                match result {
-                    Ok(()) => {
+                let item = &mut turn.items[index];
+                item.revision += 1;
+                item.info.status = match result {
+                    Ok(()) => ItemStatus::Completed,
+                    Err(reason) => {
                         if self.draft_revision == revision {
-                            self.draft.clear();
+                            self.draft.clone_from(&item.text);
                         }
-                        turn.notice = None;
-                        turn.snapshot(ItemSnapshot {
-                            id: format!("naive:steer:{revision}"),
-                            info: ItemInfo {
-                                kind: "prompt".into(),
-                                ..ItemInfo::message(ItemStatus::Completed)
-                            },
-                            text: Some(text),
-                        });
+                        turn.notice = Some(reason);
+                        ItemStatus::Failed
                     }
-                    Err(reason) => turn.notice = Some(reason),
-                }
+                };
             }
             Change::Item(snapshot) => turn.snapshot(snapshot),
             Change::Delta { item, text } => turn.write(item, text, false),
@@ -392,8 +414,19 @@ impl Session {
             }
             Change::Notice(message) => turn.notice = Some(message),
             Change::Finished(outcome) => {
-                // Authentication or connection errors can also arrive after acknowledgment.
-                if matches!(outcome, Outcome::Failed(_))
+                // A turn can end before either send is acknowledged.
+                if turn.status == Status::Sending {
+                    turn.prompt_status = if matches!(outcome, Outcome::Failed(_)) {
+                        ItemStatus::Failed
+                    } else {
+                        ItemStatus::Interrupted
+                    };
+                }
+                if let Some((revision, index)) = turn.steering.take() {
+                    if self.draft_revision == revision {
+                        self.draft.clone_from(&turn.items[index].text);
+                    }
+                } else if (turn.status == Status::Sending || matches!(outcome, Outcome::Failed(_)))
                     && self.draft_revision == turn.draft_revision
                 {
                     self.draft.clone_from(&turn.prompt);
