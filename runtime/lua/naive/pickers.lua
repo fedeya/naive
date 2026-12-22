@@ -78,18 +78,6 @@ function M.sessions()
   if #sessions == 0 then return naive.notify("No sessions yet") end
   table.sort(sessions, M.session_order)
 
-  -- Read one saved conversation at a time. Moving on skips the ones in between.
-  ---@type Naive.Session?, boolean, table<Naive.SessionId, true>
-  local wanted, loading, tried = nil, false, {}
-  local function load()
-    if not wanted or loading or not wanted.saved or tried[wanted.id] then return end
-    tried[wanted.id], loading = true, true
-    naive.sessions.load(wanted.id, function()
-      loading = false
-      load()
-    end)
-  end
-
   naive.ui.select(sessions, {
     header = "Sessions", prompt = "Switch session", action = "open",
     placeholder = "Title or project…", empty = "No matching session.",
@@ -102,12 +90,9 @@ function M.sessions()
     end,
     preview = conversation.preview,
     preview_end = true,
-    on_move = function(session)
-      wanted = session
-      load()
-    end,
+    on_move = function(session) naive.sessions.prefetch(session.id) end,
+    on_empty = function() naive.sessions.prefetch(nil) end,
   }, function(session)
-    wanted = nil
     if session then naive.sessions.focus(session.id) end
   end)
 end

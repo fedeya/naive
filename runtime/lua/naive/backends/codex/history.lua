@@ -47,14 +47,16 @@ end
 ---@param rpc Naive.Rpc
 ---@param thread string
 ---@param done Naive.HistoryDone
-return function(rpc, thread, done)
+---@param before? string
+---@param limit integer
+return function(rpc, thread, done, before, limit)
   ---@type Naive.HistoricalTurn[], table<string, boolean>
   local turns, seen = {}, {}
   ---@param cursor? string
   local function page(cursor)
     rpc:request("thread/turns/list", {
-      threadId = thread, sortDirection = "asc", itemsView = "full",
-      limit = 50, cursor = cursor or worker.json.null,
+      threadId = thread, sortDirection = "desc", itemsView = "full",
+      limit = limit == 0 and 50 or math.min(50, limit - #turns), cursor = cursor or worker.json.null,
     }, function(result, err)
       if err then return done(nil, err.message) end
       if type(result) ~= "table" or not worker.json.is_array(result.data) then
@@ -66,11 +68,19 @@ return function(rpc, thread, done)
         turns[#turns + 1] = value
       end
       local next_cursor = result.nextCursor
-      if type(next_cursor) ~= "string" then return done(turns) end
-      if seen[next_cursor] then return done(nil, "Repeated history cursor") end
+      if type(next_cursor) == "string" and (next_cursor == cursor or seen[next_cursor]) then
+        return done(nil, "Repeated history cursor")
+      end
+      if type(next_cursor) ~= "string" or (limit > 0 and #turns >= limit) then
+        for i = 1, #turns // 2 do
+          local j = #turns - i + 1
+          turns[i], turns[j] = turns[j], turns[i]
+        end
+        return done(turns, nil, type(next_cursor) == "string" and next_cursor or nil)
+      end
       seen[next_cursor] = true
       page(next_cursor)
     end)
   end
-  page()
+  page(before)
 end

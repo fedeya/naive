@@ -92,6 +92,8 @@ impl Bench {
             anchor: None,
             anchor_item_id: None,
             activity: 0,
+            summary: Default::default(),
+            anchor_window: None,
             updated_at: 0,
             options: Default::default(),
             backend: None,
@@ -131,6 +133,7 @@ impl Bench {
         let session = self.app.sessions()[n].id;
         self.app.load_history(session);
         let event = AgentEvent::History {
+            older: None,
             session,
             conversation: ConversationRef {
                 provider: "claude".into(),

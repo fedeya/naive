@@ -19,7 +19,10 @@ M.icons = {
 
 ---@param session Naive.Session
 ---@return Naive.Span
-function M.icon(session) return M.icons[session.status] end
+function M.icon(session)
+  if session.finished and not session.unread then return M.icons.saved end
+  return M.icons[session.status]
+end
 
 ---@param session Naive.Session
 ---@return string

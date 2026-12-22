@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use naive_client::{Anchor, ConversationRef, SavedSession, SavedState, SessionLocks};
+use naive_client::{
+    Anchor, ConversationRef, LastResult, SavedSession, SavedState, SessionLocks, Summary,
+};
 use sqlx::{Connection, SqliteConnection};
 
 use super::Store;
@@ -21,6 +23,10 @@ struct SessionRow {
     provider: Option<String>,
     native_id: Option<String>,
     activity: i64,
+    last_result: Option<String>,
+    completed_at: i64,
+    read_at: i64,
+    anchor_window: Option<i64>,
     updated_at: i64,
     options: String,
     backend: Option<String>,
@@ -57,6 +63,18 @@ impl SessionRow {
             anchor_item_id: self.anchor_item_id,
             conversation,
             activity: index(self.activity)?,
+            summary: Summary {
+                result: match self.last_result.as_deref() {
+                    Some("completed") => Some(LastResult::Completed),
+                    Some("interrupted") => Some(LastResult::Interrupted),
+                    Some("failed") => Some(LastResult::Failed),
+                    None => None,
+                    _ => return Err(sqlx::Error::Decode("Unknown session result".into())),
+                },
+                completed_at: self.completed_at,
+                read_at: self.read_at,
+            },
+            anchor_window: self.anchor_window.map(index).transpose()?,
             updated_at: self.updated_at,
             options: serde_json::from_str(&self.options)
                 .map_err(|e| sqlx::Error::Decode(e.into()))?,
@@ -106,7 +124,7 @@ impl Store {
         sqlx::query_as::<_, SessionRow>(
             "SELECT s.id, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
                     s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
-                    s.stage, s.deleted
+                    s.stage, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
         )
@@ -163,6 +181,11 @@ impl Store {
                 continue;
             }
             let new = created.last().is_some_and(|(i, _)| *i == index);
+            let result = record.summary.result.map(|value| match value {
+                LastResult::Completed => "completed",
+                LastResult::Interrupted => "interrupted",
+                LastResult::Failed => "failed",
+            });
             if self.locks.owned(index) {
                 // The first save already has the directory of most sessions.
                 let place = |s: &SavedSession| (s.directory.clone(), s.project.clone(), s.pending);
@@ -179,6 +202,7 @@ impl Store {
                 }
                 if old.is_none_or(|o| {
                     o.updated_at != record.updated_at
+                        || o.summary != record.summary
                         || o.activity != record.activity
                         || o.draft != record.draft
                         || o.title != record.title
@@ -190,7 +214,7 @@ impl Store {
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
                     sqlx::query(
                         "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6, updated_at=?7,
-                           stage=?8 WHERE id=?1",
+                           stage=?8, last_result=?9, completed_at=?10 WHERE id=?1",
                     )
                         .bind(id)
                         .bind(&record.draft)
@@ -200,6 +224,7 @@ impl Store {
                         .bind(&record.backend)
                         .bind(record.updated_at)
                         .bind(&record.stage)
+                        .bind(result).bind(record.summary.completed_at)
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -217,21 +242,36 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
+            if result.is_some() && record.summary.completed_at == 0 && !self.locks.owned(index) {
+                sqlx::query("UPDATE sessions SET last_result=?2 WHERE id=?1 AND last_result IS NULL AND activity=?3 AND NOT deleted")
+                    .bind(id).bind(result).bind(integer(record.activity)?).execute(&mut *tx).await?;
+            }
+            if record.summary.read_at > old.map_or(0, |s| s.summary.read_at) {
+                sqlx::query(
+                    "UPDATE sessions SET read_at=MAX(read_at,?2) WHERE id=?1 AND NOT deleted",
+                )
+                .bind(id)
+                .bind(record.summary.read_at)
+                .execute(&mut *tx)
+                .await?;
+            }
             // Reading does not take ownership. The last window to scroll wins.
             if new
                 || old.is_some_and(|o| {
-                    (o.anchor, &o.anchor_item_id) != (record.anchor, &record.anchor_item_id)
+                    (o.anchor, &o.anchor_item_id, o.anchor_window)
+                        != (record.anchor, &record.anchor_item_id, record.anchor_window)
                 })
             {
                 sqlx::query(
                     "UPDATE sessions SET anchor_turn=?2, anchor_item=?3, anchor_offset=?4,
-                       anchor_item_id=?5 WHERE id=?1",
+                       anchor_item_id=?5, anchor_window=?6 WHERE id=?1 AND NOT deleted",
                 )
                 .bind(id)
                 .bind(record.anchor.map(|a| integer(a.turn)).transpose()?)
                 .bind(record.anchor.map(|a| integer(a.item)).transpose()?)
                 .bind(record.anchor.map(|a| integer(a.offset)).transpose()?)
                 .bind(&record.anchor_item_id)
+                .bind(record.anchor_window.map(integer).transpose()?)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -258,7 +298,7 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
         "UPDATE sessions SET deleted=1, directory=x'', project=NULL, pending=0, title=NULL,
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
-           backend=NULL, stage=NULL WHERE id=?1",
+           backend=NULL, stage=NULL, last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
         "DELETE FROM conversations WHERE session_id=?1",
     ] {
         sqlx::query(statement)

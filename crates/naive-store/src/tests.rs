@@ -28,6 +28,8 @@ fn two_projects() -> SavedState {
                     offset: 35,
                 }),
                 activity: 3,
+                summary: Default::default(),
+                anchor_window: None,
                 updated_at: 123456789,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: None,
@@ -44,6 +46,8 @@ fn two_projects() -> SavedState {
                 anchor_item_id: None,
                 anchor: None,
                 activity: 0,
+                summary: Default::default(),
+                anchor_window: None,
                 updated_at: 0,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: Some("other".into()),
@@ -244,6 +248,8 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
         request.effect,
         Effect::Agent(Action::LoadHistory {
             session,
+            cursor: None,
+            limit: 0,
             conversation: reference("codex", "a")
         })
     );
@@ -574,6 +580,8 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     let conversation = reference("codex", "thread");
     let load = Effect::Agent(Action::LoadHistory {
         session: b.app.sessions()[0].id,
+        cursor: None,
+        limit: 50,
         conversation: conversation.clone(),
     });
     a.agent(submission.run, Change::Started(conversation.clone()));
@@ -592,6 +600,7 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     let history = |b: &mut Client, turns: usize| {
         b.app
             .update(Msg::Agent(AgentEvent::History {
+                older: None,
                 session: b.app.sessions()[0].id,
                 conversation: conversation.clone(),
                 result: Ok((0..turns)
@@ -642,4 +651,62 @@ async fn private_files_and_non_utf8_paths_round_trip() {
     state.sessions[1].directory = std::ffi::OsStr::from_bytes(b"/home/\xff").into();
     db.save(&SavedState::default(), &state).await.unwrap();
     assert_eq!(db.load().await.unwrap(), state);
+}
+
+#[tokio::test]
+async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
+    use naive_client::{History, LastResult};
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = Client::open(dir.path()).await;
+    owner.app.open("/app".into());
+    owner.edit(0, "work");
+    let Effect::Agent(Action::Submit(task)) = owner.app.dispatch(Command::Submit) else {
+        panic!("expected submission")
+    };
+    let thread = reference("codex", "background");
+    owner.agent(task.run, Change::Started(thread.clone()));
+    owner.app.open("/other".into());
+    owner.agent(task.run, Change::Finished(Outcome::Completed));
+    owner.save().await;
+    let mut reader = Client::open(dir.path()).await;
+    let s = &reader.app.sessions()[0];
+    assert_eq!(s.history, History::Unloaded);
+    assert_eq!(s.summary.result, Some(LastResult::Completed));
+    assert!(s.summary.unread());
+    let session = s.id;
+    reader.app.load_history(session);
+    reader.app.update(Msg::Agent(AgentEvent::History {
+        session,
+        conversation: thread,
+        older: Some("before".into()),
+        result: Ok(vec![HistoricalTurn {
+            prompt: "work".into(),
+            items: vec![],
+            outcome: Outcome::Completed,
+        }]),
+    }));
+    assert!(reader.app.sessions()[0].summary.unread());
+    reader.app.dispatch(Command::Focus(session));
+    let anchor = Anchor {
+        turn: 0,
+        item: 0,
+        offset: 1,
+    };
+    reader.app.dispatch(Command::Read {
+        session,
+        window: reader.app.panels.transcript(),
+        anchor: Some(anchor),
+    });
+    reader.save().await;
+    owner.sync().await;
+    assert!(!owner.app.sessions()[0].summary.unread());
+    let state = reader.db.load().await.unwrap();
+    assert_eq!(state.sessions[0].anchor_window, Some(1));
+    assert_eq!(state.sessions[0].anchor, Some(anchor));
+    assert!(!state.sessions[0].summary.unread());
+    let (mut app, first) = App::restore(state);
+    assert!(matches!(
+        app.dispatch(first),
+        Effect::Agent(Action::LoadHistory { limit: 1, .. })
+    ));
 }

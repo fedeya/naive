@@ -4,7 +4,7 @@
 ---@alias Naive.RpcId integer|string
 ---@alias Naive.RpcCallback fun(result: table?, err: Naive.RpcError?)
 ---@alias Naive.RpcHandler fun(params: table, id: Naive.RpcId?, method: string)
----@alias Naive.HistoryDone fun(turns: Naive.HistoricalTurn[]?, reason?: string)
+---@alias Naive.HistoryDone fun(turns: Naive.HistoricalTurn[]?, reason?: string, older?: string)
 
 ---@class Naive.Json
 ---@field null lightuserdata
@@ -87,7 +87,7 @@
 ---@field initialize? fun(ready: fun())
 ---@field submit fun(run: Naive.Run, text: string, cwd: string, native_id: string?, options: table<string, string>)
 ---@field options? fun(publish: fun(options: Naive.OptionSpec[])) Called once when the connection is ready.
----@field history? fun(native_id: string, done: Naive.HistoryDone)
+---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer)
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string)

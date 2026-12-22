@@ -6,6 +6,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RunId {
     pub session: SessionId,
+    /// Stable during a run, even when earlier turns move its display position.
     pub index: usize,
 }
 
@@ -53,6 +54,9 @@ pub enum Action {
     LoadHistory {
         session: SessionId,
         conversation: ConversationRef,
+        cursor: Option<String>,
+        /// Number of newest turns to read. Zero restores an absolute anchor.
+        limit: usize,
     },
     Submit(Submission),
     Steer {
@@ -72,6 +76,7 @@ pub enum AgentEvent {
     History {
         session: SessionId,
         conversation: ConversationRef,
+        older: Option<String>,
         result: Result<Vec<HistoricalTurn>, String>,
     },
 }
@@ -111,6 +116,40 @@ pub struct Response {
     pub run: RunId,
     pub request: String,
     pub action: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastResult {
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+impl From<&Outcome> for LastResult {
+    fn from(outcome: &Outcome) -> Self {
+        match outcome {
+            Outcome::Completed => Self::Completed,
+            Outcome::Interrupted => Self::Interrupted,
+            Outcome::Failed(_) => Self::Failed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub result: Option<LastResult>,
+    pub completed_at: i64,
+    pub read_at: i64,
+}
+
+impl Summary {
+    pub fn unread(self) -> bool {
+        self.completed_at > self.read_at
+            && matches!(
+                self.result,
+                Some(LastResult::Completed | LastResult::Failed)
+            )
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -365,6 +404,8 @@ impl Session {
                     self.seen_activity = self.activity;
                 }
                 self.updated_at = crate::now_micros();
+                self.summary.result = Some((&outcome).into());
+                self.summary.completed_at = self.updated_at;
                 turn.finish(outcome);
             }
         }

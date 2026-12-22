@@ -521,10 +521,17 @@ impl Protocol {
             Action::LoadHistory {
                 session,
                 conversation,
+                cursor,
+                limit,
             } => {
                 let native_id = conversation.native_id.clone();
                 let done = self.lua.create_function(
-                    move |lua, (turns, error): (Option<Table>, Option<String>)| {
+                    move |lua,
+                          (turns, error, older): (
+                        Option<Table>,
+                        Option<String>,
+                        Option<String>,
+                    )| {
                         let result = match turns {
                             Some(turns) => Ok(history(lua, turns)?),
                             None => Err(error.unwrap_or_else(|| "History unavailable".into())),
@@ -532,6 +539,7 @@ impl Protocol {
                         push(
                             lua,
                             Output::Event(AgentEvent::History {
+                                older,
                                 session,
                                 conversation: conversation.clone(),
                                 result,
@@ -541,7 +549,7 @@ impl Protocol {
                     },
                 )?;
                 if let Some(load) = self.api.get::<Option<Function>>("history")? {
-                    load.call::<()>((native_id, done))?;
+                    load.call::<()>((native_id, done, cursor, limit))?;
                 } else {
                     done.call::<()>((mlua::Value::Nil, "Backend does not support history"))?;
                 }

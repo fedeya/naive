@@ -179,9 +179,13 @@ function Picker:select(index)
   self.selected = math.max(1, math.min(index, #self.matches))
   self.preview_top = 0
   local item = self:current()
-  if item ~= nil and item ~= self.moved_to then
+  if item ~= self.moved_to then
     self.moved_to = item
-    if self.opts.on_move then self.opts.on_move(item) end
+    if item ~= nil then
+      if self.opts.on_move then self.opts.on_move(item) end
+    elseif self.opts.on_empty then
+      self.opts.on_empty()
+    end
   end
 end
 

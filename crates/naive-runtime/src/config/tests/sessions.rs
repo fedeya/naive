@@ -18,6 +18,8 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         anchor: None,
         anchor_item_id: None,
         activity: 1,
+        summary: Default::default(),
+        anchor_window: None,
         updated_at: 0,
         options: Default::default(),
         backend: None,
@@ -73,6 +75,7 @@ fn history(runtime: &mut Runtime, app: &mut App, n: usize, prompt: &str, reply: 
         text: Some("a long output".into()),
     };
     let event = AgentEvent::History {
+        older: None,
         session: app.sessions()[n - 1].id,
         conversation: conversation(n),
         result: Ok(vec![HistoricalTurn {
@@ -112,14 +115,24 @@ fn titles(runtime: &mut Runtime, app: &mut App) -> Vec<String> {
 #[test]
 fn moving_reads_one_saved_conversation_at_a_time_without_focusing_it() {
     let (mut runtime, mut app, key) = restored(5);
-    assert_eq!(loading(run(&mut runtime, &mut app, key)), 4);
+    assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
+    let target = app.prefetch_target().unwrap();
+    assert_eq!(
+        loading(run(&mut runtime, &mut app, Command::Prefetch(target))),
+        4
+    );
     assert!(preview(&mut runtime, &mut app).contains("Loading"));
     // Session 3 passes by while 4 is still on its way.
     for _ in 0..2 {
         assert_eq!(press(&mut runtime, &mut app, "<C-n>"), Effect::None);
     }
     let next = history(&mut runtime, &mut app, 4, "fix it", "fixed");
-    assert_eq!(loading(next), 2);
+    assert_eq!(next, Effect::None);
+    let target = app.prefetch_target().unwrap();
+    assert_eq!(
+        loading(run(&mut runtime, &mut app, Command::Prefetch(target))),
+        2
+    );
     assert_eq!(
         history(&mut runtime, &mut app, 2, "explain", "because\nof this"),
         Effect::None
@@ -140,8 +153,14 @@ fn moving_reads_one_saved_conversation_at_a_time_without_focusing_it() {
 #[test]
 fn a_failed_load_shows_the_reason_and_does_not_retry_by_itself() {
     let (mut runtime, mut app, key) = restored(2);
-    assert_eq!(loading(run(&mut runtime, &mut app, key)), 1);
+    assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
+    let target = app.prefetch_target().unwrap();
+    assert_eq!(
+        loading(run(&mut runtime, &mut app, Command::Prefetch(target))),
+        1
+    );
     let failed = AgentEvent::History {
+        older: None,
         session: app.sessions()[0].id,
         conversation: conversation(1),
         result: Err("thread missing".into()),
@@ -340,7 +359,7 @@ fn turns_leave_out_tool_output_unless_requested() {
 
 fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
     let panes = runtime.compose(app, 100, 24);
-    let rows = &panes[1].list.as_ref().unwrap().rows;
+    let rows = &panes[0].list.as_ref().unwrap().rows;
     let text =
         |line: &Vec<naive_ui::Span>| line.iter().map(|s| s.text.as_str()).collect::<String>();
     rows.iter()
@@ -401,7 +420,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     assert_eq!(active(&app), 3);
     history(&mut runtime, &mut app, 3, "hello", "hi");
     runtime.compose(&mut app, 100, 24);
-    let list = runtime.compose(&mut app, 100, 24)[1].id;
+    let list = runtime.compose(&mut app, 100, 24)[0].id;
     let row = |id| Command::Activate(list, Some(naive_client::ItemId::Integer(id)));
     run(&mut runtime, &mut app, row(0));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
@@ -445,7 +464,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
 #[test]
 fn the_sidebar_cursor_chooses_the_session_and_stays_in_place() {
     let (mut runtime, mut app, [settle, delete, _]) = organized();
-    let list = runtime.compose(&mut app, 100, 24)[1].id;
+    let list = runtime.compose(&mut app, 100, 24)[0].id;
     let select = |id| Command::SelectItem(list, naive_client::ItemId::Integer(id));
     run(&mut runtime, &mut app, Command::FocusPanel(list));
     run(&mut runtime, &mut app, select(4));
@@ -521,4 +540,152 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
     }
     run(&mut runtime, &mut app, delete);
     assert_eq!(app.notice(), Some("Open a session first"));
+}
+
+#[test]
+fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
+    use naive_client::{ItemId, LastResult, Summary};
+    let (mut runtime, app, _) = restored(3);
+    let mut state = app.saved_state();
+    for (s, result) in state
+        .sessions
+        .iter_mut()
+        .zip([LastResult::Completed, LastResult::Failed])
+    {
+        s.summary = Summary {
+            completed_at: 12,
+            read_at: 5,
+            result: Some(result),
+        };
+    }
+    let (mut app, first) = App::restore(state);
+    run(&mut runtime, &mut app, first);
+    let rows = sidebar(&mut runtime, &mut app);
+    assert!(rows[1].1.contains('!'));
+    assert!(rows[2].1.contains('✓'));
+    let list = runtime.compose(&mut app, 100, 24)[0].id;
+    run(&mut runtime, &mut app, Command::FocusPanel(list));
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SelectItem(list, ItemId::Integer(1)),
+    );
+    let skipped = app.prefetch_target().unwrap();
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SelectItem(list, ItemId::Integer(2)),
+    );
+    assert_eq!(
+        run(&mut runtime, &mut app, Command::Prefetch(skipped)),
+        Effect::None
+    );
+    let target = app.prefetch_target().unwrap();
+    assert_eq!(
+        loading(run(&mut runtime, &mut app, Command::Prefetch(target))),
+        2
+    );
+    history(&mut runtime, &mut app, 2, "question", "reply");
+    assert!(sidebar(&mut runtime, &mut app)[1].1.contains('!'));
+    run(&mut runtime, &mut app, Command::Focus(target));
+    assert!(!sidebar(&mut runtime, &mut app)[1].1.contains('!'));
+}
+
+#[test]
+fn previews_evict_old_history_but_keep_the_active_session() {
+    use naive_client::History;
+    let (mut runtime, mut app, _) = restored(12);
+    for n in 1..12 {
+        let id = app.sessions()[n - 1].id;
+        assert_eq!(loading(app.load_history(id)), n);
+        history(&mut runtime, &mut app, n, "hello", "hi");
+    }
+    assert_eq!(
+        app.sessions()
+            .iter()
+            .filter(|s| s.history == History::Ready)
+            .count(),
+        8
+    );
+    assert!(app.current().unwrap().latest().is_some());
+    assert!(app.sessions()[0].turns.is_empty());
+    let first = app.sessions()[0].id;
+    assert_eq!(
+        loading(run(&mut runtime, &mut app, Command::Focus(first))),
+        1
+    );
+}
+
+#[test]
+fn prepending_keeps_the_reading_position_and_the_live_run() {
+    use naive_client::Anchor;
+    let (mut runtime, mut app, _) = restored(2);
+    let id = app.sessions()[0].id;
+    run(&mut runtime, &mut app, Command::Focus(id));
+    let page = |prompt: &str| {
+        Msg::Agent(AgentEvent::History {
+            session: id,
+            conversation: conversation(1),
+            older: Some(prompt.into()),
+            result: Ok(vec![HistoricalTurn {
+                prompt: prompt.into(),
+                items: vec![],
+                outcome: Outcome::Completed,
+            }]),
+        })
+    };
+    runtime.update(&mut app, page("recent"));
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SetDraft {
+            session: id,
+            text: "next".into(),
+        },
+    );
+    let Effect::Agent(Action::Submit(task)) = run(&mut runtime, &mut app, Command::Submit) else {
+        panic!()
+    };
+    let event = |change| {
+        Msg::Agent(AgentEvent::Turn {
+            run: task.run,
+            change,
+        })
+    };
+    runtime.update(&mut app, event(Change::Started(conversation(1))));
+    let anchor = Anchor {
+        turn: 0,
+        item: 0,
+        offset: 2,
+    };
+    let read = Command::Read {
+        window: app.panels.transcript(),
+        session: id,
+        anchor: Some(anchor),
+    };
+    assert!(
+        matches!(run(&mut runtime, &mut app, read.clone()), Effect::Agent(Action::LoadHistory { cursor: Some(c), .. }) if c == "recent")
+    );
+    assert_eq!(run(&mut runtime, &mut app, read.clone()), Effect::None);
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::History {
+            session: id,
+            conversation: conversation(1),
+            older: None,
+            result: Err("retry".into()),
+        }),
+    );
+    assert_eq!(app.anchor(id), Some(anchor));
+    assert_eq!(loading(run(&mut runtime, &mut app, read)), 1);
+    runtime.update(&mut app, page("earlier"));
+    assert_eq!(app.anchor(id), Some(Anchor { turn: 1, ..anchor }));
+    runtime.update(
+        &mut app,
+        event(Change::Finished(Outcome::Failed("oops".into()))),
+    );
+    let s = app.current().unwrap();
+    assert_eq!(s.turns[1].prompt, "recent");
+    assert_eq!(s.summary.result, Some(naive_client::LastResult::Failed));
+    assert!(!s.summary.unread());
 }

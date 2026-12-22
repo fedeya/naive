@@ -45,7 +45,9 @@ fn failure(action: Action, reason: String) -> Box<AgentEvent> {
         Action::LoadHistory {
             session,
             conversation,
+            ..
         } => AgentEvent::History {
+            older: None,
             session,
             conversation,
             result: Err(reason),

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub use turn::*;
 
+const HISTORY_PAGE: usize = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionId(usize);
 
@@ -55,14 +57,20 @@ pub struct Session {
     pub turns: Vec<Turn>,
     pub conversation: Option<ConversationRef>,
     pub history: History,
+    pub older: Option<String>,
+    pub loading_older: bool,
+    // A saved anchor is relative to this many most recent turns, or the
+    // entire conversation (zero) for an absolute position.
+    pub restore_limit: Option<usize>,
     /// Finished turns across every client. It tells a client that only displays
     /// this session when the provider has more to read.
     pub activity: usize,
+    pub summary: Summary,
     /// Last session activity in Unix microseconds, or zero for legacy sessions.
     pub updated_at: i64,
     // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
-    /// Each load replaces the turns, including finished ones.
+    /// Advances when historical turns change or leave the cache.
     pub history_revision: u64,
     /// Advances with any change to the turns or to the state of their history.
     pub revision: u64,
@@ -87,6 +95,7 @@ impl Session {
             conversation,
             title,
             activity,
+            summary,
             updated_at,
             options,
             backend,
@@ -101,6 +110,9 @@ impl Session {
             directory,
             title,
             draft,
+            older: None,
+            loading_older: false,
+            restore_limit: None,
             history: if conversation.is_some() {
                 History::Unloaded
             } else {
@@ -110,6 +122,7 @@ impl Session {
             draft_revision: 0,
             turns: Vec::new(),
             activity,
+            summary,
             updated_at,
             seen_activity: activity,
             history_revision: 0,
@@ -145,6 +158,7 @@ impl Session {
     /// Whether the provider has turns that this client has not requested.
     pub fn outdated(&self) -> bool {
         self.conversation.is_some()
+            && !self.loading_older
             && self.history != History::Loading
             && (self.history == History::Unloaded || self.seen_activity != self.activity)
     }
@@ -173,6 +187,7 @@ pub struct Record {
     pub conversation: Option<ConversationRef>,
     pub title: Option<String>,
     pub activity: usize,
+    pub summary: Summary,
     /// Last session activity in Unix microseconds, or zero for legacy sessions.
     pub updated_at: i64,
     pub options: Settings,
@@ -318,6 +333,7 @@ impl Workspace {
             conversation,
             title,
             activity,
+            summary,
             updated_at,
             options,
             backend,
@@ -331,6 +347,7 @@ impl Workspace {
         if s.active_turn().is_some()
             || (&s.draft, &s.conversation, &s.title, &s.options)
                 == (&draft, &conversation, &title, &options)
+                && s.summary == summary
                 && (s.activity, s.updated_at, &s.backend, &s.stage)
                     == (activity, updated_at, &backend, &stage)
         {
@@ -348,11 +365,18 @@ impl Workspace {
             };
             s.conversation = conversation;
             s.turns.clear();
+            s.older = None;
+            s.loading_older = false;
+            s.restore_limit = None;
             s.history_revision += 1;
             s.revision += 1;
         }
         s.title = title;
         s.activity = activity;
+        s.summary = Summary {
+            read_at: summary.read_at.max(s.summary.read_at),
+            ..summary
+        };
         s.updated_at = updated_at;
         s.options = options;
         s.backend = backend;
@@ -444,18 +468,70 @@ impl Workspace {
         Some(Action::Respond(response))
     }
 
+    pub fn mark_read(&mut self, id: SessionId, through: i64) {
+        if let Some(s) = self.sessions.get_mut(id.0) {
+            s.summary.read_at = s.summary.read_at.max(through);
+        }
+    }
+
+    pub fn restore_window(&mut self, id: SessionId, limit: usize) {
+        self.sessions[id.0].restore_limit = Some(limit);
+    }
+
+    pub fn unload_history(&mut self, id: SessionId, anchored: bool) -> bool {
+        let s = &mut self.sessions[id.0];
+        if s.busy() || s.loading_older || s.history != History::Ready || s.conversation.is_none() {
+            return false;
+        }
+        s.restore_limit = anchored.then_some(if s.older.is_some() { s.turns.len() } else { 0 });
+        s.turns = Vec::new();
+        s.history = History::Unloaded;
+        s.older = None;
+        s.history_revision += 1;
+        s.revision += 1;
+        true
+    }
+
+    pub fn load_older(&mut self, id: SessionId) -> Option<Action> {
+        let s = self.sessions.get_mut(id.0)?;
+        if s.history != History::Ready || s.loading_older || s.outdated() {
+            return None;
+        }
+        let cursor = s.older.clone()?;
+        let conversation = s.conversation.clone()?;
+        s.loading_older = true;
+        Some(Action::LoadHistory {
+            session: id,
+            conversation,
+            cursor: Some(cursor),
+            limit: HISTORY_PAGE,
+        })
+    }
+
     pub fn load_history(&mut self, id: SessionId) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
         if !matches!(session.history, History::Failed(_)) && !session.outdated() {
             return None;
         }
         let conversation = session.conversation.clone()?;
+        // Keep the beginning of an existing window stable across a refresh.
+        // A cold session without a reading position only needs the newest page.
+        let added = session.activity.saturating_sub(session.seen_activity);
+        let limit = match session.restore_limit {
+            Some(0) => 0,
+            Some(n) => n.saturating_add(added),
+            None if session.turns.is_empty() => HISTORY_PAGE,
+            None if session.older.is_none() => 0,
+            None => session.turns.len().saturating_add(added),
+        };
         session.history = History::Loading;
         session.revision += 1;
         session.seen_activity = session.activity;
         Some(Action::LoadHistory {
             session: id,
             conversation,
+            cursor: None,
+            limit,
         })
     }
 
@@ -468,20 +544,59 @@ impl Workspace {
             AgentEvent::History {
                 session,
                 conversation,
+                older,
                 result,
             } => {
                 let Some(s) = self.sessions.get_mut(session.0) else {
                     return false;
                 };
-                if s.history != History::Loading || s.conversation.as_ref() != Some(&conversation) {
+                if s.conversation.as_ref() != Some(&conversation) {
+                    return false;
+                }
+                if s.loading_older {
+                    s.loading_older = false;
+                    if let Ok(history) = result {
+                        let base = s.turns.len();
+                        // A running turn keeps its ID when earlier turns arrive.
+                        s.turns.splice(
+                            ..0,
+                            history.into_iter().enumerate().map(|(i, turn)| {
+                                Turn::historical(
+                                    RunId {
+                                        session,
+                                        index: base + i,
+                                    },
+                                    turn,
+                                )
+                            }),
+                        );
+                        s.older = older;
+                        if s.older.is_none() && s.title.is_none() {
+                            s.title = s.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
+                        }
+                        s.history_revision += 1;
+                        s.revision += 1;
+                    }
+                    return true;
+                }
+                if s.history != History::Loading {
                     return false;
                 }
                 match result {
                     Ok(history) => {
                         // Older databases only have a thread reference. Backfill when
                         // that thread is first opened, without reading hidden threads.
-                        if s.title.is_none() {
+                        s.restore_limit = None;
+                        s.older = older;
+                        if s.title.is_none() && s.older.is_none() {
                             s.title = history.iter().find_map(|t| title_from_prompt(&t.prompt));
+                        }
+                        if s.summary.result.is_none()
+                            && s.seen_activity == s.activity
+                            && let Some(last) = history.last()
+                        {
+                            // Legacy sessions have no reliable unread marker.
+                            s.summary.result = Some((&last.outcome).into());
                         }
                         s.turns = history
                             .into_iter()
@@ -504,6 +619,7 @@ impl Workspace {
             if session.provider_or(default) != provider {
                 continue;
             }
+            session.loading_older = false;
             if session.history == History::Loading {
                 session.history = History::Failed(reason.into());
                 session.revision += 1;

@@ -30,6 +30,65 @@ local function prompt(text)
   return args:find("%S") and name .. " " .. args or name
 end
 
+---@param entry Naive.ClaudeMessage
+---@return string?
+local function user_prompt(entry)
+  local content = entry.message.content
+  for _, block in ipairs(type(content) == "table" and content or {}) do
+    if block.type == "tool_result" then return nil end
+  end
+  local text = tools.text(content)
+  local origin = type(entry.origin) == "table" and entry.origin.kind or "human"
+  if origin ~= "human" or entry.promptSource == "system" or not text:find("%S")
+      or text:find("^<local%-command") or text:sub(1, 28) == "[Request interrupted by user" then
+    return nil
+  end
+  return prompt(text)
+end
+
+-- Scan back in blocks to a real prompt, then replay only this page forwards.
+-- Byte offsets stay valid when Claude appends another turn.
+---@param file file*
+---@param stop integer
+---@param limit integer
+---@return integer
+local function page_start(file, stop, limit)
+  if limit == 0 then return 0 end
+  local suffix, start, seen = "", 0, {}
+  while stop > 0 do
+    local offset = math.max(0, stop - 65536)
+    assert(file:seek("set", offset))
+    local chunk = assert(file:read(stop - offset)) .. suffix
+    local first = offset == 0 and 1 or chunk:find("\n", 1, true)
+    if first then
+      local prompts = {}
+      for pos, line in chunk:gmatch("()([^\n]+)") do
+        if pos >= first and line:find('"type":"user"', 1, true) then
+          local entry = worker.json.decode(line) --[[@as Naive.ClaudeMessage?]]
+          if entry and entry.uuid and type(entry.message) == "table" and not entry.isSidechain
+              and not entry.isMeta and not entry.isCompactSummary and entry.subtype ~= "local_command"
+              and user_prompt(entry) then
+            prompts[#prompts + 1] = { id = entry.uuid, pos = offset + pos - 1 }
+          end
+        end
+      end
+      for i = #prompts, 1, -1 do
+        local p = prompts[i]
+        if not seen[p.id] then
+          if limit == 0 then return start end
+          seen[p.id] = true
+          start, limit = p.pos, limit - 1
+        end
+      end
+      suffix = chunk:sub(1, first - 1)
+    else
+      suffix = chunk
+    end
+    stop = offset
+  end
+  return 0
+end
+
 ---@param lines fun(): string?
 ---@return Naive.HistoricalTurn[]
 local function decode(lines)
@@ -116,13 +175,8 @@ local function decode(lines)
       if turn then turn.status = "interrupted" end
       return
     end
-    local origin = type(entry.origin) == "table" and entry.origin.kind or "human"
-    -- Notices that Claude Code writes for the model continue the same turn.
-    if origin ~= "human" or entry.promptSource == "system" or not text:find("%S")
-        or text:find("^<local%-command") then
-      return
-    end
-    open(prompt(text))
+    local value = user_prompt(entry)
+    if value then open(value) end
   end
 
   for line in lines do
@@ -166,11 +220,28 @@ end
 
 ---@param id string
 ---@param done Naive.HistoryDone
-return function(id, done)
+---@param cursor? string
+---@param limit integer
+return function(id, done, cursor, limit)
   local path = find(id)
   local file = path and io.open(path, "rb")
   if not file then return done(nil, "Claude Code no longer has this conversation") end
-  local turns = decode(file:lines("l"))
+  local size = assert(file:seek("end"))
+  local stop = tonumber(cursor) or size
+  if stop > size or stop < 0 then
+    file:close()
+    return done(nil, "Conversation changed while reading history")
+  end
+  local start = page_start(file, stop, limit)
+  assert(file:seek("set", start))
+  local pos = start
+  local turns = decode(function()
+    if pos >= stop then return nil end
+    local line = file:read("L")
+    if not line then return nil end
+    pos = pos + #line
+    return line
+  end)
   file:close()
-  done(turns)
+  done(turns, nil, start > 0 and tostring(start) or nil)
 end
