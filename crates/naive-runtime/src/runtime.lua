@@ -109,6 +109,9 @@ function naive.terminals.open(opts)
   if not opts.cwd then
     for _, session in ipairs(naive.sessions.list()) do
       if session.active and not session.ready then
+        if session.status == "new" then
+          return naive.notify("Send a prompt first or run :here to use the project directory")
+        end
         return naive.notify("This session is not ready yet")
       end
     end

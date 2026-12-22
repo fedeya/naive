@@ -413,12 +413,10 @@ impl App {
                             Record {
                                 project,
                                 backend,
+                                pending: prepare,
                                 ..Record::new()
                             },
                         );
-                        if prepare {
-                            self.prepare(session);
-                        }
                         let effect = self.focus(session);
                         self.focus_panel(self.panels.prompt());
                         self.mode = Mode::Insert;
@@ -769,11 +767,6 @@ impl App {
         self.serial += 1;
         self.opening = Some((self.serial, intent));
         Effect::Open(self.serial, path)
-    }
-
-    fn prepare(&mut self, id: SessionId) {
-        self.workspace.begin_setup(id);
-        self.setups.push(id);
     }
 
     /// Setups to start after an update.
@@ -1152,18 +1145,6 @@ impl App {
             Command::SubmitDraft(id) if Some(id) != self.active => {
                 self.notice = Some("Session changed · draft preserved".into());
             }
-            Command::Submit | Command::SubmitDraft(_)
-                if self.current().is_some_and(|s| s.setup.is_some()) =>
-            {
-                let session = self.current().unwrap();
-                let (id, failed) = (session.id, matches!(session.setup, Some(Setup::Failed(_))));
-                if self.claim(id) {
-                    self.workspace.queue(id);
-                    if failed {
-                        self.prepare(id);
-                    }
-                }
-            }
             Command::Submit | Command::SubmitDraft(_) => {
                 if let Some(error) = self
                     .active
@@ -1184,6 +1165,12 @@ impl App {
                     }
                     if self.current().is_some_and(|s| !s.draft.trim().is_empty()) && !self.claim(id)
                     {
+                        return Effect::None;
+                    }
+                    if self.current().is_some_and(|s| s.setup.is_some()) {
+                        if self.workspace.queue_for_setup(id) {
+                            self.setups.push(id);
+                        }
                         return Effect::None;
                     }
                     let effect = self.send(id);

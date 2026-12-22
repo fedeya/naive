@@ -602,6 +602,12 @@ fn input_area(
 /// Takes the place of the conversation until the session has a directory.
 fn setup_lines<'a>(palette: &Palette, session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
     let (title, color, detail, hint) = match setup {
+        Setup::Deferred => (
+            "Naive will prepare the working directory when you send your first message.".into(),
+            palette.fg("muted"),
+            None,
+            "Run :here to work in the project directory instead.",
+        ),
         Setup::Running { since, step } => (
             format!("◌ Preparing this session · {}s", since.elapsed().as_secs()),
             palette.fg("info"),

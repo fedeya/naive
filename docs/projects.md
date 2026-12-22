@@ -70,9 +70,11 @@ Naive then fetches the remote's default branch, or the one in `opts.base`, and s
 
 Uncommitted changes stay in the project. Set `opts.base` to start from another revision, `opts.env` to add variables and `opts.timeout` to wait longer than ten minutes. Each worktree gets a branch such as `naive/4167aabe`. Replace `checkouts.branch` to choose other names. A directory that Git does not track, or a repository without commits, is used as it is.
 
-The session opens at once. Until its worktree is ready, the conversation shows the current step and the elapsed time. Write your prompt meanwhile and press `Enter` to send it as soon as the agent can start. Editing the draft after that keeps it from going out by itself. You can also work in other sessions.
+Naive creates the worktree when you send the first nonempty prompt. Opening a session, writing a draft or restoring it after a restart leaves Git untouched. To work in the project directory without creating a worktree, run `:here` before sending. This also lets you open a shell there right away.
 
-If the worktree cannot be created, the conversation shows the reason and keeps your draft. Press `Enter` to try again, or run `:here` to work in the project directory. `:here` also stops waiting for a slow worktree, which is still created. If a hook fails after creating the worktree, the message includes the path that was kept. A session that was closed too early offers the same choices when you return.
+While the worktree is being prepared, the conversation shows the current step and elapsed time. You can switch sessions. Naive sends the prompt as soon as the directory is ready. Editing the draft cancels the queued message and leaves the setup running. Press `Enter` to send the revised draft.
+
+If the worktree cannot be created, the conversation shows the reason and keeps your draft. Press `Enter` to try again, or run `:here` to work in the project directory. `:here` also stops waiting for a slow worktree, which is still created. If a hook fails after creating the worktree, the message includes the path that was kept. If Naive closes during setup, it restores the draft and waits for you to send it again.
 
 Files that a hook copies can take most of that time. Worktrunk's `copy-ignored` slows down with the number of files, so an old Rust `target` can take longer to copy than to rebuild. Exclude it for one project in `~/.config/worktrunk/config.toml`.
 
@@ -109,7 +111,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
 | `<leader>e` | `pickers.editor` | Open Neovim in the current project. |
 | `<leader>s` | `pickers.sessions` | [Find a session](#find-a-session) and preview its conversation. |
-| `<leader>n` | `pickers.new_session` | Choose a project, create a fresh session [there or in its own worktree](#where-new-sessions-run), and focus its prompt. |
+| `<leader>n` | `pickers.new_session` | Choose a project and focus a fresh prompt. An optional [worktree](#where-new-sessions-run) is created on first send. |
 | `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
 | `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
 | `<leader>d` | `sessions.settle` | [Settle or reopen](#clean-up-the-sidebar) the session highlighted in Sessions, or else the current one. |

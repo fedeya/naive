@@ -50,7 +50,7 @@ function M.new_session()
   directories(naive.projects.list, {
     header = "New session", prompt = "Choose project", action = "create",
   }, function(project)
-    -- Anything but the project itself can take a while. Open the session first.
+    -- Defer custom checkouts until the first prompt.
     naive.sessions.create({
       cwd = project.path, prepare = checkouts.create ~= checkouts.directory,
     })

@@ -80,7 +80,7 @@
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
----@field create fun(opts: {cwd: string, project?: string, backend?: string, prepare?: boolean}) Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to open it now and let `require("naive.checkouts").create` find the directory.
+---@field create fun(opts: {cwd: string, project?: string, backend?: string, prepare?: boolean}) Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to call `require("naive.checkouts").create` on the first nonempty submission.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.

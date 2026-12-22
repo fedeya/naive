@@ -178,7 +178,7 @@ local checkouts = require("naive.checkouts")
 checkouts.create = checkouts.git({ remote = "origin" }) -- or checkouts.worktrunk
 ```
 
-Each one starts at the latest version of the remote's default branch. Leave `remote` out to use your local commits.
+Naive creates the worktree when you send the first prompt. It starts at the latest version of the remote's default branch. Leave `remote` out to use your local commits.
 
 See [where new sessions run](docs/projects.md#where-new-sessions-run) for paths, base revisions, cleanup and other tools.
 
