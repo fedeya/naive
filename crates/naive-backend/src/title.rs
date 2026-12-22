@@ -98,7 +98,13 @@ impl Job {
 }
 
 fn parse_title(bytes: &[u8]) -> Option<String> {
-    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    // Claude Code prints every event when the user's settings enable `verbose`.
+    if let Value::Array(events) = value {
+        value = events
+            .into_iter()
+            .rfind(|event| event["type"] == "result")?;
+    }
     if value.get("is_error") == Some(&Value::Bool(true)) {
         return None;
     }
@@ -167,6 +173,23 @@ mod tests {
     }
 
     #[test]
+    fn read_the_result_event_from_verbose_claude_output() {
+        let events = |is_error: bool| {
+            json!([
+                {"type": "system", "subtype": "init"},
+                {"type": "result", "is_error": is_error, "structured_output": {"title": "Session search"}},
+            ])
+            .to_string()
+        };
+        assert_eq!(
+            parse_title(events(false).as_bytes()).as_deref(),
+            Some("Session search")
+        );
+        assert_eq!(parse_title(events(true).as_bytes()), None);
+        assert_eq!(parse_title(br#"[{"type":"system"}]"#), None);
+    }
+
+    #[test]
     fn codex_module_keeps_title_jobs_separate_and_read_only() {
         let provider = Provider {
             name: "codex".into(),
@@ -191,6 +214,6 @@ mod tests {
         let input: Value = serde_json::from_str(job.stdin.lines().last().unwrap()).unwrap();
         assert_eq!(input["first_message"], "message\ntext");
         let schema: Value = serde_json::from_str(&job.files["schema.json"]).unwrap();
-        assert_eq!(schema["required"][0], "title");
+        assert_eq!(schema["required"], json!(["language", "title"]));
     }
 }
