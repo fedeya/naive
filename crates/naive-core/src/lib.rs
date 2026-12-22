@@ -71,9 +71,62 @@ pub struct Session {
     pub options_revision: u64,
     /// Chosen before the first prompt. After that, the conversation decides.
     pub backend: Option<String>,
+    /// Where the session is in the user's workflow. Lua chooses the names and
+    /// what they mean.
+    pub stage: Option<String>,
+    /// Only the empty slot is left.
+    pub deleted: bool,
 }
 
 impl Session {
+    fn new(id: SessionId, directory: PathBuf, record: Record) -> Self {
+        let Record {
+            project,
+            pending,
+            draft,
+            conversation,
+            title,
+            activity,
+            updated_at,
+            options,
+            backend,
+            stage,
+            deleted,
+        } = record;
+        Self {
+            id,
+            project: project.filter(|project| *project != directory),
+            setup: pending.then(|| Setup::Failed("Closed before it was ready".into())),
+            queued: None,
+            directory,
+            title,
+            draft,
+            history: if conversation.is_some() {
+                History::Unloaded
+            } else {
+                History::Ready
+            },
+            conversation,
+            draft_revision: 0,
+            turns: Vec::new(),
+            activity,
+            updated_at,
+            seen_activity: activity,
+            history_revision: 0,
+            revision: 0,
+            options,
+            options_revision: 0,
+            backend,
+            stage,
+            deleted,
+        }
+    }
+
+    /// Whether work is in progress that a deletion would leave behind.
+    pub fn busy(&self) -> bool {
+        self.active_turn().is_some() || matches!(self.setup, Some(Setup::Running { .. }))
+    }
+
     /// Sessions that run in different directories can share a project.
     pub fn project(&self) -> &Path {
         self.project.as_deref().unwrap_or(&self.directory)
@@ -124,6 +177,8 @@ pub struct Record {
     pub updated_at: i64,
     pub options: Settings,
     pub backend: Option<String>,
+    pub stage: Option<String>,
+    pub deleted: bool,
 }
 
 fn now_micros() -> i64 {
@@ -144,23 +199,25 @@ impl Record {
 
 #[derive(Default)]
 pub struct Workspace {
-    // Append-only for now. The ID is independent of display order and client focus.
+    // Slots are only added. A deleted session leaves an empty one. The ID is independent of display order and client focus.
     sessions: Vec<Session>,
 }
 
 impl Workspace {
+    /// Every slot by index, including those of deleted sessions.
     pub fn sessions(&self) -> &[Session] {
         &self.sessions
     }
 
     pub fn get(&self, id: SessionId) -> Option<&Session> {
-        self.sessions.get(id.0)
+        self.sessions.get(id.0).filter(|s| !s.deleted)
     }
 
     /// Open the newest session of this project or in this directory, or create
     /// its first session.
     pub fn open(&mut self, directory: PathBuf) -> SessionId {
-        let matches = |s: &&Session| s.project() == directory || s.directory == directory;
+        let matches =
+            |s: &&Session| !s.deleted && (s.project() == directory || s.directory == directory);
         if let Some(session) = self.sessions.iter().rfind(matches) {
             return session.id;
         }
@@ -173,44 +230,28 @@ impl Workspace {
 
     /// Restore in durable ID order. No directory lookup or agent request here.
     pub fn restore(&mut self, directory: PathBuf, record: Record) -> SessionId {
-        let Record {
-            project,
-            pending,
-            draft,
-            conversation,
-            title,
-            activity,
-            updated_at,
-            options,
-            backend,
-        } = record;
         let id = SessionId(self.sessions.len());
-        self.sessions.push(Session {
-            id,
-            project: project.filter(|project| *project != directory),
-            setup: pending.then(|| Setup::Failed("Closed before it was ready".into())),
-            queued: None,
-            directory,
-            title,
-            draft,
-            history: if conversation.is_some() {
-                History::Unloaded
-            } else {
-                History::Ready
-            },
-            conversation,
-            draft_revision: 0,
-            turns: Vec::new(),
-            activity,
-            updated_at,
-            seen_activity: activity,
-            history_revision: 0,
-            revision: 0,
-            options,
-            options_revision: 0,
-            backend,
-        });
+        self.sessions.push(Session::new(id, directory, record));
         id
+    }
+
+    /// Forget everything about a session. Its empty slot stays, so no other
+    /// session takes its ID and late events find nothing to change.
+    pub fn delete(&mut self, id: SessionId) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            let record = Record {
+                deleted: true,
+                ..Record::default()
+            };
+            *session = Session::new(id, PathBuf::new(), record);
+        }
+    }
+
+    /// Record where a session is in the user's workflow. This is not activity.
+    pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.stage = stage;
+        }
     }
 
     /// Prepare a directory, for the first time or again.
@@ -280,6 +321,8 @@ impl Workspace {
             updated_at,
             options,
             backend,
+            stage,
+            deleted: _,
         } = record;
         let placed = !pending && self.place(id, directory, project);
         let Some(s) = self.sessions.get_mut(id.0) else {
@@ -288,7 +331,8 @@ impl Workspace {
         if s.active_turn().is_some()
             || (&s.draft, &s.conversation, &s.title, &s.options)
                 == (&draft, &conversation, &title, &options)
-                && (s.activity, s.updated_at, &s.backend) == (activity, updated_at, &backend)
+                && (s.activity, s.updated_at, &s.backend, &s.stage)
+                    == (activity, updated_at, &backend, &stage)
         {
             return placed;
         }
@@ -312,6 +356,7 @@ impl Workspace {
         s.updated_at = updated_at;
         s.options = options;
         s.backend = backend;
+        s.stage = stage;
         true
     }
 

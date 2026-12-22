@@ -8,7 +8,7 @@ The [store](../crates/naive-store/src/lib.rs) opens `naive.db` under `$XDG_DATA_
 
 | Owner | Durable data |
 |---|---|
-| SQLite `sessions` | Durable ID, resolved working directory, project if it is another directory, title, draft, reading anchor, finished turn count, chosen agent and options, and active conversation ID |
+| SQLite `sessions` | Durable ID, resolved working directory, project if it is another directory, title, draft, reading anchor, finished turn count, chosen agent and options, stage, and active conversation ID |
 | SQLite `conversations` | Local conversation ID, owning session ID, provider, and the provider's native thread ID |
 | SQLite `navigation` | Active and previous session IDs |
 | Codex or Claude Code | The conversation and its original turns and messages |
@@ -60,6 +60,8 @@ The [version 5 migration](../crates/naive-store/migrations/005_session_options.s
 The [version 7 migration](../crates/naive-store/migrations/007_session_project.sql) adds the project of a session that [runs in another directory](projects.md#where-new-sessions-run). It is empty when both are the same, as in every older session.
 
 The [version 8 migration](../crates/naive-store/migrations/008_session_pending.sql) marks sessions that still wait for that directory. If Naive stops before it is ready, the session returns with its draft and never starts an agent in the project by accident.
+
+The [version 11 migration](../crates/naive-store/migrations/011_session_stage.sql) adds the [stage of a session](ui.md#session-stages) and marks deleted sessions. Deleting one clears its row, including the directory, and removes its conversation links. The empty row stays, so other workspaces notice the deletion and the ID never refers to another session.
 
 ## Restart behavior
 

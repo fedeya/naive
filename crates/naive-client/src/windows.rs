@@ -346,6 +346,26 @@ impl App {
         Ok(Some(bounds))
     }
 
+    /// Programs in these windows keep running without a view.
+    pub(crate) fn close_windows(&mut self, session: SessionId) {
+        let mut closed = Vec::new();
+        for group in self
+            .windows
+            .groups
+            .remove(&session)
+            .iter()
+            .flat_map(HashMap::values)
+        {
+            group.tree.layout(group.area, &mut closed);
+        }
+        for (id, _) in closed {
+            self.windows.visible.retain(|visible| *visible != id);
+            self.panels.retire(id);
+        }
+        self.windows.focused.remove(&session);
+        self.windows.last.remove(&session);
+    }
+
     pub(crate) fn detach_terminal(&mut self, resource: ResourceId) {
         let ids: Vec<_> = self
             .panels

@@ -30,6 +30,11 @@ return function(ctx)
     border = true,
     label = table.concat(label, " · "),
     badge = ui.span("· " .. status:gsub("_", " "), colors[status] or "muted"),
-    on_submit = function() naive.sessions.submit(id) end,
+    ---@param text string
+    on_submit = function(text)
+      -- Picking up a settled session puts it back on the list.
+      if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end
+      naive.sessions.submit(id)
+    end,
   }
 end

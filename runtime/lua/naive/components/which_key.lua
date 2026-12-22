@@ -57,7 +57,12 @@ return function(ctx)
     end
   end
   if #entries == 0 then return end
-  table.sort(entries, function(a, b) return a.key < b.key end)
+  -- Keep both cases of a letter together, lowercase first.
+  table.sort(entries, function(a, b)
+    local left, right = a.key:lower(), b.key:lower()
+    if left ~= right then return left < right end
+    return a.key > b.key
+  end)
 
   local title = display(ctx.prefix)
   if groups[ctx.prefix] then title = title .. " · " .. groups[ctx.prefix] end

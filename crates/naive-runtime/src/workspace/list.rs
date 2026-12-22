@@ -81,12 +81,15 @@ impl ListSpec {
         bounds: Bounds,
     ) -> Result<List> {
         let focused = app.panel() == panel;
-        let cursor = app
-            .panels
-            .get(panel)
-            .and_then(|p| p.list.as_ref()?.cursor.as_ref());
-        let selected = cursor
-            .filter(|key| self.items.contains_key(*key))
+        let state = app.panels.get(panel).and_then(|p| p.list.as_ref());
+        let selected = state
+            .and_then(|state| {
+                let key = state.cursor.as_ref()?;
+                // Acting on an item can remove it. Stay where it was.
+                let next = || self.keys.get(state.position).or(self.keys.last());
+                let gone = !self.items.contains_key(key);
+                if gone { next() } else { Some(key) }
+            })
             .or(self.active.as_ref());
         let header = u16::from(self.heading.is_some()) + u16::from(self.button.is_some());
         let capacity = bounds.height.saturating_sub(header) / self.row_height;
@@ -113,7 +116,9 @@ impl ListSpec {
                     lines: lines(value, self.row_height)?,
                 });
             }
-            app.panels.select(panel, Some(nav.selected.clone()));
+            let position = self.keys.iter().position(|key| *key == nav.selected);
+            app.panels
+                .place_cursor(panel, nav.selected.clone(), position.unwrap_or_default());
             list.navigation = Some(nav);
         }
         Ok(list)

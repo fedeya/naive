@@ -24,6 +24,8 @@ struct SessionRow {
     updated_at: i64,
     options: String,
     backend: Option<String>,
+    stage: Option<String>,
+    deleted: bool,
 }
 
 impl SessionRow {
@@ -59,6 +61,8 @@ impl SessionRow {
             options: serde_json::from_str(&self.options)
                 .map_err(|e| sqlx::Error::Decode(e.into()))?,
             backend: self.backend,
+            stage: self.stage,
+            deleted: self.deleted,
         })
     }
 }
@@ -101,7 +105,8 @@ impl Store {
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
         sqlx::query_as::<_, SessionRow>(
             "SELECT s.id, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
-                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend
+                    s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
+                    s.stage, s.deleted
              FROM sessions s LEFT JOIN conversations c
                ON c.session_id = s.id AND c.id = s.active_conversation_id ORDER BY s.id",
         )
@@ -121,6 +126,17 @@ impl Store {
         let mut created = Vec::new();
         for (index, record) in state.sessions.iter().enumerate() {
             let old = before.sessions.get(index);
+            if record.deleted {
+                let key = self.locks.key(index);
+                if let Some(id) = key
+                    && self.locks.owned(index)
+                    && old.is_none_or(|o| !o.deleted)
+                {
+                    delete(&mut tx, id).await?;
+                }
+                keys.push(key);
+                continue;
+            }
             let id = match self.locks.key(index) {
                 Some(id) => id,
                 None => {
@@ -142,7 +158,7 @@ impl Store {
                     id
                 }
             };
-            keys.push(id);
+            keys.push(Some(id));
             if old == Some(record) {
                 continue;
             }
@@ -168,11 +184,13 @@ impl Store {
                         || o.title != record.title
                         || o.options != record.options
                         || o.backend != record.backend
+                        || o.stage != record.stage
                 }) {
                     let options = serde_json::to_string(&record.options)
                         .map_err(|e| sqlx::Error::Encode(e.into()))?;
                     sqlx::query(
-                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6, updated_at=?7 WHERE id=?1",
+                        "UPDATE sessions SET draft=?2, title=?3, activity=?4, options=?5, backend=?6, updated_at=?7,
+                           stage=?8 WHERE id=?1",
                     )
                         .bind(id)
                         .bind(&record.draft)
@@ -181,6 +199,7 @@ impl Store {
                         .bind(options)
                         .bind(&record.backend)
                         .bind(record.updated_at)
+                        .bind(&record.stage)
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -190,11 +209,13 @@ impl Store {
                 }
             } else if record.title.is_some() {
                 // Loading old history can fill in a missing title without owning it.
-                sqlx::query("UPDATE sessions SET title=?2 WHERE id=?1 AND title IS NULL")
-                    .bind(id)
-                    .bind(&record.title)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "UPDATE sessions SET title=?2 WHERE id=?1 AND title IS NULL AND NOT deleted",
+                )
+                .bind(id)
+                .bind(&record.title)
+                .execute(&mut *tx)
+                .await?;
             }
             // Reading does not take ownership. The last window to scroll wins.
             if new
@@ -217,8 +238,8 @@ impl Store {
         }
         if (before.active, before.previous) != (state.active, state.previous) {
             sqlx::query("UPDATE navigation SET active=?1, previous=?2 WHERE singleton=1")
-                .bind(state.active.map(|i| keys[i]))
-                .bind(state.previous.map(|i| keys[i]))
+                .bind(state.active.and_then(|i| keys[i]))
+                .bind(state.previous.and_then(|i| keys[i]))
                 .execute(&mut *tx)
                 .await?;
         }
@@ -228,6 +249,24 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Leave an empty row, so that no other session takes this ID.
+async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> {
+    for statement in [
+        "UPDATE navigation SET active = NULLIF(active, ?1), previous = NULLIF(previous, ?1)",
+        "UPDATE sessions SET deleted=1, directory=x'', project=NULL, pending=0, title=NULL,
+           draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
+           anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
+           backend=NULL, stage=NULL WHERE id=?1",
+        "DELETE FROM conversations WHERE session_id=?1",
+    ] {
+        sqlx::query(statement)
+            .bind(id)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn set_conversation(

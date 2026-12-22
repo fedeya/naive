@@ -31,6 +31,8 @@ fn two_projects() -> SavedState {
                 updated_at: 123456789,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: None,
+                stage: Some("settled".into()),
+                deleted: false,
             },
             SavedSession {
                 directory: "/home/app".into(),
@@ -45,6 +47,8 @@ fn two_projects() -> SavedState {
                 updated_at: 0,
                 options: [("model".to_owned(), "small".to_owned())].into(),
                 backend: Some("other".into()),
+                stage: None,
+                deleted: false,
             },
         ],
         active: Some(1),
@@ -458,6 +462,76 @@ async fn one_client_writes_a_session_until_it_exits() {
     b.save().await;
     assert_eq!(b.app.notice(), None);
     assert_eq!(Client::open(dir.path()).await.drafts(), ["taken over"]);
+}
+
+#[tokio::test]
+async fn a_deleted_session_disappears_everywhere_and_its_id_is_not_reused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    a.db.save(&SavedState::default(), &two_projects())
+        .await
+        .unwrap();
+    drop(a);
+    let mut a = Client::open(dir.path()).await;
+    let mut b = Client::open(dir.path()).await;
+    let [first, last] = [0, 1].map(|i| a.app.sessions()[i].id);
+    assert_eq!(b.app.current().unwrap().id, last);
+
+    // B shows the session that A deletes. Its own navigation goes back.
+    a.app.open("/c".into());
+    a.edit(2, "never saved");
+    let unsaved = a.app.current().unwrap().id;
+    assert!(a.app.delete(last) && a.app.delete(unsaved));
+    a.save().await;
+    b.sync().await;
+    assert_eq!(b.app.current().unwrap().id, first);
+    assert!(b.app.notice().unwrap().contains("deleted in another"));
+    assert_eq!(b.app.live_sessions().count(), 1);
+
+    // B creates one with a new ID, although the last row was deleted.
+    b.app.open("/new".into());
+    b.edit(2, "new");
+    b.save().await;
+    a.sync().await;
+    assert_eq!(a.app.live_sessions().count(), 2);
+    assert_eq!(a.drafts(), ["café 🍊", "", "", "new"]);
+    // Only an empty row is left. The conversation of the other one stays.
+    a.app.delete(first);
+    a.save().await;
+    let rows: Vec<(i64, Vec<u8>, String, Option<String>)> =
+        sqlx::query_as("SELECT id, directory, draft, title FROM sessions WHERE deleted")
+            .fetch_all(&mut a.db.connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [(0, vec![], "".into(), None), (1, vec![], "".into(), None)]
+    );
+    let conversations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations")
+        .fetch_one(&mut a.db.connection)
+        .await
+        .unwrap();
+    assert_eq!(conversations, 0);
+    let c = Client::open(dir.path()).await;
+    assert_eq!(c.app.current().unwrap().draft, "new");
+}
+
+#[tokio::test]
+async fn a_stage_reaches_other_clients_but_only_its_owner_changes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    a.app.open("/work".into());
+    a.edit(0, "draft");
+    a.save().await;
+    let mut b = Client::open(dir.path()).await;
+    let id = b.app.sessions()[0].id;
+    assert!(!b.app.set_stage(id, Some("settled".into())));
+    assert!(!b.app.delete(id));
+    assert!(b.app.notice().unwrap().contains("read only"));
+    assert!(a.app.set_stage(id, Some("review".into())));
+    a.save().await;
+    b.sync().await;
+    assert_eq!(b.app.sessions()[0].stage.as_deref(), Some("review"));
 }
 
 #[tokio::test]

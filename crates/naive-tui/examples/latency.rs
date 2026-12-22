@@ -95,6 +95,8 @@ impl Bench {
             updated_at: 0,
             options: Default::default(),
             backend: None,
+            stage: None,
+            deleted: false,
         });
         let (mut app, first) = App::restore(SavedState {
             sessions: sessions.collect(),

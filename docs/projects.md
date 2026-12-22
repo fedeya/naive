@@ -10,6 +10,16 @@ The picker lists open projects first, then the results of each [project source](
 
 The [default Lua sidebar](ui.md#lua-workspace) shows the most recently updated sessions first. Creating a session, editing its draft, or starting or finishing a turn moves it to the top. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity. Each entry shows activity, the session title, a session number, and the project. While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
+## Clean up the sidebar
+
+Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.
+
+A settled session loses nothing. Find it with `<leader>s` and continue whenever you like. Sending a prompt brings it back to the list, and so does pressing `<leader>d` again. Reading it or editing its draft does not.
+
+Press `<leader>D` or run `:delete` to remove a session for good. Naive asks first, then forgets its title, draft, options and link to the conversation. The files stay where they are, including [its worktree](#where-new-sessions-run), and Codex or Claude Code keep their own copy of the conversation. Interrupt a turn in progress before settling or deleting its session.
+
+Settled is just the name of a [stage](ui.md#session-stages). The [sidebar](../runtime/lua/naive/components/sidebar.lua), the [shortcuts](../runtime/lua/naive/sessions.lua) and the [composer](../runtime/lua/naive/components/composer.lua) give it a meaning, all in Lua.
+
 ## Project sources
 
 The [projects module](../runtime/lua/naive/projects.lua) has an ordered list of sources. By default, [zoxide](https://github.com/ajeetdsouza/zoxide) puts the directories you visit most at the top, and the directories under each `NAIVE_PROJECTS` root follow by name. Repeated paths appear once. Without zoxide, only the roots remain. Naive reads its ranking and never changes it.
@@ -102,7 +112,9 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `<leader>n` | `pickers.new_session` | Choose a project, create a fresh session [there or in its own worktree](#where-new-sessions-run), and focus its prompt. |
 | `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
 | `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
-| `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in creation order. |
+| `<leader>d` | `sessions.settle` | [Settle or reopen](#clean-up-the-sidebar) the session highlighted in Sessions, or else the current one. |
+| `<leader>D` | `sessions.delete` | Delete that session after confirming. |
+| `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in creation order, skipping settled ones. |
 | `i` | `prompt.insert` | Edit the current prompt. |
 | `k` / `j` | `transcript.up` / `transcript.down` | Scroll the transcript or move the cursor in Sessions. |
 | `G` | `transcript.follow` | Follow new output. |
