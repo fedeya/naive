@@ -1,0 +1,90 @@
+-- Each spec registers its cases before the host supplies a fresh app to one of them.
+local M = { cases = {} }
+local prefix = ""
+
+---@class TestBounds
+---@field width integer
+---@field height integer
+---@field x integer
+---@field y integer
+
+---@class TestDialog: TestBounds
+---@field text string
+---@field title string
+---@field rows string[]
+---@field highlights string[][]
+---@field selected? integer
+---@field preview? string[]
+---@field preview_x? integer
+---@field preview_y? integer
+
+---@class TestPane
+---@field bounds TestBounds
+---@field focused boolean
+---@field prompt boolean
+---@field transcript boolean
+---@field lines? string[]
+---@field vim? boolean
+---@field margin_top? integer
+
+---@class TestApp
+---@field open fun(self: TestApp, path: string)
+---@field restore fun(self: TestApp, sessions: {parent?: integer, updated_at?: integer, stage?: string, title?: string}[])
+---@field current fun(self: TestApp): Naive.Session?
+---@field feed fun(self: TestApp, keys: string): "quit"?
+---@field notice fun(self: TestApp): string?
+---@field dialog fun(self: TestApp, width?: integer, height?: integer): TestDialog?
+---@field filter fun(self: TestApp, text: string, mode?: "n"|"i")
+---@field click fun(self: TestApp, row: integer)
+---@field close fun(self: TestApp)
+---@field key_preview fun(self: TestApp, prefix: string, global?: boolean, width?: integer, height?: integer): {title: string, text: string}?
+---@field draft fun(self: TestApp, text: string)
+---@field panes fun(self: TestApp, width: integer, height: integer): TestPane[]
+---@field select fun(self: TestApp, key: string, id: integer)
+---@field focused fun(self: TestApp): string?
+---@field list_ids fun(self: TestApp, key: string): (integer|string)[]
+
+---@param name string
+---@param body fun()
+function M.describe(name, body)
+  local previous = prefix
+  prefix = prefix .. name .. " / "
+  body()
+  prefix = previous
+end
+
+---@param name string
+---@param body fun(app: TestApp)
+function M.it(name, body)
+  local key = prefix .. name
+  assert(type(body) == "function", "expected a test function")
+  assert(not M.cases[key], "duplicate test: " .. key)
+  M.cases[key] = body
+end
+
+local function display(value)
+  if type(value) == "string" then return ("%q"):format(value) end
+  return tostring(value)
+end
+
+---Compare scalars and plain tables, reporting the first differing field.
+local function mismatch(expected, actual, path)
+  if expected == actual then return end
+  if type(expected) ~= "table" or type(actual) ~= "table" then
+    return ("%s: expected %s, got %s"):format(path, display(expected), display(actual))
+  end
+  for key, value in pairs(expected) do
+    local diff = mismatch(value, actual[key], path .. "[" .. tostring(key) .. "]")
+    if diff then return diff end
+  end
+  for key in pairs(actual) do
+    if expected[key] == nil then return path .. ": unexpected key " .. tostring(key) end
+  end
+end
+
+function M.eq(expected, actual)
+  local diff = mismatch(expected, actual, "value")
+  if diff then error(diff, 2) end
+end
+
+return M
