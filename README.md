@@ -60,7 +60,11 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 ## Shell and Neovim
 
-To work without an agent, press `Esc` twice at the initial project picker. The following shortcuts work in normal mode, with or without a session.
+Press **`Ctrl-a c`** while writing a prompt to start a new shell tab in the current worktree. Run a command, then press **`Ctrl-a l`** to resume typing where you left off. Repeat `Ctrl-a c` for an independent shell, even when another shell is busy. Each session remembers its own tabs and splits while the workspace runs.
+
+The [tab shortcuts](docs/terminal.md#work-in-tabs) also work inside Neovim and the shell. Press `Ctrl-a 1` for the original workspace, `Ctrl-a 2` for the first shell tab, or click a tab. Use `Ctrl-a %` to split right and `Ctrl-a "` to split down. Toggle the sidebar with `Ctrl-a b` and the tab bar with `Ctrl-a B`.
+
+To work without an agent, press `Ctrl-a c` at the initial project picker or dismiss it with `Esc` twice. The following shortcuts work in normal mode, with or without a session.
 
 | Keys | Action |
 |---|---|

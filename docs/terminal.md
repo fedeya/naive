@@ -2,6 +2,29 @@
 
 Naive runs interactive programs in splits or full screen inside the TUI. Each has its own pseudoterminal (PTY), screen, cursor and a scrollback budget of roughly 2,000 lines or 10 MB. Ghostty prunes whole pages, so these are estimates. The [terminal host](../crates/naive-tui/src/terminal/mod.rs) keeps reading output while the process is hidden. Agent events continue to arrive while you edit.
 
+## Work in tabs
+
+Try this while editing a draft. Press `Ctrl-a c`, start a dev server, and press `Ctrl-a c` again to run tests. Press `Ctrl-a 1` to return to your draft. The server keeps running. Switch sessions with `Ctrl-a Space` and come back to the same tabs. Without a session, the first tab is Home and new shells start in the launch directory.
+
+| Default keys | Action |
+|---|---|
+| `Ctrl-a c` | Start an independent shell in a new tab. |
+| `Ctrl-a 1` … `Ctrl-a 9` | Select a tab by number. Tab 1 holds the original workspace. |
+| `Ctrl-a l` | Switch to the last tab. |
+| `Ctrl-a [` / `Ctrl-a ]` | Cycle through all tabs, including those beyond 9. |
+| `Ctrl-a %` / `Ctrl-a "` | Start a fresh shell on the right or below. From the composer this splits the conversation. In a terminal tab, `Ctrl-a w v` and `Ctrl-a w s` also start fresh shells. |
+| `Ctrl-a w h/j/k/l` | Move left, down, up or right, including from a running program. |
+| `Ctrl-a z` | Zoom or restore the focused pane. |
+| `Ctrl-a ,` | Rename the tab. Submit an empty name for the automatic title. |
+| `Ctrl-a X` | Close the terminal tab and leave its processes running. Resume one with `Ctrl-a o`. |
+| `Ctrl-a b` / `Ctrl-a B` | Toggle the default sidebar or the tab bar across sessions. |
+
+These are leader mappings. In normal mode you can use `Space` in place of `Ctrl-a`. The command line also offers `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
+
+The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. A tab with one visible terminal uses the entire pane. Splits include a control bar for each program. Use `exit` to end a shell. Exiting the last program removes its tab. Detaching preserves the tabs, processes and layout until the background workspace stops.
+
+Opening a tab or a fresh split from a full-screen program gives the existing program its own tab. `F12` takes you back to the original workspace from a terminal tab and can return to the latest terminal.
+
 ## Edit alongside the agent
 
 1. Focus a conversation in normal mode. Press `<leader>we` for Neovim on the right or `<leader>wt` for a shell below. Both use the current project directory.
@@ -66,7 +89,7 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 3. Make an unsaved edit and press `F12`. Check your original draft and reading position. Use `<leader>t` to open a shell in the project. Run a command and return with `Ctrl-\` followed by `Ctrl-n`.
 4. Press `<leader>o` and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.
 
-`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. A running terminal is identified by its resolved launch directory and exact command arguments. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
+`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. These shortcuts reuse the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
 
 Use `Ctrl-a` in a split or full-screen terminal to run a [leader shortcut](../README.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 
@@ -77,7 +100,7 @@ Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [d
 ## How the terminal works today
 
 - **Process.** The [terminal host](../crates/naive-tui/src/terminal/mod.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. Each process has one libghostty-vt instance on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
-- **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, leaving the last row for Naive. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
+- **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, reserving a control row in splits and full-screen overlays. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
 - **Input.** While a terminal has the keyboard, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
 - **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. Only the attached client writes to stdout.
 
@@ -88,7 +111,7 @@ The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links
 Add these functions to `init.lua` to jump to your config or run another interactive program. The optional `desc` supplies a normal-mode hint when space permits.
 
 ```lua
-naive.keymap.set("n", "<leader>c", function()
+naive.keymap.set("n", "<leader>f", function()
   naive.terminals.open({ cwd = "~/.config", command = { "nvim", "." } })
 end, { desc = "config" })
 
@@ -97,7 +120,17 @@ naive.keymap.set("n", "<leader>g", function()
 end, { desc = "git" })
 ```
 
-Use `split = "right"` or `split = "down"` from a conversation group. Omit `split` for full screen. Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
+Use `tab = true` for a new process in its own tab. Use `split = "right"` or `split = "down"` in a conversation group or terminal tab and add `fresh = true` to always launch a new process. Omit both `tab` and `split` to resume a matching tab or open full screen.
+
+```lua
+naive.keymap.set("n", "<leader>E", function()
+  naive.terminals.open({ tab = true, command = { "nvim", "." } })
+end, { desc = "New editor tab" })
+```
+
+The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal API. In an action callback, use `naive.tabs.current()` and `naive.tabs.count()` to read the selected number and total. The same namespace provides `select(2)`, `last()`, `next()`, `previous()`, `rename("server")`, `close()` and `toggle_bar()`. To hide the sidebar at startup set `naive.g.hide_sidebar = true`.
+
+Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
 
 A custom layout can also [mount an existing terminal](ui.md#terminal-windows) through `ui.window`. The resource handle lasts until the child exits. Launching the same command again after exit creates a new resource.
 

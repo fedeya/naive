@@ -11,8 +11,8 @@ use mlua::{Function, IntoLuaMulti, Lua, Table};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, ItemId, LiveTerminal, Msg,
     OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId,
-    Response, SessionId, SetupEvent, Stream, TerminalSplit, UiEvent, Update, WindowAction,
-    project_name,
+    Response, SessionId, SetupEvent, Stream, TerminalPlacement, TerminalSplit, UiEvent, Update,
+    WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -644,7 +644,27 @@ impl Runtime {
             }
             return Ok(effect);
         }
-        let effect = if let Some(backend) = backend {
+        let effect = if let Some(tab) = pending.get::<Option<Table>>("tab")? {
+            if window.is_some()
+                || draft.is_some()
+                || focus.is_some()
+                || open.is_some()
+                || float.is_some()
+                || discover.is_some()
+                || pending.contains_key("response")?
+            {
+                return Err(mlua::Error::runtime("A tab action must run on its own"));
+            }
+            match tab.get::<String>("action")?.as_str() {
+                "select" => app.select_tab(tab.get("number")?),
+                "last" => app.last_tab(),
+                "toggle_bar" => app.toggle_tab_bar(),
+                "close" => app.close_tab(),
+                "rename" => app.rename_tab(tab.get("name")?),
+                _ => return Err(mlua::Error::runtime("Unknown tab action")),
+            }
+            Effect::None
+        } else if let Some(backend) = backend {
             let session = app
                 .current()
                 .ok_or_else(|| mlua::Error::runtime("Open a session first"))?
@@ -774,7 +794,21 @@ impl Runtime {
                     "Cannot open a directory and a dialog together",
                 ));
             }
-            if let Some(parent) = open.get::<Option<usize>>("inherit")? {
+            if let Some(handle) = open.get::<Option<mlua::AnyUserData>>("resource")? {
+                let id = handle.borrow::<Resource>()?.0;
+                let terminal = app
+                    .terminals()
+                    .iter()
+                    .find(|t| t.resource == id)
+                    .ok_or_else(|| mlua::Error::runtime("Terminal has exited"))?;
+                let split = open
+                    .get::<Option<String>>("split")?
+                    .map(|direction| TerminalSplit {
+                        target: app.panel(),
+                        side_by_side: direction == "right",
+                    });
+                Effect::Terminal(terminal.spec.clone(), TerminalPlacement::Resume(id, split))
+            } else if let Some(parent) = open.get::<Option<usize>>("inherit")? {
                 app.create_child(
                     session_id(app, parent)?,
                     open.get("prompt")?,
@@ -787,13 +821,28 @@ impl Runtime {
                     {
                         return Err(mlua::Error::runtime("Invalid terminal command"));
                     }
-                    let split =
-                        open.get::<Option<String>>("split")?
-                            .map(|direction| TerminalSplit {
-                                target: app.panel(),
-                                side_by_side: direction == "right",
-                            });
-                    OpenIntent::Terminal(argv, split)
+                    let placement = if open.get::<bool>("tab")? {
+                        TerminalPlacement::Tab
+                    } else if let Some(direction) = open.get::<Option<String>>("split")? {
+                        let fresh = open.get::<bool>("fresh")?;
+                        let target = if fresh && app.panels.window(app.panel()).is_none() {
+                            app.panels.transcript()
+                        } else {
+                            app.panel()
+                        };
+                        let split = TerminalSplit {
+                            target,
+                            side_by_side: direction == "right",
+                        };
+                        if fresh {
+                            TerminalPlacement::NewSplit(split)
+                        } else {
+                            TerminalPlacement::Split(split)
+                        }
+                    } else {
+                        TerminalPlacement::Fullscreen
+                    };
+                    OpenIntent::Terminal(argv, placement)
                 } else if open.get::<bool>("create")? {
                     OpenIntent::Create {
                         parent: open

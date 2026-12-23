@@ -109,7 +109,9 @@ fn here_before_the_first_prompt_allows_a_shell_without_a_checkout() {
     assert_eq!(resolve(&mut runtime, &mut app, effect), Effect::None);
     assert_eq!(app.current().unwrap().draft, "later");
     let effect = run(&mut runtime, &mut app, shell);
-    let Effect::Terminal(spec, None) = resolve(&mut runtime, &mut app, effect) else {
+    let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) =
+        resolve(&mut runtime, &mut app, effect)
+    else {
         panic!("expected a shell in the project")
     };
     assert_eq!(spec.cwd, Path::new("/work/app"));

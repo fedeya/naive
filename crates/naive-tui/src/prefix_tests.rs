@@ -1,6 +1,6 @@
 use super::*;
 use crossterm::event::KeyEvent;
-use naive_client::Msg;
+use naive_client::{Msg, TerminalSplit};
 use naive_runtime::{Runtime, config::Source};
 use tokio::time::timeout;
 
@@ -78,7 +78,13 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
             .map(Into::into)
             .into(),
     };
-    tui.open_terminal(&mut app, spec.clone(), None, None, output);
+    tui.open_terminal(
+        &mut app,
+        spec.clone(),
+        TerminalPlacement::Fullscreen,
+        None,
+        output,
+    );
     let ready = timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap()
@@ -109,7 +115,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
         tui.draw(&mut app, &mut runtime);
     }
     assert!(app.float().is_none());
-    assert_eq!(app.terminal(), Some(&spec));
+    assert_eq!(app.terminal().map(|t| &t.spec), Some(&spec));
     assert!(tui.pictures().borrow().terminal_keys);
 
     prefix(&tx);
@@ -149,7 +155,13 @@ async fn zoom_from_a_captured_split_keeps_typing_in_the_terminal() {
         target: app.panel(),
         side_by_side: true,
     };
-    tui.open_terminal(&mut app, spec, Some(split), None, output);
+    tui.open_terminal(
+        &mut app,
+        spec,
+        TerminalPlacement::Split(split),
+        None,
+        output,
+    );
     tui.draw(&mut app, &mut runtime);
     let id = app.panel();
     let width = |tui: &Tui| {
@@ -171,4 +183,137 @@ async fn zoom_from_a_captured_split_keeps_typing_in_the_terminal() {
     assert_eq!(app.mode(), Mode::Terminal);
     assert_eq!(app.panel(), id);
     assert!(width(&tui) > before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
+    use naive_client::Effect;
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    let (output, mut rx) = mpsc::channel(16);
+    app.dispatch(Command::Insert);
+    tui.draw(&mut app, &mut runtime);
+    for code in [KeyCode::Char('a'), KeyCode::Char('b'), KeyCode::Left] {
+        key(&tx, code);
+        if let Some(edit) = next(&mut tui, &mut app).await {
+            runtime.update(&mut app, Msg::Command(edit));
+        }
+        tui.draw(&mut app, &mut runtime);
+    }
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        prefix(&tx);
+        key(&tx, KeyCode::Char('c'));
+        let cmd = next(&mut tui, &mut app).await.unwrap();
+        let effect = runtime.update(&mut app, Msg::Command(cmd)).effect;
+        let effect = match effect {
+            Effect::Open(serial, path) => {
+                runtime
+                    .update(&mut app, Msg::Resolved(serial, Ok(path)))
+                    .effect
+            }
+            other => other,
+        };
+        let Effect::Terminal(mut spec, TerminalPlacement::Tab) = effect else {
+            panic!("unexpected effect {effect:?}")
+        };
+        assert_eq!(spec.cwd.to_str(), Some("/two"));
+        spec.cwd = std::env::temp_dir();
+        spec.argv = ["/bin/sh", "-c", "stty raw -echo; printf R; exec cat"]
+            .map(Into::into)
+            .into();
+        tui.open_terminal(&mut app, spec, TerminalPlacement::Tab, None, output.clone());
+        tui.draw(&mut app, &mut runtime);
+        assert!(tui.pictures().borrow().terminal_keys);
+        let ready = timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ready.bytes, b"R");
+        ids.push(ready.id);
+        assert!(tui.terminal_output(&mut app, ready));
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(tui.children.len(), 2);
+    for (index, ch) in [(1, 'x'), (0, 'y')] {
+        key(&tx, KeyCode::Char(ch));
+        prefix(&tx);
+        key(&tx, KeyCode::Char('l'));
+        let cmd = next(&mut tui, &mut app).await.unwrap();
+        runtime.update(&mut app, Msg::Command(cmd));
+        tui.draw(&mut app, &mut runtime);
+        let chunk = timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk.id, ids[index]);
+        assert_eq!(chunk.bytes, [ch as u8]);
+        assert!(!tui.terminal_output(&mut app, chunk));
+    }
+    let rect = tui
+        .hits
+        .targets
+        .iter()
+        .find(|(_, command)| command == &Command::SelectTab(1))
+        .unwrap()
+        .0;
+    tx.try_send(Input::Event(
+        1,
+        Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    ))
+    .ok()
+    .unwrap();
+    let cmd = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(cmd));
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(app.mode(), Mode::Insert);
+    assert!(!tui.pictures().borrow().terminal_keys);
+    key(&tx, KeyCode::Char('x'));
+    let edit = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(edit));
+    assert_eq!(app.current().unwrap().draft, "axb");
+    tui.terminal_output(
+        &mut app,
+        TerminalOutput {
+            id: ids[0],
+            bytes: vec![],
+        },
+    );
+    assert_eq!(tui.children.len(), 1);
+    assert_eq!(app.tab_count(), 2);
+    assert!(tui.children.contains_key(&ResourceId::Terminal(ids[1])));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn creating_a_tab_from_fullscreen_keeps_the_existing_shell_one_switch_away() {
+    let (mut app, mut runtime, mut tui, _) = setup();
+    let (output, _rx) = mpsc::channel(8);
+    let spec = TerminalSpec {
+        cwd: std::env::temp_dir(),
+        argv: vec!["/bin/cat".into()],
+    };
+    for placement in [TerminalPlacement::Fullscreen, TerminalPlacement::Tab] {
+        tui.open_terminal(&mut app, spec.clone(), placement, None, output.clone());
+        tui.draw(&mut app, &mut runtime);
+    }
+    assert_eq!(app.tab_count(), 3);
+    assert_eq!(app.terminals().len(), 2);
+    let original = app.terminals()[1].resource;
+    app.last_tab();
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
+    assert_eq!(app.mode(), Mode::Terminal);
+    app.dispatch(Command::ToggleTerminal);
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(app.tab_number(), 1);
+    app.dispatch(Command::ToggleTerminal);
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(app.tab_number(), 2);
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
 }

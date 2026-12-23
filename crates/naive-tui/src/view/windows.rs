@@ -806,7 +806,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
                 cwd: "/project".into(),
                 argv: vec![],
             },
-            Some(split),
+            naive_client::TerminalPlacement::Split(split),
         )
         .unwrap();
     let terminal = screen.app.panel();

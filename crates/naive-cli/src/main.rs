@@ -264,10 +264,10 @@ async fn event_loop(
                 app.notify("Live terminals · quit again within 3s to stop them".into());
             }
             Effect::Quit => return Ok(()),
-            Effect::Terminal(spec, split) => tui.open_terminal(
+            Effect::Terminal(spec, placement) => tui.open_terminal(
                 app,
                 spec,
-                split,
+                placement,
                 control.path.as_deref(),
                 terminal_tx.clone(),
             ),

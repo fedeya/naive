@@ -47,7 +47,7 @@ impl Renderer {
         term: &Terminal,
         cursor: bool,
     ) -> Result<()> {
-        let height = area.height.saturating_sub(1);
+        let height = area.height.min(term.rows()?);
         if height == 0 || area.width == 0 {
             return Ok(());
         }
@@ -138,12 +138,12 @@ pub(super) fn bar(
     }
     .replace(char::is_control, " ");
     let color = match presentation {
-        Presentation::Normal => palette.fg("normal"),
-        Presentation::Captured | Presentation::Fullscreen => palette.fg("terminal"),
+        Presentation::Normal | Presentation::Tab { captured: false } => palette.fg("normal"),
+        _ => palette.fg("terminal"),
     };
     let (label, hint) = match presentation {
         Presentation::Fullscreen => (" F12  Naive ", "  Ctrl-\\ Ctrl-n   "),
-        Presentation::Captured => (" Terminal ", " Ctrl-\\ Ctrl-n   "),
+        Presentation::Captured | Presentation::Tab { .. } => (" Terminal ", " Ctrl-\\ Ctrl-n   "),
         Presentation::Normal => (" Terminal ", " Enter to type   "),
     };
     let line = Line::from(vec![

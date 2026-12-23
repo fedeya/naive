@@ -523,11 +523,13 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
             .runtime
             .update(&mut app, Msg::Resolved(id, Ok("/project".into())));
         assert!(!result.persist);
-        let Effect::Terminal(spec, None) = result.effect else {
+        let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) = result.effect
+        else {
             panic!()
         };
         assert_eq!(spec.argv, argv);
-        app.show_terminal(spec, None).unwrap();
+        app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
+            .unwrap();
         app.dispatch(Command::ToggleTerminal);
     }
     assert_eq!(app.terminals().len(), 2);
@@ -539,14 +541,15 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
     discovered(&mut config.runtime, &mut app, 3, "", &["/project"]);
     assert_eq!(shown(&mut config.runtime, &mut app).rows.len(), 2);
     let shell = app.terminals()[1].spec.clone();
+    let resume = naive_client::TerminalPlacement::Resume(app.terminals()[1].resource, None);
     assert_eq!(
         click(&mut config.runtime, &mut app, 1),
-        Effect::Terminal(shell.clone(), None)
+        Effect::Terminal(shell.clone(), resume)
     );
-    app.show_terminal(shell.clone(), None).unwrap();
+    app.show_terminal(shell.clone(), resume).unwrap();
     assert_eq!(app.terminals().len(), 2);
-    assert_eq!(app.terminal(), Some(&shell));
-    app.terminal_exited(&shell);
+    assert_eq!(app.terminal().map(|t| &t.spec), Some(&shell));
+    app.terminal_exited(app.terminals()[0].resource);
     assert!(app.terminal().is_none());
     assert_eq!(app.saved_state(), state);
 }
@@ -565,11 +568,12 @@ fn open_folder_in_neovim_without_creating_an_agent_session() {
     let update = config
         .runtime
         .update(&mut app, Msg::Resolved(2, Ok("/home/user/.config".into())));
-    let Effect::Terminal(spec, None) = update.effect else {
+    let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) = update.effect else {
         panic!()
     };
     assert_eq!(spec.argv, ["nvim", "."]);
-    app.show_terminal(spec, None).unwrap();
+    app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
+        .unwrap();
     assert!(app.saved_state().sessions.is_empty());
     assert!(app.float().is_none());
 }

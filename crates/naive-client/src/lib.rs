@@ -11,7 +11,7 @@ pub use keymap::{Binding, DEFAULT_LEADER, Keymap, PendingKeys};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
-pub use terminals::{LiveTerminal, TerminalSpec, TerminalSplit};
+pub use terminals::{LiveTerminal, TerminalPlacement, TerminalSpec, TerminalSplit};
 use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction};
 
@@ -58,6 +58,7 @@ pub enum InputAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     ToggleTerminal,
+    SelectTab(usize),
     EnterTerminal(WindowId),
     Quit,
     Normal,
@@ -155,7 +156,7 @@ pub enum OpenIntent {
         /// Leave the working directory for Lua to assign.
         prepare: bool,
     },
-    Terminal(Vec<String>, Option<TerminalSplit>),
+    Terminal(Vec<String>, TerminalPlacement),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,7 +168,7 @@ pub enum Effect {
     Connect(String),
     Discover(u64),
     Open(u64, PathBuf),
-    Terminal(TerminalSpec, Option<TerminalSplit>),
+    Terminal(TerminalSpec, TerminalPlacement),
     GenerateTitle {
         target: TitleTarget,
         model: String,
@@ -228,6 +229,7 @@ pub struct App {
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
+    tab_bar_hidden: bool,
     pub default_backend: String,
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
@@ -852,8 +854,25 @@ impl App {
     }
 
     pub fn resolve(&mut self, path: PathBuf, intent: OpenIntent) -> Effect {
+        // The current worktree has already been resolved. Launch before
+        // subsequent keystrokes can reach the previous pane.
+        if let OpenIntent::Terminal(argv, placement) = &intent
+            && placement.fresh()
+            && self
+                .current()
+                .is_some_and(|s| s.directory == path && s.setup.is_none())
+        {
+            return Effect::Terminal(
+                TerminalSpec {
+                    cwd: path,
+                    argv: argv.clone(),
+                },
+                *placement,
+            );
+        }
         // A running shell may have changed directories or lost its original path.
         if let OpenIntent::Terminal(argv, split) = &intent
+            && !split.fresh()
             && let Some(live) = self
                 .terminals
                 .iter()
@@ -1050,6 +1069,7 @@ impl App {
         };
         self.terminal_fullscreen = false;
         self.last_focused.insert(session.project().to_owned(), id);
+        self.remember_tab_mode();
         self.close_float();
         if self.active != Some(id) {
             // After a deletion, the earlier session is still the way back.
@@ -1070,6 +1090,7 @@ impl App {
                 .unwrap_or(self.panels.transcript()),
         );
         self.mode = Mode::Normal;
+        self.restore_terminal_tab();
         self.notice = self.read_only(id).then(|| state::IN_USE.into());
         if let Some(error) = self
             .active
@@ -1092,11 +1113,16 @@ impl App {
             self.notice = None;
         }
         match command {
+            Command::SelectTab(number) => self.select_tab(number),
             Command::EnterTerminal(id) => self.enter_terminal(id),
             Command::ToggleTerminal => {
                 if self.terminals.is_empty() {
                     self.notify("No running terminal".into());
-                } else {
+                } else if !self.terminal_fullscreen && self.tab_number() > 1 {
+                    self.select_tab(1);
+                } else if self.terminal_fullscreen
+                    || !self.focus_terminal_tab(self.terminals[0].resource)
+                {
                     self.close_float();
                     self.terminal_fullscreen = !self.terminal_fullscreen;
                     if self.mode == Mode::Terminal {

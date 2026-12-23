@@ -21,8 +21,8 @@ use tokio::{
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use naive_client::{
-    App, Binding, Command, Direction, Mode, PendingKeys, ResourceId, SessionId, TerminalSpec,
-    TerminalSplit, WindowId,
+    App, Binding, Command, Direction, Mode, PendingKeys, ResourceId, SessionId, TerminalPlacement,
+    TerminalSpec, WindowId,
 };
 
 use editor::{Edit, Editors};
@@ -57,7 +57,7 @@ pub struct Tui {
     /// Read while looking for more steps of the wheel.
     next_input: Option<Input>,
     hits: Hits,
-    children: HashMap<TerminalSpec, terminal::Terminal>,
+    children: HashMap<ResourceId, terminal::Terminal>,
     pending: PendingKeys,
     global_prefix: bool,
     float_keys: float::Pending,
@@ -114,31 +114,41 @@ impl Tui {
         &mut self,
         app: &mut App,
         spec: TerminalSpec,
-        split: Option<TerminalSplit>,
+        placement: TerminalPlacement,
         socket: Option<&Path>,
         tx: mpsc::Sender<TerminalOutput>,
     ) {
-        let bounds = match app.show_terminal(spec.clone(), split) {
+        let size = self.screen.size();
+        let placement = app.promote_fullscreen(
+            placement,
+            naive_client::Bounds {
+                width: size.width,
+                height: size.height.saturating_sub(2),
+                ..Default::default()
+            },
+        );
+        let bounds = match app.show_terminal(spec.clone(), placement) {
             Ok(bounds) => bounds,
             Err(message) => {
                 app.notify(message.into());
                 return;
             }
         };
-        if !self.children.contains_key(&spec) {
-            let ResourceId::Terminal(id) = app.terminals()[0].resource else {
+        let resource = app.terminals()[0].resource;
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.children.entry(resource) {
+            let ResourceId::Terminal(id) = resource else {
                 unreachable!()
             };
             let size = bounds.map_or_else(
                 || self.screen.size(),
                 |area| ratatui::layout::Size::new(area.width, area.height),
             );
-            match terminal::Terminal::spawn(&spec, size, tx, socket.map(|path| (path, id))) {
+            match terminal::Terminal::spawn(&spec, size, tx, id, socket) {
                 Ok(child) => {
-                    self.children.insert(spec.clone(), child);
+                    entry.insert(child);
                 }
                 Err(e) => {
-                    app.terminal_exited(&spec);
+                    app.terminal_exited(resource);
                     app.notify(format!("Could not open terminal · {e}"));
                     return;
                 }
@@ -148,17 +158,17 @@ impl Tui {
     }
 
     pub fn terminal_output(&mut self, app: &mut App, output: TerminalOutput) -> bool {
-        let spec = output.spec.as_ref();
-        let active = app.terminal_visible(spec);
+        let resource = ResourceId::Terminal(output.id);
+        let active = app.terminal_visible(resource);
         if output.bytes.is_empty() {
-            self.children.remove(spec);
-            app.terminal_exited(spec);
+            self.children.remove(&resource);
+            app.terminal_exited(resource);
             if active {
                 app.notify("Terminal closed".into());
             }
             return true;
         }
-        if let Some(child) = self.children.get_mut(spec) {
+        if let Some(child) = self.children.get_mut(&resource) {
             child.process(&output.bytes);
         }
         active
@@ -273,15 +283,15 @@ impl Tui {
         });
         let captured = if app.float().is_some() {
             None
-        } else if let Some(spec) = app.terminal() {
-            Some(spec)
+        } else if let Some(live) = app.terminal() {
+            Some(live)
         } else if app.mode() == Mode::Terminal {
             app.window_terminal(app.panel())
         } else {
             None
         };
-        for (spec, child) in &mut self.children {
-            if captured != Some(spec) {
+        for (resource, child) in &mut self.children {
+            if captured.map(|t| t.resource) != Some(*resource) {
                 child.reset_prefix();
             }
         }
@@ -455,17 +465,17 @@ impl Tui {
                     float::Reply::Ignored => continue,
                 }
             }
-            let target = if let Some(spec) = app.terminal() {
-                Some((spec, Command::ToggleTerminal))
+            let target = if let Some(live) = app.terminal() {
+                Some((live, Command::ToggleTerminal))
             } else {
                 self.hits
                     .terminal_event(app, &mut event)
                     .and_then(|id| app.window_terminal(id))
-                    .map(|spec| (spec, Command::Normal))
+                    .map(|live| (live, Command::Normal))
             };
-            if let Some((spec, leave)) = target {
+            if let Some((live, leave)) = target {
                 self.cancel_prefix();
-                let Some(child) = self.children.get_mut(spec) else {
+                let Some(child) = self.children.get_mut(&live.resource) else {
                     return Some(leave);
                 };
                 match child.input(&event) {

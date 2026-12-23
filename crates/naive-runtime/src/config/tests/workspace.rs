@@ -698,23 +698,27 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
         panic!()
     };
     let result = rt.update(&mut app, Msg::Resolved(request, Ok(path)));
-    let Effect::Terminal(editor, Some(split)) = result.effect else {
+    let Effect::Terminal(editor, naive_client::TerminalPlacement::Split(split)) = result.effect
+    else {
         panic!()
     };
     assert_eq!(editor.argv, ["nvim", "."]);
     assert_eq!(split.target, transcript);
     assert!(split.side_by_side);
     let size = app
-        .show_terminal(editor.clone(), Some(split))
+        .show_terminal(
+            editor.clone(),
+            naive_client::TerminalPlacement::Split(split),
+        )
         .unwrap()
         .unwrap();
     let id = app.panel();
     let panes = rt.compose(&mut app, 120, 26);
     assert!(panes.iter().any(|p| p.id == id && p.bounds == size));
     assert_eq!(app.mode(), Mode::Terminal);
-    assert_eq!(app.window_terminal(id), Some(&editor));
+    assert_eq!(app.window_terminal(id).map(|t| &t.spec), Some(&editor));
     assert_eq!(app.panels.transcript(), transcript);
-    assert!(app.terminal_visible(&editor));
+    assert!(app.terminal_visible(app.terminals()[0].resource));
     let resource = app.terminals()[0].resource;
     run(&mut rt, &mut app, Command::Normal);
     assert_eq!(app.panel(), id);
@@ -729,23 +733,36 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
     rt.compose(&mut app, 120, 26);
     assert_eq!(app.panel(), transcript);
     assert!(app.panels.get(id).is_none());
-    assert!(!app.terminal_visible(&editor));
+    assert!(!app.terminal_visible(app.terminals()[0].resource));
     assert_eq!(app.terminals()[0].resource, resource);
     assert_eq!(
         run(&mut rt, &mut app, open()),
-        Effect::Terminal(editor.clone(), Some(split))
+        Effect::Terminal(
+            editor.clone(),
+            naive_client::TerminalPlacement::Split(split)
+        )
     );
-    app.show_terminal(editor.clone(), Some(split)).unwrap();
+    app.show_terminal(
+        editor.clone(),
+        naive_client::TerminalPlacement::Split(split),
+    )
+    .unwrap();
     let reopened = app.panel();
     assert_ne!(id, reopened);
     assert_eq!(app.panels.window(reopened).unwrap().resource, resource);
     rt.compose(&mut app, 120, 26);
     run(&mut rt, &mut app, Command::Normal);
     run(&mut rt, &mut app, Command::FocusPanel(transcript));
-    assert_eq!(app.show_terminal(editor.clone(), Some(split)), Ok(None));
+    assert_eq!(
+        app.show_terminal(
+            editor.clone(),
+            naive_client::TerminalPlacement::Split(split)
+        ),
+        Ok(None)
+    );
     assert_eq!(app.panel(), reopened);
     assert_eq!(app.terminals().len(), 1);
-    app.terminal_exited(&editor);
+    app.terminal_exited(app.terminals()[0].resource);
     let panes = rt.compose(&mut app, 120, 26);
     assert!(!panes.iter().any(|p| p.id == reopened));
     assert_eq!(app.panel(), transcript);
@@ -768,7 +785,7 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     else {
         panic!()
     };
-    let Effect::Terminal(shell, Some(split)) =
+    let Effect::Terminal(shell, naive_client::TerminalPlacement::Split(split)) =
         rt.update(&mut app, Msg::Resolved(request, Ok(path))).effect
     else {
         panic!()
@@ -777,11 +794,15 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     assert!(!split.side_by_side);
     run(&mut rt, &mut app, Command::Focus(b));
     rt.compose(&mut app, 120, 26);
-    assert!(app.show_terminal(shell.clone(), Some(split)).is_err());
+    assert!(
+        app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Split(split))
+            .is_err()
+    );
     assert!(app.terminals().is_empty());
     run(&mut rt, &mut app, Command::Focus(a));
     rt.compose(&mut app, 120, 26);
-    app.show_terminal(shell.clone(), Some(split)).unwrap();
+    app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Split(split))
+        .unwrap();
     let id = app.panel();
     rt.compose(&mut app, 120, 26);
     run(&mut rt, &mut app, Command::Normal);
@@ -789,8 +810,8 @@ fn terminal_split_rejects_stale_placement_and_retires_hidden_windows_on_exit() {
     run(&mut rt, &mut app, Command::Focus(b));
     rt.compose(&mut app, 120, 26);
     let other = app.panel();
-    assert!(!app.terminal_visible(&shell));
-    app.terminal_exited(&shell);
+    assert!(!app.terminal_visible(app.terminals()[0].resource));
+    app.terminal_exited(app.terminals()[0].resource);
     assert_eq!(app.panel(), other);
     assert!(app.panels.window(id).is_none());
     run(&mut rt, &mut app, Command::Focus(a));
@@ -823,17 +844,18 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
     };
     let mut previous = None;
     for _ in 0..2 {
-        app.show_terminal(shell.clone(), None).unwrap();
+        app.show_terminal(shell.clone(), naive_client::TerminalPlacement::Fullscreen)
+            .unwrap();
         let resource = app.terminals()[0].resource;
         assert_ne!(Some(resource), previous);
         previous = Some(resource);
         run(&mut rt, &mut app, Command::ToggleTerminal);
         let id = rt.compose(&mut app, 80, 20)[0].id;
-        assert_eq!(app.window_terminal(id), Some(&shell));
+        assert_eq!(app.window_terminal(id).map(|t| &t.spec), Some(&shell));
         run(&mut rt, &mut app, window_key(&config.keymap, "r"));
         assert_eq!(app.notice(), None);
         rt.compose(&mut app, 80, 20);
-        app.terminal_exited(&shell);
+        app.terminal_exited(app.terminals()[0].resource);
         assert_ne!(rt.compose(&mut app, 80, 20)[0].id, id);
         assert_eq!(app.notice(), None);
     }
@@ -860,7 +882,8 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         cwd: "/project".into(),
         argv: vec![],
     };
-    app.show_terminal(shell, Some(split)).unwrap();
+    app.show_terminal(shell, naive_client::TerminalPlacement::Split(split))
+        .unwrap();
     let before = bounds(&mut rt, &mut app);
     let terminal = app.panel();
     rt.try_window_action(&mut app, ResizeCells(Left, 1))
@@ -1054,4 +1077,129 @@ fn tool_body_selection_uses_metadata_and_respects_format_overrides() {
         runtime.transcript_body(&item, true, 40),
         ToolBody::Code("py".into())
     );
+}
+
+#[test]
+fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
+    let config = parse("").unwrap();
+    let mut app = App::default();
+    let mut rt = config.runtime;
+    app.open("/alpha".into());
+    let alpha = app.current().unwrap().id;
+    rt.compose(&mut app, 100, 24);
+    run(&mut rt, &mut app, Command::Insert);
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session: alpha,
+            text: "unfinished".into(),
+        },
+    );
+    let key = |keys| window_key(&config.keymap, keys);
+    let open = |rt: &mut Runtime, app: &mut App, keys| {
+        let effect = run(rt, app, key(keys));
+        let effect = match effect {
+            Effect::Open(serial, path) => rt.update(app, Msg::Resolved(serial, Ok(path))).effect,
+            other => other,
+        };
+        let Effect::Terminal(spec, placement) = effect else {
+            panic!("expected terminal {effect:?}")
+        };
+        assert_eq!(spec.cwd.to_str(), Some("/alpha"));
+        app.show_terminal(spec, placement).unwrap();
+        rt.compose(app, 100, 24);
+        assert_eq!(app.mode(), Mode::Terminal);
+        app.window_terminal(app.panel()).unwrap().resource
+    };
+    let first = open(&mut rt, &mut app, " c");
+    let right = open(&mut rt, &mut app, " %");
+    assert_ne!(first, right);
+    let right_id = app.panel();
+    assert!(app.terminal_visible(first));
+    run(&mut rt, &mut app, key(" z"));
+    rt.compose(&mut app, 100, 24);
+    assert!(!app.terminal_visible(first));
+    let next = open(&mut rt, &mut app, " c");
+    assert_ne!(next, right);
+    assert_eq!(app.tab_number(), 3);
+    run(&mut rt, &mut app, key(" ]"));
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.tab_number(), 1);
+    run(&mut rt, &mut app, key(" ["));
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.tab_number(), 3);
+    run(&mut rt, &mut app, key(" 2"));
+    run(&mut rt, &mut app, key(" 3"));
+    rt.compose(&mut app, 100, 24);
+    run(&mut rt, &mut app, key(" ,"));
+    assert!(rt.float(&mut app, 100, 24).is_some());
+    filter(&mut rt, &mut app, "server");
+    press(&mut rt, &mut app, "<CR>");
+    assert_eq!(app.tab_label(3), Some(("server", Some(next))));
+    run(&mut rt, &mut app, key(" l"));
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.panel(), right_id);
+    assert!(!app.terminal_visible(first));
+    app.open("/beta".into());
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.tab_count(), 1);
+    run(&mut rt, &mut app, Command::Alternate);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.panel(), right_id);
+    assert_eq!(app.mode(), Mode::Terminal);
+    app.terminal_exited(next);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.panel(), right_id);
+    app.terminal_exited(right);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, first);
+    assert_eq!(app.mode(), Mode::Terminal);
+    run(&mut rt, &mut app, key(" 1"));
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.mode(), Mode::Insert);
+    assert_eq!(app.panel(), app.panels.prompt());
+    assert_eq!(app.current().unwrap().draft, "unfinished");
+    run(&mut rt, &mut app, key(" 2"));
+    rt.compose(&mut app, 100, 24);
+    run(&mut rt, &mut app, key(" X"));
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.terminals()[0].resource, first);
+    assert_eq!(app.mode(), Mode::Insert);
+}
+
+#[test]
+fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
+    use naive_client::{TerminalPlacement::*, TerminalSpec, TerminalSplit};
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    let spec = TerminalSpec {
+        cwd: "/tmp".into(),
+        argv: vec![],
+    };
+    app.show_terminal(spec.clone(), Tab).unwrap();
+    rt.compose(&mut app, 100, 24);
+    let first = app.terminals()[0].resource;
+    let split = TerminalSplit {
+        target: app.panel(),
+        side_by_side: false,
+    };
+    app.show_terminal(spec.clone(), NewSplit(split)).unwrap();
+    rt.compose(&mut app, 100, 24);
+    let second = app.terminals()[0].resource;
+    assert!(app.terminal_visible(first) && app.terminal_visible(second));
+    app.show_terminal(spec.clone(), Tab).unwrap();
+    let last = app.terminals()[0].resource;
+    rt.compose(&mut app, 100, 24);
+    app.terminal_exited(first);
+    app.terminal_exited(second);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.tab_number(), 2);
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, last);
+    app.terminal_exited(last);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.mode(), Mode::Normal);
+    assert!(app.sessions().is_empty());
 }

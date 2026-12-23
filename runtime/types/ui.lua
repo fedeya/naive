@@ -34,7 +34,7 @@
 ---@class Naive.Node: Naive.Size
 ---@field id? integer
 ---@field text? Naive.Lines
----@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"
+---@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"
 ---@field key? string
 ---@field title? string
 
@@ -220,6 +220,7 @@
 ---@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
 
 ---@class Naive.UI
+---@field terminal_tab Naive.Root
 ---@field theme Naive.Theme
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
