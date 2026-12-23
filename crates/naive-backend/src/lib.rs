@@ -252,6 +252,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/opencode/init.lua"),
             ),
             (
+                "naive.backends.opencode.history",
+                include_str!("../../../runtime/lua/naive/backends/opencode/history.lua"),
+            ),
+            (
                 "naive.backends.opencode.transcript",
                 include_str!("../../../runtime/lua/naive/backends/opencode/transcript.lua"),
             ),

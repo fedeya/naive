@@ -2,7 +2,7 @@
 //! item, so wrapping at a different width never changes what the user selected.
 mod projection;
 use projection::Projection;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use naive_client::{
     Anchor, App, Binding, Command, Item, ItemStatus, RunId, Session, SessionId, WindowId,
@@ -24,7 +24,8 @@ use crate::{
 
 #[derive(Default)]
 pub struct Transcripts {
-    layouts: HashMap<LayoutKey, (Layout, Projection)>,
+    layouts: HashMap<(SessionId, u16), Transcript>,
+    custom: HashMap<LayoutKey, (Layout, Projection)>,
     animation: Option<(RunId, Instant)>,
 }
 
@@ -32,21 +33,30 @@ pub struct Transcripts {
 struct LayoutKey {
     session: SessionId,
     width: u16,
-    custom: Option<(WindowId, u64)>,
+    window: WindowId,
+    version: u64,
+}
+
+#[derive(Default)]
+struct Transcript {
+    history: u64,
+    turns: BTreeMap<usize, Layout>,
+    // Tool jumps can cross turns outside the formatted range.
+    tools: BTreeSet<Anchor>,
+    indexed: usize,
 }
 
 #[derive(Default)]
 struct Layout {
-    used: bool,
-    // Loading history again invalidates finished turns too.
+    // Custom projections track visual slots across all loaded turns.
+    tools: BTreeSet<Anchor>,
     history: u64,
+    used: bool,
     rows: Vec<Row>,
-    // Finished turns form an immutable prefix at this width.
-    finished: usize,
-    prompt: Option<(ItemStatus, std::ops::Range<usize>)>,
+    finished: bool,
+    prompt: Option<(ItemStatus, usize)>,
     // Revision and row count per active item.
     active: Vec<(u64, usize)>,
-    tools: BTreeSet<Anchor>,
     bodies: HashMap<Anchor, Body>,
 }
 
@@ -110,71 +120,71 @@ fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool)
 }
 
 impl Layout {
-    fn refresh(&mut self, session: &Session, width: u16, ui: &impl Workspace) {
-        if self.history != session.history_revision {
-            *self = Self {
-                history: session.history_revision,
-                ..Self::default()
-            };
-        }
+    fn refresh(&mut self, session: &Session, turn_index: usize, width: u16, ui: &impl Workspace) {
         self.used = true;
-        for (turn_index, turn) in session.turns.iter().enumerate().skip(self.finished) {
-            if let Some((status, range)) = &self.prompt
-                && *status != turn.prompt_status
-            {
-                self.rows.truncate(range.start);
-                self.active.clear();
-                self.prompt = None;
-            }
-            let (_, range) = self.prompt.get_or_insert_with(|| {
-                let start = self.rows.len();
-                let anchor = Anchor {
-                    turn: turn_index,
-                    item: 0,
-                    offset: 0,
-                };
+        if self.finished {
+            return;
+        }
+        let turn = &session.turns[turn_index];
+        if let Some((status, _)) = self.prompt
+            && status != turn.prompt_status
+        {
+            self.rows.clear();
+            self.active.clear();
+            self.prompt = None;
+        }
+        let (_, count) = self.prompt.get_or_insert_with(|| {
+            let anchor = Anchor {
+                turn: turn_index,
+                item: 0,
+                offset: 0,
+            };
+            // Match adjacent message spacing without formatting the previous turn.
+            let gap = if turn_index == 0 {
+                usize::MAX
+            } else {
+                match session.turns[turn_index - 1].items.last() {
+                    Some(item) if item.info.is_tool() => 0,
+                    Some(item) if item.info.kind == "message" => ui.theme().message.after.into(),
+                    _ => ui.theme().prompt.after.into(),
+                }
+            };
+            message(
+                &mut self.rows,
+                anchor,
+                Some(turn.prompt_status),
+                &turn.prompt,
+                gap,
+                width,
+                ui,
+            );
+            (turn.prompt_status, self.rows.len())
+        });
+        let mut start = *count;
+        for (index, item) in turn.items.iter().enumerate() {
+            let anchor = Anchor {
+                turn: turn_index,
+                item: index + 1,
+                offset: 0,
+            };
+            if index == self.active.len() {
                 let gap = trailing_gap(&self.rows);
-                message(
-                    &mut self.rows,
-                    anchor,
-                    Some(turn.prompt_status),
-                    &turn.prompt,
-                    gap,
-                    width,
-                    ui,
-                );
-                (turn.prompt_status, start..self.rows.len())
-            });
-            let mut start = range.end;
-            for (index, item) in turn.items.iter().enumerate() {
-                let anchor = Anchor {
-                    turn: turn_index,
-                    item: index + 1,
-                    offset: 0,
-                };
-                if item.is_foldable() && self.active.get(index).is_none_or(|v| v.0 != item.revision)
-                {
-                    self.tools.insert(anchor);
-                }
-                if index == self.active.len() {
-                    let gap = trailing_gap(&self.rows);
-                    append_item(&mut self.rows, anchor, item, gap, width, ui);
-                    self.active.push((item.revision, self.rows.len() - start));
-                } else if self.active[index].0 != item.revision {
-                    let mut replacement = Vec::new();
-                    let gap = trailing_gap(&self.rows[..start]);
-                    append_item(&mut replacement, anchor, item, gap, width, ui);
-                    let end = start + self.active[index].1;
-                    self.active[index] = (item.revision, replacement.len());
-                    self.rows.splice(start..end, replacement);
-                }
-                start += self.active[index].1;
+                append_item(&mut self.rows, anchor, item, gap, width, ui);
+                self.active.push((item.revision, self.rows.len() - start));
+            } else if self.active[index].0 != item.revision {
+                let mut replacement = Vec::new();
+                let gap = trailing_gap(&self.rows[..start]);
+                append_item(&mut replacement, anchor, item, gap, width, ui);
+                let end = start + self.active[index].1;
+                self.active[index] = (item.revision, replacement.len());
+                self.rows.splice(start..end, replacement);
             }
-            if !turn.active() {
-                self.finished += 1;
-                self.prompt = None;
-                self.active.clear();
-            }
+            start += self.active[index].1;
+        }
+        if !turn.active() {
+            self.finished = true;
+            self.prompt = None;
+            self.active.clear();
         }
     }
 }
@@ -433,15 +443,29 @@ impl Layout {
         &self.rows[..end]
     }
 
-    fn project(
-        &mut self,
+    fn project<'a>(
+        &'a mut self,
+        rows: &mut Rows<'a>,
         session: &Session,
         width: usize,
         expanded: &BTreeSet<Anchor>,
         ui: &impl Workspace,
         projection: &Projection,
-    ) -> (Rows<'_>, &BTreeSet<Anchor>) {
-        for &header in expanded {
+    ) -> &'a BTreeSet<Anchor> {
+        let turn = self.rows[0].anchor.turn;
+        let last = self.rows.last().unwrap().anchor.turn;
+        let expanded = expanded.range(
+            Anchor {
+                turn,
+                item: 0,
+                offset: 0,
+            }..Anchor {
+                turn: last + 1,
+                item: 0,
+                offset: 0,
+            },
+        );
+        for &header in expanded.clone() {
             let item = &session.turns[header.turn].items[projection.source(header).item - 1];
             let cached = self.bodies.entry(header).or_default();
             cached.used = true;
@@ -453,7 +477,6 @@ impl Layout {
                 cached.revision = item.revision;
             }
         }
-        let mut rows = Rows::default();
         let mut from = 0;
         for header in expanded {
             let after = self.rows.partition_point(|r| r.anchor <= *header);
@@ -464,13 +487,99 @@ impl Layout {
                     r.anchor.turn == header.turn && r.anchor.item == header.item
                 });
         }
-        rows.push(&self.visible_rows()[from..]);
-        (rows, &self.tools)
+        let visible = if last + 1 == session.turns.len() || !projection.is_identity() {
+            self.visible_rows()
+        } else {
+            &self.rows
+        };
+        rows.push(&visible[from..]);
+        &self.tools
     }
 }
 
 fn gutter(theme: &naive_ui::Theme, width: u16) -> u16 {
     theme.gutter.min(width.saturating_sub(1) / 2)
+}
+
+impl Transcript {
+    fn viewport(
+        &mut self,
+        projection: &Projection,
+        session: &Session,
+        area: Rect,
+        position: Option<Anchor>,
+        expanded: &BTreeSet<Anchor>,
+        ui: &impl Workspace,
+    ) -> Option<(Rows<'_>, &BTreeSet<Anchor>)> {
+        if self.history != session.history_revision {
+            *self = Self {
+                history: session.history_revision,
+                ..Self::default()
+            };
+        }
+        for (turn, value) in session.turns.iter().enumerate().skip(self.indexed) {
+            for (index, item) in value.items.iter().enumerate() {
+                if item.is_foldable() {
+                    self.tools.insert(Anchor {
+                        turn,
+                        item: index + 1,
+                        offset: 0,
+                    });
+                }
+            }
+            if !value.active() {
+                self.indexed += 1;
+            }
+        }
+
+        let width = area.width;
+        let inner = usize::from(width - 2 * gutter(&ui.theme(), width));
+        let page = usize::from(area.height);
+        let last_turn = session.turns.len().checked_sub(1)?;
+        let pivot = position.map_or(last_turn, |a| a.turn.min(last_turn));
+        // Keep one page of scroll targets on either side of the viewport.
+        // Measure whole turns so Markdown and expanded bodies wrap as usual.
+        let mut measure = |index| {
+            let layout = self.turns.entry(index).or_default();
+            if !layout.used {
+                layout.refresh(session, index, width, ui);
+            }
+            if expanded.is_empty() && (index != pivot || position.is_none()) {
+                let count = if index == last_turn {
+                    layout.visible_rows().len()
+                } else {
+                    layout.rows.len()
+                };
+                return (count, count);
+            }
+            let mut rows = Rows::default();
+            layout.project(&mut rows, session, inner, expanded, ui, projection);
+            let at = position
+                .filter(|_| index == pivot)
+                .map_or(rows.len, |p| rows.position(p));
+            (rows.len, at)
+        };
+        let mut start = pivot;
+        let mut end = pivot;
+        let (height, mut above) = measure(pivot);
+        let mut below = height - above;
+        let margin = page.max(WHEEL);
+        // A target exactly at the local bottom must not switch to following
+        // output when there are more turns beyond the measured range.
+        while end < last_turn && below <= page + margin {
+            end += 1;
+            below += measure(end).0;
+        }
+        while start > 0 && above < margin + page.saturating_sub(below) {
+            start -= 1;
+            above += measure(start).0;
+        }
+        let mut rows = Rows::default();
+        for (_, layout) in self.turns.range_mut(start..=end) {
+            layout.project(&mut rows, session, inner, expanded, ui, projection);
+        }
+        Some((rows, &self.tools))
+    }
 }
 
 impl Transcripts {
@@ -498,11 +607,16 @@ impl Transcripts {
     }
 
     pub fn finish_frame(&mut self) {
-        self.layouts.retain(|_, (layout, _)| {
+        let keep = |layout: &mut Layout| {
             layout
                 .bodies
                 .retain(|_, body| std::mem::take(&mut body.used));
             std::mem::take(&mut layout.used)
+        };
+        self.custom.retain(|_, (layout, _)| keep(layout));
+        self.layouts.retain(|_, transcript| {
+            transcript.turns.retain(|_, layout| keep(layout));
+            !transcript.turns.is_empty()
         });
     }
 
@@ -527,39 +641,63 @@ impl Transcripts {
         let state = app.panels.window(window);
         let empty = BTreeSet::new();
         let expanded = state.map_or(&empty, |v| &v.expanded);
-        let custom = ui.transcript_view(window).map(|version| (window, version));
-        let key = LayoutKey {
-            session: session.id,
-            width: outer.width,
-            custom,
+        let position = app.view_anchor(window, session.id);
+        let page = usize::from(area.height);
+        let identity = Projection::default();
+        let open: BTreeSet<_>;
+        let (rows, tools, projection) = if let Some(version) = ui.transcript_view(window) {
+            let key = LayoutKey {
+                session: session.id,
+                width: outer.width,
+                window,
+                version,
+            };
+            let (layout, projection) = self.custom.entry(key).or_default();
+            if layout.history != session.history_revision {
+                *layout = Layout {
+                    history: session.history_revision,
+                    ..Layout::default()
+                };
+                *projection = Projection::default();
+            }
+            projection.refresh(layout, session, window, outer.width, expanded, ui);
+            if layout.visible_rows().is_empty() {
+                return None;
+            }
+            open = expanded
+                .iter()
+                .filter(|a| !a.is_display())
+                .filter_map(|a| projection.slot(*a))
+                .filter(|a| layout.tools.contains(a))
+                .collect();
+            let mut rows = Rows::default();
+            let tools =
+                layout.project(&mut rows, session, area.width.into(), &open, ui, projection);
+            (rows, tools, &*projection)
+        } else {
+            let layouts = self.layouts.entry((session.id, outer.width)).or_default();
+            open = expanded
+                .iter()
+                .copied()
+                .filter(|a| !a.is_display())
+                .collect();
+            let (rows, tools) = layouts.viewport(&identity, session, outer, position, &open, ui)?;
+            (rows, tools, &identity)
         };
-        let (layout, projection) = self.layouts.entry(key).or_default();
-        if !layout.used {
-            if custom.is_some() {
-                if layout.history != session.history_revision {
-                    *layout = Layout {
-                        history: session.history_revision,
-                        ..Layout::default()
-                    };
-                    *projection = Projection::default();
-                }
-                projection.refresh(layout, session, window, outer.width, expanded, ui);
-            } else {
-                layout.refresh(session, outer.width, ui);
+        // Estimate missing turns from wrapped rows. Splits share one request
+        // sized for the largest gap, then remeasure after the page arrives.
+        if rows.len < page && session.older.is_some() && !session.loading_older {
+            let limit = ((page - rows.len) * session.turns.len()).div_ceil(rows.len);
+            if !matches!(hits.fill_history, Some(Command::FillHistory { limit: n, .. }) if n >= limit)
+            {
+                hits.fill_history = Some(Command::FillHistory {
+                    session: session.id,
+                    revision: session.history_revision,
+                    limit,
+                });
             }
         }
-        if layout.visible_rows().is_empty() {
-            return None;
-        }
-        let open: BTreeSet<_> = expanded
-            .iter()
-            .filter(|a| !a.is_display())
-            .filter_map(|a| projection.slot(*a))
-            .filter(|a| layout.tools.contains(a))
-            .collect();
-        let (rows, tools) = layout.project(session, area.width.into(), &open, ui, projection);
-        let bottom = rows.len.saturating_sub(area.height.into());
-        let position = app.view_anchor(window, session.id);
+        let bottom = rows.len.saturating_sub(page);
         let top = position.map_or(bottom, |p| {
             rows.position(projection.position(p)).min(bottom)
         });
@@ -568,8 +706,18 @@ impl Transcripts {
             .get((top + usize::from(area.height)).min(rows.len) - 1)
             .anchor;
         let header = |at: Anchor| Anchor { offset: 0, ..at };
-        let page = usize::from(area.height);
+        let measured = rows.get(0).anchor.turn..=rows.get(rows.len - 1).anchor.turn;
+        let in_range = |at: Anchor| measured.contains(&at.turn);
         let block = |target: Anchor, toggle: bool| {
+            if !in_range(target) {
+                return Command::Block {
+                    window,
+                    session: session.id,
+                    target,
+                    toggle,
+                    top: target,
+                };
+            }
             let start = rows.position(target);
             let focus = rows.first_content(start);
             // A block can begin on screen while its first text is below it.
@@ -591,19 +739,33 @@ impl Transcripts {
             session: session.id,
             anchor: (start < bottom).then(|| projection.source(rows.get(start).anchor)),
         };
+        // Even a whole page of short turns can fit on screen. Scrolling up
+        // must still anchor the first row so the client requests older turns.
+        let has_older = session.older.is_some();
+        let read_up = |distance| {
+            if bottom == 0 && has_older {
+                Command::Read {
+                    window,
+                    session: session.id,
+                    anchor: Some(projection.source(first)),
+                }
+            } else {
+                read(top.saturating_sub(distance))
+            }
+        };
         let scroll = Scroll {
             area: outer,
-            up: read(top.saturating_sub(1)),
+            up: read_up(1),
             down: read(top + 1),
             wheel_up: wheel_steps(area.height)
-                .map(|n| read(top.saturating_sub(n * WHEEL)))
+                .map(|n| read_up(n * WHEEL))
                 .collect(),
             wheel_down: wheel_steps(area.height)
                 .map(|n| read(top + n * WHEEL))
                 .collect(),
             end: read(bottom),
         };
-        if top > 0 {
+        if top > 0 || has_older {
             hits.transcript
                 .push((window, Binding::ScrollUp, scroll.up.clone()));
         }
@@ -611,41 +773,64 @@ impl Transcripts {
             hits.transcript
                 .push((window, Binding::ScrollDown, scroll.down.clone()));
         }
-        for (binding, start) in [
-            (Binding::PageUp, top.saturating_sub(page)),
-            (Binding::PageDown, top + page),
-        ] {
-            hits.transcript.push((window, binding, read(start)));
-        }
+        hits.transcript
+            .push((window, Binding::PageUp, read_up(page)));
+        hits.transcript
+            .push((window, Binding::PageDown, read(top + page)));
 
         let selected = state
             .and_then(|v| v.block)
             .and_then(|a| projection.slot(a))
             .filter(|a| *a >= header(first) && *a <= last)
             .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
-        // The row before the header and the row after the body belong to
-        // adjacent blocks, regardless of wrapping or expanded tool output.
         let start = rows.position(selected);
         let end = rows.position(Anchor {
             offset: usize::MAX,
             ..selected
         });
         let highlight = rows.first_content(start);
-        let previous = if highlight < top {
-            Some(start)
+        let first_block = if projection.is_identity() {
+            Anchor {
+                turn: 0,
+                item: 0,
+                offset: 0,
+            }
         } else {
-            start.checked_sub(1)
+            header(rows.get(0).anchor)
         };
-        let next = (end + 1 < rows.len).then_some(end + 1);
-        for (binding, index) in [
-            (Binding::FirstBlock, Some(0)),
+        let previous = if highlight < top {
+            Some(selected)
+        } else if start > 0 {
+            Some(header(rows.get(start - 1).anchor))
+        } else {
+            has_older.then_some(first_block)
+        };
+        let next = if end + 1 < rows.len {
+            Some(header(rows.get(end + 1).anchor))
+        } else if projection.is_identity() && selected.turn + 1 < session.turns.len() {
+            // A long block may end beyond the viewport's last measured turn.
+            Some(Anchor {
+                turn: selected.turn + 1,
+                item: 0,
+                offset: 0,
+            })
+        } else {
+            None
+        };
+        for (binding, target) in [
+            (Binding::FirstBlock, Some(first_block)),
             (Binding::Up, previous),
             (Binding::Down, next),
         ] {
-            let Some(index) = index else { continue };
-            let target = header(rows.get(index).anchor);
+            let Some(target) = target else { continue };
             let command = if state.is_some() {
                 block(target, false)
+            } else if !in_range(target) || (target == first_block && has_older) {
+                Command::Read {
+                    window,
+                    session: session.id,
+                    anchor: Some(projection.source(target)),
+                }
             } else {
                 read(rows.position(target))
             };
@@ -755,6 +940,198 @@ mod tests {
         source.load().unwrap().runtime
     }
 
+    fn history(count: usize, older: Option<String>) -> App {
+        use naive_client::{ConversationRef, HistoricalTurn, Outcome};
+        let mut app = App::default();
+        app.open("/a".into());
+        let mut saved = app.saved_state();
+        let conversation = ConversationRef {
+            provider: "codex".into(),
+            native_id: "thread".into(),
+        };
+        saved.sessions[0].conversation = Some(conversation.clone());
+        let (mut app, focus) = App::restore(saved);
+        assert!(matches!(
+            app.dispatch(focus),
+            Effect::Agent(Action::LoadHistory { limit: 1, .. })
+        ));
+        let session = app.current().unwrap().id;
+        app.update(Msg::Agent(AgentEvent::History {
+            session,
+            conversation,
+            older,
+            result: Ok((0..count)
+                .map(|n| HistoricalTurn {
+                    prompt: n.to_string(),
+                    items: vec![],
+                    outcome: Outcome::Completed,
+                })
+                .collect()),
+        }));
+        app
+    }
+
+    #[tokio::test]
+    async fn fill_uses_the_rendered_height_and_stops_when_full() {
+        use naive_client::{HistoricalTurn, Outcome};
+        use ratatui::layout::Size;
+        use tokio::sync::{mpsc, oneshot};
+        use tokio::time::{Duration, timeout};
+
+        let mut app = history(1, Some("older".into()));
+        let session = app.current().unwrap().id;
+        let conversation = app.current().unwrap().conversation.clone().unwrap();
+        let mut ui = bundled();
+        let (_tx, rx) = mpsc::channel(1);
+        let mut tui = crate::Tui::new(rx);
+        tui.screen.attach(
+            1,
+            crate::View {
+                size: Size::new(100, 30),
+                directory: "/".into(),
+                notice: None,
+                close: oneshot::channel().0,
+            },
+        );
+        tui.draw(&mut app, &mut ui);
+        let command = timeout(Duration::from_secs(1), tui.next_command(&mut app))
+            .await
+            .unwrap()
+            .unwrap();
+        let Effect::Agent(Action::LoadHistory { limit, cursor, .. }) = app.dispatch(command) else {
+            panic!("expected a page to fill the transcript")
+        };
+        assert_eq!(cursor.as_deref(), Some("older"));
+        assert!((1..10).contains(&limit));
+        tui.draw(&mut app, &mut ui);
+        assert!(tui.hits.fill_history.is_none());
+        app.update(Msg::Agent(AgentEvent::History {
+            session,
+            conversation: conversation.clone(),
+            older: Some("more".into()),
+            result: Ok(vec![HistoricalTurn {
+                prompt: "wrapped ".repeat(500),
+                items: vec![],
+                outcome: Outcome::Completed,
+            }]),
+        }));
+        tui.draw(&mut app, &mut ui);
+        assert!(tui.hits.fill_history.is_none());
+        assert_eq!(app.anchor(session), None);
+
+        // A larger viewport can reveal more space without a scroll event.
+        tui.screen
+            .accept(1, crossterm::event::Event::Resize(150, 90));
+        tui.draw(&mut app, &mut ui);
+        let command = timeout(Duration::from_secs(1), tui.next_command(&mut app))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(app.dispatch(command), Effect::Agent(Action::LoadHistory { cursor: Some(c), .. }) if c == "more")
+        );
+        app.update(Msg::Agent(AgentEvent::History {
+            session,
+            conversation,
+            older: None,
+            result: Err("unavailable".into()),
+        }));
+        tui.draw(&mut app, &mut ui);
+        assert!(
+            timeout(Duration::from_millis(20), tui.next_command(&mut app))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn long_history_formats_only_nearby_turns_and_pages_in_both_directions() {
+        let mut app = history(1000, None);
+        let session = app.current().unwrap().id;
+        let window = app.panels.native_transcript();
+        let ui = bundled();
+        let mut layouts = Transcripts::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let mut render = |app: &App, binding| {
+            let mut hits = Hits::default();
+            terminal
+                .draw(|frame| {
+                    layouts.draw(frame, frame.area(), app, window, &mut hits, &ui);
+                    layouts.finish_frame();
+                })
+                .unwrap();
+            let cached = &layouts.layouts[&(session, 80)].turns;
+            assert!(cached.len() < 20);
+            let command = hits
+                .transcript
+                .into_iter()
+                .find(|(_, b, _)| *b == binding)
+                .unwrap()
+                .2;
+            (
+                command,
+                *cached.first_key_value().unwrap().0,
+                *cached.last_key_value().unwrap().0,
+            )
+        };
+        let (first, start, end) = render(&app, Binding::FirstBlock);
+        assert!(start > 980);
+        assert_eq!(end, 999);
+        app.dispatch(first);
+        assert_eq!(app.anchor(session).unwrap().turn, 0);
+        let (down, start, end) = render(&app, Binding::PageDown);
+        assert_eq!(start, 0);
+        assert!(end < 20);
+        app.dispatch(down);
+        let page = app.anchor(session).unwrap();
+        assert!(page.turn > 0);
+        for _ in 0..20 {
+            let (down, _, _) = render(&app, Binding::PageDown);
+            app.dispatch(down);
+        }
+        for _ in 0..20 {
+            let (up, _, _) = render(&app, Binding::PageUp);
+            app.dispatch(up);
+        }
+        assert_eq!(app.anchor(session), Some(page));
+    }
+
+    #[test]
+    fn scrolling_up_requests_older_turns_even_when_the_page_fits() {
+        let mut app = history(5, Some("before".into()));
+        let mut terminal = Terminal::new(TestBackend::new(80, 60)).unwrap();
+        let mut scroll = None;
+        let mut hits = Hits::default();
+        terminal
+            .draw(|frame| {
+                scroll = Transcripts::default().draw(
+                    frame,
+                    frame.area(),
+                    &app,
+                    app.panels.native_transcript(),
+                    &mut hits,
+                    &bundled(),
+                );
+            })
+            .unwrap();
+        let scroll = scroll.unwrap();
+        assert!(matches!(scroll.end, Command::Read { anchor: None, .. }));
+        for binding in [Binding::ScrollUp, Binding::PageUp] {
+            assert!(
+                hits.transcript
+                    .iter()
+                    .any(|(_, b, cmd)| *b == binding && *cmd == scroll.up)
+            );
+        }
+        assert_eq!(scroll.wheel_up[0], scroll.up);
+        assert!(
+            matches!(app.dispatch(scroll.up), Effect::Agent(Action::LoadHistory {
+            cursor: Some(cursor), limit: 10, ..
+        }) if cursor == "before")
+        );
+        assert_eq!(app.dispatch(scroll.wheel_up[0].clone()), Effect::None);
+    }
+
     #[test]
     fn scrolling_stays_anchored_during_streaming_resizing_and_switching() {
         let mut app = App::default();
@@ -852,14 +1229,14 @@ mod tests {
         }));
         let ui = bundled();
         let mut layout = Layout::default();
-        layout.refresh(app.current().unwrap(), 40, &ui);
+        layout.refresh(app.current().unwrap(), 0, 40, &ui);
         assert_eq!(layout.visible_rows().len(), 7);
         let reply = layout.visible_rows().last().unwrap().line.text.as_ptr();
         app.update(event(Change::Delta {
             item: "call".into(),
             text: "🍊".repeat(10000) + "\nfirst\nsecond\x1b\n",
         }));
-        layout.refresh(app.current().unwrap(), 40, &ui);
+        layout.refresh(app.current().unwrap(), 0, 40, &ui);
         assert_eq!(layout.visible_rows().len(), 9);
         assert_eq!(layout.rows[5].line.text, "first");
         assert!(matches!(layout.rows[5].part, Part::Output { last: false }));
@@ -873,7 +1250,7 @@ mod tests {
                 .all(|pair| pair[0].anchor < pair[1].anchor)
         );
         app.update(tool(ItemStatus::Failed, Some("error".into())));
-        layout.refresh(app.current().unwrap(), 40, &ui);
+        layout.refresh(app.current().unwrap(), 0, 40, &ui);
         assert_eq!(layout.visible_rows().len(), 8);
         assert!(layout.rows[4].line.text.contains("failed"));
         assert_eq!(layout.rows[5].line.text, "error");
@@ -913,9 +1290,9 @@ mod tests {
         let mut layout = Layout::default();
         app.update(thought(ItemStatus::Running, "Thinking…", ""));
         let current = app.current().unwrap();
-        layout.refresh(current, 14, &ui);
+        layout.refresh(current, 0, 14, &ui);
         assert_eq!(layout.rows.len(), 5);
-        assert!(layout.tools.is_empty());
+        assert!(!current.turns[0].items[0].is_foldable());
         let item = &current.turns[0].items[0];
         assert_eq!(
             ui.transcript_summary(item, false, 30).unwrap()[0].text,
@@ -926,7 +1303,7 @@ mod tests {
             "Thinking…",
             "first\nabcdefghijk",
         ));
-        layout.refresh(app.current().unwrap(), 14, &ui);
+        layout.refresh(app.current().unwrap(), 0, 14, &ui);
         assert_eq!(layout.rows.len(), 7);
         assert_eq!(layout.rows[5].line.text, "  abcdefgh");
         assert_eq!(layout.rows[6].line.text, "  ijk");
@@ -937,15 +1314,27 @@ mod tests {
             "**Done**",
         ));
         let session = app.current().unwrap();
-        layout.refresh(session, 14, &ui);
+        layout.refresh(session, 0, 14, &ui);
         assert_eq!(layout.rows.len(), 5);
         let item = &session.turns[0].items[0];
         assert_eq!(
             ui.transcript_summary(item, false, 30).unwrap()[0].text,
             "▸ Thought for 12s"
         );
-        let expanded = layout.tools.clone();
-        let (rows, _) = layout.project(session, 10, &expanded, &ui, &Projection::default());
+        let expanded = BTreeSet::from([Anchor {
+            turn: 0,
+            item: 1,
+            offset: 0,
+        }]);
+        let mut rows = Rows::default();
+        layout.project(
+            &mut rows,
+            session,
+            10,
+            &expanded,
+            &ui,
+            &Projection::default(),
+        );
         assert_eq!(rows.get(5).line.text, "Done");
     }
 
@@ -991,7 +1380,7 @@ mod tests {
         let ui = bundled();
         let mut layout = Layout::default();
         let mut texts = |app: &App| -> Vec<String> {
-            layout.refresh(app.current().unwrap(), 40, &ui);
+            layout.refresh(app.current().unwrap(), 0, 40, &ui);
             let rows = layout.visible_rows();
             assert!(rows.windows(2).all(|w| w[0].anchor < w[1].anchor));
             rows.iter().map(|r| r.line.text.clone()).collect()
@@ -1009,6 +1398,17 @@ mod tests {
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", ""]);
+        let mut next = Layout::default();
+        next.refresh(app.current().unwrap(), 1, 40, &ui);
+        assert_eq!(
+            layout
+                .rows
+                .iter()
+                .skip(7)
+                .chain(next.visible_rows())
+                .map(|r| r.line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["• one", "", "", "next", ""]
+        );
     }
 }

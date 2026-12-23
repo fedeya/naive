@@ -63,6 +63,7 @@ pub struct Tui {
     float_keys: float::Pending,
     preview_at: Option<Instant>,
     motion: Option<ScrollMotion>,
+    last_fill: Option<(SessionId, u64)>,
     prefetch: Option<(naive_client::SessionId, Instant)>,
     editors: Editors,
     transcripts: transcript::Transcripts,
@@ -83,6 +84,7 @@ impl Tui {
             float_keys: float::Pending::default(),
             preview_at: None,
             motion: None,
+            last_fill: None,
             prefetch: None,
             editors: Editors::default(),
             transcripts: transcript::Transcripts::default(),
@@ -339,6 +341,19 @@ impl Tui {
             // Streaming messages must neither postpone nor reveal a preview.
             if self.hits.overlay.is_some() && self.pending.prefix().is_empty() {
                 return None;
+            }
+            // A failed page leaves the revision unchanged. Wait for an explicit
+            // scroll to retry instead of issuing another request every frame.
+            if self.is_attached()
+                && let Some(
+                    command @ Command::FillHistory {
+                        session, revision, ..
+                    },
+                ) = self.hits.fill_history.take()
+                && self.last_fill != Some((session, revision))
+            {
+                self.last_fill = Some((session, revision));
+                return Some(command);
             }
             let target = self.is_attached().then(|| app.prefetch_target()).flatten();
             if self.prefetch.map(|(id, _)| id) != target {

@@ -440,6 +440,10 @@ fn failed_start_does_not_acknowledge_or_retry() {
 }
 
 fn restored() -> (Workspace, SessionId, Protocol) {
+    restored_with_limit(1)
+}
+
+fn restored_with_limit(limit: usize) -> (Workspace, SessionId, Protocol) {
     let mut ws = Workspace::default();
     let session = ws.restore(
         "/app".into(),
@@ -453,16 +457,16 @@ fn restored() -> (Workspace, SessionId, Protocol) {
         },
     );
     let mut p = Protocol::default();
-    let output = p.command(ws.load_history(session).unwrap());
+    let output = p.command(ws.load_recent(session, limit).unwrap());
     assert!(
-        matches!(&output[..],[Output::Send(r)] if r["method"]=="thread/turns/list" && r["params"]["threadId"]=="native" && r["params"]["sortDirection"]=="desc")
+        matches!(&output[..],[Output::Send(r)] if r["method"]=="thread/turns/list" && r["params"]["threadId"]=="native" && r["params"]["sortDirection"]=="desc" && r["params"]["limit"]==limit)
     );
     (ws, session, p)
 }
 
 #[test]
 fn paged_history_is_read_before_resuming_and_sending() {
-    let (mut ws, session, mut p) = restored();
+    let (mut ws, session, mut p) = restored_with_limit(2);
     let first = p.receive(
         json!({"id":1,"result":{"data":[{"status":"completed","items":[
         {"type":"userMessage","content":[{"type":"text","text":"hello"}]},
@@ -996,24 +1000,26 @@ fn steer_requires_confirmation_for_the_same_turn() {
 #[test]
 fn recent_codex_turns_are_available_before_requesting_older_pages() {
     let (mut ws, session, mut p) = restored();
-    let data: Vec<_> = (1..=50).rev().map(|n| json!({
-        "status":"completed", "items":[{"type":"userMessage","content":[{"text":n.to_string()}]}]
-    })).collect();
+    let data = json!([{
+        "status":"completed", "items":[{"type":"userMessage","content":[{"text":"recent"}]}]
+    }]);
     let mut page = p.receive(json!({"id":1,"result":{"data":data,"nextCursor":"older"}}));
     let Output::Event(event) = page.pop().unwrap() else {
         panic!()
     };
     assert!(ws.apply(event));
-    assert_eq!(ws.get(session).unwrap().turns[0].prompt, "1");
+    assert_eq!(ws.get(session).unwrap().turns[0].prompt, "recent");
     let request = p.command(ws.load_older(session).unwrap());
-    assert!(matches!(&request[..], [Output::Send(r)] if r["params"]["cursor"] == "older"));
+    assert!(
+        matches!(&request[..], [Output::Send(r)] if r["params"]["cursor"] == "older" && r["params"]["limit"] == 10)
+    );
     assert!(ws.load_older(session).is_none());
     let mut page = p.receive(json!({"id":2,"result":{"data":[{"status":"completed","items":[]}]}}));
     let Output::Event(event) = page.pop().unwrap() else {
         panic!()
     };
     assert!(ws.apply(event));
-    assert_eq!(ws.get(session).unwrap().turns[50].prompt, "50");
+    assert_eq!(ws.get(session).unwrap().turns[1].prompt, "recent");
     assert!(ws.load_older(session).is_none());
 }
 
