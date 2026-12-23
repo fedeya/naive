@@ -34,7 +34,7 @@
 ---@class Naive.Node: Naive.Size
 ---@field id? integer
 ---@field text? Naive.Lines
----@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"
+---@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
 ---@field key? string
 ---@field title? string
 
@@ -63,6 +63,7 @@
 ---@field title? string
 ---@field resource Naive.Conversation|Naive.TerminalResource
 ---@field follow? boolean
+---@field render? Naive.TranscriptProjection Overrides naive.transcript.render for this conversation window.
 
 ---@class Naive.InputFooter
 ---@field left? Naive.Line
@@ -234,6 +235,8 @@
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
 ---@field input fun(spec: Naive.Input): Naive.Node
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
+---@field item fun(item: Naive.TranscriptItem): Naive.Node
+---@field fold fun(spec: Naive.Fold): Naive.Node
 ---@field window fun(spec: Naive.WindowSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float fun(spec: Naive.Float) Open a dialog, replacing the current one.
@@ -294,7 +297,25 @@ function ui.select(items, opts, choose) end
 ---@field interval integer Milliseconds per frame, at least 16.
 ---@field frames Naive.Line[] A single frame stays still.
 
+---@class Naive.Fold
+---@field key string Unique within a turn.
+---@field summary Naive.Line
+---@field children Naive.Node[]
+
+---@class Naive.TranscriptTurn
+---@field session Naive.SessionId
+---@field index integer
+---@field prompt Naive.TranscriptItem
+---@field items Naive.TranscriptItem[]
+---@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field error? string
+
+---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
+
 ---@class Naive.Transcript
+---@field render Naive.TranscriptProjection
+---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
+---@field invalidate fun() Refresh all projections after changing a captured value.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.
 ---@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
 ---@field gutter integer Columns on each side of tools and thinking blocks.

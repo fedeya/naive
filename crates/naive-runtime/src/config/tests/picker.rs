@@ -180,6 +180,8 @@ fn command_line_prefers_exact_names_and_quits_through_the_workspace() {
     filter(&mut rt, &mut app, "s");
     assert_eq!(labels(&shown(&mut rt, &mut app))[0], "s");
     filter(&mut rt, &mut app, "set ");
+    assert!(shown(&mut rt, &mut app).rows[0].contains("verbosity"));
+    filter(&mut rt, &mut app, "set model=");
     assert!(shown(&mut rt, &mut app).rows[0].contains("Open a session"));
     filter(&mut rt, &mut app, "quit!");
     assert_eq!(press(&mut rt, &mut app, "<CR>"), Effect::None);

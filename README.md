@@ -204,6 +204,8 @@ The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same 
 
 Change [colors and message layout](docs/ui.md#colors-and-message-layout) from `init.lua`. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
 
+Type `:set verbosity=compact` to group consecutive successful tool calls, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](docs/transcript.md#choosing-which-blocks-to-show) in Lua.
+
 Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 
 - The [session browser](examples/browser.lua) uses a search field and a list. Press `i`, type a query, and press `Enter` to filter. Use `Ctrl-j` to focus the results and `Enter` to open a session.

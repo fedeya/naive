@@ -1,5 +1,7 @@
 //! Terminal rows are disposable. The client remembers a position inside an
 //! item, so wrapping at a different width never changes what the user selected.
+mod projection;
+use projection::Projection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use naive_client::{
@@ -23,7 +25,16 @@ use crate::{
 #[derive(Default)]
 pub struct Transcripts {
     layouts: HashMap<(SessionId, u16), Transcript>,
+    custom: HashMap<LayoutKey, (Layout, Projection)>,
     animation: Option<(RunId, Instant)>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct LayoutKey {
+    session: SessionId,
+    width: u16,
+    window: WindowId,
+    version: u64,
 }
 
 #[derive(Default)]
@@ -37,6 +48,9 @@ struct Transcript {
 
 #[derive(Default)]
 struct Layout {
+    // Custom projections track visual slots across all loaded turns.
+    tools: BTreeSet<Anchor>,
+    history: u64,
     used: bool,
     rows: Vec<Row>,
     finished: bool,
@@ -53,6 +67,7 @@ struct Row {
 }
 
 enum Part {
+    Fold,
     Tool,
     Output { last: bool },
     Gap,
@@ -436,21 +451,23 @@ impl Layout {
         width: usize,
         expanded: &BTreeSet<Anchor>,
         ui: &impl Workspace,
-    ) {
+        projection: &Projection,
+    ) -> &'a BTreeSet<Anchor> {
         let turn = self.rows[0].anchor.turn;
+        let last = self.rows.last().unwrap().anchor.turn;
         let expanded = expanded.range(
             Anchor {
                 turn,
                 item: 0,
                 offset: 0,
             }..Anchor {
-                turn: turn + 1,
+                turn: last + 1,
                 item: 0,
                 offset: 0,
             },
         );
         for &header in expanded.clone() {
-            let item = &session.turns[header.turn].items[header.item - 1];
+            let item = &session.turns[header.turn].items[projection.source(header).item - 1];
             let cached = self.bodies.entry(header).or_default();
             cached.used = true;
             if cached.revision != item.revision {
@@ -471,12 +488,13 @@ impl Layout {
                     r.anchor.turn == header.turn && r.anchor.item == header.item
                 });
         }
-        let visible = if turn + 1 == session.turns.len() {
+        let visible = if last + 1 == session.turns.len() || !projection.is_identity() {
             self.visible_rows()
         } else {
             &self.rows
         };
         rows.push(&visible[from..]);
+        &self.tools
     }
 }
 
@@ -487,6 +505,7 @@ fn gutter(theme: &naive_ui::Theme, width: u16) -> u16 {
 impl Transcript {
     fn viewport(
         &mut self,
+        projection: &Projection,
         session: &Session,
         area: Rect,
         position: Option<Anchor>,
@@ -535,7 +554,7 @@ impl Transcript {
                 return (count, count);
             }
             let mut rows = Rows::default();
-            layout.project(&mut rows, session, inner, expanded, ui);
+            layout.project(&mut rows, session, inner, expanded, ui, projection);
             let at = position
                 .filter(|_| index == pivot)
                 .map_or(rows.len, |p| rows.position(p));
@@ -558,7 +577,7 @@ impl Transcript {
         }
         let mut rows = Rows::default();
         for (_, layout) in self.turns.range_mut(start..=end) {
-            layout.project(&mut rows, session, inner, expanded, ui);
+            layout.project(&mut rows, session, inner, expanded, ui, projection);
         }
         Some((rows, &self.tools))
     }
@@ -589,13 +608,15 @@ impl Transcripts {
     }
 
     pub fn finish_frame(&mut self) {
+        let keep = |layout: &mut Layout| {
+            layout
+                .bodies
+                .retain(|_, body| std::mem::take(&mut body.used));
+            std::mem::take(&mut layout.used)
+        };
+        self.custom.retain(|_, (layout, _)| keep(layout));
         self.layouts.retain(|_, transcript| {
-            transcript.turns.retain(|_, layout| {
-                layout
-                    .bodies
-                    .retain(|_, body| std::mem::take(&mut body.used));
-                std::mem::take(&mut layout.used)
-            });
+            transcript.turns.retain(|_, layout| keep(layout));
             !transcript.turns.is_empty()
         });
     }
@@ -618,13 +639,52 @@ impl Transcripts {
             return None;
         }
         let session = app.current()?;
-        let layouts = self.layouts.entry((session.id, outer.width)).or_default();
         let state = app.panels.window(window);
         let empty = BTreeSet::new();
         let expanded = state.map_or(&empty, |v| &v.expanded);
         let position = app.view_anchor(window, session.id);
         let page = usize::from(area.height);
-        let (rows, tools) = layouts.viewport(session, outer, position, expanded, ui)?;
+        let identity = Projection::default();
+        let open: BTreeSet<_>;
+        let (rows, tools, projection) = if let Some(version) = ui.transcript_view(window) {
+            let key = LayoutKey {
+                session: session.id,
+                width: outer.width,
+                window,
+                version,
+            };
+            let (layout, projection) = self.custom.entry(key).or_default();
+            if layout.history != session.history_revision {
+                *layout = Layout {
+                    history: session.history_revision,
+                    ..Layout::default()
+                };
+                *projection = Projection::default();
+            }
+            projection.refresh(layout, session, window, outer.width, expanded, ui);
+            if layout.visible_rows().is_empty() {
+                return None;
+            }
+            open = expanded
+                .iter()
+                .filter(|a| !a.is_display())
+                .filter_map(|a| projection.slot(*a))
+                .filter(|a| layout.tools.contains(a))
+                .collect();
+            let mut rows = Rows::default();
+            let tools =
+                layout.project(&mut rows, session, area.width.into(), &open, ui, projection);
+            (rows, tools, &*projection)
+        } else {
+            let layouts = self.layouts.entry((session.id, outer.width)).or_default();
+            open = expanded
+                .iter()
+                .copied()
+                .filter(|a| !a.is_display())
+                .collect();
+            let (rows, tools) = layouts.viewport(&identity, session, outer, position, &open, ui)?;
+            (rows, tools, &identity)
+        };
         // Estimate missing turns from wrapped rows. Splits share one request
         // sized for the largest gap, then remeasure after the page arrives.
         if rows.len < page && session.older.is_some() && !session.loading_older {
@@ -639,7 +699,9 @@ impl Transcripts {
             }
         }
         let bottom = rows.len.saturating_sub(page);
-        let top = position.map_or(bottom, |p| rows.position(p).min(bottom));
+        let top = position.map_or(bottom, |p| {
+            rows.position(projection.position(p)).min(bottom)
+        });
         let first = rows.get(top).anchor;
         let last = rows
             .get((top + usize::from(area.height)).min(rows.len) - 1)
@@ -668,15 +730,15 @@ impl Transcripts {
             Command::Block {
                 window,
                 session: session.id,
-                target,
+                target: projection.source(target),
                 toggle,
-                top,
+                top: projection.source(top),
             }
         };
         let read = |start: usize| Command::Read {
             window,
             session: session.id,
-            anchor: (start < bottom).then(|| rows.get(start).anchor),
+            anchor: (start < bottom).then(|| projection.source(rows.get(start).anchor)),
         };
         // Even a whole page of short turns can fit on screen. Scrolling up
         // must still anchor the first row so the client requests older turns.
@@ -686,7 +748,7 @@ impl Transcripts {
                 Command::Read {
                     window,
                     session: session.id,
-                    anchor: Some(first),
+                    anchor: Some(projection.source(first)),
                 }
             } else {
                 read(top.saturating_sub(distance))
@@ -719,43 +781,56 @@ impl Transcripts {
 
         let selected = state
             .and_then(|v| v.block)
+            .and_then(|a| projection.slot(a))
             .filter(|a| *a >= header(first) && *a <= last)
             .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
-        // A long block can extend past the measured range. Find its neighbors
-        // by item number so jumping over it never requires wrapping the next turn.
-        let highlight = rows.first_content(rows.position(selected));
-        let at = |turn, item| Anchor {
-            turn,
-            item,
-            offset: 0,
+        let start = rows.position(selected);
+        let end = rows.position(Anchor {
+            offset: usize::MAX,
+            ..selected
+        });
+        let highlight = rows.first_content(start);
+        let first_block = if projection.is_identity() {
+            Anchor {
+                turn: 0,
+                item: 0,
+                offset: 0,
+            }
+        } else {
+            header(rows.get(0).anchor)
         };
         let previous = if highlight < top {
             Some(selected)
-        } else if selected.item > 0 {
-            Some(at(selected.turn, selected.item - 1))
-        } else if let Some(turn) = selected.turn.checked_sub(1) {
-            Some(at(turn, session.turns[turn].items.len()))
+        } else if start > 0 {
+            Some(header(rows.get(start - 1).anchor))
         } else {
-            has_older.then_some(selected)
+            has_older.then_some(first_block)
         };
-        let next = if selected.item < session.turns[selected.turn].items.len() {
-            Some(at(selected.turn, selected.item + 1))
+        let next = if end + 1 < rows.len {
+            Some(header(rows.get(end + 1).anchor))
+        } else if projection.is_identity() && selected.turn + 1 < session.turns.len() {
+            // A long block may end beyond the viewport's last measured turn.
+            Some(Anchor {
+                turn: selected.turn + 1,
+                item: 0,
+                offset: 0,
+            })
         } else {
-            (selected.turn + 1 < session.turns.len()).then(|| at(selected.turn + 1, 0))
+            None
         };
         for (binding, target) in [
-            (Binding::FirstBlock, Some(at(0, 0))),
+            (Binding::FirstBlock, Some(first_block)),
             (Binding::Up, previous),
             (Binding::Down, next),
         ] {
             let Some(target) = target else { continue };
             let command = if state.is_some() {
                 block(target, false)
-            } else if !in_range(target) || (target == at(0, 0) && has_older) {
+            } else if !in_range(target) || (target == first_block && has_older) {
                 Command::Read {
                     window,
                     session: session.id,
-                    anchor: Some(target),
+                    anchor: Some(projection.source(target)),
                 }
             } else {
                 read(rows.position(target))
@@ -768,18 +843,18 @@ impl Transcripts {
             }
             let row = rows.get(top + index);
             let label = row.line.text.as_str();
-            let item = row
-                .anchor
+            let source = projection.source(row.anchor);
+            let item = source
                 .item
                 .checked_sub(1)
-                .map(|i| &session.turns[row.anchor.turn].items[i]);
+                .and_then(|i| session.turns[source.turn].items.get(i));
             let mut content = rect;
             if let Part::Output { last } = row.part {
                 let guide = if last { " ╰ " } else { " │ " };
                 frame.render_widget(guide.fg(palette.fg("muted")), content);
                 content.x += 3;
                 content.width -= 3;
-            } else if !matches!(row.part, Part::Tool | Part::Gap) {
+            } else if !matches!(row.part, Part::Tool | Part::Gap | Part::Fold) {
                 let style = if item.is_none_or(|i| i.info.kind == "prompt") {
                     &theme.prompt
                 } else {
@@ -802,13 +877,23 @@ impl Transcripts {
                 content.width = geometry.width;
             }
             let summary;
-            let mut line = if let Some(item) =
-                item.filter(|i| i.info.is_tool() && row.anchor.offset == 0)
-            {
+            let mut line = if let Part::Fold = row.part {
+                if state.is_some() {
+                    hits.targets.push((rect, block(row.anchor, true)));
+                }
+                let icon = if expanded.contains(&source) {
+                    "▾ "
+                } else {
+                    "▸ "
+                };
+                let mut line = palette.line(projection.summary(row.anchor));
+                line.spans.insert(0, icon.fg(palette.fg("muted")));
+                line
+            } else if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
                 if state.is_some() && item.is_foldable() {
                     hits.targets.push((rect, block(row.anchor, true)));
                 }
-                summary = ui.transcript_summary(item, expanded.contains(&row.anchor), area.width);
+                summary = ui.transcript_summary(item, open.contains(&row.anchor), area.width);
                 match &summary {
                     Some(spans) => palette.line(spans),
                     None => Line::from(label.fg(palette.fg("warning"))),
@@ -1243,7 +1328,14 @@ mod tests {
             offset: 0,
         }]);
         let mut rows = Rows::default();
-        layout.project(&mut rows, session, 10, &expanded, &ui);
+        layout.project(
+            &mut rows,
+            session,
+            10,
+            &expanded,
+            &ui,
+            &Projection::default(),
+        );
         assert_eq!(rows.get(5).line.text, "Done");
     }
 
