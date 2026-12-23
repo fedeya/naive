@@ -24,6 +24,22 @@ pub use naive_core::{
 use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};
 
+pub enum SessionStart {
+    Connect,
+    Terminal(Vec<String>),
+    Idle,
+}
+
+pub enum Event {
+    WindowOpened(Option<SessionId>, String),
+    WindowClosed(Option<SessionId>, String),
+    TerminalToggle(Option<SessionId>),
+    SessionClosed(SessionId),
+}
+
+pub type Startup = Box<dyn Fn(&Session) -> Result<SessionStart, String>>;
+pub type Listener = Box<dyn Fn(Event) -> Result<(), String>>;
+
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
 /// marks the heading, followed by one-based byte offsets in the item's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -76,7 +92,6 @@ pub enum InputAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     ToggleTerminal,
-    SelectTab(usize),
     EnterTerminal(WindowId),
     Quit,
     Normal,
@@ -252,7 +267,9 @@ pub struct App {
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
-    tab_bar_hidden: bool,
+    pub on_enter: Option<Startup>,
+    pub listener: Option<Listener>,
+    pending_terminal: Option<(SessionId, Vec<String>)>,
     pub default_backend: String,
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
@@ -289,6 +306,7 @@ impl App {
 
     /// Resolve focus before rendering so a hidden field cannot consume input.
     pub fn reconcile_focus(&mut self, visible: impl Iterator<Item = PanelId>) {
+        self.remember_capture();
         let visible: Vec<_> = visible.collect();
         self.windows.visible = visible
             .iter()
@@ -311,6 +329,7 @@ impl App {
         if let (Some(session), Some(id)) = (self.active, preferred) {
             self.windows.last.insert(session, id);
         }
+        self.restore_focus(&visible);
         if !visible.contains(&self.panel())
             && let Some(id) = visible
                 .into_iter()
@@ -411,7 +430,11 @@ impl App {
                 match result {
                     Ok(directory) => {
                         self.workspace.place(session, directory, project);
-                        self.send_queued(session)
+                        if self.active == Some(session) && self.awaiting_terminal(session) {
+                            self.start_terminal(session)
+                        } else {
+                            self.send_queued(session)
+                        }
                     }
                     Err(reason) => {
                         self.fail_setup(session, reason);
@@ -1093,7 +1116,7 @@ impl App {
         };
         self.terminal_fullscreen = false;
         self.last_focused.insert(session.project().to_owned(), id);
-        self.remember_tab_mode();
+        self.remember_capture();
         self.close_float();
         if self.active != Some(id) {
             // After a deletion, the earlier session is still the way back.
@@ -1114,12 +1137,72 @@ impl App {
                 .unwrap_or(self.panels.transcript()),
         );
         self.mode = Mode::Normal;
-        self.restore_terminal_tab();
         self.notice = self.read_only(id).then(|| state::IN_USE.into());
-        if let Some(error) = self
-            .active
-            .and_then(|id| self.offline.get(self.backend(id)))
+        let start = self
+            .on_enter
+            .as_ref()
+            .map(|enter| enter(self.current().unwrap()));
+        self.pending_terminal = None;
+        match start {
+            Some(Ok(SessionStart::Terminal(argv))) => {
+                self.pending_terminal = Some((id, argv));
+                self.focus_panel(self.panels.prompt());
+                self.mode = Mode::Insert;
+                self.start_terminal(id)
+            }
+            Some(Ok(SessionStart::Idle)) => Effect::None,
+            Some(Err(error)) => {
+                self.notify(error);
+                self.connect_agent(id)
+            }
+            _ => self.connect_agent(id),
+        }
+    }
+
+    fn lifecycle(&mut self, event: Event) {
+        self.terminal_revision += 1;
+        if let Some(listener) = &self.listener
+            && let Err(error) = listener(event)
         {
+            self.notify(error);
+        }
+    }
+
+    pub fn edit_session(&mut self) -> Effect {
+        let Some(id) = self.active else {
+            return Effect::None;
+        };
+        self.pending_terminal = None;
+        self.terminal_fullscreen = false;
+        self.windows.clear_return_focus(self.active);
+        self.focus_panel(self.panels.prompt());
+        self.mode = Mode::Insert;
+        self.connect_agent(id)
+    }
+
+    pub fn awaiting_terminal(&self, id: SessionId) -> bool {
+        self.pending_terminal
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+    }
+
+    fn start_terminal(&mut self, id: SessionId) -> Effect {
+        let session = self.workspace.get(id).unwrap();
+        if session.setup.is_some() {
+            return Effect::None;
+        }
+        let (_, argv) = self.pending_terminal.take().unwrap();
+        Effect::Terminal(
+            TerminalSpec {
+                cwd: session.directory.clone(),
+                argv,
+            },
+            TerminalPlacement::Window,
+        )
+    }
+
+    fn connect_agent(&mut self, id: SessionId) -> Effect {
+        if let Some(error) = self.offline.get(self.backend(id)) {
             self.notice = Some(error.clone());
             return Effect::None;
         }
@@ -1137,15 +1220,14 @@ impl App {
             self.notice = None;
         }
         match command {
-            Command::SelectTab(number) => self.select_tab(number),
             Command::EnterTerminal(id) => self.enter_terminal(id),
             Command::ToggleTerminal => {
                 if self.terminals.is_empty() {
                     self.notify("No running terminal".into());
-                } else if !self.terminal_fullscreen && self.tab_number() > 1 {
-                    self.select_tab(1);
+                } else if !self.terminal_fullscreen && self.terminal_layout() {
+                    self.lifecycle(Event::TerminalToggle(self.active));
                 } else if self.terminal_fullscreen
-                    || !self.focus_terminal_tab(self.terminals[0].resource)
+                    || self.resume_window(self.terminals[0].resource).is_none()
                 {
                     self.close_float();
                     self.terminal_fullscreen = !self.terminal_fullscreen;
@@ -1336,6 +1418,7 @@ impl App {
                     }
                     if self.current().is_some_and(|s| s.setup.is_some()) {
                         if self.workspace.queue(id) {
+                            self.pending_terminal = None;
                             self.setup_events.push(SetupEvent::Submitted(id));
                         }
                         return Effect::None;

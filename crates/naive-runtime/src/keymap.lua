@@ -1,7 +1,7 @@
 -- Record edits in order. Rust expands <leader> once init.lua returns.
 ---@alias Naive.KeyEdit { [1]: string, [2]: Naive.Mapping?, [3]: string? }
----@type {mapleader: string, prefix?: string}, Naive.KeyEdit[]?
-local settings, edits = { mapleader = ..., prefix = "<C-a>" }, {}
+---@type {mapleader: string, default_tab: string, prefix?: string}, Naive.KeyEdit[]?
+local settings, edits = { mapleader = ..., default_tab = "agent", prefix = "<C-a>" }, {}
 ---@type table<function, string>?
 local labels = {}
 ---@param mode "n"
@@ -35,11 +35,14 @@ naive = { g = settings, keymap = {
     del = function(mode, keys) map(mode, keys, nil) end,
 } }
 return settings, function()
-    local result = edits
+    assert(settings.default_tab == "agent" or settings.default_tab == "shell",
+        "naive.g.default_tab must be 'agent' or 'shell'")
+    local result = assert(edits)
     -- Commands and mappings can be registered in either order.
     for _, edit in ipairs(result) do
-        if not edit[3] and type(edit[2]) == "function" then
-            edit[3] = naive.commands.description(edit[2])
+        local action = edit[2]
+        if not edit[3] and type(action) == "function" then
+            edit[3] = naive.commands.description(action)
         end
     end
     edits, labels = nil, nil

@@ -27,13 +27,13 @@ pub enum TerminalPlacement {
     Fullscreen,
     Split(TerminalSplit),
     NewSplit(TerminalSplit),
-    Tab,
+    Window,
     Resume(ResourceId, Option<TerminalSplit>),
 }
 
 impl TerminalPlacement {
     pub(crate) fn fresh(self) -> bool {
-        matches!(self, Self::Tab | Self::NewSplit(_))
+        matches!(self, Self::Window | Self::NewSplit(_))
     }
 }
 
@@ -95,7 +95,7 @@ impl App {
         }
     }
 
-    /// Turn the legacy full-screen overlay into a tab before adding a sibling.
+    /// Turn the legacy full-screen overlay into a group before adding a sibling.
     /// The existing process keeps its identity and remains one switch away.
     pub fn promote_fullscreen(
         &mut self,
@@ -109,11 +109,14 @@ impl App {
         else {
             return placement;
         };
-        if !self.focus_terminal_tab(resource) {
-            self.new_terminal_tab(resource);
-        }
+        let key = self
+            .resume_window(resource)
+            .unwrap_or_else(|| self.open_terminal_window(resource));
+        self.terminal_fullscreen = false;
         if let TerminalPlacement::NewSplit(mut split) = placement {
-            let windows = self.mount_tab(area);
+            let windows = self
+                .mount_terminal(resource, key, "Terminal".into(), area)
+                .unwrap();
             self.reconcile_focus(windows.into_iter().map(|(id, _)| id));
             split.target = self.panel();
             return TerminalPlacement::NewSplit(split);
@@ -136,7 +139,7 @@ impl App {
                     .position(|t| t.resource == id)
                     .ok_or("Terminal has exited")?,
             ),
-            Tab | NewSplit(_) => None,
+            Window | NewSplit(_) => None,
             _ => self.terminals.iter().position(|t| t.spec == spec),
         };
         let resource = existing
@@ -160,11 +163,11 @@ impl App {
             let bounds = self.attach_terminal(split, resource)?;
             self.mode = Mode::Terminal;
             bounds
-        } else if placement == Tab {
-            self.new_terminal_tab(resource);
+        } else if matches!(placement, Window) {
+            self.open_terminal_window(resource);
             None
         } else {
-            fullscreen = !self.focus_terminal_tab(resource);
+            fullscreen = self.resume_window(resource).is_none();
             None
         };
         self.close_float();

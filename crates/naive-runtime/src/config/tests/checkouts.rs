@@ -369,3 +369,44 @@ fn a_side_question_waits_for_a_ready_checkout_without_losing_the_draft() {
     assert!(app.notice().unwrap().contains(":here"));
     assert!(runtime.process_requests().is_empty());
 }
+
+#[test]
+fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
+    use naive_client::TerminalPlacement;
+    let config = parse(
+        r#"
+        naive.g.default_tab = "shell"
+        require("naive.projects").sources = { function(done) done({ "/work/app" }) end }
+        require("naive.checkouts").create = function(path, done)
+          done({ cwd = path .. "-checkout" })
+        end
+    "#,
+    )
+    .unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.default_backend = config.backends.default;
+    run(&mut runtime, &mut app, Command::NewSession);
+    let open = press(&mut runtime, &mut app, "<CR>");
+    let checkout = resolve(&mut runtime, &mut app, open);
+    let Effect::Terminal(spec, TerminalPlacement::Window) =
+        resolve(&mut runtime, &mut app, checkout)
+    else {
+        panic!("expected the first shell");
+    };
+    assert_eq!(spec.cwd, PathBuf::from("/work/app-checkout"));
+    app.show_terminal(spec, TerminalPlacement::Window).unwrap();
+    let session = app.current().unwrap().id;
+    assert_eq!(
+        run(&mut runtime, &mut app, Command::Focus(session)),
+        Effect::None
+    );
+    let agent = window_key(&config.keymap, " ac");
+    assert_eq!(
+        run(&mut runtime, &mut app, agent),
+        Effect::Connect(app.default_backend.clone())
+    );
+    assert!(!app.terminal_layout());
+    assert_eq!(app.terminal_windows().count(), 1);
+    assert_eq!(app.mode(), Mode::Insert);
+}

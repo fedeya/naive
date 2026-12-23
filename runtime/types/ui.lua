@@ -15,8 +15,10 @@
 ---@field style? Naive.Style
 ---@field bold? boolean
 ---@field italic? boolean
+---@field on_click? fun() Click action in workspace text.
 
----Backgrounds only apply inside a float.
+---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
+
 ---@class Naive.StyledLine
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
@@ -33,7 +35,7 @@
 
 ---@class Naive.Node: Naive.Size
 ---@field id? integer
----@field text? Naive.Lines
+---@field text? Naive.Lines|Naive.TextRenderer
 ---@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
 ---@field key? string
 ---@field title? string
@@ -120,6 +122,7 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
+---@field windows table<string, Naive.TerminalResource> Selected terminal resource by window key.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
@@ -135,6 +138,7 @@
 
 ---@class Naive.Components
 ---@field header? Naive.Component|false
+---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
 ---@field transcript? Naive.Component|false
 ---@field requests? Naive.Component|false
@@ -222,7 +226,8 @@
 ---@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
 
 ---@class Naive.UI
----@field terminal_tab Naive.Root
+---@field compose Naive.Root
+---@field terminal_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field theme Naive.Theme
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
@@ -230,7 +235,7 @@
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
----@field text fun(text: Naive.Lines, opts?: Naive.TextOptions): Naive.Node
+---@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
 ---@field markdown fun(text: string, width: integer): Naive.StyledLine[] Rows that fit the width.
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(text: string, width: integer): Naive.StyledLine[]

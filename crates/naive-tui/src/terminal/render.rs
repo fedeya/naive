@@ -138,12 +138,14 @@ pub(super) fn bar(
     }
     .replace(char::is_control, " ");
     let color = match presentation {
-        Presentation::Normal | Presentation::Tab { captured: false } => palette.fg("normal"),
+        Presentation::Normal | Presentation::Borderless { captured: false } => palette.fg("normal"),
         _ => palette.fg("terminal"),
     };
     let (label, hint) = match presentation {
         Presentation::Fullscreen => (" F12  Naive ", "  Ctrl-\\ Ctrl-n   "),
-        Presentation::Captured | Presentation::Tab { .. } => (" Terminal ", " Ctrl-\\ Ctrl-n   "),
+        Presentation::Captured | Presentation::Borderless { .. } => {
+            (" Terminal ", " Ctrl-\\ Ctrl-n   ")
+        }
         Presentation::Normal => (" Terminal ", " Enter to type   "),
     };
     let line = Line::from(vec![

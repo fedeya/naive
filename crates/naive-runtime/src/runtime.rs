@@ -40,6 +40,7 @@ pub struct Runtime {
     pub(crate) lent: Table,
     run: Function,
     finished: Function,
+    hooks: Table,
     pickers: Table,
     checkouts: Table,
     callbacks: Vec<Function>,
@@ -171,7 +172,7 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
-        let (run, finished) = lua
+        let (run, finished, hooks) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
@@ -232,6 +233,7 @@ impl Runtime {
             lent,
             run,
             finished,
+            hooks,
             pickers,
             checkouts,
             callbacks: vec![],
@@ -315,7 +317,36 @@ impl Runtime {
         Ok(())
     }
 
+    // Session changes and PTY exits can happen between runtime updates.
+    // Callbacks receive only values, never a borrowed client or renderer.
+    pub fn bind_hooks(&self, app: &mut App) {
+        if app.listener.is_some() {
+            return;
+        }
+        let lua = self.lua.clone();
+        let hooks = self.hooks.clone();
+        app.on_enter = Some(Box::new(move |session| {
+            session_start(&lua, &hooks, session).map_err(|err| format!("Lua · {err}"))
+        }));
+        let hooks = self.hooks.clone();
+        app.listener = Some(Box::new(move |event| {
+            use naive_client::Event::*;
+            let (name, session, key) = match event {
+                WindowOpened(session, key) => ("open", session, Some(key)),
+                WindowClosed(session, key) => ("close", session, Some(key)),
+                TerminalToggle(session) => ("toggle", session, None),
+                SessionClosed(session) => ("delete", Some(session), None),
+            };
+            let id = session.map_or(0, |s| s.index() + 1);
+            hooks
+                .get::<Function>(name)
+                .and_then(|f| f.call::<()>((id, key)))
+                .map_err(|err| format!("Lua · {err}"))
+        }));
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
+        self.bind_hooks(app);
         self.scene.invalidate(app, &msg);
         let version = |app: &App| {
             let current = app.current().map(|s| {
@@ -392,6 +423,10 @@ impl Runtime {
 
     fn checkout_hook(&mut self, app: &mut App, hook: &str, id: SessionId) -> mlua::Result<Effect> {
         let Some(callback) = self.checkouts.get::<Option<Function>>(hook)? else {
+            // A shell needs its checkout before the first prompt.
+            if hook == "on_create" && app.awaiting_terminal(id) && app.begin_setup(id) {
+                return self.prepare(app, id);
+            }
             return Ok(Effect::None);
         };
         self.call(app, callback, id.index() + 1)
@@ -657,26 +692,11 @@ impl Runtime {
             }
             return Ok(effect);
         }
-        let effect = if let Some(tab) = pending.get::<Option<Table>>("tab")? {
-            if window.is_some()
-                || draft.is_some()
-                || focus.is_some()
-                || open.is_some()
-                || float.is_some()
-                || discover.is_some()
-                || pending.contains_key("response")?
-            {
-                return Err(mlua::Error::runtime("A tab action must run on its own"));
-            }
-            match tab.get::<String>("action")?.as_str() {
-                "select" => app.select_tab(tab.get("number")?),
-                "last" => app.last_tab(),
-                "toggle_bar" => app.toggle_tab_bar(),
-                "close" => app.close_tab(),
-                "rename" => app.rename_tab(tab.get("name")?),
-                _ => return Err(mlua::Error::runtime("Unknown tab action")),
-            }
-            Effect::None
+        if let Some(key) = pending.get::<Option<String>>("release")? {
+            app.release_window(&key).map_err(mlua::Error::runtime)?;
+        }
+        let effect = if pending.get::<bool>("edit")? {
+            app.edit_session()
         } else if let Some(backend) = backend {
             let session = app
                 .current()
@@ -829,13 +849,9 @@ impl Runtime {
                 )
             } else {
                 let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
-                    if argv.iter().any(|s| s.contains('\0'))
-                        || argv.first().is_some_and(String::is_empty)
-                    {
-                        return Err(mlua::Error::runtime("Invalid terminal command"));
-                    }
-                    let placement = if open.get::<bool>("tab")? {
-                        TerminalPlacement::Tab
+                    validate_terminal(&argv)?;
+                    let placement = if open.get::<bool>("window")? {
+                        TerminalPlacement::Window
                     } else if let Some(direction) = open.get::<Option<String>>("split")? {
                         let fresh = open.get::<bool>("fresh")?;
                         let target = if fresh && app.panels.window(app.panel()).is_none() {
@@ -872,7 +888,7 @@ impl Runtime {
                 app.resolve(open.get("path")?, intent)
             }
         } else {
-            acted = organized;
+            acted = organized || pending.contains_key("commit")?;
             Effect::None
         };
         if acted {
@@ -917,6 +933,42 @@ impl Runtime {
             app.notify(notice);
         }
         Ok(effect)
+    }
+}
+
+fn validate_terminal(argv: &[String]) -> mlua::Result<()> {
+    if argv.iter().any(|s| s.contains('\0')) || argv.first().is_some_and(String::is_empty) {
+        return Err(mlua::Error::runtime("Invalid terminal command"));
+    }
+    Ok(())
+}
+
+fn session_start(
+    lua: &Lua,
+    hooks: &Table,
+    s: &naive_client::Session,
+) -> mlua::Result<naive_client::SessionStart> {
+    use naive_client::SessionStart;
+    let data = lua.create_table()?;
+    data.set("id", s.id.index() + 1)?;
+    data.set("parent", s.parent.map(|p| p.index() + 1))?;
+    data.set("saved", s.conversation.is_some())?;
+    data.set("turns", s.turns.len())?;
+    data.set("has_draft", !s.draft.is_empty())?;
+    data.set("backend", s.backend.as_deref())?;
+    match hooks.get::<Function>("enter")?.call::<mlua::Value>(data)? {
+        mlua::Value::Boolean(false) => Ok(SessionStart::Idle),
+        mlua::Value::Boolean(true) | mlua::Value::Nil => Ok(SessionStart::Connect),
+        mlua::Value::Table(command) => {
+            let argv = command
+                .sequence_values()
+                .collect::<mlua::Result<Vec<String>>>()?;
+            validate_terminal(&argv)?;
+            Ok(SessionStart::Terminal(argv))
+        }
+        _ => Err(mlua::Error::runtime(
+            "Expected a boolean or a terminal command",
+        )),
     }
 }
 

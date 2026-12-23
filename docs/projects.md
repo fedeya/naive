@@ -113,7 +113,7 @@ To start the checkout as soon as you open a new session, add this to `init.lua` 
 checkouts.on_create = naive.sessions.prepare
 ```
 
-Both `checkouts.on_create` and `checkouts.on_submit` receive the session ID. By default, `on_create` is unset and `on_submit` is `naive.sessions.prepare`. Keep `on_submit` for retries and restored drafts. Once setup starts, further submissions update the queued draft without starting another checkout.
+Both `checkouts.on_create` and `checkouts.on_submit` receive the session ID. By default, `on_create` is unset and `on_submit` is `naive.sessions.prepare`. With `naive.g.default_tab = "shell"`, Naive prepares the checkout on creation when `on_create` is unset. A custom `on_create` still decides when setup starts. Keep `on_submit` for retries and restored drafts. Once setup starts, further submissions update the queued draft without starting another checkout.
 
 While the worktree is being prepared, the conversation shows the current step and elapsed time. You can switch sessions. Naive sends the prompt as soon as the directory is ready. Editing the draft cancels the queued message and leaves the setup running. Press `Enter` to send the revised draft.
 

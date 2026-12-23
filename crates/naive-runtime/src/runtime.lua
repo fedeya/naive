@@ -1,7 +1,7 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
----@field tab? integer
----@field count? integer
+---@field session? integer
+---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
 ---@field revision? fun(id: integer): integer
@@ -16,11 +16,13 @@ local lent = ...
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
----@field open? {path?: string, resource?: Naive.TerminalResource, tab?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
+---@field open? {path?: string, resource?: Naive.TerminalResource, window?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
----@field tab? {action: string, number?: integer, name?: string}
+---@field commit? function
+---@field edit? boolean
+---@field release? string
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -34,7 +36,7 @@ local lent = ...
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"tab"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -112,12 +114,17 @@ function naive.projects.open(path)
   request("open", { path = path })
 end
 
+---@param resource Naive.TerminalResource
+function naive.terminals.title(resource)
+  return assert(lent.title, "call from a text renderer")(resource)
+end
+
 ---@param opts? Naive.TerminalOptions
 function naive.terminals.open(opts)
   opts = opts or {}
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  assert(not (opts.tab and opts.split), "choose a tab or a split")
-  if opts.resource and not opts.tab and not opts.fresh then
+  assert(not ((opts.tab or opts.window) and opts.split), "choose a window or a split")
+  if opts.resource and not opts.tab and not opts.window and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
   if not opts.cwd then
@@ -131,29 +138,35 @@ function naive.terminals.open(opts)
     end
   end
   local path = opts.cwd or naive.projects.current() or "."
-  request("open", { path = path, argv = opts.command or {}, split = opts.split, tab = opts.tab, fresh = opts.fresh })
+  request("open", { path = path, argv = opts.command or {}, split = opts.split, window = opts.tab or opts.window, fresh = opts.fresh })
 end
 
-naive.tabs = {}
-for _, action in ipairs({ "last", "close", "toggle_bar" }) do
-  naive.tabs[action] = function() request("tab", { action = action }) end
+function naive.windows.session()
+  return (assert(lent.session, "call from an action callback"))
 end
----@param number integer
-function naive.tabs.select(number)
-  request("tab", { action = "select", number = number })
+
+-- Keep plugin state changes local until an action has returned successfully.
+function naive.after_action(callback) request("commit", callback) end
+function naive.windows.release(key) request("release", key) end
+function naive.sessions.edit() request("edit", true) end
+
+local hooks = {}
+local function hook(name)
+  return function(handler)
+    assert(type(handler) == "function", "expected a callback")
+    local previous = hooks[name]
+    hooks[name] = handler
+    return previous
+  end
 end
-function naive.tabs.current() return (assert(lent.tab, "call from an action callback")) end
-function naive.tabs.count() return (assert(lent.count, "call from an action callback")) end
-function naive.tabs.next()
-  naive.tabs.select(naive.tabs.current() % naive.tabs.count() + 1)
-end
-function naive.tabs.previous()
-  naive.tabs.select((naive.tabs.current() - 2) % naive.tabs.count() + 1)
-end
----@param name string
-function naive.tabs.rename(name)
-  request("tab", { action = "rename", name = name })
-end
+
+naive.windows.on_open = hook("open")
+naive.windows.on_close = hook("close")
+naive.sessions.on_enter = hook("enter")
+naive.sessions.on_delete = hook("delete")
+naive.terminals.on_toggle = hook("toggle")
+
+naive.tabs = require("naive.tabpages")
 
 ---@param direction Naive.Split
 function naive.windows.split(direction)
@@ -308,7 +321,7 @@ end
 function naive.sessions.create(opts)
   local parent = opts.parent and session_id(opts.parent)
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  assert(not (opts.tab and opts.split), "choose a tab or a split")
+  assert(not (opts.tab and opts.split), "choose a window or a split")
   if opts.resource and not opts.tab and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
@@ -365,6 +378,7 @@ local function invoke(callback, requests, float, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then error(value, 0) end
+  if result.commit then result.commit() end
   result.value = value
   return result
 end
@@ -379,4 +393,4 @@ return invoke, function(id)
   for _, callback in ipairs(finished) do
     naive.defer(0, function() callback(id) end, true)
   end
-end
+end, hooks

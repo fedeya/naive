@@ -790,6 +790,58 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
 }
 
 #[test]
+fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
+    use naive_client::{TerminalPlacement, TerminalSpec, TerminalSplit, WindowAction};
+    let config = parse(
+        r#"
+        local ui = naive.ui
+        local visible = true
+        naive.keymap.set("n", "Q", function() visible = not visible end)
+        ui.root(function(ctx)
+          if not visible then return ui.text("Hidden") end
+          local resource = ctx.windows.tool or ctx.terminals[1].resource
+          return ui.window { key = "tool", resource = resource }
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    let spec = TerminalSpec {
+        cwd: "/work".into(),
+        argv: vec![],
+    };
+    app.show_terminal(spec.clone(), TerminalPlacement::Fullscreen)
+        .unwrap();
+    run(&mut rt, &mut app, Command::ToggleTerminal);
+    let left = rt.compose(&mut app, 100, 24)[0].id;
+    let first = app.terminals()[0].resource;
+    let split = TerminalSplit {
+        target: left,
+        side_by_side: true,
+    };
+    app.show_terminal(spec, TerminalPlacement::NewSplit(split))
+        .unwrap();
+    let right = rt.compose(&mut app, 100, 24)[1].id;
+    rt.try_window_action(&mut app, WindowAction::Zoom).unwrap();
+    assert_eq!(rt.compose(&mut app, 100, 24).len(), 1);
+    let toggle = || window_key(&config.keymap, "Q");
+    run(&mut rt, &mut app, toggle());
+    assert_ne!(rt.compose(&mut app, 100, 24)[0].id, right);
+    run(&mut rt, &mut app, toggle());
+    let panes = rt.compose(&mut app, 100, 24);
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].id, right);
+    assert_eq!(app.panel(), right);
+    assert_eq!(app.mode(), Mode::Terminal);
+    rt.try_window_action(&mut app, WindowAction::Zoom).unwrap();
+    assert_eq!(rt.compose(&mut app, 100, 24)[0].id, left);
+    app.terminal_exited(first);
+    assert_eq!(rt.compose(&mut app, 100, 24)[0].id, right);
+    assert_eq!(app.notice(), None);
+}
+
+#[test]
 fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     use naive_client::{Direction::*, TerminalSpec, TerminalSplit, WindowAction::*};
     let mut rt = parse("").unwrap().runtime;
@@ -996,13 +1048,13 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     assert!(!app.terminal_visible(first));
     let next = open(&mut rt, &mut app, " c");
     assert_ne!(next, right);
-    app.last_tab();
+    run(&mut rt, &mut app, key(" l"));
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
     assert!(!app.terminal_visible(first));
     app.open("/beta".into());
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.terminal_windows().count(), 0);
     run(&mut rt, &mut app, Command::Alternate);
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
@@ -1023,7 +1075,7 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     rt.compose(&mut app, 100, 24);
     run(&mut rt, &mut app, key(" X"));
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.terminal_windows().count(), 0);
     assert_eq!(app.terminals()[0].resource, first);
     assert_eq!(app.mode(), Mode::Insert);
 }
@@ -1037,7 +1089,8 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
         cwd: "/tmp".into(),
         argv: vec![],
     };
-    app.show_terminal(spec.clone(), Tab).unwrap();
+    rt.bind_hooks(&mut app);
+    app.show_terminal(spec.clone(), Window).unwrap();
     rt.compose(&mut app, 100, 24);
     let first = app.terminals()[0].resource;
     let split = TerminalSplit {
@@ -1048,17 +1101,81 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     rt.compose(&mut app, 100, 24);
     let second = app.terminals()[0].resource;
     assert!(app.terminal_visible(first) && app.terminal_visible(second));
-    app.show_terminal(spec.clone(), Tab).unwrap();
+    app.show_terminal(spec.clone(), Resume(first, None))
+        .unwrap();
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, first);
+    assert_eq!(app.mode(), Mode::Terminal);
+    app.show_terminal(spec.clone(), Window).unwrap();
     let last = app.terminals()[0].resource;
     rt.compose(&mut app, 100, 24);
     app.terminal_exited(first);
     app.terminal_exited(second);
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_number(), 2);
+    assert_eq!(app.terminal_windows().count(), 1);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, last);
     app.terminal_exited(last);
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.terminal_windows().count(), 0);
     assert_eq!(app.mode(), Mode::Normal);
     assert!(app.sessions().is_empty());
+}
+
+#[test]
+fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
+    let config = parse(r#"naive.g.default_tab = "shell""#).unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    rt.bind_hooks(&mut app);
+    let key = |keys| window_key(&config.keymap, keys);
+    let Effect::Terminal(spec, placement) = app.open("/alpha".into()) else {
+        panic!()
+    };
+    app.show_terminal(spec.clone(), placement).unwrap();
+    let first = app.terminals()[0].resource;
+    app.show_terminal(spec, naive_client::TerminalPlacement::Window)
+        .unwrap();
+    let second = app.terminals()[0].resource;
+    run(&mut rt, &mut app, key(" ac"));
+    run(&mut rt, &mut app, key(" 2"));
+    app.terminal_exited(first);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, second);
+    run(&mut rt, &mut app, Command::ToggleTerminal);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.terminal_windows().count(), 1);
+    assert!(!app.terminal_layout());
+    run(&mut rt, &mut app, key(" X"));
+    app.terminal_exited(second);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.terminal_windows().count(), 0);
+    assert_eq!(app.panel(), app.panels.prompt());
+    assert_eq!(app.mode(), Mode::Insert);
+    assert!(matches!(app.open("/alpha".into()), Effect::Connect(_)));
+}
+
+#[test]
+fn shell_first_respects_saved_drafts_and_side_chats() {
+    let mut app = App::default();
+    app.open("/work".into());
+    let session = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "unfinished".into(),
+    });
+    let (mut app, first) = App::restore(app.saved_state());
+    let rt = parse(r#"naive.g.default_tab = "shell""#).unwrap().runtime;
+    rt.bind_hooks(&mut app);
+    assert!(matches!(app.dispatch(first), Effect::Connect(_)));
+    assert_eq!(app.current().unwrap().draft, "unfinished");
+    app.dispatch(Command::SetDraft {
+        session,
+        text: String::new(),
+    });
+    assert!(matches!(app.open("/work".into()), Effect::Connect(_)));
+    assert!(matches!(
+        app.create_child(session, None, None),
+        Effect::Connect(_)
+    ));
+    assert_eq!(app.mode(), Mode::Insert);
 }

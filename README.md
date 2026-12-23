@@ -63,9 +63,11 @@ To try completions in an existing Zsh session with `compinit` enabled, run `sour
 
 Press **`Ctrl-a c`** while writing a prompt to start a new shell tab in the current worktree. Run a command, then press **`Ctrl-a l`** to resume typing where you left off. Repeat `Ctrl-a c` for an independent shell, even when another shell is busy. Each session remembers its own tabs and splits while the workspace runs.
 
-The [tab shortcuts](docs/terminal.md#work-in-tabs) also work inside Neovim and the shell. Press `Ctrl-a 1` for the original workspace, `Ctrl-a 2` for the first shell tab, or click a tab. Use `Ctrl-a %` to split right and `Ctrl-a "` to split down. Toggle the sidebar with `Ctrl-a b` and the tab bar with `Ctrl-a B`.
+The [tab shortcuts](docs/terminal.md#work-in-tabs) also work inside Neovim and the shell. Press `Ctrl-a 1` through `Ctrl-a 9` to select a tab by number, or click a tab. Use `Ctrl-a %` to split right and `Ctrl-a "` to split down. Toggle the sidebar with `Ctrl-a b` and the tab bar with `Ctrl-a B`.
 
-To work without an agent, press `Ctrl-a c` at the initial project picker or dismiss it with `Esc` twice. The following shortcuts work in normal mode, with or without a session.
+Prefer to start in a shell? Set `naive.g.default_tab = "shell"` in `~/.config/naive/init.lua`. Choose a project, run commands and open more shells with `Ctrl-a c`. Press **`Ctrl-a a c`** to open the agent in the next tab when you need it. Existing conversations and drafts still open in the agent.
+
+For a shell outside any session, press `Ctrl-a c` at the initial project picker or dismiss it with `Esc` twice. The following shortcuts work in normal mode, with or without a session.
 
 | Keys | Action |
 |---|---|
@@ -342,7 +344,7 @@ end)
 
 Use `t.eq(expected, actual)` for scalars and plain tables. Unit tests can omit the `app` argument and require bundled modules directly. For saved sessions with parents or stages, see [sessions_spec.lua](runtime/tests/sessions_spec.lua).
 
-`app:feed` runs one printable normal-mode mapping bound to a Lua callback or one key sequence in the active dialog. It returns `"quit"` for a quit request. The runner ignores backend connection requests and reports other unhandled effects as errors.
+`app:feed` runs one printable normal-mode mapping bound to a Lua callback or one key sequence in the active dialog. It returns `"quit"` for a quit request. The runner simulates new terminal tabs and fresh splits without launching programs. It ignores backend connection requests and reports other unhandled effects as errors.
 
 Use [the test API](runtime/tests/test.lua) to inspect panes, key previews and dialogs. [Picker tests](runtime/tests/picker_spec.lua) show how to filter results, select rows and verify callbacks. Keep tests of native effects, worker events and persistence in Rust.
 
