@@ -79,6 +79,7 @@ impl Registry {
 pub struct Panels {
     registry: Registry,
     header: PanelId,
+    tab_bar: PanelId,
     statusline: PanelId,
     transcript: PanelId,
     current_view: Option<WindowId>,
@@ -95,6 +96,7 @@ impl Default for Panels {
         Self {
             header: registry.insert("Header".into(), None),
             statusline: registry.insert("Status".into(), None),
+            tab_bar: registry.insert("Tabs".into(), None),
             registry,
             transcript,
             current_view: None,
@@ -110,12 +112,16 @@ impl Panels {
         self.header
     }
 
+    pub fn tab_bar(&self) -> PanelId {
+        self.tab_bar
+    }
+
     pub fn statusline(&self) -> PanelId {
         self.statusline
     }
 
     pub fn focusable(&self, id: PanelId) -> bool {
-        id != self.header && id != self.statusline && self.get(id).is_some()
+        ![self.header, self.tab_bar, self.statusline].contains(&id) && self.get(id).is_some()
     }
 
     pub fn transcript(&self) -> PanelId {
@@ -315,7 +321,7 @@ impl Panels {
     }
 
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
-        if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
+        if id == self.transcript || id == self.prompt || !self.focusable(id) {
             return false;
         }
         if self.registry.entries.remove(&id).is_none() {

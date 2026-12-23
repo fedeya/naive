@@ -838,6 +838,9 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("sessions", sessions)?;
     let surfaces = lua.create_table()?;
     surfaces.set("header", app.panels.header().get())?;
+    if app.show_tab_bar() && height >= 8 {
+        surfaces.set("tab_bar", app.panels.tab_bar().get())?;
+    }
     surfaces.set("statusline", app.panels.statusline().get())?;
     surfaces.set("transcript", app.panels.native_transcript().get())?;
     if let Some(session) = active {

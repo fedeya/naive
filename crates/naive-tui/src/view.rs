@@ -59,14 +59,15 @@ pub fn render(
         return hits;
     }
 
-    let body = if app.show_tab_bar() && area.height >= 8 {
-        let [bar, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
-        tabs::draw(frame, bar, app, children, &mut hits, palette);
-        body
-    } else {
-        area
-    };
-    workspace(frame, app, layout, editors, body, &mut hits, transcripts);
+    workspace(
+        frame,
+        app,
+        layout,
+        editors,
+        children,
+        &mut hits,
+        transcripts,
+    );
     let single_terminal = app.tab_number() > 1
         && hits
             .panels
@@ -322,11 +323,12 @@ fn workspace(
     app: &mut App,
     layout: &mut impl Workspace,
     editors: &mut Editors,
-    body: Rect,
+    children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
     let palette = &Palette(layout.theme());
+    let body = frame.area();
     let panes = layout.compose(app, body.width, body.height);
     editors.prune(app);
     let mut status = None;
@@ -346,6 +348,10 @@ fn workspace(
             has_header = true;
             header_line(palette, frame, app, area);
             hits.targets.push((area, Command::Pick));
+            continue;
+        }
+        if id == app.panels.tab_bar() {
+            tabs::draw(frame, area, app, children, hits, palette);
             continue;
         }
         if id == app.panels.statusline() {

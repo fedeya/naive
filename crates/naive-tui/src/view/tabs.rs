@@ -1,6 +1,33 @@
 use super::*;
 use naive_client::ResourceId;
 use std::collections::HashMap;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+fn short_title(title: &str, limit: usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
+    let title = title
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .replace(char::is_control, " ");
+    if title.width() <= limit {
+        return title;
+    }
+    let mut width = 0;
+    let mut label = String::new();
+    for grapheme in title.graphemes(true) {
+        width += grapheme.width();
+        if width >= limit {
+            break;
+        }
+        label.push_str(grapheme);
+    }
+    label.push('…');
+    label
+}
 
 pub(super) fn draw(
     frame: &mut Frame,
@@ -16,12 +43,13 @@ pub(super) fn draw(
     let count = app.tab_count();
     let width = usize::from(area.width);
     let columns = count.min(width / 10).max(1);
-    let cell = (width / columns).min(22);
+    let max_width = (width / columns).min(24);
     let first = active
         .saturating_sub(columns / 2)
         .clamp(1, count - columns + 1);
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
-    for (position, number) in (first..first + columns).enumerate() {
+    let mut x = area.x;
+    for number in first..first + columns {
         let Some((name, resource)) = app.tab_label(number) else {
             continue;
         };
@@ -38,22 +66,27 @@ pub(super) fn draw(
         } else {
             "Home"
         };
-        let title = title
-            .chars()
-            .take(64)
-            .collect::<String>()
-            .replace(char::is_control, " ");
-        let label = format!(" {number} {title} ");
-        let line = if number == active {
-            Line::from(label)
-                .fg(palette.bg("base"))
-                .bg(palette.fg("accent"))
-                .bold()
-        } else {
-            Line::from(label).fg(palette.fg("text"))
-        };
-        let target = Rect::new(area.x + (position * cell) as u16, area.y, cell as u16, 1);
+        let prefix = format!("  {number}: ");
+        let title = short_title(title, max_width.saturating_sub(prefix.len() + 1));
+        let tone = if number == active { "accent" } else { "muted" };
+        let line = Line::from(format!("{prefix}{title} ")).fg(palette.fg(tone));
+        let target = Rect::new(x, area.y, line.width().min(max_width) as u16, 1);
         frame.render_widget(line, target);
         hits.targets.push((target, Command::SelectTab(number)));
+        x = target.right();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_fit_terminal_cells_and_keep_graphemes_intact() {
+        assert_eq!(short_title("zsh", 3), "zsh");
+        assert_eq!(short_title("a\nb", 3), "a b");
+        assert_eq!(short_title("東京開発", 5), "東京…");
+        assert_eq!(short_title("e\u{301}dit", 2), "e\u{301}…");
+        assert_eq!(short_title("shell", 0), "");
     }
 }
