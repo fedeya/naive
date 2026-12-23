@@ -88,7 +88,8 @@
 ---@field badge? Naive.Span
 ---@field hint? string
 ---@field insert_keys? table<string, fun(text: string)>
----@field on_submit fun(text: string)
+---@field complete? fun(text: string): Naive.Completion[]? Suggest replacements for a modal draft.
+---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
 ---@class Naive.RowState
 ---@field selected boolean

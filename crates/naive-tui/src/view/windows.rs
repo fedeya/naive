@@ -1509,3 +1509,77 @@ fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
     assert_eq!(row(&lines), before);
     assert!(!lines.join("").contains("Read alpha"));
 }
+
+#[tokio::test]
+async fn slash_menu_completes_the_draft_before_running_a_command() {
+    use KeyCode::*;
+    use futures_util::FutureExt;
+
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui().await;
+    let panel = app.panels.prompt();
+    runtime.update(&mut app, Msg::Command(Command::EditField(panel)));
+    tui.draw(&mut app, &mut runtime);
+    let mut press = |app: &mut App, event: Event| {
+        send(event);
+        if let Some(cmd) = tui.next_command(app).now_or_never().unwrap() {
+            let update = runtime.update(app, Msg::Command(cmd));
+            assert_eq!(update.effect, Effect::None);
+        }
+        tui.draw(app, &mut runtime);
+        tui.hits.completion.is_some()
+    };
+    let key = |code| Event::Key(KeyEvent::from(code));
+    assert!(press(&mut app, key(Char('/'))));
+    assert!(press(&mut app, key(Down)));
+    assert_eq!(app.current().unwrap().draft, "/");
+    assert!(press(&mut app, key(Up)));
+    assert!(!press(&mut app, key(Tab)));
+    assert_eq!(app.current().unwrap().draft, "/side ");
+    assert!(!press(&mut app, key(Esc)));
+    assert_eq!(app.mode(), Mode::Normal);
+    press(&mut app, key(Char('u')));
+    assert_eq!(app.current().unwrap().draft, "/");
+    assert!(press(&mut app, key(Char('A'))));
+    assert!(press(&mut app, key(Char('s'))));
+    assert!(press(&mut app, key(Char('e'))));
+    press(&mut app, key(Down));
+    press(&mut app, key(Enter));
+    assert_eq!(app.current().unwrap().draft, "/sessions");
+    assert!(app.float().is_none());
+    assert!(!press(&mut app, key(Enter)));
+    assert!(app.float().is_some());
+    assert!(app.current().unwrap().draft.is_empty());
+}
+
+#[test]
+fn slash_menu_renders_clickable_rows_above_the_prompt() {
+    let mut screen = Screen::new();
+    screen.render(90);
+    let panel = screen.app.panels.prompt();
+    let session = screen.app.current().unwrap().id;
+    screen.app.dispatch(Command::EditField(panel));
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Command(Command::SetDraft {
+            session,
+            text: "/si".into(),
+        }),
+    );
+    let (hits, lines) = screen.render(90);
+    let row = lines
+        .iter()
+        .position(|line| line.contains("Open a side chat"))
+        .unwrap();
+    assert!(lines[row].contains("/side"));
+    assert!(row < hits.panels.iter().find(|(id, _)| *id == panel).unwrap().1.y as usize);
+    let mouse = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 34,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(matches!(
+        hits.completion.unwrap().action(&mouse, "/si"),
+        Some(crate::completion::Action::Accept("/side "))
+    ));
+}

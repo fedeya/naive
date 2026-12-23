@@ -146,6 +146,13 @@ pub struct InputView {
     pub badge: Option<Span>,
     pub hint: String,
     pub controls: Vec<char>,
+    pub completions: std::rc::Rc<[Completion]>,
+}
+
+pub struct Completion {
+    pub text: String,
+    pub label: String,
+    pub detail: String,
 }
 
 #[derive(Clone, Default)]

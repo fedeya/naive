@@ -61,8 +61,9 @@ local function verbosity()
 end
 
 ---@param text string
+---@param options? Naive.SessionOption[] Available when completing from a render callback.
 ---@return Naive.Completion[], string? empty
-function M.complete(text)
+function M.complete(text, options)
   ---@type Naive.Completion[]
   local items = {}
   -- Prefer an exact match even when a longer name was registered first.
@@ -89,8 +90,8 @@ function M.complete(text)
     return items, "Unknown command"
   end
 
-  local session = naive.projects.current()
-  local options = session and naive.sessions.options() or {}
+  local session = options ~= nil or naive.projects.current() ~= nil
+  options = options or (session and naive.sessions.options() or {})
 
   -- Accept both set option=value and set option value.
   local key, value = args:match("^([^%s=]+)%s*=%s*(.*)$")

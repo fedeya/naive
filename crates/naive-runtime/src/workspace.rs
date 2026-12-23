@@ -297,9 +297,11 @@ impl Scene {
                 Leaf::Input(mut spec) => {
                     spec.layout(bounds)?;
                     let id = if let Some(session) = spec.draft {
-                        if app.current().map(|s| s.id) != Some(session) {
-                            return Err(Error::runtime("Draft belongs to another session"));
-                        }
+                        let current = app
+                            .current()
+                            .filter(|s| s.id == session)
+                            .ok_or_else(|| Error::runtime("Draft belongs to another session"))?;
+                        spec.complete(&current.draft)?;
                         // Both the legacy surface and a bound input display the same resource.
                         if surfaces.remove(&app.panels.native_prompt().get()).is_none() {
                             return Err(Error::runtime("Only one draft view can be mounted"));
