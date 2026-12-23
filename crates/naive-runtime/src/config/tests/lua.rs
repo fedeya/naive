@@ -1,0 +1,367 @@
+//! Run Lua specs against the bundled configuration without a terminal or workers.
+use super::*;
+use mlua::{Error, Result, UserData, UserDataMethods};
+use naive_client::ItemId;
+
+struct TestApp {
+    app: App,
+    runtime: Runtime,
+    dialog_size: (u16, u16),
+}
+
+impl TestApp {
+    fn dispatch(&mut self, command: Command) -> Result<Option<&'static str>> {
+        let effect = run(&mut self.runtime, &mut self.app, command);
+        self.check_error()?;
+        // Focus requests a connection, but specs never start backend workers.
+        match effect {
+            Effect::None | Effect::Connect(_) => Ok(None),
+            Effect::Quit => Ok(Some("quit")),
+            _ => Err(Error::runtime(format!("unhandled effect: {effect:?}"))),
+        }
+    }
+
+    fn check_error(&self) -> Result<()> {
+        if let Some(error) = self.app.notice().filter(|s| s.starts_with("Lua · ")) {
+            return Err(Error::runtime(error));
+        }
+        Ok(())
+    }
+
+    fn dialog(&mut self, lua: &Lua, width: u16, height: u16) -> Result<Option<Table>> {
+        let Some(view) = self.runtime.float(&mut self.app, width, height) else {
+            self.check_error()?;
+            return Ok(None);
+        };
+        self.dialog_size = (width, height);
+        let menu = dialog_contents(&view);
+        let table = lua.create_table()?;
+        table.set("text", self.app.float().map(|dialog| dialog.text.as_str()))?;
+        table.set("title", menu.title)?;
+        table.set("rows", menu.rows)?;
+        table.set("selected", menu.selected.map(|i| i + 1))?;
+        table.set("width", view.bounds.width)?;
+        table.set("height", view.bounds.height)?;
+        table.set("x", view.bounds.x)?;
+        table.set("y", view.bounds.y)?;
+        for (bounds, node) in view.views {
+            if let FloatNode::Text {
+                lines,
+                clickable: true,
+                ..
+            } = &node
+            {
+                let highlights: Vec<Vec<_>> = lines
+                    .iter()
+                    .map(|line| {
+                        line.spans
+                            .iter()
+                            .filter(|s| s.bold)
+                            .map(|s| s.text.as_str())
+                            .collect()
+                    })
+                    .collect();
+                table.set("highlights", highlights)?;
+            }
+            if let FloatNode::Text {
+                lines, wrap: true, ..
+            } = node
+            {
+                let preview: Vec<String> = lines
+                    .into_iter()
+                    .map(|line| line.spans.into_iter().map(|span| span.text).collect())
+                    .collect();
+                table.set("preview", preview)?;
+                table.set("preview_x", bounds.x)?;
+                table.set("preview_y", bounds.y)?;
+            }
+        }
+        Ok(Some(table))
+    }
+}
+
+impl UserData for TestApp {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("open", |_, this, path: PathBuf| {
+            this.app.open(path);
+            this.runtime.scene.refresh();
+            Ok(())
+        });
+        methods.add_method_mut("restore", |_, this, rows: Vec<Table>| {
+            if !this.app.sessions().is_empty() {
+                return Err(Error::runtime("restore requires an empty workspace"));
+            }
+            for n in 1..=rows.len() {
+                this.app.open(format!("/work/project-{n}").into());
+            }
+            let mut state = this.app.saved_state();
+            for (i, row) in rows.iter().enumerate() {
+                if let Some(parent) = row.get::<Option<usize>>("parent")? {
+                    if parent == 0 || parent > i {
+                        return Err(Error::runtime("parent must name an earlier session"));
+                    }
+                    state.sessions[i].parent_uuid = Some(state.sessions[parent - 1].uuid);
+                }
+                state.sessions[i].updated_at = row.get::<Option<i64>>("updated_at")?.unwrap_or(0);
+                state.sessions[i].stage = row.get("stage")?;
+                state.sessions[i].title = row.get("title")?;
+            }
+            let (mut app, first) = App::restore(state);
+            app.keymap = std::mem::take(&mut this.app.keymap);
+            app.panels = std::mem::take(&mut this.app.panels);
+            this.app = app;
+            if !rows.is_empty() {
+                this.runtime.update(&mut this.app, Msg::Command(first));
+            }
+            Ok(())
+        });
+        methods.add_method("current", |lua, this, ()| {
+            this.app
+                .current()
+                .map(|s| crate::workspace::session_item(lua, &this.app, s, &this.app.label(s)))
+                .transpose()
+        });
+        methods.add_method_mut("feed", |_, this, keys: String| {
+            if let Some(dialog) = this.app.float() {
+                let parsed = naive_client::parse_keys(&keys).map_err(Error::runtime)?;
+                if dialog.find(&parsed) != naive_client::KeyMatch::Complete {
+                    return Err(Error::runtime(format!("unbound dialog key: {keys}")));
+                }
+                return this.dispatch(Command::Float(
+                    dialog.id(),
+                    FloatAction::Key(parsed.concat()),
+                ));
+            }
+            let mut pending = PendingKeys::default();
+            let mut binding = None;
+            for ch in keys.chars() {
+                if binding.is_some() {
+                    return Err(Error::runtime("feed expects one mapping"));
+                }
+                binding = pending.push(&this.app.keymap, ch);
+                if binding.is_none() && pending.prefix().is_empty() {
+                    return Err(Error::runtime(format!("unknown mapping: {keys}")));
+                }
+            }
+            let Some(Binding::Callback(id)) = binding else {
+                return Err(Error::runtime(format!("expected a Lua mapping: {keys}")));
+            };
+            this.dispatch(Command::Callback(id))
+        });
+        methods.add_method("notice", |_, this, ()| {
+            Ok(this.app.notice().map(str::to_owned))
+        });
+        methods.add_method_mut(
+            "dialog",
+            |lua, this, (width, height): (Option<u16>, Option<u16>)| {
+                this.dialog(lua, width.unwrap_or(110), height.unwrap_or(30))
+            },
+        );
+        methods.add_method_mut(
+            "filter",
+            |_, this, (text, mode): (String, Option<String>)| {
+                let dialog = this
+                    .app
+                    .float()
+                    .ok_or_else(|| Error::runtime("no dialog"))?;
+                let mode = match mode.as_deref() {
+                    None => dialog.mode,
+                    Some("n") => Mode::Normal,
+                    Some("i") => Mode::Insert,
+                    _ => return Err(Error::runtime("expected mode n or i")),
+                };
+                this.dispatch(Command::Float(
+                    dialog.id(),
+                    FloatAction::Edit { text, mode },
+                ))
+            },
+        );
+        methods.add_method_mut("close", |_, this, ()| {
+            let dialog = this
+                .app
+                .float()
+                .ok_or_else(|| Error::runtime("no dialog"))?;
+            this.dispatch(Command::Float(dialog.id(), FloatAction::Close))
+        });
+        methods.add_method_mut("click", |_, this, row: usize| {
+            let command = click_command(
+                &mut this.runtime,
+                &mut this.app,
+                this.dialog_size,
+                row.checked_sub(1)
+                    .ok_or_else(|| Error::runtime("rows start at 1"))?,
+            )
+            .ok_or_else(|| Error::runtime("no clickable dialog row"))?;
+            this.dispatch(command)
+        });
+        methods.add_method(
+            "key_preview",
+            |lua, this, (prefix, global, width, height): (String, Option<bool>, Option<u16>, Option<u16>)| {
+                let preview = this.runtime.key_preview(
+                    &this.app,
+                    &prefix,
+                    global.unwrap_or(false),
+                    width.unwrap_or(90),
+                    height.unwrap_or(16),
+                );
+                let Some(view) = preview else {
+                    return Ok(None);
+                };
+                let table = lua.create_table()?;
+                table.set("title", view.title)?;
+                table.set(
+                    "text",
+                    view.lines
+                        .into_iter()
+                        .flatten()
+                        .map(|s| s.text)
+                        .collect::<String>(),
+                )?;
+                Ok(Some(table))
+            },
+        );
+        methods.add_method_mut("draft", |_, this, text: String| {
+            let session = this
+                .app
+                .current()
+                .ok_or_else(|| Error::runtime("no current session"))?
+                .id;
+            this.dispatch(Command::SetDraft { session, text })
+        });
+        methods.add_method_mut("panes", |lua, this, (width, height): (u16, u16)| {
+            let panes = this.runtime.compose(&mut this.app, width, height);
+            let rows = lua.create_table()?;
+            for pane in panes {
+                let row = lua.create_table()?;
+                let bounds = lua.create_table()?;
+                bounds.set("x", pane.bounds.x)?;
+                bounds.set("y", pane.bounds.y)?;
+                bounds.set("width", pane.bounds.width)?;
+                bounds.set("height", pane.bounds.height)?;
+                row.set("bounds", bounds)?;
+                row.set("focused", this.app.panel() == pane.id)?;
+                row.set("prompt", this.app.panels.prompt() == pane.id)?;
+                row.set("transcript", this.app.panels.transcript() == pane.id)?;
+                if let Some(panel) = this.app.panels.get(pane.id) {
+                    row.set("lines", panel.lines.as_deref())?;
+                }
+                if let Some(input) = &pane.input {
+                    row.set("vim", input.vim)?;
+                    row.set("margin_top", input.margin_top)?;
+                }
+                rows.push(row)?;
+            }
+            this.check_error()?;
+            Ok(rows)
+        });
+        methods.add_method_mut("select", |_, this, (key, id): (String, i64)| {
+            this.runtime.compose(&mut this.app, 100, 24);
+            let panel = this
+                .app
+                .panels
+                .iter()
+                .find(|(_, p)| p.key.as_deref() == Some(&key) && p.list.is_some())
+                .map(|(id, _)| id)
+                .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
+            this.dispatch(Command::FocusPanel(panel))?;
+            this.dispatch(Command::SelectItem(panel, ItemId::Integer(id)))?;
+            this.runtime.compose(&mut this.app, 100, 24);
+            this.check_error()
+        });
+        methods.add_method("focused", |_, this, ()| {
+            Ok(this
+                .app
+                .panels
+                .get(this.app.panel())
+                .and_then(|p| p.key.clone()))
+        });
+        methods.add_method_mut("list_ids", |lua, this, key: String| {
+            let panes = this.runtime.compose(&mut this.app, 100, 24);
+            let list = panes
+                .iter()
+                .find_map(|pane| {
+                    let panel = this.app.panels.get(pane.id)?;
+                    pane.list
+                        .as_ref()
+                        .filter(|_| panel.key.as_deref() == Some(&key))
+                })
+                .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
+            let ids = lua.create_table()?;
+            for row in &list.rows {
+                match &row.key {
+                    ItemId::Integer(n) => ids.push(*n)?,
+                    ItemId::Text(text) => ids.push(text.as_str())?,
+                }
+            }
+            Ok(ids)
+        });
+    }
+}
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/tests");
+
+fn load_spec(path: &Path) -> Result<(TestApp, Table)> {
+    // Like init.lua, the spec can register commands and mappings before configuration finishes.
+    let config = parse(&format!(
+        "package.path = {DIR:?} .. '/?.lua'; dofile({path:?})"
+    ))?;
+    let lua = &config.runtime.lua;
+    let suite: Table = lua.globals().get::<Function>("require")?.call("test")?;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    app.panels = config.panels;
+    Ok((
+        TestApp {
+            app,
+            runtime: config.runtime,
+            dialog_size: (110, 30),
+        },
+        suite.get("cases")?,
+    ))
+}
+
+fn run_spec(path: &Path, failures: &mut Vec<String>) -> Result<()> {
+    let file = path.file_name().unwrap().to_string_lossy();
+    let (mut host, mut cases) = load_spec(path)?;
+    let mut names = cases
+        .pairs::<String, Function>()
+        .map(|pair| pair.map(|(name, _)| name))
+        .collect::<Result<Vec<_>>>()?;
+    if names.is_empty() {
+        return Err(Error::runtime("no cases registered"));
+    }
+    names.sort();
+    for (index, name) in names.iter().enumerate() {
+        // Re-register in a fresh Lua state so module state never leaks between cases.
+        if index > 0 {
+            (host, cases) = load_spec(path)?;
+        }
+        let run: Function = cases.get(name.as_str())?;
+        let lua = host.runtime.lua.clone();
+        eprintln!("{file} / {name}");
+        if let Err(err) =
+            lua.scope(|scope| run.call::<()>(scope.create_userdata_ref_mut(&mut host)?))
+        {
+            failures.push(format!("{file} / {name}\n{err}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn lua_specs() {
+    let mut specs = fs::read_dir(DIR)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().ends_with("_spec.lua"))
+        .collect::<Vec<_>>();
+    specs.sort();
+    assert!(!specs.is_empty(), "no Lua specs in {DIR}");
+    let mut failures = Vec::new();
+    for path in specs {
+        if let Err(err) = run_spec(&path, &mut failures) {
+            failures.push(format!("{}: {err}", path.display()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

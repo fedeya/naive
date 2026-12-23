@@ -2,6 +2,7 @@
   "runtime.version": "Lua 5.4",
   "runtime.path": [
     "runtime/lua/?.lua",
+    "runtime/tests/?.lua",
     "runtime/lua/?/init.lua",
     "examples/lua/?.lua",
     "integrations/smart-splits-backend-naive/lua/?.lua"
