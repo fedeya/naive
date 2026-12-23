@@ -8,6 +8,7 @@ pub struct Theme {
     pub styles: HashMap<String, Paint>,
     pub backgrounds: HashMap<String, [u8; 3]>,
     pub spinner: Option<Spinner>,
+    pub progress: HashMap<String, Vec<Span>>,
     pub gutter: u16,
     pub prompt: MessageStyle,
     pub message: MessageStyle,

@@ -430,6 +430,14 @@ naive.transcript.spinner = {
 }
 ```
 
+Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress key](backends.md#turn-events) can have a string or an array of spans. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read them through `turn.progress`.
+
+```lua
+naive.transcript.progress.resuming = { naive.ui.span("Reopening session…", "info") }
+naive.transcript.progress.indexing = "Building index…"
+naive.transcript.progress.sending = nil
+```
+
 Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that moves the agent and its options to the left side of the composer.
 
 ### Draft inputs

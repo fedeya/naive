@@ -108,7 +108,7 @@ The [Codex options](../runtime/lua/naive/backends/codex/options.lua) read `confi
 
 Store the run handle with its corresponding remote turn. The host binds the handle to one local session and turn. `run.session` is a numeric local ID. Keep different sessions independent while responses interleave.
 
-- While waiting for confirmation, use `run:phase("connecting")`, `run:phase("resuming")` or `run:phase("working")` to replace the default **Sending…** label. These optional updates leave the saved draft intact.
+- While waiting for confirmation, call `run:progress(key)` to report a delivery step for a prompt or follow-up. Use a nonempty string such as `"connecting"`, `"resuming"` or `"working"`, or define your own key. The default is `"sending"`. The [UI maps keys to labels](ui.md#colors-and-message-layout). Progress updates leave the saved draft intact and stop applying once the agent confirms delivery or the turn ends.
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment clears the progress label from the activity row. The editor is already available for the next draft.
 - If the agent generates a title itself, omit the module’s `title` job. When `run.wants_title` is true, call `run:title(text)` after `run:started`. The first valid suggestion can replace the initial local title even after `run:finish`.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.

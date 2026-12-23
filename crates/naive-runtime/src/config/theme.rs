@@ -95,6 +95,14 @@ pub(super) fn parse(lua: &Lua) -> Result<Theme> {
     Ok(Theme {
         styles,
         backgrounds: colors(theme.get("backgrounds")?)?,
+        progress: transcript
+            .get::<Table>("progress")?
+            .pairs::<String, mlua::Value>()
+            .map(|pair| {
+                let (key, value) = pair?;
+                Ok((key, crate::workspace::line(value)?))
+            })
+            .collect::<Result<_>>()?,
         spinner: transcript
             .get::<Option<Table>>("spinner")?
             .map(spinner)

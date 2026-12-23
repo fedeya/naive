@@ -308,6 +308,7 @@ function ui.select(items, opts, choose) end
 ---@field prompt Naive.TranscriptItem
 ---@field items Naive.TranscriptItem[]
 ---@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
 ---@field error? string
 
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
@@ -316,6 +317,7 @@ function ui.select(items, opts, choose) end
 ---@field render Naive.TranscriptProjection
 ---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
 ---@field invalidate fun() Refresh all projections after changing a captured value.
+---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.
 ---@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
 ---@field gutter integer Columns on each side of tools and thinking blocks.

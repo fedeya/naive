@@ -97,7 +97,7 @@ pub enum AgentEvent {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
-    PromptPhase(PromptPhase),
+    Progress(String),
     Started(ConversationRef),
     Steered(Result<(), String>),
     Item(ItemSnapshot),
@@ -174,15 +174,6 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// Progress while waiting for the agent to confirm delivery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptPhase {
-    Sending,
-    Connecting,
-    Resuming,
-    Working,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
     Sending,
@@ -201,19 +192,16 @@ pub struct Turn {
     item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
     pub notice: Option<String>,
+    /// A backend-defined key while the initial prompt or follow-up awaits confirmation.
+    pub progress: Option<String>,
     draft_revision: u64,
     // Draft revision and index of the unacknowledged prompt item.
     steering: Option<(u64, usize)>,
-    phase: PromptPhase,
 }
 
 impl Turn {
     pub fn active(&self) -> bool {
         !matches!(self.status, Status::Finished(_))
-    }
-
-    pub fn prompt_phase(&self) -> Option<PromptPhase> {
-        (self.status == Status::Sending || self.steering.is_some()).then_some(self.phase)
     }
 
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
@@ -238,7 +226,7 @@ impl Turn {
             notice: None,
             draft_revision,
             steering: None,
-            phase: PromptPhase::Sending,
+            progress: Some("sending".into()),
         }
     }
 
@@ -294,6 +282,7 @@ impl Turn {
         }
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
+        self.progress = None;
         self.requests.clear();
         self.notice = None;
     }
@@ -387,7 +376,7 @@ impl Session {
             revision: 1,
         });
         turn.steering = Some((self.draft_revision, index));
-        turn.phase = PromptPhase::Sending;
+        turn.progress = Some("sending".into());
         turn.notice = None;
         self.revision += 1;
         Some(Action::Steer { run: turn.id, text })
@@ -398,8 +387,8 @@ impl Session {
             return false;
         };
         match change {
-            Change::PromptPhase(phase) if turn.prompt_phase().is_some() => turn.phase = phase,
-            Change::PromptPhase(_) => return false,
+            Change::Progress(key) if turn.progress.is_some() => turn.progress = Some(key),
+            Change::Progress(_) => return false,
             Change::Started(reference) if turn.status == Status::Sending => {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
@@ -407,6 +396,7 @@ impl Session {
                 self.updated_at = crate::now_micros();
                 self.conversation = Some(reference);
                 turn.status = Status::Running;
+                turn.progress = None;
                 turn.prompt_status = ItemStatus::Completed;
             }
             Change::Started(_) => return false,
@@ -414,6 +404,7 @@ impl Session {
                 let Some((revision, index)) = turn.steering.take() else {
                     return false;
                 };
+                turn.progress = None;
                 let item = &mut turn.items[index];
                 item.revision += 1;
                 item.info.status = match result {

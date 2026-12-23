@@ -65,6 +65,7 @@
 ---@field index integer
 ---@field prompt string
 ---@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
 ---@field error? string
 ---@field items Naive.TurnItem[]
 ---@field requests? Naive.Request[] Only for a turn in progress.

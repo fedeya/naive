@@ -20,8 +20,8 @@ use crate::{
     transcript::Transcripts,
 };
 use naive_client::{
-    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, PromptPhase, Session,
-    Setup, Status, ViewState,
+    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Session, Setup, Status,
+    ViewState,
 };
 
 pub fn render(
@@ -456,12 +456,10 @@ fn transcript(
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
         let can_interrupt = turn.active() && caps.is_none_or(|c| c.interrupt);
-        let progress = turn.prompt_phase().map(|phase| match phase {
-            PromptPhase::Sending => "Sending…",
-            PromptPhase::Connecting => "Connecting…",
-            PromptPhase::Resuming => "Resuming…",
-            PromptPhase::Working => "Working…",
-        });
+        let progress = turn
+            .progress
+            .as_ref()
+            .and_then(|key| palette.0.progress.get(key));
         let spinner = palette
             .0
             .spinner
@@ -526,14 +524,14 @@ fn transcript(
                 line = palette.line(&spinner.frames[index]);
             }
             if let Some(label) = progress {
-                let label = label.fg(palette.fg("muted"));
+                let label = palette.line(label);
                 if line.width() + label.width() + usize::from(spinner.is_some())
                     <= usize::from(activity.width)
                 {
                     if spinner.is_some() {
                         line.push_span(" ");
                     }
-                    line.push_span(label);
+                    line.spans.extend(label.spans);
                 }
             }
             frame.render_widget(line, activity);

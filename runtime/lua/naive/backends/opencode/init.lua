@@ -180,7 +180,7 @@ local function connect()
       local capabilities = result.agentCapabilities.sessionCapabilities or {}
       local method = "session/new"
       if native_id then
-        if not state.turns then state.run:phase("resuming") end
+        if not state.turns then state.run:progress("resuming") end
         method = not state.turns and capabilities.resume and "session/resume" or "session/load"
       end
       rpc:request(method, {
@@ -319,7 +319,7 @@ local function connect()
         if state.pending and state.pending.waiting then state.ended = advance else advance() end
       end)
       -- ACP can stay silent until the first token. Keep delivery unconfirmed.
-      run:phase("working")
+      run:progress("working")
     end
 
     local function apply(index)
@@ -342,7 +342,7 @@ local function connect()
       end)
     end
 
-    run:phase("connecting")
+    run:progress("connecting")
     start(state, cwd, native_id, integration and integration.server,
       function() apply(1) end, function(reason) finish("failed", reason) end)
   end

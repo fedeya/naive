@@ -2,7 +2,7 @@
 use super::{Output, Protocol};
 use crate::{Provider, process};
 use naive_core::{
-    Action, ConversationRef, ItemStatus, Outcome, PromptPhase, Record, Response, Status, Workspace,
+    Action, ConversationRef, ItemStatus, Outcome, Record, Response, Status, Workspace,
 };
 use serde_json::{Value, json};
 
@@ -40,8 +40,13 @@ impl Agent {
             };
             assert!(ws.apply(event));
             assert_eq!(
-                ws.get(session).unwrap().latest().unwrap().prompt_phase(),
-                Some(PromptPhase::Connecting)
+                ws.get(session)
+                    .unwrap()
+                    .latest()
+                    .unwrap()
+                    .progress
+                    .as_deref(),
+                Some("connecting")
             );
         }
         let [
@@ -175,8 +180,8 @@ fn configure_stream_approve_and_cancel() {
     assert!(prompt["id"].is_number());
     let session = ws.get(id).unwrap();
     assert_eq!(
-        session.latest().unwrap().prompt_phase(),
-        Some(PromptPhase::Working)
+        session.latest().unwrap().progress.as_deref(),
+        Some("working")
     );
     assert!(session.conversation.is_none());
     assert_eq!(
@@ -188,7 +193,10 @@ fn configure_stream_approve_and_cancel() {
         &mut ws,
         json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking"}}),
     );
-    assert_eq!(ws.get(id).unwrap().latest().unwrap().prompt_phase(), None);
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().progress.as_deref(),
+        None
+    );
     update(
         &mut p,
         &mut ws,
@@ -288,8 +296,8 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
     assert_eq!(resume["method"], "session/resume");
     assert_eq!(resume["params"]["sessionId"], "s");
     assert_eq!(
-        ws.get(id).unwrap().latest().unwrap().prompt_phase(),
-        Some(PromptPhase::Resuming)
+        ws.get(id).unwrap().latest().unwrap().progress.as_deref(),
+        Some("resuming")
     );
     let output = p.receive(json!({"id":resume["id"],"result":{}})).unwrap();
     let prompt = &apply(&mut ws, output)[0];
@@ -297,8 +305,8 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
     assert_eq!(prompt["params"]["sessionId"], "s");
     let session = ws.get(id).unwrap();
     assert_eq!(
-        session.latest().unwrap().prompt_phase(),
-        Some(PromptPhase::Working)
+        session.latest().unwrap().progress.as_deref(),
+        Some("working")
     );
     assert_eq!(session.draft_for_save(), "three");
     apply(
@@ -423,8 +431,8 @@ fn follow_up_waits_for_the_turn_to_end_and_for_explicit_redirection() {
         };
         assert_eq!(next["method"], "session/prompt");
         assert_eq!(
-            ws.get(id).unwrap().latest().unwrap().prompt_phase(),
-            Some(PromptPhase::Working)
+            ws.get(id).unwrap().latest().unwrap().progress.as_deref(),
+            Some("working")
         );
         assert_eq!(next["params"]["prompt"][0]["text"], "follow-up");
         assert_eq!(ws.get(id).unwrap().draft_for_save(), "follow-up");

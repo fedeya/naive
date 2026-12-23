@@ -652,16 +652,16 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
 fn prompt_progress_stays_left_of_interrupt_without_changing_the_message() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect");
-    for (phase, label) in [
-        (PromptPhase::Connecting, "Connecting…"),
-        (PromptPhase::Resuming, "Resuming…"),
-        (PromptPhase::Working, "Working…"),
+    for (key, label) in [
+        ("connecting", "Connecting…"),
+        ("resuming", "Resuming…"),
+        ("working", "Working…"),
     ] {
         let update = screen.runtime.update(
             &mut screen.app,
             Msg::Agent(AgentEvent::Turn {
                 run,
-                change: Change::PromptPhase(phase),
+                change: Change::Progress(key.into()),
             }),
         );
         assert!(update.redraw && !update.persist);
@@ -681,6 +681,58 @@ fn prompt_progress_stays_left_of_interrupt_without_changing_the_message() {
     screen.confirm(run);
     let (_, lines) = screen.render(60);
     assert!(!lines.join("").contains("Working…"));
+}
+
+#[test]
+fn lua_can_move_progress_into_a_projection_and_style_custom_keys() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        naive.transcript.progress.sending = nil
+        naive.transcript.progress.indexing = { ui.span("Building index", "info") }
+        naive.transcript.render = function(turn)
+          local blocks = { ui.item(turn.prompt) }
+          if turn.progress then
+            blocks[#blocks + 1] = ui.text("Phase: " .. turn.progress, { key = "phase" })
+          end
+          return blocks
+        end
+        "#,
+    );
+    let run = screen.start("Inspect");
+    let text = screen.render(60).1.join(
+        "
+",
+    );
+    assert!(
+        text.contains("Phase: sending") && !text.contains("Sending…"),
+        "{text}"
+    );
+    let indexing = || {
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Progress("indexing".into()),
+        })
+    };
+    screen.runtime.update(&mut screen.app, indexing());
+    let (_, lines) = screen.render(60);
+    assert!(lines.iter().any(|row| row.trim() == "Phase: indexing"));
+    assert!(
+        lines
+            .iter()
+            .any(|row| row.contains("Building index") && row.contains("interrupt"))
+    );
+    screen.confirm(run);
+    // Late progress cannot reopen an acknowledged submission.
+    screen.runtime.update(&mut screen.app, indexing());
+    let text = screen.render(60).1.join(
+        "
+",
+    );
+    assert!(
+        !text.contains("Phase:") && !text.contains("Building index"),
+        "{text}"
+    );
 }
 
 #[test]
