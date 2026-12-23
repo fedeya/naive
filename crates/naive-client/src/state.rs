@@ -206,6 +206,9 @@ impl App {
             return;
         };
         let exists = |a: &Anchor| {
+            if a.is_display() {
+                return a.turn < session.turns.len();
+            }
             a.item
                 .checked_sub(1)
                 .and_then(|item| session.turns.get(a.turn)?.items.get(item))
@@ -219,7 +222,7 @@ impl App {
                     session
                         .turns
                         .get(a.turn)
-                        .is_some_and(|t| a.item <= t.items.len())
+                        .is_some_and(|t| a.is_display() || a.item <= t.items.len())
                 });
                 view.cursor = view.cursor.filter(turn);
                 view.selection = view.selection.filter(turn);
@@ -253,7 +256,7 @@ impl App {
             return;
         };
         let old = *anchor;
-        if old.item == 0 {
+        if old.item == 0 || old.is_display() {
             return;
         }
         let Some(turn) = self

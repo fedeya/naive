@@ -30,6 +30,18 @@ ui.window = constructor("window")
 ui.frame = constructor("frame")
 ui.field = constructor("field")
 
+---@param item Naive.TranscriptItem
+---@return Naive.Node
+function ui.item(item)
+  return { kind = "item", source = item }
+end
+
+---@param spec Naive.Fold
+---@return Naive.Node
+function ui.fold(spec)
+  return { kind = "fold", key = spec.key, summary = spec.summary, children = spec.children }
+end
+
 ---@return Naive.Node
 function ui.rule()
   return { kind = "rule", height = 1 }

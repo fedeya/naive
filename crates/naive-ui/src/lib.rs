@@ -26,6 +26,20 @@ impl Default for Appearance {
     }
 }
 
+/// One turn in display order. Source zero refers to the original prompt.
+pub enum TranscriptBlock {
+    Item(usize),
+    Text {
+        id: usize,
+        text: String,
+    },
+    Fold {
+        id: usize,
+        summary: Vec<Span>,
+        children: Vec<TranscriptBlock>,
+    },
+}
+
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
     fn theme(&self) -> std::rc::Rc<Theme>;
@@ -34,6 +48,17 @@ pub trait Workspace {
 
     /// The dialog above the workspace. An invalid one closes itself.
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView>;
+
+    /// None selects the shared identity layout. A new token invalidates cached turns.
+    fn transcript_view(&self, window: PanelId) -> Option<u64>;
+
+    fn transcript_blocks(
+        &self,
+        window: PanelId,
+        turn: &naive_client::Turn,
+        index: usize,
+        width: u16,
+    ) -> Vec<TranscriptBlock>;
 
     /// Describe a visible tool header. Bodies stay in the native text layout.
     fn transcript_summary(
