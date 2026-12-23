@@ -3,6 +3,7 @@
 local dispatcher = require("naive.rpc")
 local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.opencode.transcript")
+local history = require("naive.backends.opencode.history")
 local empty = worker.json.decode("[]")
 
 local function problem(err)
@@ -206,8 +207,7 @@ local function connect()
     run:resolved(request)
   end
 
-  function api.history(id, done, _, _, cwd)
-    if not cwd then return done(nil, "OpenCode requires a UTF-8 project path") end
+  local function replay(id, done, cwd)
     local state = { id = id, turns = {} }
     start(state, cwd, id, nil, function()
       close(state)
@@ -217,6 +217,11 @@ local function connect()
       close(state)
       done(nil, reason)
     end)
+  end
+
+  function api.history(id, done, cursor, limit, cwd)
+    if not cwd then return done(nil, "OpenCode requires a UTF-8 project path") end
+    history(id, done, cursor, limit, cwd, function() replay(id, done, cwd) end)
   end
 
   function api.steer(run, text, done)
