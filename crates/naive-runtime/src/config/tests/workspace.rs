@@ -1062,3 +1062,57 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     assert_eq!(app.mode(), Mode::Normal);
     assert!(app.sessions().is_empty());
 }
+
+#[test]
+fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.shell_first = true;
+    let Effect::Terminal(spec, placement) = app.open("/alpha".into()) else {
+        panic!()
+    };
+    app.show_terminal(spec.clone(), placement).unwrap();
+    let first = app.terminals()[0].resource;
+    app.show_terminal(spec, naive_client::TerminalPlacement::Tab)
+        .unwrap();
+    let second = app.terminals()[0].resource;
+    app.open_agent_tab();
+    app.select_tab(2);
+    app.terminal_exited(first);
+    assert_eq!(app.tab_number(), 1);
+    run(&mut rt, &mut app, Command::ToggleTerminal);
+    assert_eq!(app.tab_number(), 2);
+    assert!(!app.in_terminal_tab());
+    app.close_tab();
+    app.terminal_exited(second);
+    rt.compose(&mut app, 100, 24);
+    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.panel(), app.panels.prompt());
+    assert_eq!(app.mode(), Mode::Insert);
+    assert!(matches!(app.open("/alpha".into()), Effect::Connect(_)));
+}
+
+#[test]
+fn shell_first_respects_saved_drafts_and_side_chats() {
+    let mut app = App::default();
+    app.open("/work".into());
+    let session = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "unfinished".into(),
+    });
+    let (mut app, first) = App::restore(app.saved_state());
+    app.shell_first = true;
+    assert!(matches!(app.dispatch(first), Effect::Connect(_)));
+    assert_eq!(app.current().unwrap().draft, "unfinished");
+    app.dispatch(Command::SetDraft {
+        session,
+        text: String::new(),
+    });
+    assert!(matches!(app.open("/work".into()), Effect::Connect(_)));
+    assert!(matches!(
+        app.create_child(session, None, None),
+        Effect::Connect(_)
+    ));
+    assert_eq!(app.mode(), Mode::Insert);
+}

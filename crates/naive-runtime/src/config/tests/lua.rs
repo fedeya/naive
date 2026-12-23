@@ -13,9 +13,24 @@ impl TestApp {
     fn dispatch(&mut self, command: Command) -> Result<Option<&'static str>> {
         let effect = run(&mut self.runtime, &mut self.app, command);
         self.check_error()?;
-        // Focus requests a connection, but specs never start backend workers.
+        self.apply(effect)
+    }
+
+    fn apply(&mut self, effect: Effect) -> Result<Option<&'static str>> {
+        // Simulate the layout without starting backend workers or PTYs.
         match effect {
             Effect::None | Effect::Connect(_) => Ok(None),
+            Effect::Terminal(
+                spec,
+                placement @ (TerminalPlacement::FirstTab
+                | TerminalPlacement::Tab
+                | TerminalPlacement::NewSplit(_)),
+            ) => {
+                self.app
+                    .show_terminal(spec, placement)
+                    .map_err(Error::runtime)?;
+                Ok(None)
+            }
             Effect::Quit => Ok(Some("quit")),
             _ => Err(Error::runtime(format!("unhandled effect: {effect:?}"))),
         }
@@ -83,7 +98,8 @@ impl TestApp {
 impl UserData for TestApp {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method_mut("open", |_, this, path: PathBuf| {
-            this.app.open(path);
+            let effect = this.app.open(path);
+            this.apply(effect)?;
             this.runtime.scene.refresh();
             Ok(())
         });
@@ -129,11 +145,12 @@ impl UserData for TestApp {
                 state.sessions[i].title = row.get("title")?;
             }
             let (mut app, first) = App::restore(state);
+            app.shell_first = this.app.shell_first;
             app.keymap = std::mem::take(&mut this.app.keymap);
             app.panels = std::mem::take(&mut this.app.panels);
             this.app = app;
             if !rows.is_empty() {
-                this.runtime.update(&mut this.app, Msg::Command(first));
+                this.dispatch(first)?;
             }
             Ok(())
         });
@@ -342,6 +359,7 @@ fn load_spec(path: &Path) -> Result<(TestApp, Table)> {
     let lua = &config.runtime.lua;
     let suite: Table = lua.globals().get::<Function>("require")?.call("test")?;
     let mut app = App::default();
+    app.shell_first = config.shell_first;
     app.keymap = config.keymap;
     app.panels = config.panels;
     Ok((

@@ -1,0 +1,55 @@
+local t = require("test")
+local conversation = require("naive.conversation")
+
+naive.g.default_tab = "shell"
+
+t.describe("Shell-first sessions", function()
+  t.it("appends one agent after three shells and keeps their numbers", function(app)
+    app:open("/work")
+    t.eq("Shell", conversation.title(app:current()))
+    local shells = {}
+    for i = 1, 3 do
+      if i > 1 then app:feed(" c") end
+      shells[i] = app:tab()
+      t.eq(i, shells[i].number)
+      assert(shells[i].terminal)
+    end
+    app:feed(" ac")
+    t.eq({ number = 4, name = "" }, app:tab())
+    assert(not app:current().shell_only)
+    app:draft("keep this")
+    app:feed(" l")
+    t.eq(shells[3], app:tab())
+    for i = 1, 3 do
+      app:feed(" " .. i)
+      t.eq(shells[i], app:tab())
+      app:feed(" ac")
+      t.eq(4, app:tab().number)
+    end
+    app:feed(" ]")
+    t.eq(shells[1], app:tab())
+    app:feed(" [")
+    app:feed(" X")
+    assert(app:current().shell_only)
+    t.eq(shells[1], app:tab())
+    app:feed(" ac")
+    t.eq("keep this", app:current().preview)
+  end)
+
+  t.it("splits the first shell and restores its selected pane across sessions", function(app)
+    app:open("/work")
+    local first = app:tab()
+    app:panes(100, 24)
+    app:feed(" wv")
+    local right = app:tab()
+    assert(right.terminal and right.terminal ~= first.terminal)
+    t.eq(1, right.number)
+    local panes = app:panes(100, 24)
+    assert(panes[3].focused)
+    app:open("/other")
+    assert(app:tab().terminal ~= right.terminal)
+    app:open("/work")
+    t.eq(right, app:tab())
+    t.eq(panes, app:panes(100, 24))
+  end)
+end)

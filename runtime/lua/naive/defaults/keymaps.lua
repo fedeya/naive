@@ -25,6 +25,7 @@ map("n", "<leader>r", pickers.requests)
 
 naive.g.which_key_groups = { ["<leader>w"] = "Windows", ["<leader>a"] = "Agent" }
 
+map("n", "<leader>ac", naive.tabs.agent, { desc = "Open agent tab" })
 map("n", "<leader>aa", pickers.options)
 map("n", "<leader>ag", pickers.agent)
 map("n", "<leader>am", function() pickers.options("model") end, { desc = "Model" })

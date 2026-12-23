@@ -4,26 +4,37 @@ Naive runs interactive programs in splits or full screen inside the TUI. Each ha
 
 ## Work in tabs
 
-Try this while editing a draft. Press `Ctrl-a c`, start a dev server, and press `Ctrl-a c` again to run tests. Press `Ctrl-a 1` to return to your draft. The server keeps running. Switch sessions with `Ctrl-a Space` and come back to the same tabs. Without a session, the first tab is Home and new shells start in the launch directory.
+By default, sessions start in the agent tab. Try this while editing a draft. Press `Ctrl-a c`, start a dev server, and press `Ctrl-a c` again to run tests. Press `Ctrl-a 1` to return to your draft. The server keeps running. Switch sessions with `Ctrl-a Space` and come back to the same tabs. Without a session, the first tab is Home and new shells start in the launch directory.
+
+To start with a shell, add this setting to `init.lua`.
+
+```lua
+naive.g.default_tab = "shell" -- default: "agent"
+```
+
+Choose a project with `Ctrl-a n`. Your first shell is tab 1. Press `Ctrl-a c` twice, then `Ctrl-a a c` to open the agent in tab 4. The shells keep their numbers and processes. Press `Ctrl-a a c` again from any tab to focus the same prompt.
+
+This setting applies to empty sessions. Saved conversations, drafts, side chats and sessions with an explicit provider open in the agent. With a custom checkout, Naive waits for the working directory before starting the shell.
 
 | Default keys | Action |
 |---|---|
 | `Ctrl-a c` | Start an independent shell in a new tab. |
-| `Ctrl-a 1` … `Ctrl-a 9` | Select a tab by number. Tab 1 holds the original workspace. |
+| `Ctrl-a 1` … `Ctrl-a 9` | Select a tab by number. |
+| `Ctrl-a a c` | Open or focus the agent prompt in this session. |
 | `Ctrl-a l` | Switch to the last tab. |
 | `Ctrl-a [` / `Ctrl-a ]` | Cycle through all tabs, including those beyond 9. |
 | `Ctrl-a %` / `Ctrl-a "` | Start a fresh shell on the right or below. From the composer this splits the conversation. In a terminal tab, `Ctrl-a w v` and `Ctrl-a w s` also start fresh shells. |
 | `Ctrl-a w h/j/k/l` | Move left, down, up or right, including from a running program. |
 | `Ctrl-a z` | Zoom or restore the focused pane. |
 | `Ctrl-a ,` | Rename the tab. Submit an empty name for the automatic title. |
-| `Ctrl-a X` | Close the terminal tab and leave its processes running. Resume one with `Ctrl-a o`. |
+| `Ctrl-a X` | Close a tab. Resume hidden programs with `Ctrl-a o`. Closing the agent tab keeps the conversation and draft. |
 | `Ctrl-a b` / `Ctrl-a B` | Toggle the default sidebar or the tab bar across sessions. |
 
-These are leader mappings. In normal mode you can use `Space` in place of `Ctrl-a`. The command line also offers `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
+These are leader mappings. In normal mode you can use `Space` in place of `Ctrl-a`. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
 
-The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. A tab with one visible terminal uses the entire pane. Splits include a control bar for each program. Use `exit` to end a shell. Exiting the last program removes its tab. Detaching preserves the tabs, processes and layout until the background workspace stops.
+The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. A tab with one visible terminal uses the entire pane. Splits include a control bar for each program. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 
-Opening a tab or a fresh split from a full-screen program gives the existing program its own tab. `F12` takes you back to the original workspace from a terminal tab and can return to the latest terminal.
+Opening a tab or a fresh split from a full-screen program gives the existing program its own tab. `F12` switches between the workspace and the latest terminal. In a session with only shells, it switches to the previous tab.
 
 ## Edit alongside the agent
 
@@ -128,7 +139,7 @@ naive.keymap.set("n", "<leader>E", function()
 end, { desc = "New editor tab" })
 ```
 
-The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal API. In an action callback, use `naive.tabs.current()` and `naive.tabs.count()` to read the selected number and total. The same namespace provides `select(2)`, `last()`, `next()`, `previous()`, `rename("server")`, `close()` and `toggle_bar()`. To hide the sidebar at startup set `naive.g.hide_sidebar = true`.
+The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal API. In an action callback, use `naive.tabs.current()` and `naive.tabs.count()` to read the selected number and total. Use `naive.tabs.is_terminal()` to check the tab type and `naive.tabs.agent()` to open the prompt. The same namespace provides `select(2)`, `last()`, `next()`, `previous()`, `rename("server")`, `close()` and `toggle_bar()`. To hide the sidebar at startup set `naive.g.hide_sidebar = true`.
 
 Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
 

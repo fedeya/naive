@@ -130,6 +130,7 @@ async fn run(
         writer,
     } = local;
     app.keymap = config.keymap;
+    app.shell_first = config.shell_first;
     app.panels = config.panels;
     app.title_model = config.title_model;
     app.default_backend = config.backends.default.clone();

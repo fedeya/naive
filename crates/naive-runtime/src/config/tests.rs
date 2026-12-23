@@ -143,6 +143,7 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
     for bad in [
         r#"naive.g.mapleader = """#,
         r#"naive.g.mapleader = "xx""#,
+        r#"naive.g.default_tab = "foo""#,
         r#"naive.g.prefix = "a""#,
         r#"naive.g.prefix = "<C-i>""#,
         r#"naive.g.prefix = "<C-c>""#,

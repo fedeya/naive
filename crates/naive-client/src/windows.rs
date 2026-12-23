@@ -502,7 +502,7 @@ impl App {
     }
 
     pub(crate) fn remember_window(&mut self, id: WindowId) {
-        let home = self.tab_number() == 1;
+        let home = !self.in_terminal_tab();
         let Some(group) = self.windows.group_mut(self.active, id) else {
             return;
         };
@@ -545,7 +545,7 @@ impl App {
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
         let id = self.panel();
-        let home = self.tab_number() == 1;
+        let home = !self.in_terminal_tab();
         let group = self
             .windows
             .group_mut(self.active, id)

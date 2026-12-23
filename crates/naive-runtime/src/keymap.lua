@@ -1,7 +1,7 @@
 -- Record edits in order. Rust expands <leader> once init.lua returns.
 ---@alias Naive.KeyEdit { [1]: string, [2]: Naive.Mapping?, [3]: string? }
----@type {mapleader: string, prefix?: string}, Naive.KeyEdit[]?
-local settings, edits = { mapleader = ..., prefix = "<C-a>" }, {}
+---@type {mapleader: string, default_tab: string, prefix?: string}, Naive.KeyEdit[]?
+local settings, edits = { mapleader = ..., default_tab = "agent", prefix = "<C-a>" }, {}
 ---@type table<function, string>?
 local labels = {}
 ---@param mode "n"

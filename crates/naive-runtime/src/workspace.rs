@@ -175,7 +175,7 @@ impl Scene {
             .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
         let render: Function = ui.get::<Function>("root")?.call(())?;
-        let root: Table = if app.tab_number() > 1 {
+        let root: Table = if app.in_terminal_tab() {
             ui.get::<Function>("terminal_tab")?.call(ctx)?
         } else {
             render.call(ctx)?
@@ -699,6 +699,7 @@ pub(super) fn lend<R>(
         })?;
         lent.set("sessions", sessions)?;
         lent.set("tab", app.tab_number())?;
+        lent.set("terminal_tab", app.in_terminal_tab())?;
         lent.set("count", app.tab_count())?;
         lent.set(
             "turns",
@@ -715,6 +716,7 @@ pub(super) fn lend<R>(
         let result = call();
         lent.set("sessions", Value::Nil)?;
         lent.set("tab", Value::Nil)?;
+        lent.set("terminal_tab", Value::Nil)?;
         lent.set("count", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
@@ -775,6 +777,7 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("uuid", s.uuid.to_string())?;
     item.set("parent", s.parent.map(|id| id.index() + 1))?;
     item.set("active", active)?;
+    item.set("shell_only", app.shell_only(s.id))?;
     item.set("visited", app.visited(s.id))?;
     item.set("updated_at", s.updated_at)?;
     if active {

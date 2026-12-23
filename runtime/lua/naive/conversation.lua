@@ -28,7 +28,7 @@ end
 ---@return string
 function M.title(session)
   return session.title or (session.saved and "Saved session")
-    or session.preview or "New session"
+    or session.preview or (session.shell_only and "Shell" or "New session")
 end
 
 ---@param backend string

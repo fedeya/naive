@@ -67,7 +67,7 @@ pub fn render(
         area
     };
     workspace(frame, app, layout, editors, body, &mut hits, transcripts);
-    let single_terminal = app.tab_number() > 1
+    let single_terminal = app.in_terminal_tab()
         && hits
             .panels
             .iter()
@@ -805,7 +805,7 @@ fn status_details(
     {
         detail(&panel.title, palette.fg("muted"));
     }
-    if app.tab_number() > 1
+    if app.in_terminal_tab()
         && let Some(session) = app.current()
     {
         if session

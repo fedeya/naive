@@ -28,12 +28,13 @@ pub enum TerminalPlacement {
     Split(TerminalSplit),
     NewSplit(TerminalSplit),
     Tab,
+    FirstTab,
     Resume(ResourceId, Option<TerminalSplit>),
 }
 
 impl TerminalPlacement {
     pub(crate) fn fresh(self) -> bool {
-        matches!(self, Self::Tab | Self::NewSplit(_))
+        matches!(self, Self::Tab | Self::FirstTab | Self::NewSplit(_))
     }
 }
 
@@ -110,7 +111,7 @@ impl App {
             return placement;
         };
         if !self.focus_terminal_tab(resource) {
-            self.new_terminal_tab(resource);
+            self.new_terminal_tab(resource, false);
         }
         if let TerminalPlacement::NewSplit(mut split) = placement {
             let windows = self.mount_tab(area);
@@ -136,7 +137,7 @@ impl App {
                     .position(|t| t.resource == id)
                     .ok_or("Terminal has exited")?,
             ),
-            Tab | NewSplit(_) => None,
+            Tab | FirstTab | NewSplit(_) => None,
             _ => self.terminals.iter().position(|t| t.spec == spec),
         };
         let resource = existing
@@ -160,8 +161,8 @@ impl App {
             let bounds = self.attach_terminal(split, resource)?;
             self.mode = Mode::Terminal;
             bounds
-        } else if placement == Tab {
-            self.new_terminal_tab(resource);
+        } else if matches!(placement, Tab | FirstTab) {
+            self.new_terminal_tab(resource, placement == FirstTab);
             None
         } else {
             fullscreen = !self.focus_terminal_tab(resource);

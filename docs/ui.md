@@ -364,7 +364,7 @@ ui.root(function(ctx)
 end)
 ```
 
-The first tab uses `ui.root`. The [terminal tabs](terminal.md#work-in-tabs) use `ui.terminal_tab(ctx)`. The bundled layout places a single `{ kind = "tab" }` node between the sidebar and status line. This node mounts the current tab's split tree. To give all terminal tabs the entire content area, set `naive.ui.terminal_tab = function() return { kind = "tab" } end`.
+The agent tab and Home use `ui.root` regardless of tab number. The [terminal tabs](terminal.md#work-in-tabs) use `ui.terminal_tab(ctx)`. The bundled layout places a single `{ kind = "tab" }` node between the sidebar and status line. This node mounts the current tab's split tree. To give all terminal tabs the entire content area, set `naive.ui.terminal_tab = function() return { kind = "tab" } end`.
 
 Lua controls the placement and lifetime of the standalone terminal view above. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
 

@@ -1,6 +1,7 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
 ---@field tab? integer
+---@field terminal_tab? boolean
 ---@field count? integer
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
@@ -135,12 +136,16 @@ function naive.terminals.open(opts)
 end
 
 naive.tabs = {}
-for _, action in ipairs({ "last", "close", "toggle_bar" }) do
+for _, action in ipairs({ "last", "close", "toggle_bar", "agent" }) do
   naive.tabs[action] = function() request("tab", { action = action }) end
 end
 ---@param number integer
 function naive.tabs.select(number)
   request("tab", { action = "select", number = number })
+end
+function naive.tabs.is_terminal()
+  assert(lent.tab, "call from an action callback")
+  return lent.terminal_tab
 end
 function naive.tabs.current() return (assert(lent.tab, "call from an action callback")) end
 function naive.tabs.count() return (assert(lent.count, "call from an action callback")) end

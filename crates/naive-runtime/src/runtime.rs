@@ -392,6 +392,10 @@ impl Runtime {
 
     fn checkout_hook(&mut self, app: &mut App, hook: &str, id: SessionId) -> mlua::Result<Effect> {
         let Some(callback) = self.checkouts.get::<Option<Function>>(hook)? else {
+            // A shell needs its checkout before the first prompt.
+            if hook == "on_create" && app.wants_shell(id) && app.begin_setup(id) {
+                return self.prepare(app, id);
+            }
             return Ok(Effect::None);
         };
         self.call(app, callback, id.index() + 1)
@@ -669,6 +673,7 @@ impl Runtime {
                 return Err(mlua::Error::runtime("A tab action must run on its own"));
             }
             match tab.get::<String>("action")?.as_str() {
+                "agent" => return Ok(app.open_agent_tab()),
                 "select" => app.select_tab(tab.get("number")?),
                 "last" => app.last_tab(),
                 "toggle_bar" => app.toggle_tab_bar(),

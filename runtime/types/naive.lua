@@ -13,6 +13,7 @@
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string
+---@field default_tab "agent"|"shell"
 ---@field prefix? string Global Ctrl chord, or nil to disable.
 ---@field backend string
 ---@field title_model? string
@@ -39,6 +40,7 @@
 ---@field open fun(path: string)
 
 ---@class Naive.Session
+---@field shell_only boolean
 ---@field id Naive.SessionId
 ---@field uuid string Stable UUIDv7 across clients and restarts.
 ---@field parent? Naive.SessionId Direct parent in this client.
@@ -137,6 +139,8 @@
 ---@field decline fun()
 
 ---@class Naive.Tabs
+---@field agent fun()
+---@field is_terminal fun(): boolean
 ---@field current fun(): integer
 ---@field count fun(): integer
 ---@field toggle_bar fun()

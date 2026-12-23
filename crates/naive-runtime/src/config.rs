@@ -18,6 +18,7 @@ pub struct Config {
     pub keymap: Keymap,
     pub panels: Panels,
     pub title_model: Option<String>,
+    pub shell_first: bool,
 }
 
 pub enum Source {
@@ -157,7 +158,17 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         }
         appearance.inactive_dim = dim;
     }
+    let shell_first = match settings.get::<String>("default_tab")?.as_str() {
+        "agent" => false,
+        "shell" => true,
+        _ => {
+            return Err(mlua::Error::runtime(
+                "naive.g.default_tab must be 'agent' or 'shell'",
+            ));
+        }
+    };
     Ok(Config {
+        shell_first,
         backends: naive_backend::Registry::finish(&lua)?,
         runtime,
         appearance,

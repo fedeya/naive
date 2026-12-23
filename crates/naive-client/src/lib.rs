@@ -253,6 +253,7 @@ pub struct App {
     terminal_revision: u64,
     terminal_fullscreen: bool,
     tab_bar_hidden: bool,
+    pub shell_first: bool,
     pub default_backend: String,
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
@@ -411,7 +412,11 @@ impl App {
                 match result {
                     Ok(directory) => {
                         self.workspace.place(session, directory, project);
-                        self.send_queued(session)
+                        if self.active == Some(session) && self.wants_shell(session) {
+                            self.start_shell(session)
+                        } else {
+                            self.send_queued(session)
+                        }
                     }
                     Err(reason) => {
                         self.fail_setup(session, reason);
@@ -1116,10 +1121,32 @@ impl App {
         self.mode = Mode::Normal;
         self.restore_terminal_tab();
         self.notice = self.read_only(id).then(|| state::IN_USE.into());
-        if let Some(error) = self
-            .active
-            .and_then(|id| self.offline.get(self.backend(id)))
-        {
+        if self.wants_shell(id) {
+            return self.start_shell(id);
+        }
+        if self.shell_only(id) {
+            return Effect::None;
+        }
+        self.ensure_workspace_tab();
+        self.connect_agent(id)
+    }
+
+    fn start_shell(&self, id: SessionId) -> Effect {
+        let session = self.workspace.get(id).unwrap();
+        if session.setup.is_some() {
+            return Effect::None;
+        }
+        Effect::Terminal(
+            TerminalSpec {
+                cwd: session.directory.clone(),
+                argv: Vec::new(),
+            },
+            TerminalPlacement::FirstTab,
+        )
+    }
+
+    fn connect_agent(&mut self, id: SessionId) -> Effect {
+        if let Some(error) = self.offline.get(self.backend(id)) {
             self.notice = Some(error.clone());
             return Effect::None;
         }
@@ -1142,8 +1169,12 @@ impl App {
             Command::ToggleTerminal => {
                 if self.terminals.is_empty() {
                     self.notify("No running terminal".into());
-                } else if !self.terminal_fullscreen && self.tab_number() > 1 {
-                    self.select_tab(1);
+                } else if !self.terminal_fullscreen && self.in_terminal_tab() {
+                    if let Some(number) = self.workspace_tab() {
+                        self.select_tab(number);
+                    } else {
+                        self.last_tab();
+                    }
                 } else if self.terminal_fullscreen
                     || !self.focus_terminal_tab(self.terminals[0].resource)
                 {

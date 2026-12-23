@@ -41,6 +41,7 @@ add("instructions", naive.tools.show_instructions, "Inspect Naive agent instruct
 
 local tabs = require("naive.tabs")
 add("tabnew", tabs.new, "New shell tab")
+add("chat", naive.tabs.agent, "Open agent tab")
 add("tabnext", naive.tabs.next, "Next tab")
 add("tabprev", naive.tabs.previous, "Previous tab")
 add("tablast", naive.tabs.last, "Last tab")
