@@ -118,7 +118,35 @@ for i, dot in ipairs({ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "
   frames[i] = { ui.span(dot, "accent") }
 end
 
+---@type Naive.TranscriptProjection
+local function render(turn)
+  local blocks = { ui.item(turn.prompt) }
+  for _, item in ipairs(turn.items) do blocks[#blocks + 1] = ui.item(item) end
+  return blocks
+end
+
+-- The native identity layout can skip building Lua metadata altogether.
+local versions = setmetatable({}, { __mode = "k" })
+local serial = 0
+local function invalidate()
+  versions = setmetatable({}, { __mode = "k" })
+end
+
+local function version(fn)
+  if fn == render then return nil end
+  if not versions[fn] then
+    serial = serial + 1
+    versions[fn] = serial
+  end
+  return versions[fn]
+end
+
+local views = require("naive.defaults.verbosity")
+views.full = render
+
 return {
+  views = views,
+  render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   blocks = blocks, gutter = 2,
   spinner = { interval = 90, frames = frames },

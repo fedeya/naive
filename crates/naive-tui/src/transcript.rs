@@ -1,5 +1,7 @@
 //! Terminal rows are disposable. The client remembers a position inside an
 //! item, so wrapping at a different width never changes what the user selected.
+mod projection;
+use projection::Projection;
 use std::collections::{BTreeSet, HashMap};
 
 use naive_client::{
@@ -22,8 +24,15 @@ use crate::{
 
 #[derive(Default)]
 pub struct Transcripts {
-    layouts: HashMap<(SessionId, u16), Layout>,
+    layouts: HashMap<LayoutKey, (Layout, Projection)>,
     animation: Option<(RunId, Instant)>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct LayoutKey {
+    session: SessionId,
+    width: u16,
+    custom: Option<(WindowId, u64)>,
 }
 
 #[derive(Default)]
@@ -48,6 +57,7 @@ struct Row {
 }
 
 enum Part {
+    Fold,
     Tool,
     Output { last: bool },
     Gap,
@@ -429,9 +439,10 @@ impl Layout {
         width: usize,
         expanded: &BTreeSet<Anchor>,
         ui: &impl Workspace,
+        projection: &Projection,
     ) -> (Rows<'_>, &BTreeSet<Anchor>) {
         for &header in expanded {
-            let item = &session.turns[header.turn].items[header.item - 1];
+            let item = &session.turns[header.turn].items[projection.source(header).item - 1];
             let cached = self.bodies.entry(header).or_default();
             cached.used = true;
             if cached.revision != item.revision {
@@ -487,7 +498,7 @@ impl Transcripts {
     }
 
     pub fn finish_frame(&mut self) {
-        self.layouts.retain(|_, layout| {
+        self.layouts.retain(|_, (layout, _)| {
             layout
                 .bodies
                 .retain(|_, body| std::mem::take(&mut body.used));
@@ -513,20 +524,45 @@ impl Transcripts {
             return None;
         }
         let session = app.current()?;
-        let layout = self.layouts.entry((session.id, outer.width)).or_default();
-        if !layout.used {
-            layout.refresh(session, outer.width, ui);
-        }
-        if layout.rows.is_empty() {
-            return None;
-        }
         let state = app.panels.window(window);
         let empty = BTreeSet::new();
         let expanded = state.map_or(&empty, |v| &v.expanded);
-        let (rows, tools) = layout.project(session, area.width.into(), expanded, ui);
+        let custom = ui.transcript_view(window).map(|version| (window, version));
+        let key = LayoutKey {
+            session: session.id,
+            width: outer.width,
+            custom,
+        };
+        let (layout, projection) = self.layouts.entry(key).or_default();
+        if !layout.used {
+            if custom.is_some() {
+                if layout.history != session.history_revision {
+                    *layout = Layout {
+                        history: session.history_revision,
+                        ..Layout::default()
+                    };
+                    *projection = Projection::default();
+                }
+                projection.refresh(layout, session, window, outer.width, expanded, ui);
+            } else {
+                layout.refresh(session, outer.width, ui);
+            }
+        }
+        if layout.visible_rows().is_empty() {
+            return None;
+        }
+        let open: BTreeSet<_> = expanded
+            .iter()
+            .filter(|a| !a.is_display())
+            .filter_map(|a| projection.slot(*a))
+            .filter(|a| layout.tools.contains(a))
+            .collect();
+        let (rows, tools) = layout.project(session, area.width.into(), &open, ui, projection);
         let bottom = rows.len.saturating_sub(area.height.into());
         let position = app.view_anchor(window, session.id);
-        let top = position.map_or(bottom, |p| rows.position(p).min(bottom));
+        let top = position.map_or(bottom, |p| {
+            rows.position(projection.position(p)).min(bottom)
+        });
         let first = rows.get(top).anchor;
         let last = rows
             .get((top + usize::from(area.height)).min(rows.len) - 1)
@@ -545,15 +581,15 @@ impl Transcripts {
             Command::Block {
                 window,
                 session: session.id,
-                target,
+                target: projection.source(target),
                 toggle,
-                top,
+                top: projection.source(top),
             }
         };
         let read = |start: usize| Command::Read {
             window,
             session: session.id,
-            anchor: (start < bottom).then(|| rows.get(start).anchor),
+            anchor: (start < bottom).then(|| projection.source(rows.get(start).anchor)),
         };
         let scroll = Scroll {
             area: outer,
@@ -584,6 +620,7 @@ impl Transcripts {
 
         let selected = state
             .and_then(|v| v.block)
+            .and_then(|a| projection.slot(a))
             .filter(|a| *a >= header(first) && *a <= last)
             .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
         // The row before the header and the row after the body belong to
@@ -620,18 +657,18 @@ impl Transcripts {
             }
             let row = rows.get(top + index);
             let label = row.line.text.as_str();
-            let item = row
-                .anchor
+            let source = projection.source(row.anchor);
+            let item = source
                 .item
                 .checked_sub(1)
-                .map(|i| &session.turns[row.anchor.turn].items[i]);
+                .and_then(|i| session.turns[source.turn].items.get(i));
             let mut content = rect;
             if let Part::Output { last } = row.part {
                 let guide = if last { " ╰ " } else { " │ " };
                 frame.render_widget(guide.fg(palette.fg("muted")), content);
                 content.x += 3;
                 content.width -= 3;
-            } else if !matches!(row.part, Part::Tool | Part::Gap) {
+            } else if !matches!(row.part, Part::Tool | Part::Gap | Part::Fold) {
                 let style = if item.is_none_or(|i| i.info.kind == "prompt") {
                     &theme.prompt
                 } else {
@@ -654,13 +691,23 @@ impl Transcripts {
                 content.width = geometry.width;
             }
             let summary;
-            let mut line = if let Some(item) =
-                item.filter(|i| i.info.is_tool() && row.anchor.offset == 0)
-            {
+            let mut line = if let Part::Fold = row.part {
+                if state.is_some() {
+                    hits.targets.push((rect, block(row.anchor, true)));
+                }
+                let icon = if expanded.contains(&source) {
+                    "▾ "
+                } else {
+                    "▸ "
+                };
+                let mut line = palette.line(projection.summary(row.anchor));
+                line.spans.insert(0, icon.fg(palette.fg("muted")));
+                line
+            } else if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
                 if state.is_some() && item.is_foldable() {
                     hits.targets.push((rect, block(row.anchor, true)));
                 }
-                summary = ui.transcript_summary(item, expanded.contains(&row.anchor), area.width);
+                summary = ui.transcript_summary(item, open.contains(&row.anchor), area.width);
                 match &summary {
                     Some(spans) => palette.line(spans),
                     None => Line::from(label.fg(palette.fg("warning"))),
@@ -898,7 +945,7 @@ mod tests {
             "▸ Thought for 12s"
         );
         let expanded = layout.tools.clone();
-        let (rows, _) = layout.project(session, 10, &expanded, &ui);
+        let (rows, _) = layout.project(session, 10, &expanded, &ui, &Projection::default());
         assert_eq!(rows.get(5).line.text, "Done");
     }
 

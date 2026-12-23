@@ -138,19 +138,22 @@ function M.delete()
   end)
 end
 
--- Cycle in creation order, without the settled ones.
+-- Cycle through open sessions in sidebar order.
 ---@param step 1|-1
 local function cycle(step)
-  ---@type Naive.Session[], integer?
-  local sessions, position = {}, nil
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active or session.stage ~= "settled" then
+  local sessions, settled = M.split(naive.sessions.list())
+  -- An active settled session appears below the open ones.
+  for _, session in ipairs(settled) do
+    if session.active then
       sessions[#sessions + 1] = session
-      if session.active then position = #sessions end
+      break
     end
   end
-  if position and #sessions > 1 then
-    naive.sessions.focus(sessions[(position - 1 + step) % #sessions + 1].id)
+  if #sessions < 2 then return end
+  for i, session in ipairs(sessions) do
+    if session.active then
+      return naive.sessions.focus(sessions[(i - 1 + step) % #sessions + 1].id)
+    end
   end
 end
 

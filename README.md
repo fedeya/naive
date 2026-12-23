@@ -107,7 +107,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
 | `<leader>D` | Delete the session after confirming. |
-| `[s` / `]s` | Move to the previous or next session in creation order, skipping settled ones. |
+| `[s` / `]s` | Move to the previous or next session in sidebar order, skipping settled ones. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
 | `Ctrl-u` / `Ctrl-d` | Scroll the focused transcript up or down three rows at a time. |
@@ -203,6 +203,8 @@ require("naive.defaults").setup { sidebar = false }
 The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same [draft input API](docs/ui.md#draft-inputs) as plugins. Try `cargo run --locked -- --config examples/composer.lua`. Open a session, press `i`, type a draft and press `Ctrl-r` to add a review prefix. Only `Enter` sends it to your configured backend.
 
 Change [colors and message layout](docs/ui.md#colors-and-message-layout) from `init.lua`. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
+
+Type `:set verbosity=compact` to group consecutive successful tool calls, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](docs/transcript.md#choosing-which-blocks-to-show) in Lua.
 
 Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 

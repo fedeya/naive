@@ -1254,3 +1254,240 @@ fn expanded_search_shows_grouped_hits_and_collapses_to_one_header() {
     assert!(folded.contains("42ms"));
     assert!(!folded.contains("src/lib.rs"));
 }
+
+fn projected_screen(source: &str) -> Screen {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("init.lua");
+    std::fs::write(&file, source).unwrap();
+    let config = Source::Explicit(file).load().unwrap();
+    let mut screen = Screen::new();
+    screen.runtime = config.runtime;
+    screen.app.keymap = config.keymap;
+    screen
+}
+
+fn add_call(screen: &mut Screen, run: naive_client::RunId, id: &str) {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
+    let change = Change::Item(ItemSnapshot {
+        id: id.into(),
+        info: ItemInfo {
+            kind: "command".into(),
+            status: ItemStatus::Completed,
+            title: format!("Read {id}"),
+            data: Default::default(),
+        },
+        text: Some(format!("body-{id}")),
+    });
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn { run, change }),
+    );
+}
+
+#[test]
+fn example_cycles_projections_while_streaming_and_keeps_source_folds() {
+    let mut screen = projected_screen(include_str!("../../../../examples/transcript.lua"));
+    let run = screen.start("Inspect");
+    add_call(&mut screen, run, "alpha");
+    assert!(screen.render(120).1.join("").contains("Read alpha"));
+    add_call(&mut screen, run, "beta");
+    let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("▸ 2 tool calls") && !text.contains("Read alpha"),
+        "{text}"
+    );
+    screen.keys("gg");
+    screen.keys("]i");
+    screen.keys("za");
+    screen.keys("j");
+    screen.keys("za");
+    add_call(&mut screen, run, "gamma");
+    let text = screen.render(96).1.join("");
+    assert!(
+        text.contains("▾ 3 tool calls") && text.contains("body-alpha"),
+        "{text}"
+    );
+    screen.keys("k");
+    screen.keys("za");
+    let text = screen.render(120).1.join("");
+    assert!(text.contains("▸ 3 tool calls") && !text.contains("body-alpha"));
+    screen.keys(" v");
+    let text = screen.render(120).1.join("");
+    assert!(text.contains("Inspect") && !text.contains("alpha") && !text.contains("tool calls"));
+    screen.keys(" v");
+    let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("body-alpha") && text.contains("Read beta"),
+        "{text}"
+    );
+}
+
+#[test]
+fn equal_splits_project_independently_and_reordered_items_keep_their_identity() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        local calls = 0
+        local function custom(turn, view)
+          calls = calls + 1
+          assert(turn.items[1].text == nil)
+          return {
+            ui.text("Projection " .. calls, {key = "note"}),
+            ui.fold { key = "outer", summary = {ui.span("Outer")}, children = {
+              ui.fold { key = "inner", summary = "Inner", children = {
+                ui.item(turn.items[2]), ui.item(turn.items[1]),
+              }},
+            }},
+          }
+        end
+        naive.keymap.set("n", "<leader>v", naive.transcript.invalidate)
+        require("naive.defaults").setup {
+          sidebar = false,
+          transcript = function(ctx)
+            if not ctx.session then return nil end
+            return ui.row {
+              ui.window {key = "summary", resource = ctx.session.conversation, render = custom},
+              ui.window {key = "full", resource = ctx.session.conversation},
+            }
+          end,
+        }
+    "#,
+    );
+    let run = screen.start("Inspect");
+    add_call(&mut screen, run, "alpha");
+    add_call(&mut screen, run, "beta");
+    let (hits, lines) = screen.render(120);
+    let text = lines.join("");
+    assert_eq!(text.matches("Read alpha").count(), 1, "{text}");
+    assert_eq!(text.matches("Inspect").count(), 1);
+    let (rect, _) = hits
+        .targets
+        .iter()
+        .find(|(_, cmd)| {
+            matches!(cmd, Command::Block { target, toggle: true, .. } if target.is_display())
+        })
+        .unwrap();
+    screen.event(
+        &hits,
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    screen.keys("j");
+    screen.keys("za");
+    screen.keys("j");
+    screen.keys("za");
+    let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("Projection 1") && text.contains("▾ Inner"),
+        "{text}"
+    );
+    assert!(
+        text.contains("body-beta") && !text.contains("body-alpha"),
+        "{text}"
+    );
+    assert_eq!(text.matches("Read alpha").count(), 2);
+    screen.keys(" v");
+    assert!(screen.render(120).1.join("").contains("Projection 2"));
+}
+
+#[test]
+fn empty_and_invalid_projections_are_local_to_a_turn() {
+    let mut screen = projected_screen(
+        r#"
+        require("naive.defaults").setup { sidebar = false }
+        local ui = naive.ui
+        naive.transcript.render = function(turn)
+          if #turn.items == 0 then return {} end
+          if #turn.items == 2 then return ui.item(turn.prompt) end
+          if #turn.items == 3 then error("Projection failed") end
+          return {ui.item(turn.prompt), ui.item(turn.prompt)}
+        end
+    "#,
+    );
+    let run = screen.start("Inspect");
+    assert!(!screen.render(120).1.join("").contains("Inspect"));
+    add_call(&mut screen, run, "alpha");
+    let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("Duplicate transcript") && text.contains("Read alpha"),
+        "{text}"
+    );
+    assert_eq!(text.matches("Inspect").count(), 1);
+    add_call(&mut screen, run, "beta");
+    assert!(screen.render(120).1.join("").contains("Expected an array"));
+    add_call(&mut screen, run, "gamma");
+    let text = screen.render(120).1.join("");
+    assert!(
+        text.contains("Projection failed") && text.contains("Read gamma"),
+        "{text}"
+    );
+}
+
+#[test]
+fn scrolling_to_a_display_key_survives_expansion_and_updates_to_a_later_turn() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        local finished = 0
+        naive.transcript.render = function(turn)
+          if turn.index == 1 and turn.status == "done" then
+            finished = finished + 1
+            return {
+              ui.item(turn.prompt),
+              ui.fold { key = "history", summary = "History " .. finished,
+                        children = { ui.item(turn.items[1]) } },
+            }
+          end
+          return { ui.item(turn.prompt), ui.text(("line\n"):rep(50), {key = "tail"}) }
+        end
+    "#,
+    );
+    let run = screen.start("First");
+    add_call(&mut screen, run, "alpha");
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Finished(naive_client::Outcome::Completed),
+        }),
+    );
+    screen.render(120);
+    let later = screen.start("Second");
+    screen.keys("gg");
+    let panel = screen.app.panel();
+    for _ in 0..10 {
+        let (hits, _) = screen.render(120);
+        if screen
+            .app
+            .view_anchor(panel, run.session)
+            .is_some_and(|a| a.is_display())
+        {
+            break;
+        }
+        screen.event(&hits, Event::Key(KeyCode::Down.into()));
+    }
+    let top = screen.app.view_anchor(panel, run.session).unwrap();
+    assert!(top.is_display());
+    assert_eq!(screen.app.saved_state().sessions[0].anchor, Some(top));
+    let row = |lines: &[String]| {
+        lines
+            .iter()
+            .position(|line| line.contains("History 1"))
+            .unwrap()
+    };
+    let before = row(&screen.render(120).1);
+    screen.keys("za");
+    add_call(&mut screen, later, "beta");
+    let lines = screen.render(120).1;
+    assert_eq!(row(&lines), before);
+    assert!(lines[before + 1].contains("Read alpha"));
+    assert_eq!(screen.app.view_anchor(panel, run.session), Some(top));
+    screen.keys("za");
+    let lines = screen.render(120).1;
+    assert_eq!(row(&lines), before);
+    assert!(!lines.join("").contains("Read alpha"));
+}
