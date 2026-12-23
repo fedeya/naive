@@ -120,7 +120,7 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
----@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
+---@field surfaces {header: integer, tab_bar?: integer, statusline: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field prefix string

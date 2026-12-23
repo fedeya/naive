@@ -24,7 +24,12 @@ return function(ctx, components, terminal_tab)
       columns[#columns + 1] = sidebar
     end
   end
-  if #main > 0 then columns[#columns + 1] = ui.column(main) end
+  if #main > 0 then
+    if ctx.surfaces.tab_bar then
+      table.insert(main, 1, ui.surface(ctx.surfaces.tab_bar, { height = 1 }))
+    end
+    columns[#columns + 1] = ui.column(main)
+  end
   if not terminal_tab and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
     ---@type Naive.Children
     local panels = { width = 26 }
