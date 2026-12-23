@@ -1,4 +1,4 @@
-//! Replay ACP messages from OpenCode without starting the CLI or using an account.
+//! Replay API and ACP messages from OpenCode without starting the CLI or using an account.
 use super::{Output, Protocol};
 use crate::{Provider, process};
 use naive_core::{
@@ -32,6 +32,10 @@ impl Agent {
 
     fn begin(&mut self, action: Action, steering: bool) -> Value {
         let output = self.protocol.command(action).unwrap();
+        self.handshake(output, steering)
+    }
+
+    fn handshake(&mut self, output: Vec<Output>, steering: bool) -> Value {
         let [
             Output::Process(process::Request::Start(id, spec)),
             Output::Process(process::Request::Send(target, init)),
@@ -223,9 +227,7 @@ fn configure_stream_approve_and_cancel() {
     assert!(turn.requests.is_empty());
 }
 
-#[test]
-fn load_in_original_directory_and_resume_without_replaying_twice() {
-    let mut p = Agent::new();
+fn saved_session() -> (Workspace, naive_core::SessionId) {
     let mut ws = Workspace::default();
     let id = ws.restore(
         "/other".into(),
@@ -237,7 +239,142 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
             ..Default::default()
         },
     );
-    let load = p.begin(ws.load_history(id).unwrap(), true);
+    (ws, id)
+}
+
+fn page_request(output: &[Output], query: &str) -> u64 {
+    let [
+        Output::Process(process::Request::Start(id, spec)),
+        Output::Process(process::Request::Close(closed)),
+    ] = output
+    else {
+        panic!("{output:?}")
+    };
+    assert_eq!(closed, id);
+    assert_eq!(spec.cwd.as_deref(), Some("/other"));
+    assert_eq!(
+        spec.argv,
+        [
+            "opencode",
+            "api",
+            "GET",
+            &format!("/api/session/s/message?{query}"),
+            "--standalone"
+        ]
+    );
+    *id
+}
+
+fn page(p: &mut Protocol, id: u64, data: Value, next: Value) -> Vec<Output> {
+    let response = json!({"data": data, "cursor":{"next":next}});
+    assert!(
+        p.process(id, process::Event::Message(response))
+            .unwrap()
+            .is_empty()
+    );
+    p.process(
+        id,
+        process::Event::Exited(process::Exit {
+            code: Some(0),
+            ..Default::default()
+        }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn pages_end_at_prompts_even_when_a_turn_spans_requests() {
+    let (mut ws, id) = saved_session();
+    let mut p = connect();
+    let first = p.command(ws.load_history(id).unwrap()).unwrap();
+    let request = page_request(&first, "order=desc&limit=3");
+    let more = page(
+        &mut p,
+        request,
+        json!([
+            {"id":"idle","type":"idle","outcome":"succeeded"},
+            {"id":"answer","type":"assistant","content":[{"type":"text","text":"done"}]},
+            {"id":"work","type":"assistant","content":[
+                {"type":"reasoning","text":"plan"},
+                {"type":"tool","name":"bash","id":"a","state":{"status":"completed","input":{"command":"pwd"},
+                "metadata":{"exit":0},"content":[{"type":"text","text":"/other"}]}}
+            ]}
+        ]),
+        json!("older+/="),
+    );
+    let request = page_request(&more, "cursor=older%2B%2F%3D&limit=6");
+    let split = json!([
+        {"id":"u2","type":"user","text":"second"},
+        {"id":"fail","type":"idle","outcome":"failed","error":{"message":"limit"}},
+        {"id":"u1","type":"user","text":"first"}
+    ]);
+    let output = page(&mut p, request, split.clone(), Value::Null);
+    apply(&mut ws, output);
+    let turns = &ws.get(id).unwrap().turns;
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].prompt, "second");
+    let items = &turns[0].items;
+    assert_eq!(items[0].info.kind, "thinking");
+    assert_eq!(items[1].info.kind, "command");
+    assert_eq!(items[1].info.data["command"], "pwd");
+    assert_eq!(items[1].text, "/other");
+    assert_eq!(items[2].text, "done");
+    let older = p.command(ws.load_older(id).unwrap()).unwrap();
+    let request = page_request(&older, "cursor=older%2B%2F%3D&limit=30");
+    apply(&mut ws, page(&mut p, request, split, Value::Null));
+    let turns = &ws.get(id).unwrap().turns;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].prompt, "first");
+    assert_eq!(
+        turns[0].status,
+        Status::Finished(Outcome::Failed("limit".into()))
+    );
+    assert_eq!(turns[1].prompt, "second");
+    assert!(ws.load_older(id).is_none());
+}
+
+#[test]
+fn a_failed_older_page_never_prepends_a_full_replay() {
+    let (mut ws, id) = saved_session();
+    let mut p = connect();
+    let first = p.command(ws.load_history(id).unwrap()).unwrap();
+    let request = page_request(&first, "order=desc&limit=3");
+    apply(
+        &mut ws,
+        page(
+            &mut p,
+            request,
+            json!([{"id":"u","type":"user","text":"latest"}]),
+            json!("older"),
+        ),
+    );
+    let older = p.command(ws.load_older(id).unwrap()).unwrap();
+    let request = page_request(&older, "cursor=older&limit=30");
+    let result = p
+        .process(request, process::Event::Exited(process::Exit::default()))
+        .unwrap();
+    apply(&mut ws, result);
+    assert_eq!(ws.get(id).unwrap().turns.len(), 1);
+    assert!(ws.load_older(id).is_some());
+}
+
+#[test]
+fn load_in_original_directory_and_resume_without_replaying_twice() {
+    let mut p = Agent::new();
+    let (mut ws, id) = saved_session();
+    let output = p.command(ws.load_history(id).unwrap()).unwrap();
+    let request = page_request(&output, "order=desc&limit=3");
+    let fallback = p
+        .protocol
+        .process(
+            request,
+            process::Event::Exited(process::Exit {
+                code: Some(1),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let load = p.handshake(fallback, true);
     assert_eq!(load["method"], "session/load");
     assert_eq!(
         load["params"],
