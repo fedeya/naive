@@ -372,3 +372,68 @@ fn composer_shows_backend_options_without_session_status() {
         assert!(footer.left.is_empty());
     }
 }
+
+#[test]
+fn verbosity_is_local_to_the_ui_and_available_before_connecting() {
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    let panel = window_key(&config.keymap, ":");
+    run(&mut rt, &mut app, panel.clone());
+    filter(&mut rt, &mut app, "set ver");
+    press(&mut rt, &mut app, "<Tab>");
+    assert_eq!(app.float().unwrap().text, "set verbosity=");
+    assert!(shown(&mut rt, &mut app).rows[0].contains("● full"));
+    filter(&mut rt, &mut app, "set verbosity=bad");
+    press(&mut rt, &mut app, "<CR>");
+    assert!(shown(&mut rt, &mut app).rows[0].contains("No matching value"));
+    filter(&mut rt, &mut app, "set verbosity compact");
+    press(&mut rt, &mut app, "<CR>");
+    assert!(app.float().is_none());
+
+    app.default_backend = "codex".into();
+    app.open("/a".into());
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    for (current, next) in [("compact", "minimal"), ("minimal", "full")] {
+        run(&mut rt, &mut app, panel.clone());
+        filter(&mut rt, &mut app, "set verbosity=");
+        let choices = shown(&mut rt, &mut app);
+        assert!(
+            choices
+                .rows
+                .iter()
+                .any(|row| row.contains(&format!("● {current}")))
+        );
+        filter(&mut rt, &mut app, &format!("set verbosity={next}"));
+        press(&mut rt, &mut app, "<CR>");
+        assert!(app.float().is_none());
+    }
+    assert!(
+        rt.lua
+            .load("return naive.transcript.render == naive.transcript.views.full")
+            .eval::<bool>()
+            .unwrap()
+    );
+    assert!(!submit(&mut rt, &mut app).contains_key("verbosity"));
+}
+
+#[test]
+fn backend_verbosity_remains_independent_of_the_transcript() {
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/a".into());
+    let options = vec![spec(
+        "verbosity",
+        vec![choice("low", vec![]), choice("high", vec![])],
+    )];
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), options));
+    for setting in ["agent.verbosity=high", "verbosity=compact"] {
+        run(&mut rt, &mut app, window_key(&config.keymap, ":"));
+        filter(&mut rt, &mut app, &format!("set {setting}"));
+        press(&mut rt, &mut app, "<CR>");
+        assert!(app.float().is_none());
+    }
+    assert_eq!(submit(&mut rt, &mut app)["verbosity"], "high");
+}
