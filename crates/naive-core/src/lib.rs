@@ -9,7 +9,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub use turn::*;
 pub use uuid::Uuid;
 
-const HISTORY_PAGE: usize = 50;
+const HISTORY_PAGE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionId(usize);
@@ -547,6 +547,10 @@ impl Workspace {
     }
 
     pub fn load_older(&mut self, id: SessionId) -> Option<Action> {
+        self.load_older_page(id, HISTORY_PAGE)
+    }
+
+    pub fn load_older_page(&mut self, id: SessionId, limit: usize) -> Option<Action> {
         let s = self.sessions.get_mut(id.0)?;
         if s.history != History::Ready || s.loading_older || s.outdated() {
             return None;
@@ -559,11 +563,16 @@ impl Workspace {
             directory: s.directory.clone(),
             conversation,
             cursor: Some(cursor),
-            limit: HISTORY_PAGE,
+            limit: limit.clamp(1, HISTORY_PAGE),
         })
     }
 
     pub fn load_history(&mut self, id: SessionId) -> Option<Action> {
+        // The frontend measures this turn before requesting more for the viewport.
+        self.load_recent(id, 1)
+    }
+
+    pub fn load_recent(&mut self, id: SessionId, initial: usize) -> Option<Action> {
         let session = self.sessions.get_mut(id.0)?;
         if !matches!(session.history, History::Failed(_)) && !session.outdated() {
             return None;
@@ -575,7 +584,7 @@ impl Workspace {
         let limit = match session.restore_limit {
             Some(0) => 0,
             Some(n) => n.saturating_add(added),
-            None if session.turns.is_empty() => HISTORY_PAGE,
+            None if session.turns.is_empty() => initial,
             None if session.older.is_none() => 0,
             None => session.turns.len().saturating_add(added),
         };

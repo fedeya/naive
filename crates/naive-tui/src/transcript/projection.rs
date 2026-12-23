@@ -21,6 +21,10 @@ struct Plan {
 }
 
 impl Projection {
+    pub fn is_identity(&self) -> bool {
+        self.turns.is_empty()
+    }
+
     pub fn source(&self, slot: Anchor) -> Anchor {
         let Some(plan) = self.turns.get(slot.turn) else {
             return slot;
