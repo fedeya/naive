@@ -26,6 +26,7 @@ local prefix = ""
 ---@field lines? string[]
 ---@field vim? boolean
 ---@field margin_top? integer
+---@field completions? string[] Full draft replacements in menu order.
 
 ---@class TestApp
 ---@field open fun(self: TestApp, path: string)
@@ -41,6 +42,7 @@ local prefix = ""
 ---@field close fun(self: TestApp)
 ---@field key_preview fun(self: TestApp, prefix: string, global?: boolean, width?: integer, height?: integer): {title: string, text: string}?
 ---@field draft fun(self: TestApp, text: string)
+---@field submit fun(self: TestApp): "quit"? Invoke the composer without starting a worker.
 ---@field panes fun(self: TestApp, width: integer, height: integer): TestPane[]
 ---@field select fun(self: TestApp, key: string, id: integer)
 ---@field focused fun(self: TestApp): string?

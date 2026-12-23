@@ -408,3 +408,31 @@ fn backend_verbosity_remains_independent_of_the_transcript() {
     }
     assert_eq!(submit(&mut rt, &mut app)["verbosity"], "high");
 }
+
+#[test]
+fn slash_set_completes_and_applies_an_option_without_sending() {
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
+    rt.compose(&mut app, 100, 24);
+    run(&mut rt, &mut app, Command::Insert);
+    let set = |text: &str| Command::SetDraft {
+        session,
+        text: text.into(),
+    };
+    run(&mut rt, &mut app, set("/set model=s"));
+    let input = rt
+        .compose(&mut app, 100, 24)
+        .iter()
+        .find_map(|p| p.input.as_ref())
+        .unwrap();
+    let command = input.completions[0].text.clone();
+    assert_eq!(command, "/set model=small");
+    run(&mut rt, &mut app, set(&command));
+    assert_eq!(run(&mut rt, &mut app, Command::Submit), Effect::None);
+    assert_eq!(selected_options(&app)[0], "small");
+    assert!(app.current().unwrap().draft.is_empty());
+}

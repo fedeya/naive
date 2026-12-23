@@ -250,6 +250,12 @@ impl UserData for TestApp {
                 .id;
             this.dispatch(Command::SetDraft { session, text })
         });
+        methods.add_method_mut("submit", |_, this, ()| {
+            this.runtime.compose(&mut this.app, 100, 24);
+            this.check_error()?;
+            this.dispatch(Command::EditField(this.app.panels.prompt()))?;
+            this.dispatch(Command::Submit)
+        });
         methods.add_method_mut("panes", |lua, this, (width, height): (u16, u16)| {
             let panes = this.runtime.compose(&mut this.app, width, height);
             let rows = lua.create_table()?;
@@ -270,6 +276,12 @@ impl UserData for TestApp {
                 if let Some(input) = &pane.input {
                     row.set("vim", input.vim)?;
                     row.set("margin_top", input.margin_top)?;
+                    row.set(
+                        "completions",
+                        lua.create_sequence_from(
+                            input.completions.iter().map(|item| item.text.as_str()),
+                        )?,
+                    )?;
                 }
                 rows.push(row)?;
             }

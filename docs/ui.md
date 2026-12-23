@@ -446,6 +446,10 @@ Try `naive --config examples/theme.lua` to see a [compact layout](../examples/th
 
 The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separate `ui.input` bound to the active session. Press `Esc` to edit the draft in normal mode. Use `Ctrl-k` to move up toward the conversation and `Ctrl-j` to move down toward the draft. Both work while typing. A pending request can occupy a panel in between. Returning to the draft enters normal mode with the cursor preserved.
 
+Type `/` at the start of a draft to see the [registered commands](#command-line), including those added with `naive.commands.add`. Type more letters to narrow the list. Use `↑` and `↓` or the mouse wheel to move. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match or runs a fully typed command. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
+
+Try `/si` followed by `Tab` to start a side question, or `/set model=` to browse the active agent's models.
+
 | Keys in the default prompt | Action |
 |---|---|
 | `i` / `a`, `I` / `A` | Insert before or after the cursor, at the first nonblank character or at the end of the line. |
@@ -489,6 +493,8 @@ require("naive.defaults").setup {
 - `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
+- A modal input can supply a read-only `complete(text)` callback. Return a list of suggestions with replacement `text`, an optional `label` and optional `detail`. Suggestions appear in insert mode at the end of the draft. Accepting one replaces the entire draft in a single undo step. Return `nil` or an empty list to hide the menu.
+- A draft's `on_submit` can return `"consume"` after handling a local command. This clears the originating draft before applying the command's requests, even when the command opens a picker or switches sessions. A callback error leaves the draft in place.
 - `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
 - `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. The border adds two rows and four columns. Leave at least one cell for editing after all decorations.
 

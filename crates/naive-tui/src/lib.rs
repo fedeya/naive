@@ -1,4 +1,5 @@
 //! Ratatui frontend. Terminal events and cursor state stay inside this crate.
+mod completion;
 mod console;
 mod editor;
 mod float;
@@ -478,6 +479,23 @@ impl Tui {
                     float::Reply::Command(command) => return Some(command),
                     float::Reply::Redraw => return None,
                     float::Reply::Ignored => continue,
+                }
+            }
+            if let Some(menu) = &self.hits.completion
+                && self.hits.vim == Some(app.panel())
+                && app.mode() == Mode::Insert
+                && let Some(draft) = app.current()
+            {
+                if let Some(action) = menu.action(&event, &draft.draft) {
+                    let text = self.editors.vim(app)?.complete(action)?;
+                    return Some(Command::SetDraft {
+                        session: draft.id,
+                        text,
+                    });
+                }
+                // Do not pass mouse events through to the covered pane.
+                if menu.contains(&event) {
+                    continue;
                 }
             }
             let target = if let Some(live) = app.terminal() {

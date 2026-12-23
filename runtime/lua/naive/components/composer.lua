@@ -29,6 +29,30 @@ return function(ctx)
     return { right = right }
   end
 
+  ---@param text string
+  ---@return Naive.Completion[]?
+  local function complete(text)
+    if text:sub(1, 1) ~= "/" then return end
+    local items = naive.commands.complete(text:sub(2), session.options)
+    local naming = not text:find("%s")
+    local side_index
+    for i, item in ipairs(items) do
+      if item.text == "side" then
+        side_index = i
+        item.text = "side "
+        item.detail = "Open a side chat with an optional question"
+        item.run = nil
+      end
+      item.text = "/" .. item.text
+      if naming then item.label = "/" .. item.label end
+    end
+    if side_index and items[1].text ~= text then
+      local entry = table.remove(items, side_index)
+      table.insert(items, 1, entry)
+    end
+    return items
+  end
+
   local top = ctx.height >= 12 and 1 or 0
   local margin = ctx.height >= 9 and #session.requests == 0 and 1 or 0
   return ui.input {
@@ -43,10 +67,24 @@ return function(ctx)
     margin_top = margin,
     background = "composer",
     footer = footer,
+    complete = complete,
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
     ---@param text string
     on_submit = function(text)
       if side.submit(id, text) then return end
+      if text:sub(1, 1) == "/" then
+        local items, reason = naive.commands.complete(text:sub(2))
+        local first = items[1]
+        if first and first.run and "/" .. first.text == text then
+          first.run()
+          return "consume"
+        end
+        if text == "/set" or text:match("^/set%s") then
+          if first then naive.sessions.set_draft(id, "/" .. first.text)
+          else naive.notify(reason or "Unknown session option") end
+          return
+        end
+      end
       -- Picking up a settled session puts it back on the list.
       if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end
       naive.sessions.submit(id)

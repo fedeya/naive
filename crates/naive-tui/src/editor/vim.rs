@@ -25,6 +25,7 @@ pub struct Vim {
     register: String,
     linewise: bool,
     top: usize,
+    completion: usize,
 }
 
 fn prev(s: &str, i: usize) -> usize {
@@ -135,6 +136,24 @@ fn repeat(mut i: usize, count: usize, motion: impl Fn(usize) -> usize) -> usize 
 }
 
 impl Vim {
+    pub fn completion_index(&self) -> Option<usize> {
+        (self.state.at == self.state.text.len()).then_some(self.completion)
+    }
+
+    pub fn complete(&mut self, action: crate::completion::Action<'_>) -> Option<String> {
+        match action {
+            crate::completion::Action::Select(index) => self.completion = index,
+            crate::completion::Action::Accept(text) if text != self.state.text => {
+                // Undo should recover the prefix that opened the menu.
+                self.inserting = false;
+                self.replace(0, self.state.text.len(), text, false);
+                return Some(self.state.text.clone());
+            }
+            _ => {}
+        }
+        None
+    }
+
     pub fn visual(&self) -> bool {
         self.visual.is_some()
     }
@@ -162,6 +181,7 @@ impl Vim {
             self.undo.push(self.state.clone());
             self.redo.clear();
         }
+        self.completion = 0;
         self.inserting = insert;
         let s = &mut self.state.text;
         s.replace_range(from..to, text);
@@ -525,6 +545,9 @@ impl Vim {
     ) {
         if area.is_empty() {
             return;
+        }
+        if !focused || !insert {
+            self.completion = 0;
         }
         if !focused || insert {
             self.cancel();

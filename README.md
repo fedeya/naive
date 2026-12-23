@@ -100,6 +100,8 @@ Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and
 
 Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. In splits, each conversation shows its own position at the top. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
+In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `↑` or `↓`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
+
 | Normal mode | Action |
 |---|---|
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options. `Tab` completes, `Enter` runs and `Esc` cancels. |

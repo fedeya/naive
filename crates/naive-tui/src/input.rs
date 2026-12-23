@@ -21,6 +21,7 @@ pub struct Hits {
     pub transcript: Vec<(PanelId, Binding, Command)>,
     pub controls: Vec<(PanelId, char)>,
     pub vim: Option<PanelId>,
+    pub completion: Option<crate::completion::Menu>,
     pub interrupt: Option<Command>,
 }
 

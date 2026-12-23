@@ -104,6 +104,9 @@ pub fn render(
             &app.panels,
             appearance.inactive_dim,
         );
+        if let Some(menu) = &hits.completion {
+            menu.draw(frame, palette);
+        }
     }
     hits
 }
@@ -387,6 +390,11 @@ fn workspace(
                 if view.vim {
                     hits.vim = Some(id);
                     if let Some(editor) = editors.vim(app) {
+                        if editing(app, id)
+                            && let Some(index) = editor.completion_index()
+                        {
+                            hits.completion = crate::completion::Menu::new(view, area, index);
+                        }
                         editor.draw(
                             frame,
                             inner,

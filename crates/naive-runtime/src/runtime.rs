@@ -417,21 +417,34 @@ impl Runtime {
     fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
         match event {
             UiEvent::Input(panel, action) => {
-                if let Some(handler) = self.scene.input_handler(panel, action)
-                    && let Some(buffer) = app.panels.get(panel).and_then(|p| p.input.as_ref())
+                let Some(handler) = self.scene.input_handler(panel, action) else {
+                    return Ok(Effect::None);
+                };
+                let Some(buffer) = app.panels.get(panel).and_then(|p| p.input.as_ref()) else {
+                    return Ok(Effect::None);
+                };
+                let id = match buffer {
+                    InputBuffer::Local(text) => return self.call(app, handler, text.clone()),
+                    InputBuffer::Draft(id) => *id,
+                };
+                let Some(session) = app.current().filter(|s| s.id == id) else {
+                    return Ok(Effect::None);
+                };
+                let pending = self.invoke(app, handler, session.draft.clone())?;
+                // Clear only after the callback succeeds, before its action can change focus.
+                if action == naive_client::InputAction::Submit
+                    && let mlua::Value::String(result) = pending.get("value")?
+                    && result == "consume"
                 {
-                    let text = match buffer {
-                        InputBuffer::Local(value) => value,
-                        InputBuffer::Draft(id) => {
-                            let Some(session) = app.current().filter(|s| s.id == *id) else {
-                                return Ok(Effect::None);
-                            };
-                            &session.draft
-                        }
-                    };
-                    return self.call(app, handler, text.clone());
+                    app.dispatch(Command::SetDraft {
+                        session: id,
+                        text: String::new(),
+                    });
+                    if app.current().is_none_or(|s| !s.draft.is_empty()) {
+                        return Ok(Effect::None);
+                    }
                 }
-                Ok(Effect::None)
+                self.apply(app, pending)
             }
             UiEvent::Activate(panel, key) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {

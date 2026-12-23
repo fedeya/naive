@@ -2,7 +2,7 @@
 use super::Resource;
 use mlua::{AnyUserData, Error, Function, Result, Table};
 use naive_client::{Keymap, ResourceId, SessionId};
-use naive_ui::{Bounds, Footer, InputView, Span};
+use naive_ui::{Bounds, Completion, Footer, InputView, Span};
 use std::collections::BTreeMap;
 
 pub(super) struct InputSpec {
@@ -14,6 +14,7 @@ pub(super) struct InputSpec {
     pub actions: InputActions,
     pub view: InputView,
     footer: Option<Function>,
+    complete: Option<Function>,
 }
 
 pub(super) struct InputActions {
@@ -54,6 +55,10 @@ impl InputSpec {
         } else {
             None
         };
+        let complete = node.get::<Option<Function>>("complete")?;
+        if complete.is_some() && !vim {
+            return Err(Error::runtime("Completion requires a modal draft"));
+        }
         let mut controls = BTreeMap::new();
         if let Some(keys) = node.get::<Option<Table>>("insert_keys")? {
             for pair in keys.pairs::<String, Function>() {
@@ -72,6 +77,7 @@ impl InputSpec {
         Ok(Self {
             view: InputView {
                 vim,
+                completions: Default::default(),
                 controls: controls.keys().copied().collect(),
                 placeholder: text(node, "placeholder", &title)?,
                 border: node.get("border")?,
@@ -86,6 +92,7 @@ impl InputSpec {
                 hint: text(node, "hint", "")?,
             },
             footer,
+            complete,
             key,
             max_rows: node.get("max_rows")?,
             title,
@@ -96,6 +103,27 @@ impl InputSpec {
                 controls,
             },
         })
+    }
+
+    pub fn complete(&mut self, draft: &str) -> Result<()> {
+        let Some(complete) = &self.complete else {
+            return Ok(());
+        };
+        let Some(items) = complete.call::<Option<Table>>(draft)? else {
+            return Ok(());
+        };
+        let mut choices = Vec::new();
+        for item in items.sequence_values::<Table>() {
+            let item = item?;
+            let replacement = item.get::<String>("text")?.replace(char::is_control, " ");
+            choices.push(Completion {
+                label: text(&item, "label", &replacement)?,
+                detail: text(&item, "detail", "")?,
+                text: replacement,
+            });
+        }
+        self.view.completions = choices.into();
+        Ok(())
     }
 
     pub fn layout(&mut self, bounds: Bounds) -> Result<()> {
