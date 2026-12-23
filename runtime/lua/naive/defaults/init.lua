@@ -17,7 +17,7 @@ function M.setup(opts)
   end
   ui.key_preview = components.which_key or nil
   ui.root(function(ctx) return layout(ctx, components) end)
-  ui.terminal_tab = function(ctx) return layout(ctx, components, true) end
+  ui.terminal_tab = function(ctx, window) return layout(ctx, components, window) end
 end
 
 return M

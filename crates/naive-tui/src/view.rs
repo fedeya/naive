@@ -67,7 +67,7 @@ pub fn render(
         &mut hits,
         transcripts,
     );
-    let single_terminal = app.mounted_group().is_some()
+    let single_terminal = app.terminal_layout()
         && hits
             .panels
             .iter()
@@ -844,7 +844,7 @@ fn status_details(
     {
         detail(&panel.title, palette.fg("muted"));
     }
-    if app.mounted_group().is_some()
+    if app.terminal_layout()
         && let Some(session) = app.current()
     {
         if session

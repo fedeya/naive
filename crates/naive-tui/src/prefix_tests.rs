@@ -214,7 +214,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
             }
             other => other,
         };
-        let Effect::Terminal(mut spec, TerminalPlacement::Group) = effect else {
+        let Effect::Terminal(mut spec, TerminalPlacement::Window) = effect else {
             panic!("unexpected effect {effect:?}")
         };
         assert_eq!(spec.cwd.to_str(), Some("/two"));
@@ -225,7 +225,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         tui.open_terminal(
             &mut app,
             spec,
-            TerminalPlacement::Group,
+            TerminalPlacement::Window,
             None,
             output.clone(),
         );
@@ -291,7 +291,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         },
     );
     assert_eq!(tui.children.len(), 1);
-    assert_eq!(app.window_groups().count(), 1);
+    assert_eq!(app.terminal_windows().count(), 1);
     assert!(tui.children.contains_key(&ResourceId::Terminal(ids[1])));
 }
 
@@ -304,11 +304,11 @@ async fn creating_a_tab_from_fullscreen_keeps_the_existing_shell_one_switch_away
         cwd: std::env::temp_dir(),
         argv: vec!["/bin/cat".into()],
     };
-    for placement in [TerminalPlacement::Fullscreen, TerminalPlacement::Group] {
+    for placement in [TerminalPlacement::Fullscreen, TerminalPlacement::Window] {
         tui.open_terminal(&mut app, spec.clone(), placement, None, output.clone());
         tui.draw(&mut app, &mut runtime);
     }
-    assert_eq!(app.window_groups().count(), 2);
+    assert_eq!(app.terminal_windows().count(), 2);
     assert_eq!(app.terminals().len(), 2);
     let original = app.terminals()[1].resource;
     prefix(&tx);
@@ -320,9 +320,9 @@ async fn creating_a_tab_from_fullscreen_keeps_the_existing_shell_one_switch_away
     assert_eq!(app.mode(), Mode::Terminal);
     app.dispatch(Command::ToggleTerminal);
     tui.draw(&mut app, &mut runtime);
-    assert!(app.mounted_group().is_none());
+    assert!(!app.terminal_layout());
     app.dispatch(Command::ToggleTerminal);
     tui.draw(&mut app, &mut runtime);
-    assert!(app.mounted_group().is_some());
+    assert!(app.terminal_layout());
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
 }

@@ -224,37 +224,28 @@ impl Scene {
             let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
-                Leaf::Group | Leaf::Window { .. } => {
-                    let (windows, render) = if let Leaf::Window {
-                        resource,
-                        key,
-                        title,
-                        follow,
-                        render,
-                    } = leaf
-                    {
-                        let windows = match resource {
-                            ResourceId::Conversation(session) => {
-                                if app.current().map(|s| s.id) != Some(session) {
-                                    return Err(Error::runtime(
-                                        "Conversation belongs to another session",
-                                    ));
-                                }
-                                app.mount_conversation(session, key, title, follow, bounds)
+                Leaf::Window {
+                    resource,
+                    key,
+                    title,
+                    follow,
+                    render,
+                } => {
+                    let windows = match resource {
+                        ResourceId::Conversation(session) => {
+                            if app.current().map(|s| s.id) != Some(session) {
+                                return Err(Error::runtime(
+                                    "Conversation belongs to another session",
+                                ));
                             }
-                            ResourceId::Terminal(_) => {
-                                let id = app
-                                    .mount_terminal(resource, key, title)
-                                    .map_err(Error::runtime)?;
-                                vec![(id, bounds)]
-                            }
-                            ResourceId::Draft(_) => {
-                                return Err(Error::runtime("Use ui.input for a draft"));
-                            }
-                        };
-                        (windows, render)
-                    } else {
-                        (app.mount_group(bounds), None)
+                            app.mount_conversation(session, key, title, follow, bounds)
+                        }
+                        ResourceId::Terminal(_) => app
+                            .mount_terminal(resource, key, title, bounds)
+                            .map_err(Error::runtime)?,
+                        ResourceId::Draft(_) => {
+                            return Err(Error::runtime("Use ui.input for a draft"));
+                        }
                     };
                     for (id, bounds) in windows {
                         if let Some(ResourceId::Terminal(key)) =
@@ -544,7 +535,7 @@ impl Workspace for Runtime {
         height: u16,
         title: &mut dyn FnMut(ResourceId) -> Option<String>,
     ) -> &[Pane] {
-        self.bind_groups(app);
+        self.bind_hooks(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
         // PTY exits can arrive between commands, even with an unchanged viewport.
@@ -867,12 +858,11 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let ctx = lua.create_table()?;
     ctx.set("width", width)?;
     ctx.set("terminals", terminal_list(lua, app.terminals())?)?;
-    ctx.set("group", app.mounted_group())?;
-    let groups = lua.create_table()?;
-    for (id, resource) in app.window_groups() {
-        groups.set(id, Resource(resource))?;
+    let windows = lua.create_table()?;
+    for (key, resource) in app.terminal_windows() {
+        windows.set(key, Resource(resource))?;
     }
-    ctx.set("groups", groups)?;
+    ctx.set("windows", windows)?;
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
@@ -913,7 +903,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
-    Group,
     Surface(u64),
     Window {
         resource: ResourceId,
@@ -950,7 +939,6 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 View::Column(children)
             }
         }
-        "group" | "tab" if seen.insert("@group".into()) => View::Leaf(Leaf::Group),
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
         "list" | "text" | "input" | "window" => {
             let key = match node.get::<Option<String>>("key")? {

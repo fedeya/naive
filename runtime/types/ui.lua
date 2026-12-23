@@ -36,7 +36,7 @@
 ---@class Naive.Node: Naive.Size
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "group"|"tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
+---@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
 ---@field key? string
 ---@field title? string
 
@@ -122,8 +122,7 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
----@field group? integer Mounted group ID.
----@field groups table<integer, Naive.TerminalResource> Selected resource by group ID.
+---@field windows table<string, Naive.TerminalResource> Selected terminal resource by window key.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
@@ -228,7 +227,7 @@
 
 ---@class Naive.UI
 ---@field compose Naive.Root
----@field terminal_tab Naive.Root
+---@field terminal_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field theme Naive.Theme
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))

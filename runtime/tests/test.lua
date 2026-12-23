@@ -34,7 +34,7 @@ local prefix = ""
 ---@field exit_terminal fun(self: TestApp, id: integer)
 ---@field open fun(self: TestApp, path: string)
 ---@field terminal_tab fun(self: TestApp) Add a terminal tab without launching a process.
----@field group fun(self: TestApp): integer?, integer?
+---@field window_terminal fun(self: TestApp, key: string): integer?
 ---@field restore fun(self: TestApp, sessions: {parent?: integer, updated_at?: integer, stage?: string, title?: string}[])
 ---@field current fun(self: TestApp): Naive.Session?
 ---@field feed fun(self: TestApp, keys: string): "quit"?
@@ -73,10 +73,9 @@ end
 ---@return {number: integer, name: string, terminal?: integer}
 function M.tab(app)
   local session = app:current()
-  local group, terminal = app:group()
   for number, tab in ipairs(naive.tabs.list(session and session.id or 0)) do
     if tab.active then
-      assert(tab.group == group, "active tab must match the mounted group")
+      local terminal = tab.key and assert(app:window_terminal(tab.key))
       return { number = number, name = tab.name, terminal = terminal }
     end
   end

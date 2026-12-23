@@ -22,7 +22,7 @@ impl TestApp {
             Effect::None | Effect::Connect(_) => Ok(None),
             Effect::Terminal(
                 spec,
-                placement @ (TerminalPlacement::Group | TerminalPlacement::NewSplit(_)),
+                placement @ (TerminalPlacement::Window | TerminalPlacement::NewSplit(_)),
             ) => {
                 self.app
                     .show_terminal(spec, placement)
@@ -108,21 +108,21 @@ impl UserData for TestApp {
                 .current()
                 .map_or_else(|| "/work".into(), |s| s.directory.clone());
             this.app
-                .show_terminal(TerminalSpec { cwd, argv: vec![] }, TerminalPlacement::Group)
+                .show_terminal(
+                    TerminalSpec { cwd, argv: vec![] },
+                    TerminalPlacement::Window,
+                )
                 .map_err(Error::runtime)?;
             Ok(())
         });
-        methods.add_method("group", |_, this, ()| {
-            let selected = this.app.mounted_group();
-            let resource = this
+        methods.add_method("window_terminal", |_, this, key: String| {
+            Ok(this
                 .app
-                .window_groups()
-                .find(|(id, _)| Some(*id) == selected);
-            let terminal = match resource {
-                Some((_, ResourceId::Terminal(id))) => Some(id),
-                _ => None,
-            };
-            Ok((selected, terminal))
+                .terminal_windows()
+                .find_map(|(k, resource)| match resource {
+                    ResourceId::Terminal(id) if k == key => Some(id),
+                    _ => None,
+                }))
         });
         methods.add_method_mut("restore", |_, this, rows: Vec<Table>| {
             if !this.app.sessions().is_empty() {
@@ -144,7 +144,7 @@ impl UserData for TestApp {
                 state.sessions[i].title = row.get("title")?;
             }
             let (mut app, first) = App::restore(state);
-            this.runtime.bind_groups(&mut app);
+            this.runtime.bind_hooks(&mut app);
             app.keymap = std::mem::take(&mut this.app.keymap);
             app.panels = std::mem::take(&mut this.app.panels);
             this.app = app;
@@ -388,7 +388,7 @@ fn load_spec(path: &Path) -> Result<(TestApp, Table)> {
     let lua = &config.runtime.lua;
     let suite: Table = lua.globals().get::<Function>("require")?.call("test")?;
     let mut app = App::default();
-    config.runtime.bind_groups(&mut app);
+    config.runtime.bind_hooks(&mut app);
     app.keymap = config.keymap;
     app.panels = config.panels;
     Ok((

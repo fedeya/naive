@@ -16,11 +16,13 @@ local lent = ...
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
----@field open? {path?: string, resource?: Naive.TerminalResource, group?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
+---@field open? {path?: string, resource?: Naive.TerminalResource, window?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
----@field group? fun(session: integer): Naive.GroupChange?
+---@field commit? function
+---@field edit? boolean
+---@field release? string
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -34,7 +36,7 @@ local lent = ...
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"group"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -121,8 +123,8 @@ end
 function naive.terminals.open(opts)
   opts = opts or {}
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  assert(not ((opts.tab or opts.group) and opts.split), "choose a tab or a split")
-  if opts.resource and not opts.tab and not opts.group and not opts.fresh then
+  assert(not ((opts.tab or opts.window) and opts.split), "choose a window or a split")
+  if opts.resource and not opts.tab and not opts.window and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
   if not opts.cwd then
@@ -136,25 +138,33 @@ function naive.terminals.open(opts)
     end
   end
   local path = opts.cwd or naive.projects.current() or "."
-  request("open", { path = path, argv = opts.command or {}, split = opts.split, group = opts.tab or opts.group, fresh = opts.fresh })
+  request("open", { path = path, argv = opts.command or {}, split = opts.split, window = opts.tab or opts.window, fresh = opts.fresh })
 end
 
 function naive.windows.session()
   return (assert(lent.session, "call from an action callback"))
 end
 
-function naive.windows.change_group(callback)
-  request("group", callback)
+-- Keep plugin state changes local until an action has returned successfully.
+function naive.after_action(callback) request("commit", callback) end
+function naive.windows.release(key) request("release", key) end
+function naive.sessions.edit() request("edit", true) end
+
+local hooks = {}
+local function hook(name)
+  return function(handler)
+    assert(type(handler) == "function", "expected a callback")
+    local previous = hooks[name]
+    hooks[name] = handler
+    return previous
+  end
 end
 
-local policy
----@param handler fun(event: Naive.GroupEvent): Naive.GroupPlan?
-function naive.windows.on_group(handler)
-  assert(type(handler) == "function", "expected a window group handler")
-  local previous = policy
-  policy = handler
-  return previous
-end
+naive.windows.on_open = hook("open")
+naive.windows.on_close = hook("close")
+naive.sessions.on_enter = hook("enter")
+naive.sessions.on_delete = hook("delete")
+naive.terminals.on_toggle = hook("toggle")
 
 naive.tabs = require("naive.tabpages")
 
@@ -311,7 +321,7 @@ end
 function naive.sessions.create(opts)
   local parent = opts.parent and session_id(opts.parent)
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  assert(not (opts.tab and opts.split), "choose a tab or a split")
+  assert(not (opts.tab and opts.split), "choose a window or a split")
   if opts.resource and not opts.tab and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
@@ -368,6 +378,7 @@ local function invoke(callback, requests, float, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then error(value, 0) end
+  if result.commit then result.commit() end
   result.value = value
   return result
 end
@@ -382,4 +393,4 @@ return invoke, function(id)
   for _, callback in ipairs(finished) do
     naive.defer(0, function() callback(id) end, true)
   end
-end, function(event) return policy(event) end
+end, hooks

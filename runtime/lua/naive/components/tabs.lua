@@ -19,8 +19,8 @@ return function(ctx)
       local item = items[i]
       local name = item.name
       if name == "" then
-        if item.group then
-          local resource = ctx.groups[item.group]
+        if item.key then
+          local resource = ctx.windows[item.key]
           name = resource and naive.terminals.title(resource) or ""
           if name == "" then name = "shell" end
         else
@@ -34,7 +34,7 @@ return function(ctx)
         if naive.windows.session() ~= id then return end
         -- A background shell can exit between display and click.
         for index, live in ipairs(naive.tabs.list(id)) do
-          if live.group == item.group then return naive.tabs.select(index) end
+          if live.key == item.key then return naive.tabs.select(index) end
         end
       end
       spans[#spans + 1] = span

@@ -4,12 +4,6 @@ ui.theme = require("naive.ui.theme")
 ---@type Naive.Root
 local root
 
----@param ctx Naive.Context
-function ui.compose(ctx)
-  if ctx.group then return ui.terminal_tab(ctx) end
-  return root(ctx)
-end
-
 -- Return the installed function so plugins can wrap an existing view.
 ---@overload fun(): Naive.Root
 ---@param render Naive.Root

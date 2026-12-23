@@ -55,6 +55,18 @@ t.describe("Terminal tabs", function()
     t.eq(original, t.tab(app))
   end)
 
+  t.it("keeps old custom terminal layouts working through Lua", function(app)
+    local ui = require("naive.ui")
+    local layout = ui.column { { kind = "tab" } }
+    ui.terminal_tab = function() return layout end
+    app:open("/alpha")
+    app:terminal_tab()
+    assert(app:panes(100, 24)[1].focused)
+    app:terminal_tab()
+    assert(app:panes(100, 24)[1].focused)
+    t.eq("tab", layout[1].kind)
+  end)
+
   t.it("places tabs below the header and keeps the sidebar in place", function(app)
     require("naive.defaults").setup { header = require("naive.components.header") }
     app:open("/alpha")
@@ -117,37 +129,33 @@ t.it("renders compact labels at the measured width and routes clicks by identity
   assert(not app:panes(100, 7)[2].spans)
 end)
 
-t.it("allows a plugin to replace the group policy and the entire tab bar", function(app)
+t.it("lets a plugin show a keyed window from ordinary styled text", function(app)
   local ui = require("naive.ui")
-  local stack = {}
-  -- Keep showing the root on creation. Only the custom action reveals the shell.
-  naive.windows.on_group(function(event)
-    if event.kind == "created" then table.insert(stack, 1, event.group) end
-    return {}
+  local key, visible
+  naive.windows.on_open(function(_, opened) key = opened end)
+  local root = ui.root()
+  ui.root(function(ctx)
+    if not key then return root(ctx) end
+    local link = ui.span(visible and "Back" or "Shell", "special")
+    link.on_click = function() visible = not visible end
+    return ui.column {
+      ui.text({ "Windows", { link } }, { key = "switcher", height = 2 }),
+      ui.stack {
+        active = visible and 2 or 1,
+        root(ctx),
+        ui.window { key = key, resource = ctx.windows[key] },
+      },
+    }
   end)
-  require("naive.defaults").setup {
-    tabs = function(ctx)
-      return ui.text(function(width)
-          local link = ui.span(ctx.group and "Back" or ("Shell " .. width), "special")
-          link.on_click = function()
-            naive.windows.change_group(function()
-              if ctx.group then return {} end
-              return { group = stack[1] }
-            end)
-          end
-          return { { link } }
-      end, { key = "switcher", height = 1 })
-    end,
-  }
   app:open("/work")
   app:terminal_tab()
-  local root = app:panes(100, 24)
-  assert(root[3].transcript and root[2].spans)
-  t.eq("Shell 71", root[2].spans[1].text)
-  app:click_span("switcher", 1)
+  local panes = app:panes(100, 24)
+  assert(panes[3].transcript and panes[1].spans)
+  t.eq("Shell", panes[1].spans[2].text)
+  app:click_span("switcher", 2)
   local shell = app:panes(100, 24)
-  assert(shell[3].focused and shell[2].spans)
-  t.eq("Back", shell[2].spans[1].text)
-  app:click_span("switcher", 1)
+  assert(shell[2].focused and shell[1].spans)
+  t.eq("Back", shell[1].spans[2].text)
+  app:click_span("switcher", 2)
   assert(app:panes(100, 24)[3].transcript)
 end)

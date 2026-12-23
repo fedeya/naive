@@ -139,7 +139,7 @@ naive.keymap.set("n", "<leader>E", function()
 end, { desc = "New editor tab" })
 ```
 
-The [Lua tab plugin](../runtime/lua/naive/tabpages.lua) owns per-session state. You can [replace the bar or the group behavior](ui.md#window-groups-and-bars) from `init.lua`.
+The [Lua tab plugin](../runtime/lua/naive/tabpages.lua) owns per-session state. You can [replace the labels or window selection](ui.md#choosing-windows-in-lua) from `init.lua`.
 
 The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal API. In an action callback, use `naive.tabs.current()` and `naive.tabs.count()` to read the selected number and total. Use `naive.tabs.is_terminal()` to check the tab type and `naive.tabs.agent()` to open the prompt. The same namespace provides `select(2)`, `last()`, `next()`, `previous()`, `rename("server")`, `close()` and `toggle_bar()`. To hide the sidebar at startup set `naive.g.hide_sidebar = true`.
 
