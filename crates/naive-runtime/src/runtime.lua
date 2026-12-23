@@ -1,6 +1,7 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
 ---@field session? integer
+---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
 ---@field revision? fun(id: integer): integer
@@ -109,6 +110,11 @@ end
 ---@param path string
 function naive.projects.open(path)
   request("open", { path = path })
+end
+
+---@param resource Naive.TerminalResource
+function naive.terminals.title(resource)
+  return assert(lent.title, "call from a text renderer")(resource)
 end
 
 ---@param opts? Naive.TerminalOptions

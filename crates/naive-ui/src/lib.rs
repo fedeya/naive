@@ -134,14 +134,15 @@ pub struct Line {
     pub background: Option<String>,
 }
 
-pub struct Bar {
-    pub background: Option<String>,
-    pub spans: Vec<(Span, bool)>,
+#[derive(Default)]
+pub struct StyledText {
+    pub lines: Vec<Line>,
+    pub clickable: Vec<bool>,
     pub uses_titles: bool,
 }
 
 pub struct Pane {
-    pub bar: Option<Bar>,
+    pub text: Option<StyledText>,
     pub id: PanelId,
     pub bounds: Bounds,
     pub list: Option<List>,

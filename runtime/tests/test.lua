@@ -19,7 +19,7 @@ local prefix = ""
 ---@field preview_y? integer
 
 ---@class TestPane
----@field bar? {text: string, style: string, clickable: boolean}[]
+---@field spans? {text: string, style: string, clickable: boolean}[]
 ---@field bounds TestBounds
 ---@field focused boolean
 ---@field prompt boolean

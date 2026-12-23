@@ -283,16 +283,21 @@ impl UserData for TestApp {
                 bounds.set("width", pane.bounds.width)?;
                 bounds.set("height", pane.bounds.height)?;
                 row.set("bounds", bounds)?;
-                if let Some(bar) = &pane.bar {
+                if let Some(text) = &pane.text {
                     let spans = lua.create_table()?;
-                    for (span, clickable) in &bar.spans {
+                    for (span, clickable) in text
+                        .lines
+                        .iter()
+                        .flat_map(|line| &line.spans)
+                        .zip(&text.clickable)
+                    {
                         let part = lua.create_table()?;
                         part.set("text", span.text.as_str())?;
                         part.set("style", span.style.as_str())?;
                         part.set("clickable", *clickable)?;
                         spans.raw_push(part)?;
                     }
-                    row.set("bar", spans)?;
+                    row.set("spans", spans)?;
                 }
                 row.set("focused", this.app.panel() == pane.id)?;
                 row.set("prompt", this.app.panels.prompt() == pane.id)?;
@@ -324,9 +329,9 @@ impl UserData for TestApp {
                 .app
                 .panels
                 .iter()
-                .find(|(_, p)| p.bar && p.key.as_deref() == Some(&key))
+                .find(|(_, p)| p.passive && p.key.as_deref() == Some(&key))
                 .map(|(id, _)| id)
-                .ok_or_else(|| Error::runtime(format!("missing bar: {key}")))?;
+                .ok_or_else(|| Error::runtime(format!("missing text: {key}")))?;
             this.dispatch(Command::Activate(panel, Some(ItemId::Integer(index - 1))))
         });
         methods.add_method_mut("select", |_, this, (key, id): (String, i64)| {

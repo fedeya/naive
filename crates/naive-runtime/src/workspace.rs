@@ -16,8 +16,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::Runtime;
 
-mod bar;
-use bar::BarSpec;
+mod text;
+use text::TextSpec;
 mod input;
 mod list;
 mod transcript;
@@ -90,7 +90,7 @@ pub(crate) struct Scene {
 }
 
 struct Source {
-    bar: Option<BarSpec>,
+    text: Option<TextSpec>,
     render: Option<Function>,
     id: PanelId,
     bounds: Bounds,
@@ -152,11 +152,11 @@ impl Scene {
         key: Option<&ItemId>,
     ) -> Option<(Function, Option<Table>)> {
         let source = self.sources.iter().find(|s| s.id == panel)?;
-        if let Some(bar) = &source.bar {
+        if let Some(text) = &source.text {
             let ItemId::Integer(index) = key? else {
                 return None;
             };
-            return Some((bar.actions.get(*index as usize)?.clone()?, None));
+            return Some((text.actions.get(*index as usize)?.clone()?, None));
         }
         let list = source.list.as_ref()?;
         match key {
@@ -221,7 +221,7 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
-            let mut bar = None;
+            let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
                 Leaf::Group | Leaf::Window { .. } => {
@@ -264,7 +264,7 @@ impl Scene {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
                         sources.push(Source {
-                            bar: None,
+                            text: None,
                             render: render.clone(),
                             id,
                             bounds,
@@ -274,10 +274,6 @@ impl Scene {
                         });
                     }
                     continue;
-                }
-                Leaf::Bar(key, spec) => {
-                    bar = Some(spec);
-                    (app.panels.bar(&key), None, None)
                 }
                 Leaf::Surface(handle) => {
                     let id = surfaces
@@ -304,7 +300,25 @@ impl Scene {
                     title,
                     text,
                     scroll,
-                } => (app.panels.text(&key, title, &text, scroll), None, None),
+                } => {
+                    let plain = match &text {
+                        Value::String(s) => Some(s.to_str()?),
+                        Value::Table(_) | Value::Function(_) if !scroll => {
+                            styled = Some(TextSpec::new(text));
+                            None
+                        }
+                        _ => {
+                            return Err(Error::runtime(
+                                "Expected text or styled lines. Scrolling requires a string.",
+                            ));
+                        }
+                    };
+                    (
+                        app.panels.text(&key, title, plain.as_deref(), scroll),
+                        None,
+                        None,
+                    )
+                }
                 Leaf::Input(mut spec) => {
                     spec.layout(bounds)?;
                     let id = if let Some(session) = spec.draft {
@@ -326,7 +340,7 @@ impl Scene {
                 }
             };
             sources.push(Source {
-                bar,
+                text: styled,
                 render: None,
                 id,
                 bounds,
@@ -356,7 +370,7 @@ impl Scene {
                 .map(|spec| spec.visible(lua, app, id, bounds))
                 .transpose()?;
             self.panes.push(Pane {
-                bar: None,
+                text: None,
                 id,
                 bounds,
                 list,
@@ -554,7 +568,7 @@ impl Workspace for Runtime {
                 scene.sources.clear();
                 scene.requests = None;
                 let pane = |id, y, height| Pane {
-                    bar: None,
+                    text: None,
                     id,
                     bounds: Bounds {
                         x: 0,
@@ -584,18 +598,14 @@ impl Workspace for Runtime {
             }
         }
         for (source, pane) in scene.sources.iter_mut().zip(&mut scene.panes) {
-            if let Some(spec) = &mut source.bar {
-                pane.bar = match spec.draw(&self.lua, source.bounds.width, title) {
-                    Ok(bar) => Some(bar),
-                    Err(error) => {
-                        app.notify(format!("Lua · {error}"));
-                        Some(naive_ui::Bar {
-                            spans: vec![],
-                            background: None,
-                            uses_titles: false,
-                        })
-                    }
-                };
+            if let Some(spec) = &mut source.text {
+                pane.text = Some(
+                    spec.draw(&self.lua, &self.lent, source.bounds, title)
+                        .unwrap_or_else(|error| {
+                            app.notify(format!("Lua · {error}"));
+                            Default::default()
+                        }),
+                );
             }
         }
         &scene.panes
@@ -903,7 +913,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
-    Bar(String, BarSpec),
     Group,
     Surface(u64),
     Window {
@@ -917,7 +926,7 @@ enum Leaf {
     Text {
         key: String,
         title: String,
-        text: String,
+        text: Value,
         scroll: bool,
     },
     Input(Box<InputSpec>),
@@ -943,7 +952,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
         }
         "group" | "tab" if seen.insert("@group".into()) => View::Leaf(Leaf::Group),
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
-        "list" | "text" | "input" | "window" | "bar" => {
+        "list" | "text" | "input" | "window" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -982,7 +991,6 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                         render: node.get("render")?,
                     }
                 }
-                "bar" => Leaf::Bar(key, BarSpec::parse(&node)?),
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title)?)),
                 _ => Leaf::Text {

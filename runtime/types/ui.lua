@@ -15,14 +15,10 @@
 ---@field style? Naive.Style
 ---@field bold? boolean
 ---@field italic? boolean
----@field on_click? fun() Click action in a bar.
+---@field on_click? fun() Click action in workspace text.
 
----@class Naive.Bar
----@field key string
----@field background? Naive.Background
----@field render fun(width: integer, title: fun(resource: Naive.TerminalResource): string?): Naive.Span[]
+---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
----Backgrounds only apply inside a float.
 ---@class Naive.StyledLine
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
@@ -39,8 +35,8 @@
 
 ---@class Naive.Node: Naive.Size
 ---@field id? integer
----@field text? Naive.Lines
----@field kind "bar"|"group"|"tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
+---@field text? Naive.Lines|Naive.TextRenderer
+---@field kind "group"|"tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
 ---@field key? string
 ---@field title? string
 
@@ -233,7 +229,6 @@
 ---@class Naive.UI
 ---@field compose Naive.Root
 ---@field terminal_tab Naive.Root
----@field bar fun(spec: Naive.Bar): Naive.Node
 ---@field theme Naive.Theme
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
@@ -241,7 +236,7 @@
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
----@field text fun(text: Naive.Lines, opts?: Naive.TextOptions): Naive.Node
+---@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
 ---@field markdown fun(text: string, width: integer): Naive.StyledLine[] Rows that fit the width.
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(text: string, width: integer): Naive.StyledLine[]

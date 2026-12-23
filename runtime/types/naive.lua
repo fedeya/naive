@@ -174,6 +174,7 @@
 ---@field resource Naive.TerminalResource
 
 ---@class Naive.Terminals
+---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
 ---@field open fun(opts?: Naive.TerminalOptions)
 

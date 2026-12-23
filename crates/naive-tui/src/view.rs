@@ -351,31 +351,39 @@ fn workspace(
             hits.targets.push((area, Command::Pick));
             continue;
         }
-        if let Some(bar) = &pane.bar {
-            if bar.uses_titles {
-                // Quiet foreground jobs may never print a title or any output.
+        if let Some(text) = &pane.text {
+            if text.uses_titles {
+                // Quiet foreground jobs may change titles without producing output.
                 hits.redraw_at =
                     Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
             }
-            if let Some(bg) = &bar.background {
-                frame.render_widget(Block::new().bg(palette.bg(bg)), area);
-            }
-            let mut x = area.x;
-            for (i, (span, clickable)) in bar.spans.iter().enumerate() {
-                if x >= area.right() {
-                    break;
+            let mut index = 0;
+            for (line, row) in text.lines.iter().zip(area.rows()) {
+                if let Some(bg) = &line.background {
+                    frame.render_widget(Block::new().bg(palette.bg(bg)), row);
                 }
-                let span = palette.span(span);
-                let width = span.width().min(usize::from(area.right() - x)) as u16;
-                let target = Rect::new(x, area.y, width, 1);
-                frame.render_widget(span, target);
-                if *clickable {
-                    hits.targets.push((
-                        target,
-                        Command::Activate(id, Some(naive_client::ItemId::Integer(i as i64))),
-                    ));
+                let mut x = row.x;
+                for span in &line.spans {
+                    let action = index;
+                    index += 1;
+                    if x >= row.right() {
+                        continue;
+                    }
+                    let span = palette.span(span);
+                    let width = span.width().min(usize::from(row.right() - x)) as u16;
+                    let target = Rect::new(x, row.y, width, 1);
+                    frame.render_widget(span, target);
+                    if text.clickable[action] {
+                        hits.targets.push((
+                            target,
+                            Command::Activate(
+                                id,
+                                Some(naive_client::ItemId::Integer(action as i64)),
+                            ),
+                        ));
+                    }
+                    x += width;
                 }
-                x += width;
             }
             continue;
         }

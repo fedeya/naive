@@ -32,11 +32,6 @@ ui.row = constructor("row")
 ui.column = constructor("column")
 ui.list = constructor("list")
 
----@param spec Naive.Bar
----@return Naive.Node
-function ui.bar(spec)
-  return { kind = "bar", height = 1, key = spec.key, background = spec.background, render = spec.render }
-end
 ui.input = constructor("input")
 ui.window = constructor("window")
 ui.frame = constructor("frame")
@@ -85,7 +80,7 @@ function ui.surface(id, opts)
   return node
 end
 
----@param text Naive.Lines Root views only take a string.
+---@param text Naive.Lines|Naive.TextRenderer
 ---@param opts? Naive.TextOptions
 ---@return Naive.Node
 function ui.text(text, opts)

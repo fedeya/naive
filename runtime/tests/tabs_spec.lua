@@ -99,12 +99,12 @@ t.it("renders compact labels at the measured width and routes clicks by identity
   app:feed(" ,")
   app:filter("東京開発")
   app:feed("<CR>")
-  local bar = app:panes(30, 12)[1].bar
+  local bar = app:panes(30, 12)[1].spans
   assert(bar)
   t.eq({ text = "  3: 東… ", style = "accent", clickable = true }, bar[3])
   t.eq("muted", bar[1].style)
   app:feed(" 1")
-  local wide = app:panes(100, 24)[2].bar
+  local wide = app:panes(100, 24)[2].spans
   assert(wide)
   t.eq("  1: Agent ", wide[1].text)
   t.eq("  2: shell ", wide[2].text)
@@ -114,7 +114,7 @@ t.it("renders compact labels at the measured width and routes clicks by identity
   app:click_span("tabs", 3)
   t.eq(last.terminal, t.tab(app).terminal)
   t.eq(2, t.tab(app).number)
-  assert(not app:panes(100, 7)[2].bar)
+  assert(not app:panes(100, 7)[2].spans)
 end)
 
 t.it("allows a plugin to replace the group policy and the entire tab bar", function(app)
@@ -127,9 +127,7 @@ t.it("allows a plugin to replace the group policy and the entire tab bar", funct
   end)
   require("naive.defaults").setup {
     tabs = function(ctx)
-      return ui.bar {
-        key = "switcher",
-        render = function(width)
+      return ui.text(function(width)
           local link = ui.span(ctx.group and "Back" or ("Shell " .. width), "special")
           link.on_click = function()
             naive.windows.change_group(function()
@@ -137,20 +135,19 @@ t.it("allows a plugin to replace the group policy and the entire tab bar", funct
               return { group = stack[1] }
             end)
           end
-          return { link }
-        end,
-      }
+          return { { link } }
+      end, { key = "switcher", height = 1 })
     end,
   }
   app:open("/work")
   app:terminal_tab()
   local root = app:panes(100, 24)
-  assert(root[3].transcript and root[2].bar)
-  t.eq("Shell 71", root[2].bar[1].text)
+  assert(root[3].transcript and root[2].spans)
+  t.eq("Shell 71", root[2].spans[1].text)
   app:click_span("switcher", 1)
   local shell = app:panes(100, 24)
-  assert(shell[3].focused and shell[2].bar)
-  t.eq("Back", shell[2].bar[1].text)
+  assert(shell[3].focused and shell[2].spans)
+  t.eq("Back", shell[2].spans[1].text)
   app:click_span("switcher", 1)
   assert(app:panes(100, 24)[3].transcript)
 end)
