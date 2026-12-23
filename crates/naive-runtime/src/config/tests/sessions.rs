@@ -432,14 +432,7 @@ fn active(app: &App) -> usize {
 /// The bundled actions, with the second session of four in focus.
 fn organized() -> (Runtime, App, [Command; 3]) {
     let map = parse("").unwrap().keymap;
-    let mut keys = naive_client::PendingKeys::default();
-    let next = {
-        assert_eq!(keys.push(&map, ']'), None);
-        let Some(Binding::Callback(id)) = keys.push(&map, 's') else {
-            panic!("expected a callback")
-        };
-        Command::Callback(id)
-    };
+    let next = window_key(&map, "]s");
     let actions = [leader_callback(&map, 'd'), leader_callback(&map, 'D'), next];
     let (mut runtime, mut app, _) = restored(4);
     let id = app.sessions()[1].id;
@@ -447,6 +440,23 @@ fn organized() -> (Runtime, App, [Command; 3]) {
     history(&mut runtime, &mut app, 2, "hello", "hi");
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 2, 1]);
     (runtime, app, actions)
+}
+
+#[test]
+fn session_shortcuts_follow_sidebar_activity_and_nesting_in_both_directions() {
+    let (_, app, _) = restored(4);
+    let mut state = app.saved_state();
+    state.sessions[0].updated_at = 10;
+    state.sessions[2].parent_uuid = Some(state.sessions[0].uuid);
+    let (mut app, _) = App::restore(state);
+    let config = parse("").unwrap();
+    let mut runtime = config.runtime;
+    assert_eq!(ids(&mut runtime, &mut app), [1, 3, 4, 2]);
+    assert_eq!(active(&app), 4);
+    for (keys, expected) in [("[s", 3), ("[s", 1), ("[s", 2), ("]s", 1), ("]s", 3)] {
+        run(&mut runtime, &mut app, window_key(&config.keymap, keys));
+        assert_eq!(active(&app), expected);
+    }
 }
 
 #[test]
@@ -464,6 +474,8 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
 
     // Cycling leaves it out. It is still one click away.
     history(&mut runtime, &mut app, 1, "hello", "hi");
+    run(&mut runtime, &mut app, next.clone());
+    assert_eq!(active(&app), 4);
     run(&mut runtime, &mut app, next);
     assert_eq!(active(&app), 3);
     history(&mut runtime, &mut app, 3, "hello", "hi");
