@@ -13,7 +13,7 @@ pub use process::{ProcessEvent, ProcessRequest, ProcessResult, ProcessSpec, Stre
 pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{LiveTerminal, TerminalPlacement, TerminalSpec, TerminalSplit};
 use windows::Windows;
-pub use windows::{Bounds, ViewState, WindowAction};
+pub use windows::{Bounds, GroupEvent, GroupHandler, GroupPlan, ViewState, WindowAction};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
@@ -76,7 +76,6 @@ pub enum InputAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     ToggleTerminal,
-    SelectTab(usize),
     EnterTerminal(WindowId),
     Quit,
     Normal,
@@ -252,8 +251,8 @@ pub struct App {
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
-    tab_bar_hidden: bool,
-    pub shell_first: bool,
+    pub on_group: Option<GroupHandler>,
+    pending_terminal: Option<(SessionId, Vec<String>)>,
     pub default_backend: String,
     offline: HashMap<String, String>,
     capabilities: HashMap<String, Capabilities>,
@@ -412,8 +411,8 @@ impl App {
                 match result {
                     Ok(directory) => {
                         self.workspace.place(session, directory, project);
-                        if self.active == Some(session) && self.wants_shell(session) {
-                            self.start_shell(session)
+                        if self.active == Some(session) && self.awaiting_terminal(session) {
+                            self.start_terminal(session)
                         } else {
                             self.send_queued(session)
                         }
@@ -1098,7 +1097,8 @@ impl App {
         };
         self.terminal_fullscreen = false;
         self.last_focused.insert(session.project().to_owned(), id);
-        self.remember_tab_mode();
+        self.remember_capture();
+        self.windows.mounted = None;
         self.close_float();
         if self.active != Some(id) {
             // After a deletion, the earlier session is still the way back.
@@ -1119,29 +1119,40 @@ impl App {
                 .unwrap_or(self.panels.transcript()),
         );
         self.mode = Mode::Normal;
-        self.restore_terminal_tab();
         self.notice = self.read_only(id).then(|| state::IN_USE.into());
-        if self.wants_shell(id) {
-            return self.start_shell(id);
+        let plan = self.group_event(Some(id), GroupEvent::Enter);
+        if plan.group.is_some() {
+            self.restore_group(plan.group);
         }
-        if self.shell_only(id) {
-            return Effect::None;
+        self.pending_terminal = plan.terminal.map(|argv| (id, argv));
+        if self.pending_terminal.is_some() {
+            return self.start_terminal(id);
         }
-        self.ensure_workspace_tab();
-        self.connect_agent(id)
+        if plan.connect {
+            self.connect_agent(id)
+        } else {
+            Effect::None
+        }
     }
 
-    fn start_shell(&self, id: SessionId) -> Effect {
+    pub fn awaiting_terminal(&self, id: SessionId) -> bool {
+        self.pending_terminal
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+    }
+
+    fn start_terminal(&mut self, id: SessionId) -> Effect {
         let session = self.workspace.get(id).unwrap();
         if session.setup.is_some() {
             return Effect::None;
         }
+        let (_, argv) = self.pending_terminal.take().unwrap();
         Effect::Terminal(
             TerminalSpec {
                 cwd: session.directory.clone(),
-                argv: Vec::new(),
+                argv,
             },
-            TerminalPlacement::FirstTab,
+            TerminalPlacement::Group,
         )
     }
 
@@ -1164,19 +1175,15 @@ impl App {
             self.notice = None;
         }
         match command {
-            Command::SelectTab(number) => self.select_tab(number),
             Command::EnterTerminal(id) => self.enter_terminal(id),
             Command::ToggleTerminal => {
                 if self.terminals.is_empty() {
                     self.notify("No running terminal".into());
-                } else if !self.terminal_fullscreen && self.in_terminal_tab() {
-                    if let Some(number) = self.workspace_tab() {
-                        self.select_tab(number);
-                    } else {
-                        self.last_tab();
-                    }
+                } else if !self.terminal_fullscreen && self.mounted_group().is_some() {
+                    let plan = self.group_event(self.active, GroupEvent::Toggle);
+                    let _ = self.change_group(plan.group, None, false);
                 } else if self.terminal_fullscreen
-                    || !self.focus_terminal_tab(self.terminals[0].resource)
+                    || !self.focus_resource_group(self.terminals[0].resource)
                 {
                     self.close_float();
                     self.terminal_fullscreen = !self.terminal_fullscreen;
@@ -1367,6 +1374,7 @@ impl App {
                     }
                     if self.current().is_some_and(|s| s.setup.is_some()) {
                         if self.workspace.queue(id) {
+                            self.pending_terminal = None;
                             self.setup_events.push(SetupEvent::Submitted(id));
                         }
                         return Effect::None;

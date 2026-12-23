@@ -1,8 +1,6 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
----@field tab? integer
----@field terminal_tab? boolean
----@field count? integer
+---@field session? integer
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
 ---@field revision? fun(id: integer): integer
@@ -17,11 +15,11 @@ local lent = ...
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
----@field open? {path?: string, resource?: Naive.TerminalResource, tab?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
+---@field open? {path?: string, resource?: Naive.TerminalResource, group?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
----@field tab? {action: string, number?: integer, name?: string}
+---@field group? fun(session: integer): Naive.GroupChange?
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -35,7 +33,7 @@ local lent = ...
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"tab"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"group"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -117,8 +115,8 @@ end
 function naive.terminals.open(opts)
   opts = opts or {}
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  assert(not (opts.tab and opts.split), "choose a tab or a split")
-  if opts.resource and not opts.tab and not opts.fresh then
+  assert(not ((opts.tab or opts.group) and opts.split), "choose a tab or a split")
+  if opts.resource and not opts.tab and not opts.group and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
   if not opts.cwd then
@@ -132,33 +130,27 @@ function naive.terminals.open(opts)
     end
   end
   local path = opts.cwd or naive.projects.current() or "."
-  request("open", { path = path, argv = opts.command or {}, split = opts.split, tab = opts.tab, fresh = opts.fresh })
+  request("open", { path = path, argv = opts.command or {}, split = opts.split, group = opts.tab or opts.group, fresh = opts.fresh })
 end
 
-naive.tabs = {}
-for _, action in ipairs({ "last", "close", "toggle_bar", "agent" }) do
-  naive.tabs[action] = function() request("tab", { action = action }) end
+function naive.windows.session()
+  return (assert(lent.session, "call from an action callback"))
 end
----@param number integer
-function naive.tabs.select(number)
-  request("tab", { action = "select", number = number })
+
+function naive.windows.change_group(callback)
+  request("group", callback)
 end
-function naive.tabs.is_terminal()
-  assert(lent.tab, "call from an action callback")
-  return lent.terminal_tab
+
+local policy
+---@param handler fun(event: Naive.GroupEvent): Naive.GroupPlan?
+function naive.windows.on_group(handler)
+  assert(type(handler) == "function", "expected a window group handler")
+  local previous = policy
+  policy = handler
+  return previous
 end
-function naive.tabs.current() return (assert(lent.tab, "call from an action callback")) end
-function naive.tabs.count() return (assert(lent.count, "call from an action callback")) end
-function naive.tabs.next()
-  naive.tabs.select(naive.tabs.current() % naive.tabs.count() + 1)
-end
-function naive.tabs.previous()
-  naive.tabs.select((naive.tabs.current() - 2) % naive.tabs.count() + 1)
-end
----@param name string
-function naive.tabs.rename(name)
-  request("tab", { action = "rename", name = name })
-end
+
+naive.tabs = require("naive.tabpages")
 
 ---@param direction Naive.Split
 function naive.windows.split(direction)
@@ -384,4 +376,4 @@ return invoke, function(id)
   for _, callback in ipairs(finished) do
     naive.defer(0, function() callback(id) end, true)
   end
-end
+end, function(event) return policy(event) end

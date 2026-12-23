@@ -214,7 +214,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
             }
             other => other,
         };
-        let Effect::Terminal(mut spec, TerminalPlacement::Tab) = effect else {
+        let Effect::Terminal(mut spec, TerminalPlacement::Group) = effect else {
             panic!("unexpected effect {effect:?}")
         };
         assert_eq!(spec.cwd.to_str(), Some("/two"));
@@ -222,7 +222,13 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         spec.argv = ["/bin/sh", "-c", "stty raw -echo; printf R; exec cat"]
             .map(Into::into)
             .into();
-        tui.open_terminal(&mut app, spec, TerminalPlacement::Tab, None, output.clone());
+        tui.open_terminal(
+            &mut app,
+            spec,
+            TerminalPlacement::Group,
+            None,
+            output.clone(),
+        );
         tui.draw(&mut app, &mut runtime);
         assert!(tui.pictures().borrow().terminal_keys);
         let ready = timeout(Duration::from_secs(5), rx.recv())
@@ -254,7 +260,7 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         .hits
         .targets
         .iter()
-        .find(|(_, command)| command == &Command::SelectTab(1))
+        .find(|(_, command)| matches!(command, Command::Activate(id, Some(naive_client::ItemId::Integer(0))) if app.panels.get(*id).is_some_and(|panel| panel.bar)))
         .unwrap()
         .0;
     tx.try_send(Input::Event(
@@ -285,35 +291,38 @@ async fn identical_shell_tabs_route_input_output_and_exit_by_resource() {
         },
     );
     assert_eq!(tui.children.len(), 1);
-    assert_eq!(app.tab_count(), 2);
+    assert_eq!(app.window_groups().count(), 1);
     assert!(tui.children.contains_key(&ResourceId::Terminal(ids[1])));
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn creating_a_tab_from_fullscreen_keeps_the_existing_shell_one_switch_away() {
-    let (mut app, mut runtime, mut tui, _) = setup();
+    let (mut app, mut runtime, mut tui, tx) = setup();
     let (output, _rx) = mpsc::channel(8);
     let spec = TerminalSpec {
         cwd: std::env::temp_dir(),
         argv: vec!["/bin/cat".into()],
     };
-    for placement in [TerminalPlacement::Fullscreen, TerminalPlacement::Tab] {
+    for placement in [TerminalPlacement::Fullscreen, TerminalPlacement::Group] {
         tui.open_terminal(&mut app, spec.clone(), placement, None, output.clone());
         tui.draw(&mut app, &mut runtime);
     }
-    assert_eq!(app.tab_count(), 3);
+    assert_eq!(app.window_groups().count(), 2);
     assert_eq!(app.terminals().len(), 2);
     let original = app.terminals()[1].resource;
-    app.last_tab();
+    prefix(&tx);
+    key(&tx, KeyCode::Char('l'));
+    let cmd = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(cmd));
     tui.draw(&mut app, &mut runtime);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
     assert_eq!(app.mode(), Mode::Terminal);
     app.dispatch(Command::ToggleTerminal);
     tui.draw(&mut app, &mut runtime);
-    assert_eq!(app.tab_number(), 1);
+    assert!(app.mounted_group().is_none());
     app.dispatch(Command::ToggleTerminal);
     tui.draw(&mut app, &mut runtime);
-    assert_eq!(app.tab_number(), 2);
+    assert!(app.mounted_group().is_some());
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
 }

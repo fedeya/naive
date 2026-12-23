@@ -40,6 +40,7 @@ pub struct Runtime {
     pub(crate) lent: Table,
     run: Function,
     finished: Function,
+    group_handler: Function,
     pickers: Table,
     checkouts: Table,
     callbacks: Vec<Function>,
@@ -171,7 +172,7 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
-        let (run, finished) = lua
+        let (run, finished, group_handler) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
@@ -232,6 +233,7 @@ impl Runtime {
             lent,
             run,
             finished,
+            group_handler,
             pickers,
             checkouts,
             callbacks: vec![],
@@ -315,7 +317,21 @@ impl Runtime {
         Ok(())
     }
 
+    // Group creation and PTY exits can happen between runtime updates. Only
+    // pass plain values to the handler, never a borrowed client or renderer.
+    pub fn bind_groups(&self, app: &mut App) {
+        if app.on_group.is_some() {
+            return;
+        }
+        let lua = self.lua.clone();
+        let handler = self.group_handler.clone();
+        app.on_group = Some(Box::new(move |session, event| {
+            group_plan(&lua, &handler, session, event).map_err(|err| format!("Lua · {err}"))
+        }));
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
+        self.bind_groups(app);
         self.scene.invalidate(app, &msg);
         let version = |app: &App| {
             let current = app.current().map(|s| {
@@ -393,7 +409,7 @@ impl Runtime {
     fn checkout_hook(&mut self, app: &mut App, hook: &str, id: SessionId) -> mlua::Result<Effect> {
         let Some(callback) = self.checkouts.get::<Option<Function>>(hook)? else {
             // A shell needs its checkout before the first prompt.
-            if hook == "on_create" && app.wants_shell(id) && app.begin_setup(id) {
+            if hook == "on_create" && app.awaiting_terminal(id) && app.begin_setup(id) {
                 return self.prepare(app, id);
             }
             return Ok(Effect::None);
@@ -661,7 +677,7 @@ impl Runtime {
             }
             return Ok(effect);
         }
-        let effect = if let Some(tab) = pending.get::<Option<Table>>("tab")? {
+        let effect = if let Some(change) = pending.get::<Option<Function>>("group")? {
             if window.is_some()
                 || draft.is_some()
                 || focus.is_some()
@@ -670,18 +686,15 @@ impl Runtime {
                 || discover.is_some()
                 || pending.contains_key("response")?
             {
-                return Err(mlua::Error::runtime("A tab action must run on its own"));
+                return Err(mlua::Error::runtime("A group action must run on its own"));
             }
-            match tab.get::<String>("action")?.as_str() {
-                "agent" => return Ok(app.open_agent_tab()),
-                "select" => app.select_tab(tab.get("number")?),
-                "last" => app.last_tab(),
-                "toggle_bar" => app.toggle_tab_bar(),
-                "close" => app.close_tab(),
-                "rename" => app.rename_tab(tab.get("name")?),
-                _ => return Err(mlua::Error::runtime("Unknown tab action")),
+            let session = app.current().map_or(0, |s| s.id.index() + 1);
+            if let Some(plan) = change.call::<Option<Table>>(session)? {
+                app.change_group(plan.get("group")?, plan.get("release")?, plan.get("edit")?)
+                    .map_err(mlua::Error::runtime)?
+            } else {
+                Effect::None
             }
-            Effect::None
         } else if let Some(backend) = backend {
             let session = app
                 .current()
@@ -834,13 +847,9 @@ impl Runtime {
                 )
             } else {
                 let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
-                    if argv.iter().any(|s| s.contains('\0'))
-                        || argv.first().is_some_and(String::is_empty)
-                    {
-                        return Err(mlua::Error::runtime("Invalid terminal command"));
-                    }
-                    let placement = if open.get::<bool>("tab")? {
-                        TerminalPlacement::Tab
+                    validate_terminal(&argv)?;
+                    let placement = if open.get::<bool>("group")? {
+                        TerminalPlacement::Group
                     } else if let Some(direction) = open.get::<Option<String>>("split")? {
                         let fresh = open.get::<bool>("fresh")?;
                         let target = if fresh && app.panels.window(app.panel()).is_none() {
@@ -923,6 +932,55 @@ impl Runtime {
         }
         Ok(effect)
     }
+}
+
+fn validate_terminal(argv: &[String]) -> mlua::Result<()> {
+    if argv.iter().any(|s| s.contains('\0')) || argv.first().is_some_and(String::is_empty) {
+        return Err(mlua::Error::runtime("Invalid terminal command"));
+    }
+    Ok(())
+}
+
+fn group_plan(
+    lua: &Lua,
+    handler: &Function,
+    session: Option<&naive_client::Session>,
+    event: naive_client::GroupEvent,
+) -> mlua::Result<naive_client::GroupPlan> {
+    use naive_client::GroupEvent::*;
+    let (kind, id) = match event {
+        Enter => ("enter", None),
+        Created(id) => ("created", Some(id)),
+        Show(id) => ("show", Some(id)),
+        Removed(id) => ("removed", Some(id)),
+        Toggle => ("toggle", None),
+        Forget => ("forget", None),
+    };
+    let data = lua.create_table()?;
+    data.set("session", session.map_or(0, |s| s.id.index() + 1))?;
+    data.set("kind", kind)?;
+    data.set("group", id)?;
+    if let (Enter, Some(s)) = (event, session) {
+        data.set("parent", s.parent.map(|p| p.index() + 1))?;
+        data.set("saved", s.conversation.is_some())?;
+        data.set("turns", s.turns.len())?;
+        data.set("has_draft", !s.draft.is_empty())?;
+        data.set("backend", s.backend.as_deref())?;
+    }
+    let plan: Option<Table> = handler.call(data)?;
+    let Some(plan) = plan else {
+        return Ok(Default::default());
+    };
+    let terminal = plan.get::<Option<Vec<String>>>("terminal")?;
+    if let Some(argv) = &terminal {
+        validate_terminal(argv)?;
+    }
+    Ok(naive_client::GroupPlan {
+        group: plan.get("group")?,
+        connect: plan.get("connect")?,
+        terminal,
+        edit: plan.get("edit")?,
+    })
 }
 
 fn project_path(spec: &Table) -> mlua::Result<Option<PathBuf>> {

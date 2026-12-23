@@ -32,6 +32,7 @@ pub struct Panel {
     pub key: Option<String>,
     pub input: Option<InputBuffer>,
     pub view: Option<ViewState>,
+    pub bar: bool,
     pub scrollable: bool,
     pub lines: Option<Vec<String>>,
     pub offset: usize,
@@ -64,6 +65,7 @@ impl Registry {
                 key: None,
                 input: None,
                 view: None,
+                bar: false,
                 scrollable: lines.is_some(),
                 lines,
                 offset: 0,
@@ -79,7 +81,6 @@ impl Registry {
 pub struct Panels {
     registry: Registry,
     header: PanelId,
-    tab_bar: PanelId,
     statusline: PanelId,
     transcript: PanelId,
     current_view: Option<WindowId>,
@@ -96,7 +97,6 @@ impl Default for Panels {
         Self {
             header: registry.insert("Header".into(), None),
             statusline: registry.insert("Status".into(), None),
-            tab_bar: registry.insert("Tabs".into(), None),
             registry,
             transcript,
             current_view: None,
@@ -112,16 +112,12 @@ impl Panels {
         self.header
     }
 
-    pub fn tab_bar(&self) -> PanelId {
-        self.tab_bar
-    }
-
     pub fn statusline(&self) -> PanelId {
         self.statusline
     }
 
     pub fn focusable(&self, id: PanelId) -> bool {
-        ![self.header, self.tab_bar, self.statusline].contains(&id) && self.get(id).is_some()
+        id != self.header && id != self.statusline && self.get(id).is_some_and(|p| !p.bar)
     }
 
     pub fn transcript(&self) -> PanelId {
@@ -204,6 +200,12 @@ impl Panels {
         panel.key = Some(key.into());
         panel.title = title;
         (id, panel)
+    }
+
+    pub fn bar(&mut self, key: &str) -> PanelId {
+        let (id, panel) = self.view(key, String::new(), |p| p.bar);
+        panel.bar = true;
+        id
     }
 
     pub fn text(&mut self, key: &str, title: String, text: &str, scrollable: bool) -> PanelId {
@@ -321,7 +323,7 @@ impl Panels {
     }
 
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
-        if id == self.transcript || id == self.prompt || !self.focusable(id) {
+        if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
             return false;
         }
         if self.registry.entries.remove(&id).is_none() {

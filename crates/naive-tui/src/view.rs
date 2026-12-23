@@ -1,4 +1,3 @@
-mod tabs;
 use crate::palette::Palette;
 use naive_ui::{InputView, Workspace};
 use ratatui::{
@@ -68,7 +67,7 @@ pub fn render(
         &mut hits,
         transcripts,
     );
-    let single_terminal = app.in_terminal_tab()
+    let single_terminal = app.mounted_group().is_some()
         && hits
             .panels
             .iter()
@@ -82,7 +81,7 @@ pub fn render(
             let captured =
                 app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
             let presentation = if single_terminal {
-                crate::terminal::Presentation::Tab { captured }
+                crate::terminal::Presentation::Borderless { captured }
             } else if captured {
                 crate::terminal::Presentation::Captured
             } else {
@@ -329,7 +328,9 @@ fn workspace(
 ) {
     let palette = &Palette(layout.theme());
     let body = frame.area();
-    let panes = layout.compose(app, body.width, body.height);
+    let panes = layout.compose_with_titles(app, body.width, body.height, &mut |id| {
+        children.get_mut(&id).map(|term| term.title().to_owned())
+    });
     editors.prune(app);
     let mut status = None;
     let mut has_header = false;
@@ -350,8 +351,32 @@ fn workspace(
             hits.targets.push((area, Command::Pick));
             continue;
         }
-        if id == app.panels.tab_bar() {
-            tabs::draw(frame, area, app, children, hits, palette);
+        if let Some(bar) = &pane.bar {
+            if bar.uses_titles {
+                // Quiet foreground jobs may never print a title or any output.
+                hits.redraw_at =
+                    Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
+            }
+            if let Some(bg) = &bar.background {
+                frame.render_widget(Block::new().bg(palette.bg(bg)), area);
+            }
+            let mut x = area.x;
+            for (i, (span, clickable)) in bar.spans.iter().enumerate() {
+                if x >= area.right() {
+                    break;
+                }
+                let span = palette.span(span);
+                let width = span.width().min(usize::from(area.right() - x)) as u16;
+                let target = Rect::new(x, area.y, width, 1);
+                frame.render_widget(span, target);
+                if *clickable {
+                    hits.targets.push((
+                        target,
+                        Command::Activate(id, Some(naive_client::ItemId::Integer(i as i64))),
+                    ));
+                }
+                x += width;
+            }
             continue;
         }
         if id == app.panels.statusline() {
@@ -811,7 +836,7 @@ fn status_details(
     {
         detail(&panel.title, palette.fg("muted"));
     }
-    if app.in_terminal_tab()
+    if app.mounted_group().is_some()
         && let Some(session) = app.current()
     {
         if session

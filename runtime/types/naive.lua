@@ -40,7 +40,6 @@
 ---@field open fun(path: string)
 
 ---@class Naive.Session
----@field shell_only boolean
 ---@field id Naive.SessionId
 ---@field uuid string Stable UUIDv7 across clients and restarts.
 ---@field parent? Naive.SessionId Direct parent in this client.
@@ -138,7 +137,15 @@
 ---@field approve fun() Approve the first pending request once.
 ---@field decline fun()
 
+---@class Naive.Tab
+---@field group? integer
+---@field name string
+---@field active boolean
+
 ---@class Naive.Tabs
+---@field list fun(id: integer): Naive.Tab[]
+---@field visible fun(id: integer): boolean
+---@field shell_only fun(id: integer): boolean
 ---@field agent fun()
 ---@field is_terminal fun(): boolean
 ---@field current fun(): integer
@@ -153,7 +160,8 @@
 
 ---@class Naive.TerminalOptions
 ---@field resource? Naive.TerminalResource
----@field tab? boolean Create a new terminal tab.
+---@field group? boolean Launch a terminal in an independent window group.
+---@field tab? boolean Alias for group.
 ---@field fresh? boolean Launch an independent process for a split.
 ---@field cwd? string
 ---@field command? string[] Program followed by arguments. Empty starts the shell.
@@ -177,7 +185,33 @@
 ---@field cursor? integer
 ---@field selection_start? integer
 
+---@class Naive.GroupEvent
+---@field kind "enter"|"created"|"show"|"removed"|"toggle"|"forget"
+---@field session integer Zero for Home.
+---@field group? integer
+---@field parent? integer
+---@field saved? boolean
+---@field turns? integer
+---@field has_draft? boolean
+---@field backend? string
+
+---@alias Naive.GroupHandler fun(event: Naive.GroupEvent): Naive.GroupPlan?
+
+---@class Naive.GroupPlan
+---@field group? integer Omit to mount the root.
+---@field connect? boolean Connect the agent on session entry.
+---@field terminal? string[] On entry, run this command once the checkout is ready. An empty array starts a shell.
+---@field edit? boolean Focus the prompt when a mounted group exits.
+
+---@class Naive.GroupChange
+---@field group? integer Omit to mount the root.
+---@field release? integer Retire a group without stopping its processes.
+---@field edit? boolean Focus the prompt and connect its agent.
+
 ---@class Naive.Windows
+---@field on_group fun(handler: Naive.GroupHandler): Naive.GroupHandler?
+---@field session fun(): integer
+---@field change_group fun(callback: fun(session: integer): Naive.GroupChange?)
 ---@field current fun(): Naive.Window?
 ---@field split fun(direction: Naive.Split)
 ---@field resize fun(amount: integer)

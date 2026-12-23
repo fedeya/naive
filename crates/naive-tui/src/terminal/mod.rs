@@ -31,7 +31,7 @@ pub struct TerminalOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Presentation {
     Fullscreen,
-    Tab { captured: bool },
+    Borderless { captured: bool },
     Captured,
     Normal,
 }
@@ -228,9 +228,10 @@ impl Terminal {
         presentation: Presentation,
         palette: &crate::palette::Palette,
     ) {
-        let bar = !matches!(presentation, Presentation::Tab { .. }) || self.warning.is_some();
+        let bar =
+            !matches!(presentation, Presentation::Borderless { .. }) || self.warning.is_some();
         let cursor = match presentation {
-            Presentation::Tab { captured } => captured,
+            Presentation::Borderless { captured } => captured,
             Presentation::Normal => false,
             _ => true,
         };

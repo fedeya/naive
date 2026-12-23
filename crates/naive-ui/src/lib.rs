@@ -44,7 +44,17 @@ pub enum TranscriptBlock {
 pub trait Workspace {
     fn theme(&self) -> std::rc::Rc<Theme>;
 
-    fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane];
+    fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
+        self.compose_with_titles(app, width, height, &mut |_| None)
+    }
+
+    fn compose_with_titles(
+        &mut self,
+        app: &mut App,
+        width: u16,
+        height: u16,
+        title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
+    ) -> &[Pane];
 
     /// The dialog above the workspace. An invalid one closes itself.
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView>;
@@ -124,7 +134,14 @@ pub struct Line {
     pub background: Option<String>,
 }
 
+pub struct Bar {
+    pub background: Option<String>,
+    pub spans: Vec<(Span, bool)>,
+    pub uses_titles: bool,
+}
+
 pub struct Pane {
+    pub bar: Option<Bar>,
     pub id: PanelId,
     pub bounds: Bounds,
     pub list: Option<List>,

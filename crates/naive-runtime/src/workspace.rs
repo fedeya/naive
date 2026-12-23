@@ -16,6 +16,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::Runtime;
 
+mod bar;
+use bar::BarSpec;
 mod input;
 mod list;
 mod transcript;
@@ -88,6 +90,7 @@ pub(crate) struct Scene {
 }
 
 struct Source {
+    bar: Option<BarSpec>,
     render: Option<Function>,
     id: PanelId,
     bounds: Bounds,
@@ -148,7 +151,14 @@ impl Scene {
         panel: PanelId,
         key: Option<&ItemId>,
     ) -> Option<(Function, Option<Table>)> {
-        let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
+        let source = self.sources.iter().find(|s| s.id == panel)?;
+        if let Some(bar) = &source.bar {
+            let ItemId::Integer(index) = key? else {
+                return None;
+            };
+            return Some((bar.actions.get(*index as usize)?.clone()?, None));
+        }
+        let list = source.list.as_ref()?;
         match key {
             Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.clone()))),
             None => Some((list.on_button.clone()?, None)),
@@ -174,12 +184,7 @@ impl Scene {
             .map(|session| session.get("requests"))
             .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
-        let render: Function = ui.get::<Function>("root")?.call(())?;
-        let root: Table = if app.in_terminal_tab() {
-            ui.get::<Function>("terminal_tab")?.call(ctx)?
-        } else {
-            render.call(ctx)?
-        };
+        let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(root, &mut seen, 0)?;
         let layout = tree
@@ -216,9 +221,10 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
+            let mut bar = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
-                Leaf::Tab | Leaf::Window { .. } => {
+                Leaf::Group | Leaf::Window { .. } => {
                     let (windows, render) = if let Leaf::Window {
                         resource,
                         key,
@@ -248,7 +254,7 @@ impl Scene {
                         };
                         (windows, render)
                     } else {
-                        (app.mount_tab(bounds), None)
+                        (app.mount_group(bounds), None)
                     };
                     for (id, bounds) in windows {
                         if let Some(ResourceId::Terminal(key)) =
@@ -258,6 +264,7 @@ impl Scene {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
                         sources.push(Source {
+                            bar: None,
                             render: render.clone(),
                             id,
                             bounds,
@@ -267,6 +274,10 @@ impl Scene {
                         });
                     }
                     continue;
+                }
+                Leaf::Bar(key, spec) => {
+                    bar = Some(spec);
+                    (app.panels.bar(&key), None, None)
                 }
                 Leaf::Surface(handle) => {
                     let id = surfaces
@@ -315,6 +326,7 @@ impl Scene {
                 }
             };
             sources.push(Source {
+                bar,
                 render: None,
                 id,
                 bounds,
@@ -344,6 +356,7 @@ impl Scene {
                 .map(|spec| spec.visible(lua, app, id, bounds))
                 .transpose()?;
             self.panes.push(Pane {
+                bar: None,
                 id,
                 bounds,
                 list,
@@ -510,7 +523,14 @@ impl Workspace for Runtime {
         })
     }
 
-    fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
+    fn compose_with_titles(
+        &mut self,
+        app: &mut App,
+        width: u16,
+        height: u16,
+        title: &mut dyn FnMut(ResourceId) -> Option<String>,
+    ) -> &[Pane] {
+        self.bind_groups(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
         // PTY exits can arrive between commands, even with an unchanged viewport.
@@ -534,6 +554,7 @@ impl Workspace for Runtime {
                 scene.sources.clear();
                 scene.requests = None;
                 let pane = |id, y, height| Pane {
+                    bar: None,
                     id,
                     bounds: Bounds {
                         x: 0,
@@ -560,6 +581,21 @@ impl Workspace for Runtime {
                     .panes
                     .push(pane(app.panels.statusline(), status, height - status));
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
+            }
+        }
+        for (source, pane) in scene.sources.iter_mut().zip(&mut scene.panes) {
+            if let Some(spec) = &mut source.bar {
+                pane.bar = match spec.draw(&self.lua, source.bounds.width, title) {
+                    Ok(bar) => Some(bar),
+                    Err(error) => {
+                        app.notify(format!("Lua · {error}"));
+                        Some(naive_ui::Bar {
+                            spans: vec![],
+                            background: None,
+                            uses_titles: false,
+                        })
+                    }
+                };
             }
         }
         &scene.panes
@@ -698,9 +734,7 @@ pub(super) fn lend<R>(
                 .collect::<Result<Vec<_>>>()
         })?;
         lent.set("sessions", sessions)?;
-        lent.set("tab", app.tab_number())?;
-        lent.set("terminal_tab", app.in_terminal_tab())?;
-        lent.set("count", app.tab_count())?;
+        lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
             "turns",
             scope.create_function(
@@ -715,9 +749,7 @@ pub(super) fn lend<R>(
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
-        lent.set("tab", Value::Nil)?;
-        lent.set("terminal_tab", Value::Nil)?;
-        lent.set("count", Value::Nil)?;
+        lent.set("session", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
         result
@@ -777,7 +809,6 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("uuid", s.uuid.to_string())?;
     item.set("parent", s.parent.map(|id| id.index() + 1))?;
     item.set("active", active)?;
-    item.set("shell_only", app.shell_only(s.id))?;
     item.set("visited", app.visited(s.id))?;
     item.set("updated_at", s.updated_at)?;
     if active {
@@ -826,6 +857,12 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let ctx = lua.create_table()?;
     ctx.set("width", width)?;
     ctx.set("terminals", terminal_list(lua, app.terminals())?)?;
+    ctx.set("group", app.mounted_group())?;
+    let groups = lua.create_table()?;
+    for (id, resource) in app.window_groups() {
+        groups.set(id, Resource(resource))?;
+    }
+    ctx.set("groups", groups)?;
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
@@ -841,9 +878,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("sessions", sessions)?;
     let surfaces = lua.create_table()?;
     surfaces.set("header", app.panels.header().get())?;
-    if app.show_tab_bar() && height >= 8 {
-        surfaces.set("tab_bar", app.panels.tab_bar().get())?;
-    }
     surfaces.set("statusline", app.panels.statusline().get())?;
     surfaces.set("transcript", app.panels.native_transcript().get())?;
     if let Some(session) = active {
@@ -869,7 +903,8 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
-    Tab,
+    Bar(String, BarSpec),
+    Group,
     Surface(u64),
     Window {
         resource: ResourceId,
@@ -906,9 +941,9 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 View::Column(children)
             }
         }
-        "tab" if seen.insert("@tab".into()) => View::Leaf(Leaf::Tab),
+        "group" | "tab" if seen.insert("@group".into()) => View::Leaf(Leaf::Group),
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
-        "list" | "text" | "input" | "window" => {
+        "list" | "text" | "input" | "window" | "bar" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -947,6 +982,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                         render: node.get("render")?,
                     }
                 }
+                "bar" => Leaf::Bar(key, BarSpec::parse(&node)?),
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
                 "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title)?)),
                 _ => Leaf::Text {

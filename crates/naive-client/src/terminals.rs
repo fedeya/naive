@@ -27,14 +27,13 @@ pub enum TerminalPlacement {
     Fullscreen,
     Split(TerminalSplit),
     NewSplit(TerminalSplit),
-    Tab,
-    FirstTab,
+    Group,
     Resume(ResourceId, Option<TerminalSplit>),
 }
 
 impl TerminalPlacement {
     pub(crate) fn fresh(self) -> bool {
-        matches!(self, Self::Tab | Self::FirstTab | Self::NewSplit(_))
+        matches!(self, Self::Group | Self::NewSplit(_))
     }
 }
 
@@ -96,7 +95,7 @@ impl App {
         }
     }
 
-    /// Turn the legacy full-screen overlay into a tab before adding a sibling.
+    /// Turn the legacy full-screen overlay into a group before adding a sibling.
     /// The existing process keeps its identity and remains one switch away.
     pub fn promote_fullscreen(
         &mut self,
@@ -110,11 +109,11 @@ impl App {
         else {
             return placement;
         };
-        if !self.focus_terminal_tab(resource) {
-            self.new_terminal_tab(resource, false);
+        if !self.focus_resource_group(resource) {
+            self.create_group(resource);
         }
         if let TerminalPlacement::NewSplit(mut split) = placement {
-            let windows = self.mount_tab(area);
+            let windows = self.mount_group(area);
             self.reconcile_focus(windows.into_iter().map(|(id, _)| id));
             split.target = self.panel();
             return TerminalPlacement::NewSplit(split);
@@ -137,7 +136,7 @@ impl App {
                     .position(|t| t.resource == id)
                     .ok_or("Terminal has exited")?,
             ),
-            Tab | FirstTab | NewSplit(_) => None,
+            Group | NewSplit(_) => None,
             _ => self.terminals.iter().position(|t| t.spec == spec),
         };
         let resource = existing
@@ -161,11 +160,11 @@ impl App {
             let bounds = self.attach_terminal(split, resource)?;
             self.mode = Mode::Terminal;
             bounds
-        } else if matches!(placement, Tab | FirstTab) {
-            self.new_terminal_tab(resource, placement == FirstTab);
+        } else if matches!(placement, Group) {
+            self.create_group(resource);
             None
         } else {
-            fullscreen = !self.focus_terminal_tab(resource);
+            fullscreen = !self.focus_resource_group(resource);
             None
         };
         self.close_float();

@@ -15,6 +15,12 @@
 ---@field style? Naive.Style
 ---@field bold? boolean
 ---@field italic? boolean
+---@field on_click? fun() Click action in a bar.
+
+---@class Naive.Bar
+---@field key string
+---@field background? Naive.Background
+---@field render fun(width: integer, title: fun(resource: Naive.TerminalResource): string?): Naive.Span[]
 
 ---Backgrounds only apply inside a float.
 ---@class Naive.StyledLine
@@ -34,7 +40,7 @@
 ---@class Naive.Node: Naive.Size
 ---@field id? integer
 ---@field text? Naive.Lines
----@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
+---@field kind "bar"|"group"|"tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
 ---@field key? string
 ---@field title? string
 
@@ -120,7 +126,9 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
----@field surfaces {header: integer, tab_bar?: integer, statusline: integer, transcript: integer, prompt?: integer}
+---@field group? integer Mounted group ID.
+---@field groups table<integer, Naive.TerminalResource> Selected resource by group ID.
+---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field prefix string
@@ -135,6 +143,7 @@
 
 ---@class Naive.Components
 ---@field header? Naive.Component|false
+---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
 ---@field transcript? Naive.Component|false
 ---@field requests? Naive.Component|false
@@ -222,7 +231,9 @@
 ---@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
 
 ---@class Naive.UI
+---@field compose Naive.Root
 ---@field terminal_tab Naive.Root
+---@field bar fun(spec: Naive.Bar): Naive.Node
 ---@field theme Naive.Theme
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))

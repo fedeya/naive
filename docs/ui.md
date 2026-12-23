@@ -302,6 +302,7 @@ Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Ea
 | `ui.scroll { key = "log", text = log }` | Show text with independent scrolling by keyboard or wheel. |
 | `ui.input { key = "search", height = 1, initial = "", on_submit = search }` | Edit one line. Press `i` or click to edit. `Enter` calls `search(value)`. |
 | `ui.list { key = "results", ... }` | Render selectable items using the [list contract](#list-contract). |
+| `ui.bar { key = "actions", render = labels }` | Render a [clickable row of styled spans](#window-groups-and-bars). |
 | `ui.span("Ready", "accent")` | Style part of a list row or an input badge. |
 | `ui.window { key = "review", resource = ctx.session.conversation }` | Mount a [conversation group](#conversation-windows) or a [live terminal](#terminal-windows). |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
@@ -364,11 +365,58 @@ ui.root(function(ctx)
 end)
 ```
 
-The agent tab and Home use `ui.root` regardless of tab number. The [terminal tabs](terminal.md#work-in-tabs) use `ui.terminal_tab(ctx)`. The bundled layout places a single `{ kind = "tab" }` node between the sidebar and status line. This node mounts the current tab's split tree. To give all terminal tabs the entire content area, set `naive.ui.terminal_tab = function() return { kind = "tab" } end`.
-
-The bundled layout shows the tab bar above the conversation or terminal, beside the sessions sidebar. In a custom layout, place `ui.surface(ctx.surfaces.tab_bar, { height = 1 })` at the top of the session column when `ctx.surfaces.tab_bar` is present. The handle is absent when there is only one tab, the bar is hidden, or the viewport has fewer than eight rows.
-
 Lua controls the placement and lifetime of the standalone terminal view above. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
+
+### Window groups and bars
+
+The bundled [tab plugin](../runtime/lua/naive/tabpages.lua) tracks order, selection, history and names per session. The client keeps each group's split tree, focused window and live processes. Switching groups hides the previous tree. Releasing a group retires its windows and leaves its processes available in the terminal picker.
+
+The default `ui.compose(ctx)` calls `ui.root()(ctx)` for the regular workspace and `ui.terminal_tab(ctx)` for a mounted group. A layout can place the selected split tree once with `{ kind = "group" }`. The older spelling `{ kind = "tab" }` still works. The active session's `ctx.groups` maps stable group IDs to their selected terminal resources. `ctx.group` is the mounted ID or nil at the root.
+
+The [default bar](../runtime/lua/naive/components/tabs.lua) sits above the session content beside the sidebar. To remove it, call `require("naive.defaults").setup { tabs = false }`. To change just the labels, supply a component. This example numbers entries and keeps clicks tied to their original group even when a shell exits.
+
+```lua
+local ui = require("naive.ui")
+require("naive.defaults").setup {
+  tabs = function(ctx)
+    local id = ctx.active or 0
+    if not naive.tabs.visible(id) then return end
+    return ui.bar {
+      key = "numbers",
+      render = function(width)
+        local spans = {}
+        for i, item in ipairs(naive.tabs.list(id)) do
+          local span = ui.span((" %d "):format(i), item.active and "accent" or "muted")
+          span.on_click = function()
+            if naive.windows.session() ~= id then return end
+            for index, current in ipairs(naive.tabs.list(id)) do
+              if current.group == item.group then return naive.tabs.select(index) end
+            end
+          end
+          spans[i] = span
+        end
+        return spans
+      end,
+    }
+  end,
+}
+```
+
+A bar occupies one row and never takes keyboard focus. Its optional `background` uses a theme name. Its `render(width, title)` receives the measured width in cells and a function that looks up a terminal's current foreground title. Call `title(resource)` only during rendering. A lookup requests periodic redraws for quiet programs. Each returned span can set `on_click` to a Lua action. The frontend clips spans and their click targets to the row. The same primitive works for a status line or a toolbar.
+
+### Replacing group behavior
+
+Use `naive.terminals.open { group = true }` to create an independent terminal group. The existing `tab = true` option is an alias. Install a handler with `naive.windows.on_group(handler)`. It returns the previous handler so a plugin can wrap the defaults. A handler receives a plain event with a session ID (zero for Home) and returns a plan. Keep per-session state in Lua. A plan's `group` selects a live group owned by that session. Omit it to show the root.
+
+| Event kind | When it runs |
+|---|---|
+| `enter` | Session focus. Inspect `parent`, `saved`, `turns`, `has_draft` and `backend`. Return `connect = true` to connect the agent or `terminal = { "nvim", "." }` to start a program when the checkout is ready. An empty command starts the shell. |
+| `created` or `show` | A new group is ready or an existing terminal was requested. The event carries its `group` ID. |
+| `removed` | The last window of the given group exited. Drop its ID even for a hidden session. If it was mounted, the plan chooses the replacement. Return `edit = true` to focus the root prompt. |
+| `toggle` | The user toggled away from a mounted terminal group. |
+| `forget` | The session was deleted. Discard its state. |
+
+From a keybinding or click handler, `naive.windows.session()` identifies the active session. Stage one transition with `naive.windows.change_group(function(id) ... end)`. The function runs after the action succeeds. Return `{ group = id_to_mount }` to switch, `{}` to reveal the root, or nil to keep focus unchanged. Add `release = old_id` to retire a different group or `edit = true` to focus the root prompt and connect the agent. The [plugin replacement test](../runtime/tests/tabs_spec.lua) demonstrates a custom switcher with its own history and click actions.
 
 ### Session options
 

@@ -4,6 +4,12 @@ ui.theme = require("naive.ui.theme")
 ---@type Naive.Root
 local root
 
+---@param ctx Naive.Context
+function ui.compose(ctx)
+  if ctx.group then return ui.terminal_tab(ctx) end
+  return root(ctx)
+end
+
 -- Return the installed function so plugins can wrap an existing view.
 ---@overload fun(): Naive.Root
 ---@param render Naive.Root
@@ -25,6 +31,12 @@ end
 ui.row = constructor("row")
 ui.column = constructor("column")
 ui.list = constructor("list")
+
+---@param spec Naive.Bar
+---@return Naive.Node
+function ui.bar(spec)
+  return { kind = "bar", height = 1, key = spec.key, background = spec.background, render = spec.render }
+end
 ui.input = constructor("input")
 ui.window = constructor("window")
 ui.frame = constructor("frame")

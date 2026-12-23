@@ -996,13 +996,13 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     assert!(!app.terminal_visible(first));
     let next = open(&mut rt, &mut app, " c");
     assert_ne!(next, right);
-    app.last_tab();
+    run(&mut rt, &mut app, key(" l"));
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
     assert!(!app.terminal_visible(first));
     app.open("/beta".into());
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.window_groups().count(), 0);
     run(&mut rt, &mut app, Command::Alternate);
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
@@ -1023,7 +1023,7 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     rt.compose(&mut app, 100, 24);
     run(&mut rt, &mut app, key(" X"));
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.window_groups().count(), 0);
     assert_eq!(app.terminals()[0].resource, first);
     assert_eq!(app.mode(), Mode::Insert);
 }
@@ -1037,7 +1037,8 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
         cwd: "/tmp".into(),
         argv: vec![],
     };
-    app.show_terminal(spec.clone(), Tab).unwrap();
+    rt.bind_groups(&mut app);
+    app.show_terminal(spec.clone(), Group).unwrap();
     rt.compose(&mut app, 100, 24);
     let first = app.terminals()[0].resource;
     let split = TerminalSplit {
@@ -1048,45 +1049,47 @@ fn terminal_tabs_without_an_agent_support_splits_and_exit_in_any_order() {
     rt.compose(&mut app, 100, 24);
     let second = app.terminals()[0].resource;
     assert!(app.terminal_visible(first) && app.terminal_visible(second));
-    app.show_terminal(spec.clone(), Tab).unwrap();
+    app.show_terminal(spec.clone(), Group).unwrap();
     let last = app.terminals()[0].resource;
     rt.compose(&mut app, 100, 24);
     app.terminal_exited(first);
     app.terminal_exited(second);
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_number(), 2);
+    assert_eq!(app.window_groups().count(), 1);
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, last);
     app.terminal_exited(last);
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.window_groups().count(), 0);
     assert_eq!(app.mode(), Mode::Normal);
     assert!(app.sessions().is_empty());
 }
 
 #[test]
 fn shell_exit_renumbers_the_agent_and_the_last_exit_leaves_a_usable_prompt() {
-    let mut rt = parse("").unwrap().runtime;
+    let config = parse(r#"naive.g.default_tab = "shell""#).unwrap();
+    let mut rt = config.runtime;
     let mut app = App::default();
-    app.shell_first = true;
+    rt.bind_groups(&mut app);
+    let key = |keys| window_key(&config.keymap, keys);
     let Effect::Terminal(spec, placement) = app.open("/alpha".into()) else {
         panic!()
     };
     app.show_terminal(spec.clone(), placement).unwrap();
     let first = app.terminals()[0].resource;
-    app.show_terminal(spec, naive_client::TerminalPlacement::Tab)
+    app.show_terminal(spec, naive_client::TerminalPlacement::Group)
         .unwrap();
     let second = app.terminals()[0].resource;
-    app.open_agent_tab();
-    app.select_tab(2);
+    run(&mut rt, &mut app, key(" ac"));
+    run(&mut rt, &mut app, key(" 2"));
     app.terminal_exited(first);
-    assert_eq!(app.tab_number(), 1);
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, second);
     run(&mut rt, &mut app, Command::ToggleTerminal);
-    assert_eq!(app.tab_number(), 2);
-    assert!(!app.in_terminal_tab());
-    app.close_tab();
+    assert_eq!(app.window_groups().count(), 1);
+    assert!(app.mounted_group().is_none());
+    run(&mut rt, &mut app, key(" X"));
     app.terminal_exited(second);
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.window_groups().count(), 0);
     assert_eq!(app.panel(), app.panels.prompt());
     assert_eq!(app.mode(), Mode::Insert);
     assert!(matches!(app.open("/alpha".into()), Effect::Connect(_)));
@@ -1102,7 +1105,8 @@ fn shell_first_respects_saved_drafts_and_side_chats() {
         text: "unfinished".into(),
     });
     let (mut app, first) = App::restore(app.saved_state());
-    app.shell_first = true;
+    let rt = parse(r#"naive.g.default_tab = "shell""#).unwrap().runtime;
+    rt.bind_groups(&mut app);
     assert!(matches!(app.dispatch(first), Effect::Connect(_)));
     assert_eq!(app.current().unwrap().draft, "unfinished");
     app.dispatch(Command::SetDraft {

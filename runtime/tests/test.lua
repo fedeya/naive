@@ -19,6 +19,7 @@ local prefix = ""
 ---@field preview_y? integer
 
 ---@class TestPane
+---@field bar? {text: string, style: string, clickable: boolean}[]
 ---@field bounds TestBounds
 ---@field focused boolean
 ---@field prompt boolean
@@ -29,9 +30,11 @@ local prefix = ""
 ---@field completions? string[] Full draft replacements in menu order.
 
 ---@class TestApp
+---@field click_span fun(self: TestApp, key: string, index: integer)
+---@field exit_terminal fun(self: TestApp, id: integer)
 ---@field open fun(self: TestApp, path: string)
 ---@field terminal_tab fun(self: TestApp) Add a terminal tab without launching a process.
----@field tab fun(self: TestApp): {number: integer, name: string, terminal?: integer}
+---@field group fun(self: TestApp): integer?, integer?
 ---@field restore fun(self: TestApp, sessions: {parent?: integer, updated_at?: integer, stage?: string, title?: string}[])
 ---@field current fun(self: TestApp): Naive.Session?
 ---@field feed fun(self: TestApp, keys: string): "quit"?
@@ -64,6 +67,20 @@ function M.it(name, body)
   assert(type(body) == "function", "expected a test function")
   assert(not M.cases[key], "duplicate test: " .. key)
   M.cases[key] = body
+end
+
+---@param app TestApp
+---@return {number: integer, name: string, terminal?: integer}
+function M.tab(app)
+  local session = app:current()
+  local group, terminal = app:group()
+  for number, tab in ipairs(naive.tabs.list(session and session.id or 0)) do
+    if tab.active then
+      assert(tab.group == group, "active tab must match the mounted group")
+      return { number = number, name = tab.name, terminal = terminal }
+    end
+  end
+  error("missing active tab")
 end
 
 local function display(value)

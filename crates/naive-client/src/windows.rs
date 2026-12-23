@@ -87,7 +87,9 @@ impl ViewState {
 
 #[derive(Default)]
 pub(crate) struct Windows {
-    tabs: HashMap<Option<SessionId>, tabs::Tabs>,
+    detached: HashMap<u64, groups::Detached>,
+    pub(super) mounted: Option<u64>,
+    return_focus: HashMap<Option<SessionId>, (WindowId, Mode)>,
     groups: HashMap<SessionId, HashMap<String, Group>>,
     terminal_views: HashMap<(ResourceId, String), WindowId>,
     pub focused: HashMap<SessionId, WindowId>,
@@ -102,7 +104,8 @@ struct Group {
     zoom: bool,
 }
 
-mod tabs;
+mod groups;
+pub use groups::{GroupEvent, GroupHandler, GroupPlan};
 
 impl Group {
     fn retire(self, panels: &mut Panels) {
@@ -389,7 +392,7 @@ impl App {
 
     /// Programs in these windows keep running without a view.
     pub(crate) fn close_windows(&mut self, session: SessionId) {
-        self.retire_tabs(session);
+        self.retire_groups(session);
         let mut closed = Vec::new();
         for group in self
             .windows
@@ -424,7 +427,7 @@ impl App {
             .terminal_views
             .retain(|(r, _), _| *r != resource);
         for id in ids {
-            self.remove_tab_window(id);
+            self.remove_group_window(id);
             let mut fallback = None;
             for groups in self.windows.groups.values_mut() {
                 groups.retain(|_, group| {
@@ -502,7 +505,7 @@ impl App {
     }
 
     pub(crate) fn remember_window(&mut self, id: WindowId) {
-        let home = !self.in_terminal_tab();
+        let home = self.mounted_group().is_none();
         let Some(group) = self.windows.group_mut(self.active, id) else {
             return;
         };
@@ -545,7 +548,7 @@ impl App {
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
         let id = self.panel();
-        let home = !self.in_terminal_tab();
+        let home = self.mounted_group().is_none();
         let group = self
             .windows
             .group_mut(self.active, id)
@@ -566,7 +569,7 @@ impl App {
             }
             SplitRight | SplitDown => {
                 if !home {
-                    return Err("Use a shell split in a terminal tab");
+                    return Err("Use a shell split in a terminal group");
                 }
                 let session = self.active.ok_or("Open a session first")?;
                 target = group

@@ -11,7 +11,7 @@ return function(ctx, components, terminal_tab)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
   if terminal_tab then
-    main[1] = { kind = "tab" }
+    main[1] = { kind = "group" }
   else
     for _, component in ipairs({ components.transcript, components.requests, components.composer }) do
       if component then main[#main + 1] = component(ctx) end
@@ -25,9 +25,8 @@ return function(ctx, components, terminal_tab)
     end
   end
   if #main > 0 then
-    if ctx.surfaces.tab_bar then
-      table.insert(main, 1, ui.surface(ctx.surfaces.tab_bar, { height = 1 }))
-    end
+    local bar = components.tabs and components.tabs(ctx)
+    if bar then table.insert(main, 1, bar) end
     columns[#columns + 1] = ui.column(main)
   end
   if not terminal_tab and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then

@@ -385,19 +385,17 @@ fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
     .unwrap();
     let mut runtime = config.runtime;
     let mut app = App::default();
-    app.shell_first = config.shell_first;
     app.default_backend = config.backends.default;
     run(&mut runtime, &mut app, Command::NewSession);
     let open = press(&mut runtime, &mut app, "<CR>");
     let checkout = resolve(&mut runtime, &mut app, open);
-    let Effect::Terminal(spec, TerminalPlacement::FirstTab) =
+    let Effect::Terminal(spec, TerminalPlacement::Group) =
         resolve(&mut runtime, &mut app, checkout)
     else {
         panic!("expected the first shell");
     };
     assert_eq!(spec.cwd, PathBuf::from("/work/app-checkout"));
-    app.show_terminal(spec, TerminalPlacement::FirstTab)
-        .unwrap();
+    app.show_terminal(spec, TerminalPlacement::Group).unwrap();
     let session = app.current().unwrap().id;
     assert_eq!(
         run(&mut runtime, &mut app, Command::Focus(session)),
@@ -408,6 +406,7 @@ fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
         run(&mut runtime, &mut app, agent),
         Effect::Connect(app.default_backend.clone())
     );
-    assert_eq!(app.tab_number(), 2);
+    assert!(app.mounted_group().is_none());
+    assert_eq!(app.window_groups().count(), 1);
     assert_eq!(app.mode(), Mode::Insert);
 }
