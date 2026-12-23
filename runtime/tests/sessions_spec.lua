@@ -29,3 +29,65 @@ t.describe("Session navigation", function()
     t.eq(2, app:current().id)
   end)
 end)
+
+local function projects(count)
+  local sessions = {}
+  for i = 1, count do sessions[i] = { title = "task " .. i } end
+  return sessions
+end
+
+t.describe("Session picker", function()
+  t.it("requires an open session", function(app)
+    app:feed(" s")
+    t.eq("No sessions yet", app:notice())
+  end)
+
+  t.it("keeps its size while filtering and moves the preview on resize", function(app)
+    app:restore(projects(2))
+    app:feed(" s")
+    local wide = app:dialog(180, 48)
+    assert(wide.width > 140 and wide.height > 24 and wide.preview_x > 80)
+    app:filter("project-2")
+    local filtered = app:dialog(180, 48)
+    t.eq(wide.width, filtered.width)
+    t.eq(wide.height, filtered.height)
+    t.eq(wide.x, filtered.x)
+    t.eq(wide.y, filtered.y)
+    local narrow = app:dialog(80, 24)
+    assert(narrow.preview_y > narrow.y + 4)
+    local small = app:dialog(48, 14)
+    t.eq(nil, small.preview)
+    t.eq(2, #small.rows)
+    t.eq({ "project-2" }, small.highlights[2])
+  end)
+
+  for row = 1, 2 do
+    t.it("opens the scrolled session from line " .. row, function(app)
+      app:restore(projects(20))
+      app:feed(" s")
+      for _ = 1, 15 do app:feed("<Down>") end
+      local rows = app:dialog().rows
+      assert(rows[1]:match("task 14$") and rows[2]:find("project-14", 1, true))
+      app:click(row)
+      t.eq(14, app:current().id)
+    end)
+  end
+end)
+
+t.it("settles the session under the cursor without moving focus", function(app)
+  app:restore(projects(4))
+  app:feed("]s")
+  app:feed("]s")
+  app:select("sessions", 4)
+  for _, step in ipairs { { 4, { 3, 2, 1, 0 } }, { 3, { 2, 1, 0 } } } do
+    app:feed(" d")
+    t.eq("Settled · task " .. step[1], app:notice())
+    t.eq(step[2], app:list_ids("sessions"))
+    t.eq(2, app:current().id)
+    t.eq("sessions", app:focused())
+  end
+  app:select("sessions", 0)
+  app:feed(" D")
+  t.eq(nil, app:dialog())
+  t.eq("Move to a session first", app:notice())
+end)

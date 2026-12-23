@@ -2,11 +2,45 @@
 local M = { cases = {} }
 local prefix = ""
 
+---@class TestBounds
+---@field width integer
+---@field height integer
+---@field x integer
+---@field y integer
+
+---@class TestDialog: TestBounds
+---@field title string
+---@field rows string[]
+---@field highlights string[][]
+---@field selected? integer
+---@field preview? string[]
+---@field preview_x? integer
+---@field preview_y? integer
+
+---@class TestPane
+---@field bounds TestBounds
+---@field focused boolean
+---@field prompt boolean
+---@field transcript boolean
+---@field lines? string[]
+---@field vim? boolean
+---@field margin_top? integer
+
 ---@class TestApp
 ---@field open fun(self: TestApp, path: string)
----@field restore fun(self: TestApp, sessions: {parent?: integer, updated_at?: integer, stage?: string}[])
+---@field restore fun(self: TestApp, sessions: {parent?: integer, updated_at?: integer, stage?: string, title?: string}[])
 ---@field current fun(self: TestApp): Naive.Session?
----@field feed fun(self: TestApp, keys: string)
+---@field feed fun(self: TestApp, keys: string): "quit"?
+---@field notice fun(self: TestApp): string?
+---@field dialog fun(self: TestApp, width?: integer, height?: integer): TestDialog?
+---@field filter fun(self: TestApp, text: string, mode?: "n"|"i")
+---@field click fun(self: TestApp, row: integer)
+---@field close fun(self: TestApp)
+---@field key_preview fun(self: TestApp, prefix: string, global?: boolean, width?: integer, height?: integer): {title: string, text: string}?
+---@field draft fun(self: TestApp, text: string)
+---@field panes fun(self: TestApp, width: integer, height: integer): TestPane[]
+---@field select fun(self: TestApp, key: string, id: integer)
+---@field focused fun(self: TestApp): string?
 ---@field list_ids fun(self: TestApp, key: string): (integer|string)[]
 
 ---@param name string
