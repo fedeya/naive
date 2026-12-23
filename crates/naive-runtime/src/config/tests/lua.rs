@@ -36,6 +36,7 @@ impl TestApp {
         self.dialog_size = (width, height);
         let menu = dialog_contents(&view);
         let table = lua.create_table()?;
+        table.set("text", self.app.float().map(|dialog| dialog.text.as_str()))?;
         table.set("title", menu.title)?;
         table.set("rows", menu.rows)?;
         table.set("selected", menu.selected.map(|i| i + 1))?;

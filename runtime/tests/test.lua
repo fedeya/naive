@@ -9,6 +9,7 @@ local prefix = ""
 ---@field y integer
 
 ---@class TestDialog: TestBounds
+---@field text string
 ---@field title string
 ---@field rows string[]
 ---@field highlights string[][]
