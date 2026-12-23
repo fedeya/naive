@@ -170,6 +170,7 @@ async fn history_reads_what_claude_code_saved() {
                 ..Default::default()
             },
         );
+        ws.restore_window(id, 0); // Decode the entire fixture.
         host.send("claude", ws.load_history(id).unwrap()).unwrap();
         loop {
             if let Event::Agent(AgentEvent::History { result, .. }) = next(&mut events).await {
@@ -254,8 +255,8 @@ async fn claude_history_pages_across_blocks_at_human_prompts() {
             ..Default::default()
         },
     );
-    for count in [50, 100, 107] {
-        let action = if count == 50 {
+    for count in (1..107).step_by(10).chain([107]) {
+        let action = if count == 1 {
             ws.load_history(id)
         } else {
             ws.load_older(id)

@@ -606,7 +606,7 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
         session: b.app.sessions()[0].id,
         directory: "/work".into(),
         cursor: None,
-        limit: 50,
+        limit: 1,
         conversation: conversation.clone(),
     });
     a.agent(submission.run, Change::Started(conversation.clone()));

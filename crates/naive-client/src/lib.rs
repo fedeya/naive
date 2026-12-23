@@ -67,6 +67,11 @@ pub enum Command {
     Callback(usize),
     Focus(SessionId),
     Prefetch(SessionId),
+    FillHistory {
+        session: SessionId,
+        revision: u64,
+        limit: usize,
+    },
     FocusPanel(PanelId),
     ScrollPanel {
         panel: PanelId,
@@ -1033,8 +1038,9 @@ impl App {
         if self.offline.contains_key(self.backend(id)) {
             return Effect::None;
         }
+        // The conversation picker previews the latest four turns.
         self.workspace
-            .load_history(id)
+            .load_recent(id, 4)
             .map_or(Effect::None, Effect::Agent)
     }
 
@@ -1088,7 +1094,7 @@ impl App {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Effect {
-        if !matches!(command, Command::Prefetch(_)) {
+        if !matches!(command, Command::Prefetch(_) | Command::FillHistory { .. }) {
             self.notice = None;
         }
         match command {
@@ -1160,6 +1166,20 @@ impl App {
             Command::NewSession => return Effect::Ui(UiEvent::NewSession),
             Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
             Command::Focus(id) => return self.focus(id),
+            Command::FillHistory {
+                session,
+                revision,
+                limit,
+            } => {
+                if self
+                    .current()
+                    .is_some_and(|s| s.id == session && s.history_revision == revision)
+                    && !self.offline.contains_key(self.backend(session))
+                    && let Some(action) = self.workspace.load_older_page(session, limit)
+                {
+                    return Effect::Agent(action);
+                }
+            }
             Command::Prefetch(id) => {
                 if self.prefetch_target() == Some(id) {
                     self.prefetching = Some(id);
@@ -1349,7 +1369,9 @@ impl App {
                         view.expanded.insert(target);
                     }
                     self.focus_panel(window);
-                    return self.earlier(session, Some(top));
+                    if !toggle {
+                        return self.earlier(session, Some(top));
+                    }
                 }
             }
             Command::Read {
