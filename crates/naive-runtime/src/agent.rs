@@ -163,23 +163,4 @@ mod tests {
         assert!(rt.call_tool(&mut app, id, "bad", json!({})).is_err());
         assert!(app.sessions().iter().all(|s| s.links.is_empty()));
     }
-
-    #[test]
-    fn disabling_tools_also_removes_their_prompt_text() {
-        let mut app = App::default();
-        app.open("/one".into());
-        for config in [
-            "naive.g.mcp = false",
-            "naive.tools.remove('link_pull_request')",
-        ] {
-            let rt = runtime(config);
-            let (tools, instructions) = rt.agent_config(&app, app.current().unwrap().id).unwrap();
-            assert!(
-                !instructions
-                    .unwrap_or_default()
-                    .contains("link_pull_request")
-            );
-            assert!(tools.iter().all(|t| t["name"] != "link_pull_request"));
-        }
-    }
 }

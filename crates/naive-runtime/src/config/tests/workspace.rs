@@ -219,78 +219,6 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
 }
 
 #[test]
-fn defaults_can_hide_or_replace_each_component_without_special_ui_fields() {
-    let mut runtime = parse(
-        r#"
-        local ui = require("naive.ui")
-        assert(ui == naive.ui and ui.sidebar == nil and ui.workspace == nil)
-        require("naive.defaults").setup {
-          header = false, statusline = false, sidebar = false, composer = false,
-          transcript = function(ctx)
-            assert(ctx.new_session_hint == nil)
-            return ui.text("No session required")
-          end,
-        }
-    "#,
-    )
-    .unwrap()
-    .runtime;
-    let mut app = App::default();
-    for width in [60, 120] {
-        let panes = runtime.compose(&mut app, width, 18);
-        assert_eq!(panes.len(), 1);
-        assert_eq!(
-            panes[0].bounds,
-            Bounds {
-                x: 0,
-                y: 0,
-                width,
-                height: 18
-            }
-        );
-        assert_eq!(app.panel(), panes[0].id);
-        assert_eq!(
-            app.panels
-                .get(app.panel())
-                .unwrap()
-                .lines
-                .as_deref()
-                .unwrap(),
-            ["No session required"]
-        );
-        app.open("/work".into());
-    }
-}
-
-#[test]
-fn reusing_components_and_function_hints_respects_remaps() {
-    let mut runtime = parse(
-        r#"
-        local ui = require("naive.ui")
-        local transcript = require("naive.components.transcript")
-        local composer = require("naive.components.composer")
-        local action = function() end
-        naive.g.mapleader = ","
-        naive.keymap.set("n","<leader>r",action)
-        naive.keymap.del("n","<leader>n")
-        ui.root(function(ctx)
-          assert(naive.keymap.hint(action) == ",r")
-          assert(naive.keymap.hint(require("naive.pickers").new_session) == nil)
-          return ui.column { composer(ctx), transcript(ctx) }
-        end)
-    "#,
-    )
-    .unwrap()
-    .runtime;
-    let mut app = App::default();
-    app.open("/app".into());
-    let panes = runtime.compose(&mut app, 90, 18);
-    assert!(app.notice().is_none());
-    assert_eq!(panes[0].id, app.panels.prompt());
-    assert_eq!(panes[1].id, app.panels.transcript());
-}
-
-#[test]
 fn resizing_a_custom_root_retires_the_field_without_touching_drafts() {
     let mut runtime = parse(
         r#"
@@ -983,34 +911,7 @@ fn lua_chooses_formats_and_can_use_them_in_dialogs() {
 }
 
 #[test]
-fn modal_composer_grows_at_actual_width_and_caps_visible_rows() {
-    let mut runtime = parse("").unwrap().runtime;
-    let mut app = App::default();
-    app.open("/work".into());
-    let session = app.current().unwrap().id;
-    let mut height = |text: &str, width| {
-        run(
-            &mut runtime,
-            &mut app,
-            Command::SetDraft {
-                session,
-                text: text.to_string(),
-            },
-        );
-        let panes = runtime.compose(&mut app, width, 24);
-        let prompt = panes.iter().find(|p| p.id == app.panels.prompt()).unwrap();
-        assert!(prompt.input.as_ref().unwrap().vim);
-        prompt.bounds.height - u16::from(prompt.input.as_ref().unwrap().margin_top)
-    };
-    assert_eq!(height("", 100), 3);
-    assert_eq!(height("a\nb\n", 100), 5);
-    assert_eq!(height(&"🍊".repeat(34), 100), 4);
-    assert_eq!(height(&"🍊".repeat(34), 120), 3);
-    assert_eq!(height(&"x\n".repeat(25), 120), 8);
-}
-
-#[test]
-fn tool_body_selection_uses_metadata_and_respects_format_overrides() {
+fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
     use naive_client::{Item, ItemInfo, ItemStatus};
     use naive_ui::{TextFormat, ToolBody};
     let runtime = parse(
@@ -1048,35 +949,8 @@ fn tool_body_selection_uses_metadata_and_respects_format_overrides() {
     );
     item.info.kind = "command".into();
     assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Shell);
-    let spans = runtime.transcript_summary(&item, true, 40).unwrap();
-    assert!(spans[1].bold && spans[1].text == "Shell   ");
-    let header: String = spans.iter().map(|s| s.text.as_str()).collect();
-    assert!(header.starts_with("▾ Shell   cargo test"), "{header}");
-    assert!(header.ends_with("1.2s · exit 101"), "{header}");
-    let narrow: String = runtime
-        .transcript_summary(&item, false, 16)
-        .unwrap()
-        .into_iter()
-        .map(|s| s.text)
-        .collect();
-    assert!(narrow.ends_with("exit 101"), "{narrow}");
-    item.info.data = r#"{"actions":[{"type":"read","name":"lib.rs"}]}"#.parse().unwrap();
-    assert_eq!(
-        runtime.transcript_body(&item, true, 40),
-        ToolBody::Code("rs".into())
-    );
     item.info.data = r#"{"actions":[{"type":"search"}]}"#.parse().unwrap();
     assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Search);
-    item.info.kind = "tool".into();
-    item.info.data = r#"{"tool":"Grep"}"#.parse().unwrap();
-    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Search);
-    item.info.data = r#"{"tool":"Read","input":{"file_path":"main.py"}}"#
-        .parse()
-        .unwrap();
-    assert_eq!(
-        runtime.transcript_body(&item, true, 40),
-        ToolBody::Code("py".into())
-    );
 }
 
 #[test]

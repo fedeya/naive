@@ -316,6 +316,33 @@ cargo test --locked --workspace
 
 To test just the shared logic, run `cargo test --locked -p naive-core -p naive-client`.
 
+### Lua tests
+
+Run `cargo test --locked -p naive-runtime lua_specs -- --nocapture` to see each case. The workspace test suite runs them too, using the bundled Lua 5.4 interpreter.
+
+Add a `*_spec.lua` file directly under [runtime/tests](runtime/tests). Each case gets a fresh Lua state, bundled configuration and empty app. The runner loads the file like `init.lua` for each case. Register commands and mappings at file scope, then exercise them inside `t.it`.
+
+```lua
+local t = require("test")
+
+t.describe("Session navigation", function()
+  t.it("moves down the sidebar", function(app)
+    app:open("/a")
+    app:open("/b")
+    app:open("/c")
+    t.eq({ 3, 2, 1 }, app:list_ids("sessions"))
+    app:feed("]s")
+    t.eq("/b", app:current().cwd)
+  end)
+end)
+```
+
+Use `t.eq(expected, actual)` for scalars and plain tables. Unit tests can omit the `app` argument and require bundled modules directly. For saved sessions with parents or stages, see [sessions_spec.lua](runtime/tests/sessions_spec.lua).
+
+`app:feed` runs one printable normal-mode mapping bound to a Lua callback or one key sequence in the active dialog. It returns `"quit"` for a quit request. The runner ignores backend connection requests and reports other unhandled effects as errors.
+
+Use [the test API](runtime/tests/test.lua) to inspect panes, key previews and dialogs. [Picker tests](runtime/tests/picker_spec.lua) show how to filter results, select rows and verify callbacks. Keep tests of native effects, worker events and persistence in Rust.
+
 ### Try a worktree inside Naive
 
 Run `scripts/dev` from any worktree to build it and open the result. It also works in a terminal inside Naive, so you can try a branch without leaving your usual workspace. `F12` returns to the outer Naive. Every other key except `Ctrl-\` then `Ctrl-n` reaches the one you are trying.

@@ -118,49 +118,6 @@ fn titles(runtime: &mut Runtime, app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn session_search_keeps_its_size_and_moves_the_preview_on_resize() {
-    let (mut runtime, mut app, key) = restored(2);
-    run(&mut runtime, &mut app, key);
-    let wide = runtime.float(&mut app, 180, 48).unwrap();
-    assert!(wide.bounds.width > 140 && wide.bounds.height > 24);
-    let preview = |view: &naive_ui::FloatView| {
-        view.views.iter().find_map(|(area, node)| {
-            matches!(node, FloatNode::Text { wrap: true, .. }).then_some(*area)
-        })
-    };
-    assert!(preview(&wide).unwrap().x > 80);
-    filter(&mut runtime, &mut app, "project-2");
-    assert_eq!(
-        runtime.float(&mut app, 180, 48).unwrap().bounds,
-        wide.bounds
-    );
-    let narrow = runtime.float(&mut app, 80, 24).unwrap();
-    assert!(preview(&narrow).unwrap().y > narrow.bounds.y + 4);
-    let small = runtime.float(&mut app, 48, 14).unwrap();
-    assert!(preview(&small).is_none());
-    assert!(small.views.iter().any(|(_, node)| {
-        matches!(node, FloatNode::Text { clickable: true, lines, .. }
-            if lines.len() == 2 && lines[1].spans.iter().any(|s| s.text == "project-2" && s.bold))
-    }));
-}
-
-#[test]
-fn either_line_opens_the_same_session_after_scrolling() {
-    for row in [0, 1] {
-        let (mut runtime, mut app, key) = restored(20);
-        run(&mut runtime, &mut app, key);
-        for _ in 0..15 {
-            press(&mut runtime, &mut app, "<Down>");
-        }
-        let dialog = shown(&mut runtime, &mut app);
-        assert!(dialog.rows[0].ends_with("task 14"));
-        assert!(dialog.rows[1].contains("project-14"));
-        click(&mut runtime, &mut app, row);
-        assert_eq!(app.current().unwrap().id.index(), 13);
-    }
-}
-
-#[test]
 fn moving_reads_one_saved_conversation_at_a_time_without_focusing_it() {
     let (mut runtime, mut app, key) = restored(5);
     assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
@@ -336,14 +293,6 @@ fn sessions_are_ordered_by_attention_and_use_and_found_by_project() {
 }
 
 #[test]
-fn the_picker_needs_a_session() {
-    let (mut runtime, mut app, key) = restored(0);
-    run(&mut runtime, &mut app, Command::Normal);
-    run(&mut runtime, &mut app, key);
-    assert_eq!(app.notice(), Some("No sessions yet"));
-}
-
-#[test]
 fn the_revision_advances_only_with_the_conversation() {
     let config = parse(
         r#"
@@ -443,23 +392,6 @@ fn organized() -> (Runtime, App, [Command; 3]) {
 }
 
 #[test]
-fn session_shortcuts_follow_sidebar_activity_and_nesting_in_both_directions() {
-    let (_, app, _) = restored(4);
-    let mut state = app.saved_state();
-    state.sessions[0].updated_at = 10;
-    state.sessions[2].parent_uuid = Some(state.sessions[0].uuid);
-    let (mut app, _) = App::restore(state);
-    let config = parse("").unwrap();
-    let mut runtime = config.runtime;
-    assert_eq!(ids(&mut runtime, &mut app), [1, 3, 4, 2]);
-    assert_eq!(active(&app), 4);
-    for (keys, expected) in [("[s", 3), ("[s", 1), ("[s", 2), ("]s", 1), ("]s", 3)] {
-        run(&mut runtime, &mut app, window_key(&config.keymap, keys));
-        assert_eq!(active(&app), expected);
-    }
-}
-
-#[test]
 fn settled_sessions_fold_away_until_the_next_prompt() {
     let (mut runtime, mut app, [settle, _, next]) = organized();
     let update = runtime.update(&mut app, Msg::Command(settle.clone()));
@@ -519,28 +451,6 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
         assert_eq!((sent, update.persist), (text != " ", text != " "));
         assert_eq!(ids(&mut runtime, &mut app), order);
     }
-}
-
-#[test]
-fn the_sidebar_cursor_chooses_the_session_and_stays_in_place() {
-    let (mut runtime, mut app, [settle, delete, _]) = organized();
-    let list = runtime.compose(&mut app, 100, 24)[0].id;
-    let select = |id| Command::SelectItem(list, naive_client::ItemId::Integer(id));
-    run(&mut runtime, &mut app, Command::FocusPanel(list));
-    run(&mut runtime, &mut app, select(4));
-    runtime.compose(&mut app, 100, 24);
-    for (expected, left) in [("task 4", vec![3, 2, 1, 0]), ("task 3", vec![2, 1, 0])] {
-        run(&mut runtime, &mut app, settle.clone());
-        assert_eq!(app.notice(), Some(format!("Settled · {expected}").as_str()));
-        assert_eq!(ids(&mut runtime, &mut app), left);
-        assert_eq!((active(&app), app.panel()), (2, list));
-    }
-    // The heading is not a session, so nothing else gets deleted instead.
-    run(&mut runtime, &mut app, select(0));
-    runtime.compose(&mut app, 100, 24);
-    run(&mut runtime, &mut app, delete);
-    assert!(app.float().is_none());
-    assert_eq!(app.notice(), Some("Move to a session first"));
 }
 
 #[test]
@@ -1174,25 +1084,4 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
         "feature"
     ));
     assert!(app.sessions()[0].stage.is_none());
-}
-
-#[test]
-fn the_agent_inspectors_show_the_bundled_tools_and_instruction_text() {
-    let (mut runtime, mut app, _) = restored(1);
-    let colon = window_key(&parse("").unwrap().keymap, ":");
-    for (command, expected) in [
-        ("tools", "link_pull_request"),
-        ("instructions", "You are running in Naive"),
-    ] {
-        run(&mut runtime, &mut app, colon.clone());
-        filter(&mut runtime, &mut app, command);
-        press(&mut runtime, &mut app, "<CR>");
-        let view = shown(&mut runtime, &mut app);
-        assert!(
-            view.rows.iter().any(|row| row.contains(expected)),
-            "{:?}",
-            view.rows
-        );
-        press(&mut runtime, &mut app, "<CR>");
-    }
 }

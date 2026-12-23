@@ -37,6 +37,10 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     let mut pending = PendingKeys::default();
     let defaults = Source::Default(file.clone()).load().unwrap();
     assert_eq!(defaults.keymap.prefix, Some('a'));
+    assert_eq!(
+        parse(r#"naive.g.prefix = "<C-g>""#).unwrap().keymap.prefix,
+        Some('g')
+    );
     assert_eq!(parse("naive.g.prefix = nil").unwrap().keymap.prefix, None);
     assert_eq!(defaults.title_model.as_deref(), Some("gpt-6-luna"));
     let local = parse("naive.g.title_model = nil").unwrap();
@@ -182,24 +186,25 @@ fn filter(runtime: &mut Runtime, app: &mut App, text: &str) -> Effect {
     run(runtime, app, Command::Float(float.id(), action))
 }
 
+fn click_command(
+    runtime: &mut Runtime,
+    app: &mut App,
+    (width, height): (u16, u16),
+    row: usize,
+) -> Option<Command> {
+    let view = runtime.float(app, width, height)?;
+    let view = view.views.iter().position(|(_, node)| {
+        matches!(node, FloatNode::Text { clickable: true, lines, .. } if row < lines.len())
+    })?;
+    Some(Command::Float(
+        app.float()?.id(),
+        FloatAction::Click { view, row },
+    ))
+}
+
 fn click(runtime: &mut Runtime, app: &mut App, row: usize) -> Effect {
-    let view = runtime.float(app, 110, 30).unwrap();
-    let results = |(_, node): &(_, FloatNode)| {
-        matches!(
-            node,
-            FloatNode::Text {
-                clickable: true,
-                ..
-            }
-        )
-    };
-    let view = view.views.iter().position(results).unwrap();
-    let id = app.float().unwrap().id();
-    run(
-        runtime,
-        app,
-        Command::Float(id, FloatAction::Click { view, row }),
-    )
+    let command = click_command(runtime, app, (110, 30), row).expect("a clickable dialog row");
+    run(runtime, app, command)
 }
 
 /// Finish the bundled project sources: what zoxide prints, then the search roots.
@@ -235,6 +240,10 @@ struct Shown {
 /// What the picker displays on a large screen.
 fn shown(runtime: &mut Runtime, app: &mut App) -> Shown {
     let view = runtime.float(app, 110, 30).expect("an open dialog");
+    dialog_contents(&view)
+}
+
+fn dialog_contents(view: &naive_ui::FloatView) -> Shown {
     let join = |spans: &[naive_ui::Span]| spans.iter().map(|s| s.text.as_str()).collect::<String>();
     let mut result = Shown {
         title: String::new(),
@@ -256,50 +265,6 @@ fn shown(runtime: &mut Runtime, app: &mut App) -> Shown {
         }
     }
     result
-}
-
-#[test]
-fn callbacks_keep_state_and_return_original_items_even_with_duplicate_labels() {
-    let mut config = parse(
-        r##"
-        local calls = 0
-        naive.keymap.set("n", "<leader>p", function()
-          calls = calls + 1
-          local a, b = { id = 1 }, { id = 2 }
-          naive.ui.select({a, b}, {
-            prompt = "Review",
-            format_item = function(item) return "Issue", "#" .. item.id end,
-            filter = function(items, query)
-              if query == "reverse" then return {b, a} end
-              return items
-            end,
-          }, function(item)
-            if item then assert(item == b) end
-            naive.notify(calls .. "/" .. (item and item.id or "cancel"))
-          end)
-        end)
-    "##,
-    )
-    .unwrap();
-    let mut app = App::default();
-    let mut keys = PendingKeys::default();
-    assert_eq!(keys.push(&config.keymap, ' '), None);
-    let Some(Binding::Callback(id)) = keys.push(&config.keymap, 'p') else {
-        panic!()
-    };
-    let runtime = &mut config.runtime;
-    run(runtime, &mut app, Command::Callback(id));
-    assert!(shown(runtime, &mut app).title.contains("Review"));
-    filter(runtime, &mut app, "reverse");
-    assert!(shown(runtime, &mut app).rows[0].contains("#2"));
-    click(runtime, &mut app, 0);
-    assert_eq!(app.notice(), Some("1/2"));
-    assert!(app.float().is_none());
-    run(runtime, &mut app, Command::Callback(id));
-    let id = app.float().unwrap().id();
-    run(runtime, &mut app, Command::Float(id, FloatAction::Close));
-    assert_eq!(app.notice(), Some("2/cancel"));
-    assert!(app.float().is_none());
 }
 
 #[test]
@@ -714,6 +679,7 @@ fn window_key(map: &Keymap, keys: &str) -> Command {
 }
 
 mod checkouts;
+mod lua;
 mod options;
 mod picker;
 mod process;
@@ -722,89 +688,8 @@ mod sessions;
 mod workspace;
 
 #[test]
-fn which_key_uses_live_mappings_at_each_prefix() {
-    let config = parse(
-        r#"
-        naive.g.mapleader = ","
-        naive.g.prefix = "<C-g>"
-        naive.keymap.del("n", "<leader>n")
-        naive.keymap.set("n", "<leader>p", function() end, { desc = "Pin session" })
-        naive.keymap.set("n", "<leader>g界", function() end, { desc = "Open board" })
-        naive.keymap.set("n", "<leader>gi", function() end, { desc = "Open issues" })
-        naive.g.which_key_groups["<leader>g"] = "GitHub"
-        naive.keymap.set("n", "gk", require("naive.pickers").requests)
-        naive.keymap.set("n", "<leader>wv", function() end, { desc = "My split" })
-        naive.keymap.del("n", "<leader>ws")
-    "#,
-    )
-    .unwrap();
-    let mut app = App::default();
-    app.keymap = config.keymap;
-    let preview = |prefix| {
-        let popup = config
-            .runtime
-            .key_preview(&app, prefix, false, 90, 16)
-            .unwrap();
-        let rows: String = popup.lines.into_iter().flatten().map(|s| s.text).collect();
-        (popup.title, rows)
-    };
-    let (title, root) = preview(",");
-    assert_eq!(title, ",");
-    assert!(root.contains("Pin session"));
-    assert!(!root.contains("New session") && !root.contains("Switch project"));
-    assert_eq!(root.matches("+ GitHub").count(), 1);
-    assert!(root.contains("+ Windows") && !root.contains("My split"));
-    let (title, windows) = preview(",w");
-    assert_eq!(title, ", w · Windows");
-    assert!(windows.contains("My split") && !windows.contains("Split down"));
-    assert_eq!(app.keymap.prefix, Some('g'));
-    let global = config
-        .runtime
-        .key_preview(&app, ",w", true, 90, 16)
-        .unwrap();
-    assert_eq!(global.title, "Ctrl-g w · Windows");
-    assert_eq!(
-        global
-            .lines
-            .into_iter()
-            .flatten()
-            .map(|s| s.text)
-            .collect::<String>(),
-        windows
-    );
-    let (_, nested) = preview(",g");
-    assert!(nested.contains("界  Open board") && nested.contains("Open issues"));
-    assert!(preview("g").1.contains("Pending requests"));
-    assert!(preview("]").1.contains("Next turn"));
-    assert!(
-        config
-            .runtime
-            .key_preview(&app, " ", false, 90, 16)
-            .is_none()
-    );
-}
-
-#[test]
-fn key_preview_can_be_replaced_or_disabled_in_lua() {
-    let config = parse(
-        r#"
-        naive.g.which_key_delay = 0
-        require("naive.defaults").setup {
-          which_key = function(ctx)
-            assert(ctx.width == 40 and ctx.height == 6)
-            return { title = "Custom", lines = { ctx.prefix .. ctx.matches[1].keys } }
-          end,
-        }
-    "#,
-    )
-    .unwrap();
+fn key_preview_delay_accepts_zero_and_rejects_negative_values() {
+    let config = parse("naive.g.which_key_delay = 0").unwrap();
     assert!(config.appearance.key_preview_delay.is_zero());
-    let mut app = App::default();
-    app.keymap = config.keymap;
-    let overlay = config.runtime.key_preview(&app, "[", false, 40, 6).unwrap();
-    assert_eq!(overlay.title, "Custom");
-    assert_eq!(overlay.lines[0][0].text, "[i");
-    let off = parse("require('naive.defaults').setup { which_key = false }").unwrap();
-    assert!(off.runtime.key_preview(&app, "[", false, 40, 6).is_none());
     assert!(parse("naive.g.which_key_delay = -1").is_err());
 }
