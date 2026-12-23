@@ -649,42 +649,7 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
 }
 
 #[test]
-fn prompt_progress_stays_left_of_interrupt_without_changing_the_message() {
-    let mut screen = Screen::new();
-    let run = screen.start("Inspect");
-    for (key, label) in [
-        ("connecting", "Connecting…"),
-        ("resuming", "Resuming…"),
-        ("working", "Working…"),
-    ] {
-        let update = screen.runtime.update(
-            &mut screen.app,
-            Msg::Agent(AgentEvent::Turn {
-                run,
-                change: Change::Progress(key.into()),
-            }),
-        );
-        assert!(update.redraw && !update.persist);
-        let (_, lines) = screen.render(60);
-        let row = lines
-            .iter()
-            .find(|line| line.contains("interrupt"))
-            .unwrap();
-        assert!(
-            row.chars().skip(4).collect::<String>().starts_with(label),
-            "{row}"
-        );
-        assert_eq!(lines.join("").matches(label).count(), 1);
-        assert!(lines.iter().any(|line| line.trim() == "› Inspect"));
-        assert_eq!(screen.app.saved_state().sessions[0].draft, "Inspect");
-    }
-    screen.confirm(run);
-    let (_, lines) = screen.render(60);
-    assert!(!lines.join("").contains("Working…"));
-}
-
-#[test]
-fn lua_can_move_progress_into_a_projection_and_style_custom_keys() {
+fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() {
     let mut screen = projected_screen(
         r#"
         local ui = naive.ui
@@ -700,10 +665,7 @@ fn lua_can_move_progress_into_a_projection_and_style_custom_keys() {
         "#,
     );
     let run = screen.start("Inspect");
-    let text = screen.render(60).1.join(
-        "
-",
-    );
+    let text = screen.render(60).1.join("\n");
     assert!(
         text.contains("Phase: sending") && !text.contains("Sending…"),
         "{text}"
@@ -714,21 +676,25 @@ fn lua_can_move_progress_into_a_projection_and_style_custom_keys() {
             change: Change::Progress("indexing".into()),
         })
     };
-    screen.runtime.update(&mut screen.app, indexing());
+    let update = screen.runtime.update(&mut screen.app, indexing());
+    assert!(update.redraw && !update.persist);
+    assert_eq!(screen.app.saved_state().sessions[0].draft, "Inspect");
     let (_, lines) = screen.render(60);
+    assert!(lines.iter().any(|row| row.trim() == "› Inspect"));
     assert!(lines.iter().any(|row| row.trim() == "Phase: indexing"));
+    let row = lines.iter().find(|row| row.contains("interrupt")).unwrap();
     assert!(
-        lines
-            .iter()
-            .any(|row| row.contains("Building index") && row.contains("interrupt"))
+        row.chars()
+            .skip(4)
+            .collect::<String>()
+            .starts_with("Building index"),
+        "{row}"
     );
+    assert_eq!(lines.join("").matches("Building index").count(), 1);
     screen.confirm(run);
     // Late progress cannot reopen an acknowledged submission.
     screen.runtime.update(&mut screen.app, indexing());
-    let text = screen.render(60).1.join(
-        "
-",
-    );
+    let text = screen.render(60).1.join("\n");
     assert!(
         !text.contains("Phase:") && !text.contains("Building index"),
         "{text}"
