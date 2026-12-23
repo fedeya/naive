@@ -18,6 +18,7 @@ use crate::Runtime;
 
 mod input;
 mod list;
+mod transcript;
 use input::{InputActions, InputSpec};
 use list::ListSpec;
 pub(crate) use list::{line, lines};
@@ -87,6 +88,7 @@ pub(crate) struct Scene {
 }
 
 struct Source {
+    render: Option<Function>,
     id: PanelId,
     bounds: Bounds,
     list: Option<ListSpec>,
@@ -217,14 +219,15 @@ impl Scene {
             let mut input = None;
             let (id, list, actions) = match leaf {
                 Leaf::Tab | Leaf::Window { .. } => {
-                    let windows = if let Leaf::Window {
+                    let (windows, render) = if let Leaf::Window {
                         resource,
                         key,
                         title,
                         follow,
+                        render,
                     } = leaf
                     {
-                        match resource {
+                        let windows = match resource {
                             ResourceId::Conversation(session) => {
                                 if app.current().map(|s| s.id) != Some(session) {
                                     return Err(Error::runtime(
@@ -242,9 +245,10 @@ impl Scene {
                             ResourceId::Draft(_) => {
                                 return Err(Error::runtime("Use ui.input for a draft"));
                             }
-                        }
+                        };
+                        (windows, render)
                     } else {
-                        app.mount_tab(bounds)
+                        (app.mount_tab(bounds), None)
                     };
                     for (id, bounds) in windows {
                         if let Some(ResourceId::Terminal(key)) =
@@ -254,6 +258,7 @@ impl Scene {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
                         sources.push(Source {
+                            render: render.clone(),
                             id,
                             bounds,
                             list: None,
@@ -308,6 +313,7 @@ impl Scene {
                 }
             };
             sources.push(Source {
+                render: None,
                 id,
                 bounds,
                 list,
@@ -387,6 +393,42 @@ fn key_preview(
 impl Workspace for Runtime {
     fn theme(&self) -> std::rc::Rc<naive_ui::Theme> {
         self.theme.clone()
+    }
+
+    fn transcript_view(&self, window: PanelId) -> Option<u64> {
+        let (api, render) = self.projection(window).ok()?;
+        api.get::<Function>("_version")
+            .ok()?
+            .call(render)
+            .ok()
+            .flatten()
+    }
+
+    fn transcript_blocks(
+        &self,
+        window: PanelId,
+        turn: &naive_client::Turn,
+        index: usize,
+        width: u16,
+    ) -> Vec<naive_ui::TranscriptBlock> {
+        self.project_turn(window, turn, index, width)
+            .unwrap_or_else(|error| {
+                use naive_ui::TranscriptBlock;
+                let warning = TranscriptBlock::Text {
+                    id: naive_client::Anchor::display_item("projection-error"),
+                    text: format!(
+                        "Lua · {}",
+                        error
+                            .to_string()
+                            .lines()
+                            .next()
+                            .unwrap_or("Invalid transcript")
+                    ),
+                };
+                std::iter::once(warning)
+                    .chain((0..=turn.items.len()).map(TranscriptBlock::Item))
+                    .collect()
+            })
     }
 
     fn transcript_summary(
@@ -621,17 +663,18 @@ fn transcript_item(lua: &Lua, item: &Item) -> Result<Table> {
     spec.set("title", item.info.title.as_str())?;
     spec.set("foldable", item.is_foldable())?;
     spec.set("data", lua.to_value(&item.info.data)?)?;
-    spec.set(
-        "status",
-        match item.info.status {
-            ItemStatus::Running => "running",
-            ItemStatus::Completed => "completed",
-            ItemStatus::Failed => "failed",
-            ItemStatus::Declined => "declined",
-            ItemStatus::Interrupted => "interrupted",
-        },
-    )?;
+    spec.set("status", item_status(item.info.status))?;
     Ok(spec)
+}
+
+fn item_status(status: ItemStatus) -> &'static str {
+    match status {
+        ItemStatus::Running => "running",
+        ItemStatus::Completed => "completed",
+        ItemStatus::Failed => "failed",
+        ItemStatus::Declined => "declined",
+        ItemStatus::Interrupted => "interrupted",
+    }
 }
 
 /// Let Lua read any session during a call. Nothing is copied until it asks.
@@ -701,15 +744,7 @@ fn turns(
         let spec = lua.create_table()?;
         spec.set("index", session.turns.len() - latest.len() + index + 1)?;
         spec.set("prompt", turn.prompt.as_str())?;
-        let (status, error) = match &turn.status {
-            Status::Sending => ("sending", None),
-            Status::Running => ("working", None),
-            Status::Finished(Outcome::Completed) => ("done", None),
-            Status::Finished(Outcome::Interrupted) => ("interrupted", None),
-            Status::Finished(Outcome::Failed(reason)) => ("error", Some(reason.as_str())),
-        };
-        spec.set("status", status)?;
-        spec.set("error", error)?;
+        transcript::status(&spec, turn)?;
         let items = lua.create_table()?;
         let skipped = skip.min(turn.items.len());
         skip -= skipped;
@@ -833,6 +868,7 @@ enum Leaf {
         key: String,
         title: String,
         follow: Option<bool>,
+        render: Option<Function>,
     },
     List(Box<ListSpec>),
     Text {
@@ -900,6 +936,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                             title
                         },
                         follow: node.get("follow")?,
+                        render: node.get("render")?,
                     }
                 }
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),

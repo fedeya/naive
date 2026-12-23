@@ -33,6 +33,24 @@ pub struct Anchor {
     pub offset: usize,
 }
 
+impl Anchor {
+    // Leave the sign bit free for SQLite. Keyed display blocks live outside
+    // the range of source item indices and survive reordering and wrapping.
+    const DISPLAY: usize = 1 << (usize::BITS - 2);
+
+    pub fn display_item(key: &str) -> usize {
+        // Stable FNV-1a across launches. The parser rejects duplicate IDs.
+        let hash = key.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+        Self::DISPLAY | (hash as usize & (Self::DISPLAY - 1))
+    }
+
+    pub fn is_display(self) -> bool {
+        self.item & Self::DISPLAY != 0
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -1354,7 +1372,9 @@ impl App {
                         .current()
                         .and_then(|s| s.turns.get(target.turn))
                         .is_some_and(|turn| {
-                            if toggle {
+                            if target.is_display() {
+                                true
+                            } else if toggle {
                                 target
                                     .item
                                     .checked_sub(1)

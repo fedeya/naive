@@ -37,6 +37,29 @@ function M.description(run)
   end
 end
 
+-- Keep a user projection reachable after switching to a bundled view.
+---@type Naive.TranscriptProjection?
+local custom
+
+local function verbosity()
+  local transcript = naive.transcript
+  local views = transcript.views
+  local choices = {
+    { id = "full", label = "Show every transcript item", render = views.full },
+    { id = "compact", label = "Group consecutive successful tool calls", render = views.compact },
+    { id = "minimal", label = "Hide completed activity between messages", render = views.minimal },
+  }
+  local current = "custom"
+  for _, choice in ipairs(choices) do
+    if choice.render == transcript.render then current = choice.id end
+  end
+  if current == "custom" then custom = transcript.render end
+  if custom then
+    choices[#choices + 1] = { id = "custom", label = "Restore your transcript view", render = custom }
+  end
+  return current, choices
+end
+
 ---@param text string
 ---@return Naive.Completion[], string? empty
 function M.complete(text)
@@ -55,7 +78,7 @@ function M.complete(text)
 
   local args = text:match("^set%s+(.*)$")
   if not args then
-    offer(text, { text = "set ", label = "set", detail = "Change a session option" })
+    offer(text, { text = "set ", label = "set", detail = "Change an option" })
     for _, command in ipairs(commands) do
       local hint = naive.keymap.hint(command.run)
       offer(text, {
@@ -66,29 +89,42 @@ function M.complete(text)
     return items, "Unknown command"
   end
 
-  if not naive.projects.current() then return items, "Open a session first" end
-  local options = naive.sessions.options()
-  if #options == 0 then return items, "The agent has not listed its options yet" end
+  local session = naive.projects.current()
+  local options = session and naive.sessions.options() or {}
 
   -- Accept both set option=value and set option value.
   local key, value = args:match("^([^%s=]+)%s*=%s*(.*)$")
   if not key then key, value = args:match("^(%S+)%s+(.*)$") end
-  for _, option in ipairs(options) do
-    local assignment = "set " .. option.id .. "="
+  local function setting(id, current, choices, apply)
+    local assignment = "set " .. id .. "="
     if not key then
-      offer(args, { text = assignment, label = option.id, detail = option.value })
-    elseif key == option.id then
-      for _, choice in ipairs(option.choices) do
+      offer(args, { text = assignment, label = id, detail = current })
+    elseif key == id then
+      for _, choice in ipairs(choices) do
         offer(value, {
           text = assignment .. choice.id, label = choice.id,
           detail = choice.label ~= choice.id and choice.label or choice.detail,
-          current = choice.id == option.value,
-          run = function() naive.sessions.set_option(option.id, choice.id) end,
+          current = choice.id == current,
+          run = function() apply(choice) end,
         })
       end
-      return items, "No matching value for " .. key
+      return true
     end
   end
+
+  for _, option in ipairs(options) do
+    local id = option.id == "verbosity" and "agent.verbosity" or option.id
+    if setting(id, option.value, option.choices, function(choice)
+      naive.sessions.set_option(option.id, choice.id)
+    end) then return items, "No matching value for " .. id end
+  end
+
+  local current, choices = verbosity()
+  if setting("verbosity", current, choices, function(choice)
+    naive.transcript.render = choice.render
+  end) then return items, "No matching value for verbosity" end
+  if not session then return items, "Open a session first" end
+  if #options == 0 then return items, "The agent has not listed its options yet" end
   return items, "Unknown session option"
 end
 

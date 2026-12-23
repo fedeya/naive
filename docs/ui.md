@@ -53,11 +53,13 @@ The renderer receives the resolved `ctx.prefix` (the global prefix expands to th
 
 Press `:` in normal mode to open the floating command line. Type a command and press `Enter`, or use the suggestions as you go.
 
-1. Type `:set ` with a trailing space to see the active session’s [backend options](backends.md#session-options) and their current values.
+1. Type `:set ` with a trailing space to see [transcript verbosity](transcript.md#choosing-which-blocks-to-show), the active session’s [backend options](backends.md#session-options) and their current values.
 2. Type `rea` and press `Tab` to complete `:set reasoning=`. A dot marks the current value.
 3. Choose a level with the arrow keys or `Ctrl-n` and `Ctrl-p`. Press `Enter` to apply it. You can also type `:set reasoning=high` or `:set reasoning high` if the model supports that level.
 
 `Tab` fills in the highlighted suggestion without running it. `Enter` or a click runs it, or fills in the next part if the command needs another argument. `Esc` cancels. An unknown command or value stays in the field for editing.
+
+Use `:set verbosity=compact` to group successful tool calls immediately. This setting works before opening a session. If a backend also supplies a `verbosity` option, use `:set agent.verbosity=` for that option.
 
 Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. `:quit` behaves like `q` in normal mode.
 
@@ -329,6 +331,7 @@ require("naive.defaults").setup {
 
 - `resource` accepts the active session's conversation handle, including before the first prompt. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
 - Each `key` names a group within a session. Use a stable key. The client retains hidden groups, their splits and their reading positions until exit. Do not generate fresh keys on every render.
+- `render` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
 - `title` names the window in the status line and split headings. The title can repeat. The active session's composer and turn controls are shared across views.
