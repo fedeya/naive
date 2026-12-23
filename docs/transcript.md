@@ -22,6 +22,60 @@ The old position now points at a tool call.
 
 A successful read takes one line. A failure shows a short diagnostic even when the rest is folded. Clicking a header focuses its window and toggles that item. The commands `transcript.toggle_fold`, `transcript.previous_tool` and `transcript.next_tool` are remappable with `naive.keymap.set`. A second split can keep following the agent.
 
+## Choosing which blocks to show
+
+In normal mode, type `:set verbosity=` to see the available views. A dot marks the current one. Pick a value and press `Enter`, or type a complete command such as `:set verbosity compact`.
+
+| Command | Transcript |
+|---|---|
+| `:set verbosity=full` | Show every item. This is the default. |
+| `:set verbosity=compact` | Fold consecutive completed `command` and `tool` items together. Press `za` to expand them. |
+| `:set verbosity=minimal` | Keep prompts, messages, running items and unsuccessful items. |
+| `:set verbosity=custom` | Restore your own projection. Available when you have supplied one. |
+
+The change takes effect immediately across sessions in this client. Windows with their own `render` keep it. The setting lasts until exit and leaves the agent's output and saved history unchanged.
+
+To start in compact mode, put `naive.transcript.render = naive.transcript.views.compact` in `init.lua`. The [shortcut example](../examples/transcript.lua) also binds `Space v` to cycle through the [bundled views](../runtime/lua/naive/defaults/verbosity.lua).
+
+Set `naive.transcript.render` in `init.lua` to choose the blocks for each turn. For example, this view keeps the messages and puts everything else behind one header at the end of the turn.
+
+```lua
+local ui = naive.ui
+
+local function messages_first(turn, view)
+  local blocks, activity = { ui.item(turn.prompt) }, {}
+  for _, item in ipairs(turn.items) do
+    local message = item.kind == "message" or item.kind == "prompt"
+    local target = message and blocks or activity
+    target[#target + 1] = ui.item(item)
+  end
+  if #activity > 0 then
+    blocks[#blocks + 1] = ui.fold {
+      key = "activity",
+      summary = { ui.span(("Activity (%d)"):format(#activity), "muted") },
+      children = activity,
+    }
+  end
+  return blocks
+end
+
+naive.transcript.render = messages_first
+```
+
+To apply this view to just one [conversation window](ui.md#conversation-windows), pass `render = messages_first` to its `ui.window` and leave the global setting alone. Each split keeps its own selection, scroll position and open folds.
+
+The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
+
+Return an array in display order. Leaving out a source hides it. An empty array hides the turn. The conversation and backend history stay intact.
+
+- `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
+- `ui.text("Review complete", { key = "note" })` adds wrapped plain text. Only the string and key are used in the transcript.
+- `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
+
+Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.
+
+Keep the function stable across layout renders. Naive caches completed turns per window and width. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
+
 ## What the clients do
 
 | Client | Implementation | What to borrow |
