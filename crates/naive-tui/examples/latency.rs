@@ -202,8 +202,13 @@ impl Bench {
         };
         let (tx, mut output) = mpsc::channel(64);
         self.app.dispatch(Command::Normal);
-        self.tui
-            .open_terminal(&mut self.app, spec, Some(split), None, tx);
+        self.tui.open_terminal(
+            &mut self.app,
+            spec,
+            naive_client::TerminalPlacement::Split(split),
+            None,
+            tx,
+        );
         while let Ok(Some(chunk)) =
             tokio::time::timeout(Duration::from_millis(300), output.recv()).await
         {

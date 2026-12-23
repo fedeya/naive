@@ -364,7 +364,9 @@ ui.root(function(ctx)
 end)
 ```
 
-Lua controls the placement and lifetime of this standalone view. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
+The first tab uses `ui.root`. The [terminal tabs](terminal.md#work-in-tabs) use `ui.terminal_tab(ctx)`. The bundled layout places a single `{ kind = "tab" }` node between the sidebar and status line. This node mounts the current tab's split tree. To give all terminal tabs the entire content area, set `naive.ui.terminal_tab = function() return { kind = "tab" } end`.
+
+Lua controls the placement and lifetime of the standalone terminal view above. For dynamic splits, call [`naive.terminals.open`](terminal.md#lua-shortcuts-available-today) from an action in a conversation group. Each live PTY can appear only once in a layout. When a process exits, its handle expires and the root runs again. Read the current list on each render.
 
 ### Session options
 
@@ -543,7 +545,7 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | Context field | Value |
 |---|---|
 | `width`, `height` | Full workspace size in terminal cells |
-| `terminals` | Live terminals in most recently used order. Each entry has `resource`, `cwd` and `command`. |
+| `terminals` | Live terminals in most recently used order. Each entry has `id`, `resource`, `cwd` and `command`. |
 | `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
 | `active` | Active session ID or `nil` |

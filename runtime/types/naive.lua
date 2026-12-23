@@ -17,6 +17,7 @@
 ---@field backend string
 ---@field title_model? string
 ---@field inactive_dim? number
+---@field hide_sidebar? boolean
 ---@field which_key_delay? integer Milliseconds before a partial mapping shows its continuations.
 ---@field which_key_groups table<string, string>
 
@@ -134,12 +135,27 @@
 ---@field approve fun() Approve the first pending request once.
 ---@field decline fun()
 
+---@class Naive.Tabs
+---@field current fun(): integer
+---@field count fun(): integer
+---@field toggle_bar fun()
+---@field select fun(number: integer)
+---@field last fun()
+---@field previous fun()
+---@field next fun()
+---@field close fun()
+---@field rename fun(name: string)
+
 ---@class Naive.TerminalOptions
+---@field resource? Naive.TerminalResource
+---@field tab? boolean Create a new terminal tab.
+---@field fresh? boolean Launch an independent process for a split.
 ---@field cwd? string
 ---@field command? string[] Program followed by arguments. Empty starts the shell.
 ---@field split? Naive.Split
 
 ---@class Naive.Terminal: Naive.TerminalOptions
+---@field id integer
 ---@field cwd string
 ---@field command string[]
 ---@field resource Naive.TerminalResource
@@ -222,6 +238,7 @@
 ---@field sessions Naive.Sessions
 ---@field windows Naive.Windows
 ---@field terminals Naive.Terminals
+---@field tabs Naive.Tabs
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field str Naive.Strings

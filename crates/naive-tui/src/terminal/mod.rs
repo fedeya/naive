@@ -1,11 +1,12 @@
 //! One PTY and emulator per live command. Only the outer TUI writes to stdout.
 mod input;
 mod render;
+mod title;
 
 use std::{
     env,
     io::{self, Read, Write},
-    sync::{Arc, mpsc as sync},
+    sync::mpsc as sync,
     thread,
 };
 
@@ -22,7 +23,7 @@ use ratatui::{
 use tokio::sync::mpsc;
 
 pub struct TerminalOutput {
-    pub(super) spec: Arc<TerminalSpec>,
+    pub(super) id: u64,
     // An empty chunk ends the stream, after all previous output.
     pub(super) bytes: Vec<u8>,
 }
@@ -30,6 +31,7 @@ pub struct TerminalOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Presentation {
     Fullscreen,
+    Tab { captured: bool },
     Captured,
     Normal,
 }
@@ -38,6 +40,8 @@ pub(super) struct Terminal {
     /// Present until the terminal closes.
     child: Option<Box<dyn Child + Send + Sync>>,
     master: Box<dyn MasterPty + Send>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    foreground: Option<(i32, String, std::time::Instant)>,
     emulator: Emulator,
     renderer: render::Renderer,
     input: input::Input,
@@ -47,8 +51,12 @@ pub(super) struct Terminal {
 }
 
 fn size(area: Size) -> PtySize {
+    content_size(area, true)
+}
+
+fn content_size(area: Size, bar: bool) -> PtySize {
     PtySize {
-        rows: area.height.saturating_sub(1).max(1),
+        rows: area.height.saturating_sub(u16::from(bar)).max(1),
         cols: area.width.max(1),
         ..Default::default()
     }
@@ -77,7 +85,8 @@ impl Terminal {
         spec: &TerminalSpec,
         area: Size,
         output: mpsc::Sender<TerminalOutput>,
-        control: Option<(&std::path::Path, u64)>,
+        id: u64,
+        control: Option<&std::path::Path>,
     ) -> io::Result<Self> {
         let size = size(area);
         let emulator = emulator(size).map_err(io::Error::other)?;
@@ -111,7 +120,7 @@ impl Terminal {
         ] {
             cmd.env_remove(key);
         }
-        if let Some((path, id)) = control {
+        if let Some(path) = control {
             cmd.env("NAIVE_SOCKET", path);
             cmd.env("NAIVE_TERMINAL_ID", id.to_string());
             cmd.env("NAIVE_BIN", env::current_exe()?);
@@ -122,7 +131,18 @@ impl Terminal {
         }
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let program = cmd
+            .get_argv()
+            .first()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .map(|name| name.to_string_lossy().into_owned());
         let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let foreground = child
+            .process_id()
+            .zip(program)
+            .map(|(pid, name)| (pid as i32, name, std::time::Instant::now()));
         drop(pair.slave);
 
         // Neither a long paste nor a busy background command should block the UI.
@@ -130,6 +150,8 @@ impl Terminal {
         let terminal = Self {
             child: Some(child),
             master: pair.master,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            foreground,
             emulator,
             renderer,
             input,
@@ -150,7 +172,6 @@ impl Terminal {
                     }
                 }
             })?;
-        let spec = Arc::new(spec.clone());
         thread::Builder::new()
             .name("naive-pty-output".into())
             .spawn(move || {
@@ -162,7 +183,7 @@ impl Terminal {
                         Ok(len) => len,
                     };
                     let chunk = TerminalOutput {
-                        spec: spec.clone(),
+                        id,
                         bytes: buffer[..len].to_vec(),
                     };
                     if output.blocking_send(chunk).is_err() || len == 0 {
@@ -207,16 +228,20 @@ impl Terminal {
         presentation: Presentation,
         palette: &crate::palette::Palette,
     ) {
-        if let Err(e) = self.resize(size(area.as_size())) {
+        let bar = !matches!(presentation, Presentation::Tab { .. }) || self.warning.is_some();
+        let cursor = match presentation {
+            Presentation::Tab { captured } => captured,
+            Presentation::Normal => false,
+            _ => true,
+        };
+        if let Err(e) = self.resize(content_size(area.as_size(), bar)) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
-        if let Err(e) = self.renderer.draw(
-            frame,
-            area,
-            &self.emulator,
-            presentation != Presentation::Normal,
-        ) {
+        if let Err(e) = self.renderer.draw(frame, area, &self.emulator, cursor) {
             self.warning = Some(format!("Render failed · {e}"));
+        }
+        if !bar {
+            return;
         }
         render::bar(
             frame,
@@ -329,7 +354,7 @@ mod tests {
             ],
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let mut terminal = Terminal::spawn(&spec, Size::new(48, 13), tx, None).unwrap();
+        let mut terminal = Terminal::spawn(&spec, Size::new(48, 13), tx, 1, None).unwrap();
         let mut output = Vec::new();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut resized = false;
@@ -365,7 +390,7 @@ mod tests {
                     argv: ["/bin/sh", "-c", script].map(Into::into).into(),
                 };
                 let (tx, mut rx) = mpsc::channel(1);
-                let terminal = Terminal::spawn(&spec, Size::new(80, 25), tx, None).unwrap();
+                let terminal = Terminal::spawn(&spec, Size::new(80, 25), tx, 1, None).unwrap();
                 assert!(!rx.blocking_recv().unwrap().bytes.is_empty());
                 drop(rx);
                 drop(terminal);
@@ -390,7 +415,7 @@ mod tests {
             ],
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let mut terminal = Terminal::spawn(&spec, Size::new(180, 20), tx, None).unwrap();
+        let mut terminal = Terminal::spawn(&spec, Size::new(180, 20), tx, 1, None).unwrap();
         terminal.input(&Event::Paste("hello\r".into()));
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while let Some(chunk) = rx.recv().await {

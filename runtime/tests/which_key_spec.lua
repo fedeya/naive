@@ -45,3 +45,9 @@ t.it("allows replacing and disabling the key preview", function(app)
   defaults.setup { which_key = false }
   t.eq(nil, app:key_preview("["))
 end)
+
+t.it("groups the nine tab shortcuts in the leader preview", function(app)
+  local text = app:key_preview(",", true).text
+  assert(text:find("1-9", 1, true) and text:find("Select tab"), text)
+  assert(not text:find("Tab 1"), text)
+end)

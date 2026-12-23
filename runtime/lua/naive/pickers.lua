@@ -126,7 +126,7 @@ function M.open()
         end
         local name = term.cwd:match("([^/]+)$") or term.cwd
         entries[#entries + 1] = {
-          name = name .. " · " .. program, path = term.cwd, open = true, terminal = term,
+          name = name .. " · " .. program .. " #" .. term.id, path = term.cwd, open = true, terminal = term,
         }
       end
       for _, project in ipairs(projects) do

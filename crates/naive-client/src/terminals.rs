@@ -22,6 +22,21 @@ pub struct TerminalSplit {
     pub side_by_side: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalPlacement {
+    Fullscreen,
+    Split(TerminalSplit),
+    NewSplit(TerminalSplit),
+    Tab,
+    Resume(ResourceId, Option<TerminalSplit>),
+}
+
+impl TerminalPlacement {
+    pub(crate) fn fresh(self) -> bool {
+        matches!(self, Self::Tab | Self::NewSplit(_))
+    }
+}
+
 impl App {
     pub fn terminals(&self) -> &[LiveTerminal] {
         &self.terminals
@@ -31,37 +46,39 @@ impl App {
         self.terminal_revision
     }
 
-    pub fn terminal(&self) -> Option<&TerminalSpec> {
-        self.terminals
-            .first()
-            .filter(|_| self.terminal_fullscreen)
-            .map(|t| &t.spec)
+    pub fn terminal(&self) -> Option<&LiveTerminal> {
+        self.terminals.first().filter(|_| self.terminal_fullscreen)
     }
 
-    pub fn window_terminal(&self, id: WindowId) -> Option<&TerminalSpec> {
+    pub fn window_terminal(&self, id: WindowId) -> Option<&LiveTerminal> {
         let ResourceId::Terminal(key) = self.panels.window(id)?.resource else {
             return None;
         };
         self.terminals
             .iter()
             .find(|t| t.resource == ResourceId::Terminal(key))
-            .map(|t| &t.spec)
     }
 
-    pub fn terminal_visible(&self, spec: &TerminalSpec) -> bool {
+    pub fn terminal_visible(&self, resource: ResourceId) -> bool {
         if let Some(fullscreen) = self.terminal() {
-            return fullscreen == spec;
+            return fullscreen.resource == resource;
         }
-        self.windows
-            .visible
-            .iter()
-            .any(|&id| self.window_terminal(id) == Some(spec))
+        self.windows.visible.iter().any(|&id| {
+            self.panels
+                .window(id)
+                .is_some_and(|v| v.resource == resource)
+        })
     }
 
     pub(crate) fn enter_terminal(&mut self, id: WindowId) {
-        if !self.windows.visible.contains(&id) {
-            return;
+        if self.windows.visible.contains(&id) && self.window_terminal(id).is_some() {
+            self.remember_terminal(id);
+            self.focus_panel(id);
+            self.mode = Mode::Terminal;
         }
+    }
+
+    pub(crate) fn remember_terminal(&mut self, id: WindowId) {
         let Some(view) = self.panels.window(id) else {
             return;
         };
@@ -76,8 +93,32 @@ impl App {
             self.terminals[..=index].rotate_right(1);
             self.terminal_revision += 1;
         }
-        self.focus_panel(id);
-        self.mode = Mode::Terminal;
+    }
+
+    /// Turn the legacy full-screen overlay into a tab before adding a sibling.
+    /// The existing process keeps its identity and remains one switch away.
+    pub fn promote_fullscreen(
+        &mut self,
+        placement: TerminalPlacement,
+        area: Bounds,
+    ) -> TerminalPlacement {
+        let Some(resource) = self
+            .terminal()
+            .map(|term| term.resource)
+            .filter(|_| placement.fresh())
+        else {
+            return placement;
+        };
+        if !self.focus_terminal_tab(resource) {
+            self.new_terminal_tab(resource);
+        }
+        if let TerminalPlacement::NewSplit(mut split) = placement {
+            let windows = self.mount_tab(area);
+            self.reconcile_focus(windows.into_iter().map(|(id, _)| id));
+            split.target = self.panel();
+            return TerminalPlacement::NewSplit(split);
+        }
+        placement
     }
 
     /// Resolve the placement before spawning so a stale or undersized split
@@ -85,34 +126,59 @@ impl App {
     pub fn show_terminal(
         &mut self,
         spec: TerminalSpec,
-        split: Option<TerminalSplit>,
+        placement: TerminalPlacement,
     ) -> Result<Option<Bounds>, &'static str> {
-        let existing = self.terminals.iter().position(|t| t.spec == spec);
+        use TerminalPlacement::*;
+        let existing = match placement {
+            Resume(id, _) => Some(
+                self.terminals
+                    .iter()
+                    .position(|t| t.resource == id)
+                    .ok_or("Terminal has exited")?,
+            ),
+            Tab | NewSplit(_) => None,
+            _ => self.terminals.iter().position(|t| t.spec == spec),
+        };
         let resource = existing
             .map(|i| self.terminals[i].resource)
             .unwrap_or(ResourceId::Terminal(self.terminal_revision + 1));
+        let split = match placement {
+            Split(split) | NewSplit(split) => Some(split),
+            Resume(_, split) => split,
+            _ => None,
+        };
+        let mut fullscreen = false;
         let bounds = if let Some(split) = split {
-            if self.panel() != split.target || !self.windows.visible.contains(&split.target) {
+            if (self.panel() != split.target
+                && !(placement.fresh()
+                    && self.panels.transcript() == split.target
+                    && self.panels.window(self.panel()).is_none()))
+                || !self.windows.visible.contains(&split.target)
+            {
                 return Err("Focus a window to split");
             }
             let bounds = self.attach_terminal(split, resource)?;
             self.mode = Mode::Terminal;
             bounds
+        } else if placement == Tab {
+            self.new_terminal_tab(resource);
+            None
         } else {
+            fullscreen = !self.focus_terminal_tab(resource);
             None
         };
         self.close_float();
         self.terminal_revision += 1;
-        if let Some(i) = existing {
-            self.terminals.remove(i);
+        if existing.is_some() {
+            self.terminals.retain(|t| t.resource != resource);
         }
         self.terminals.insert(0, LiveTerminal { resource, spec });
-        self.terminal_fullscreen = split.is_none();
+        self.terminal_fullscreen = fullscreen;
         Ok(bounds)
     }
 
-    pub fn terminal_exited(&mut self, spec: &TerminalSpec) {
-        let Some(index) = self.terminals.iter().position(|t| &t.spec == spec) else {
+    pub fn terminal_exited(&mut self, resource: ResourceId) {
+        let Some(index) = self.terminals.iter().position(|t| t.resource == resource) else {
             return;
         };
         if index == 0 {

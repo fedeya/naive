@@ -47,23 +47,40 @@ return function(ctx)
   end
   ---@type table<string, boolean>, {key: string, name: string, label: string, group: boolean}[]
   local seen, entries = {}, {}
+  local digits = 0
+  for _, match in ipairs(ctx.matches) do
+    if match.keys:match("^[1-9]$") and match.desc == "Tab " .. match.keys then
+      digits = digits + 1
+    end
+  end
   local key_width, label_width = 0, 0
   for _, match in ipairs(ctx.matches) do
     local key = utf8.char(utf8.codepoint(match.keys))
+    if digits == 9 and key:match("^[1-9]$") then
+      key = "1-9"
+      match = { keys = key, desc = "Select tab" }
+    end
     if not seen[key] then
       seen[key] = true
       local group = key ~= match.keys
       local label = labels[match.desc] or match.desc or "Lua callback"
       if group then label = "+ " .. (groups[ctx.prefix .. key] or "More") end
-      local name = display(key)
+      local name = key == "1-9" and key or display(key)
       key_width = math.max(key_width, width(name))
       label_width = math.max(label_width, width(label))
       entries[#entries + 1] = { key = key, name = name, label = label, group = group }
     end
   end
   if #entries == 0 then return end
-  -- Keep both cases of a letter together, lowercase first.
+  -- Keep navigation groups visible when a small terminal clips the preview.
+  local function rank(entry)
+    if entry.key == " " then return 0 end
+    if entry.group then return 1 end
+    if entry.key:match("^%l$") then return 2 end
+    return 3
+  end
   table.sort(entries, function(a, b)
+    if rank(a) ~= rank(b) then return rank(a) < rank(b) end
     local left, right = a.key:lower(), b.key:lower()
     if left ~= right then return left < right end
     return a.key > b.key

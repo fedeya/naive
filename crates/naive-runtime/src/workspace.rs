@@ -175,7 +175,11 @@ impl Scene {
             .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
         let render: Function = ui.get::<Function>("root")?.call(())?;
-        let root: Table = render.call(ctx)?;
+        let root: Table = if app.tab_number() > 1 {
+            ui.get::<Function>("terminal_tab")?.call(ctx)?
+        } else {
+            render.call(ctx)?
+        };
         let mut seen = HashSet::new();
         let tree = parse_node(root, &mut seen, 0)?;
         let layout = tree
@@ -214,31 +218,37 @@ impl Scene {
             }
             let mut input = None;
             let (id, list, actions) = match leaf {
-                Leaf::Window {
-                    resource,
-                    key,
-                    title,
-                    follow,
-                    render,
-                } => {
-                    let windows = match resource {
-                        ResourceId::Conversation(session) => {
-                            if app.current().map(|s| s.id) != Some(session) {
-                                return Err(Error::runtime(
-                                    "Conversation belongs to another session",
-                                ));
+                Leaf::Tab | Leaf::Window { .. } => {
+                    let (windows, render) = if let Leaf::Window {
+                        resource,
+                        key,
+                        title,
+                        follow,
+                        render,
+                    } = leaf
+                    {
+                        let windows = match resource {
+                            ResourceId::Conversation(session) => {
+                                if app.current().map(|s| s.id) != Some(session) {
+                                    return Err(Error::runtime(
+                                        "Conversation belongs to another session",
+                                    ));
+                                }
+                                app.mount_conversation(session, key, title, follow, bounds)
                             }
-                            app.mount_conversation(session, key, title, follow, bounds)
-                        }
-                        ResourceId::Terminal(_) => {
-                            let id = app
-                                .mount_terminal(resource, key, title)
-                                .map_err(Error::runtime)?;
-                            vec![(id, bounds)]
-                        }
-                        ResourceId::Draft(_) => {
-                            return Err(Error::runtime("Use ui.input for a draft"));
-                        }
+                            ResourceId::Terminal(_) => {
+                                let id = app
+                                    .mount_terminal(resource, key, title)
+                                    .map_err(Error::runtime)?;
+                                vec![(id, bounds)]
+                            }
+                            ResourceId::Draft(_) => {
+                                return Err(Error::runtime("Use ui.input for a draft"));
+                            }
+                        };
+                        (windows, render)
+                    } else {
+                        (app.mount_tab(bounds), None)
                     };
                     for (id, bounds) in windows {
                         if let Some(ResourceId::Terminal(key)) =
@@ -561,6 +571,9 @@ pub(super) fn terminal_list(lua: &Lua, live: &[LiveTerminal]) -> Result<Table> {
         item.set("cwd", terminal.spec.cwd.as_path())?;
         item.set("command", terminal.spec.argv.clone())?;
         item.set("resource", Resource(terminal.resource))?;
+        if let ResourceId::Terminal(id) = terminal.resource {
+            item.set("id", id)?;
+        }
         items.raw_push(item)?;
     }
     Ok(items)
@@ -683,6 +696,8 @@ pub(super) fn lend<R>(
                 .collect::<Result<Vec<_>>>()
         })?;
         lent.set("sessions", sessions)?;
+        lent.set("tab", app.tab_number())?;
+        lent.set("count", app.tab_count())?;
         lent.set(
             "turns",
             scope.create_function(
@@ -697,6 +712,8 @@ pub(super) fn lend<R>(
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
+        lent.set("tab", Value::Nil)?;
+        lent.set("count", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
         result
@@ -844,6 +861,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
+    Tab,
     Surface(u64),
     Window {
         resource: ResourceId,
@@ -880,6 +898,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 View::Column(children)
             }
         }
+        "tab" if seen.insert("@tab".into()) => View::Leaf(Leaf::Tab),
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
         "list" | "text" | "input" | "window" => {
             let key = match node.get::<Option<String>>("key")? {

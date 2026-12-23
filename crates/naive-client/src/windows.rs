@@ -87,6 +87,7 @@ impl ViewState {
 
 #[derive(Default)]
 pub(crate) struct Windows {
+    tabs: HashMap<Option<SessionId>, tabs::Tabs>,
     groups: HashMap<SessionId, HashMap<String, Group>>,
     terminal_views: HashMap<(ResourceId, String), WindowId>,
     pub focused: HashMap<SessionId, WindowId>,
@@ -101,7 +102,38 @@ struct Group {
     zoom: bool,
 }
 
+mod tabs;
+
 impl Group {
+    fn retire(self, panels: &mut Panels) {
+        self.tree.visit(&mut |id| {
+            panels.retire(id);
+        });
+    }
+
+    fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> Vec<(WindowId, Bounds)> {
+        self.area = area;
+        let (width, height) = self.tree.minimum();
+        let mut out = Vec::new();
+        if self.zoom || area.width < width || area.height < height {
+            out.push((self.selected, area));
+        } else {
+            self.tree.layout(area, &mut out);
+        }
+        for (id, _) in &out {
+            let label = if matches!(
+                panels.window(*id).unwrap().resource,
+                ResourceId::Terminal(_)
+            ) {
+                "Terminal"
+            } else {
+                title
+            };
+            panels.show_window(*id, label, self.zoom);
+        }
+        out
+    }
+
     fn split(
         &mut self,
         panels: &mut Panels,
@@ -148,6 +180,16 @@ enum Tree {
 }
 
 impl Tree {
+    fn visit(&self, f: &mut impl FnMut(WindowId)) {
+        match self {
+            Self::Leaf(id) => f(*id),
+            Self::Split { children, .. } => {
+                children[0].visit(f);
+                children[1].visit(f);
+            }
+        }
+    }
+
     fn first(&self) -> WindowId {
         match self {
             Self::Leaf(id) => *id,
@@ -326,9 +368,8 @@ impl App {
             return Ok(None);
         }
         let group = self
-            .active
-            .and_then(|session| self.windows.groups.get_mut(&session))
-            .and_then(|groups| groups.values_mut().find(|g| g.tree.contains(split.target)))
+            .windows
+            .group_mut(self.active, split.target)
             .ok_or("Focus a conversation group first")?;
         // Zoom and narrow layouts can hide an existing leaf.
         let hidden = self.panels.iter().find_map(|(id, panel)| {
@@ -348,6 +389,7 @@ impl App {
 
     /// Programs in these windows keep running without a view.
     pub(crate) fn close_windows(&mut self, session: SessionId) {
+        self.retire_tabs(session);
         let mut closed = Vec::new();
         for group in self
             .windows
@@ -356,9 +398,9 @@ impl App {
             .iter()
             .flat_map(HashMap::values)
         {
-            group.tree.layout(group.area, &mut closed);
+            group.tree.visit(&mut |id| closed.push(id));
         }
-        for (id, _) in closed {
+        for id in closed {
             self.windows.visible.retain(|visible| *visible != id);
             self.panels.retire(id);
         }
@@ -382,6 +424,7 @@ impl App {
             .terminal_views
             .retain(|(r, _), _| *r != resource);
         for id in ids {
+            self.remove_tab_window(id);
             let mut fallback = None;
             for groups in self.windows.groups.values_mut() {
                 groups.retain(|_, group| {
@@ -448,26 +491,7 @@ impl App {
                 zoom: false,
             }
         });
-        group.area = area;
-        let (width, height) = group.tree.minimum();
-        let mut out = Vec::new();
-        if group.zoom || area.width < width || area.height < height {
-            out.push((group.selected, area));
-        } else {
-            group.tree.layout(area, &mut out);
-        }
-        for (id, _) in &out {
-            let label = if matches!(
-                self.panels.window(*id).unwrap().resource,
-                ResourceId::Terminal(_)
-            ) {
-                "Terminal"
-            } else {
-                &title
-            };
-            self.panels.show_window(*id, label, group.zoom);
-        }
-        out
+        group.mount(area, &mut self.panels, &title)
     }
 
     pub fn view_anchor(&self, window: WindowId, session: SessionId) -> Option<Anchor> {
@@ -478,14 +502,12 @@ impl App {
     }
 
     pub(crate) fn remember_window(&mut self, id: WindowId) {
-        if let Some(session) = self.active
-            && let Some(group) = self
-                .windows
-                .groups
-                .get_mut(&session)
-                .and_then(|groups| groups.values_mut().find(|g| g.tree.contains(id)))
-        {
-            group.selected = id;
+        let home = self.tab_number() == 1;
+        let Some(group) = self.windows.group_mut(self.active, id) else {
+            return;
+        };
+        group.selected = id;
+        if home && let Some(session) = self.active {
             self.windows.focused.insert(session, id);
             if self.panels.window(id).unwrap().resource == ResourceId::Conversation(session) {
                 self.windows.last.insert(session, id);
@@ -523,16 +545,15 @@ impl App {
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
         let id = self.panel();
-        let session = self.active.ok_or("Open a session first")?;
+        let home = self.tab_number() == 1;
         let group = self
             .windows
-            .groups
-            .get_mut(&session)
-            .and_then(|groups| groups.values_mut().find(|g| g.tree.contains(id)))
-            .ok_or("Focus a conversation window first")?;
+            .group_mut(self.active, id)
+            .ok_or("Focus a window first")?;
         let mut target = id;
         match action {
             PreviousTurn | NextTurn | SelectTurn => {
+                let session = self.active.ok_or("Open a session first")?;
                 if self.panels.window(id).unwrap().resource != ResourceId::Conversation(session) {
                     return Err("Focus a conversation window first");
                 }
@@ -544,6 +565,10 @@ impl App {
                 self.panels.window_mut(id).unwrap().navigate(action, last);
             }
             SplitRight | SplitDown => {
+                if !home {
+                    return Err("Use a shell split in a terminal tab");
+                }
+                let session = self.active.ok_or("Open a session first")?;
                 target = group
                     .split(
                         &mut self.panels,
@@ -557,7 +582,9 @@ impl App {
                 target = group.tree.remove(id).ok_or("Only one window")?;
                 group.zoom = false;
                 self.windows.visible.retain(|&visible| visible != id);
-                if self.windows.last.get(&session) == Some(&id) {
+                if let Some(session) = self.active
+                    && self.windows.last.get(&session) == Some(&id)
+                {
                     self.windows.last.remove(&session);
                 }
                 self.panels.retire(id);
@@ -618,6 +645,9 @@ impl App {
         if self.mode != Mode::Terminal || target != id {
             self.mode = Mode::Normal;
             self.focus_panel(target);
+            if !home {
+                self.mode = Mode::Terminal;
+            }
         }
         Ok(())
     }

@@ -1,3 +1,4 @@
+mod tabs;
 use crate::palette::Palette;
 use naive_ui::{InputView, Workspace};
 use ratatui::{
@@ -31,18 +32,18 @@ pub fn render(
     transcripts: &mut Transcripts,
     appearance: Appearance,
     layout: &mut impl Workspace,
-    children: &mut std::collections::HashMap<naive_client::TerminalSpec, crate::terminal::Terminal>,
+    children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
 ) -> Hits {
     let palette = &Palette(layout.theme());
     let mut hits = Hits::default();
     let area = frame.area();
-    if let Some(spec) = app.terminal()
-        && let Some(child) = children.get_mut(spec)
+    if let Some(live) = app.terminal()
+        && let Some(child) = children.get_mut(&live.resource)
     {
         child.draw(
             frame,
             area,
-            spec,
+            &live.spec,
             crate::terminal::Presentation::Fullscreen,
             palette,
         );
@@ -58,18 +59,35 @@ pub fn render(
         return hits;
     }
 
-    workspace(frame, app, layout, editors, area, &mut hits, transcripts);
+    let body = if app.show_tab_bar() && area.height >= 8 {
+        let [bar, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
+        tabs::draw(frame, bar, app, children, &mut hits, palette);
+        body
+    } else {
+        area
+    };
+    workspace(frame, app, layout, editors, body, &mut hits, transcripts);
+    let single_terminal = app.tab_number() > 1
+        && hits
+            .panels
+            .iter()
+            .filter(|(id, _)| app.window_terminal(*id).is_some())
+            .count()
+            == 1;
     for &(id, area) in &hits.panels {
-        if let Some(spec) = app.window_terminal(id)
-            && let Some(child) = children.get_mut(spec)
+        if let Some(live) = app.window_terminal(id)
+            && let Some(child) = children.get_mut(&live.resource)
         {
-            let presentation =
-                if app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none() {
-                    crate::terminal::Presentation::Captured
-                } else {
-                    crate::terminal::Presentation::Normal
-                };
-            child.draw(frame, area, spec, presentation, palette);
+            let captured =
+                app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
+            let presentation = if single_terminal {
+                crate::terminal::Presentation::Tab { captured }
+            } else if captured {
+                crate::terminal::Presentation::Captured
+            } else {
+                crate::terminal::Presentation::Normal
+            };
+            child.draw(frame, area, &live.spec, presentation, palette);
         }
     }
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
@@ -762,6 +780,18 @@ fn status_details(
         )
     {
         detail(&panel.title, palette.fg("muted"));
+    }
+    if app.tab_number() > 1
+        && let Some(session) = app.current()
+    {
+        if session
+            .active_turn()
+            .is_some_and(|turn| !turn.requests.is_empty())
+        {
+            detail("Agent awaiting input", palette.fg("warning"));
+        } else if session.busy() {
+            detail("Agent working", palette.fg("info"));
+        }
     }
     if !app.terminals().is_empty() {
         detail(
@@ -1516,7 +1546,7 @@ pub(super) mod tests {
             if width >= 54 {
                 assert!(text.contains("+ Windows") && text.contains("Switch project"));
             } else {
-                assert!(text.contains("+ Agent") && text.contains("… d D e n o p r s t"));
+                assert!(text.contains("+ Agent") && text.contains("… w b c d e l n o"));
             }
             let (nested, text) = screen(" w");
             assert_eq!(nested.panels, base.panels);

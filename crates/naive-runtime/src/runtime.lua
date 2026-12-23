@@ -1,5 +1,7 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
+---@field tab? integer
+---@field count? integer
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
 ---@field revision? fun(id: integer): integer
@@ -14,10 +16,11 @@ local lent = ...
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
----@field open? {path: string, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
+---@field open? {path?: string, resource?: Naive.TerminalResource, tab?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
+---@field tab? {action: string, number?: integer, name?: string}
 ---@field window? {action: string, amount?: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -31,7 +34,7 @@ local lent = ...
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"
+---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"tab"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -112,6 +115,11 @@ end
 ---@param opts? Naive.TerminalOptions
 function naive.terminals.open(opts)
   opts = opts or {}
+  assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
+  assert(not (opts.tab and opts.split), "choose a tab or a split")
+  if opts.resource and not opts.tab and not opts.fresh then
+    return request("open", { resource = opts.resource, split = opts.split })
+  end
   if not opts.cwd then
     for _, session in ipairs(naive.sessions.list()) do
       if session.active and not session.ready then
@@ -123,8 +131,28 @@ function naive.terminals.open(opts)
     end
   end
   local path = opts.cwd or naive.projects.current() or "."
-  assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
-  request("open", { path = path, argv = opts.command or {}, split = opts.split })
+  request("open", { path = path, argv = opts.command or {}, split = opts.split, tab = opts.tab, fresh = opts.fresh })
+end
+
+naive.tabs = {}
+for _, action in ipairs({ "last", "close", "toggle_bar" }) do
+  naive.tabs[action] = function() request("tab", { action = action }) end
+end
+---@param number integer
+function naive.tabs.select(number)
+  request("tab", { action = "select", number = number })
+end
+function naive.tabs.current() return (assert(lent.tab, "call from an action callback")) end
+function naive.tabs.count() return (assert(lent.count, "call from an action callback")) end
+function naive.tabs.next()
+  naive.tabs.select(naive.tabs.current() % naive.tabs.count() + 1)
+end
+function naive.tabs.previous()
+  naive.tabs.select((naive.tabs.current() - 2) % naive.tabs.count() + 1)
+end
+---@param name string
+function naive.tabs.rename(name)
+  request("tab", { action = "rename", name = name })
 end
 
 ---@param direction Naive.Split
@@ -279,6 +307,11 @@ end
 ---@param opts Naive.CreateSession
 function naive.sessions.create(opts)
   local parent = opts.parent and session_id(opts.parent)
+  assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
+  assert(not (opts.tab and opts.split), "choose a tab or a split")
+  if opts.resource and not opts.tab and not opts.fresh then
+    return request("open", { resource = opts.resource, split = opts.split })
+  end
   if not opts.cwd then
     assert(parent and not (opts.project or opts.backend or opts.prepare), "expected a directory or a parent session")
     return request("open", { inherit = parent, prompt = opts.prompt, consume = opts.consume })
