@@ -97,6 +97,7 @@ pub enum AgentEvent {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
+    Progress(String),
     Started(ConversationRef),
     Steered(Result<(), String>),
     Item(ItemSnapshot),
@@ -191,6 +192,8 @@ pub struct Turn {
     item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
     pub notice: Option<String>,
+    /// A backend-defined key while the initial prompt or follow-up awaits confirmation.
+    pub progress: Option<String>,
     draft_revision: u64,
     // Draft revision and index of the unacknowledged prompt item.
     steering: Option<(u64, usize)>,
@@ -223,6 +226,7 @@ impl Turn {
             notice: None,
             draft_revision,
             steering: None,
+            progress: Some("sending".into()),
         }
     }
 
@@ -278,6 +282,7 @@ impl Turn {
         }
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
+        self.progress = None;
         self.requests.clear();
         self.notice = None;
     }
@@ -371,6 +376,7 @@ impl Session {
             revision: 1,
         });
         turn.steering = Some((self.draft_revision, index));
+        turn.progress = Some("sending".into());
         turn.notice = None;
         self.revision += 1;
         Some(Action::Steer { run: turn.id, text })
@@ -381,6 +387,8 @@ impl Session {
             return false;
         };
         match change {
+            Change::Progress(key) if turn.progress.is_some() => turn.progress = Some(key),
+            Change::Progress(_) => return false,
             Change::Started(reference) if turn.status == Status::Sending => {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
@@ -388,6 +396,7 @@ impl Session {
                 self.updated_at = crate::now_micros();
                 self.conversation = Some(reference);
                 turn.status = Status::Running;
+                turn.progress = None;
                 turn.prompt_status = ItemStatus::Completed;
             }
             Change::Started(_) => return false,
@@ -395,6 +404,7 @@ impl Session {
                 let Some((revision, index)) = turn.steering.take() else {
                     return false;
                 };
+                turn.progress = None;
                 let item = &mut turn.items[index];
                 item.revision += 1;
                 item.info.status = match result {

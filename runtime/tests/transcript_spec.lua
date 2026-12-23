@@ -1,6 +1,26 @@
 local t = require("test")
 local transcript = require("naive.transcript")
 
+t.describe("Delivery progress", function()
+  t.it("uses muted labels for the default and OpenCode progress keys", function()
+    local labels = {
+      sending = "Sending…", connecting = "Connecting…",
+      resuming = "Resuming…", working = "Working…",
+    }
+    for key, label in pairs(labels) do
+      t.eq({ naive.ui.span(label, "muted") }, transcript.progress[key])
+    end
+  end)
+
+  t.it("keeps progress out of the message blocks in every bundled view", function()
+    local prompt = { id = "prompt", kind = "prompt", status = "running" }
+    local turn = { prompt = prompt, items = {}, status = "sending", progress = "resuming" }
+    for _, view in ipairs { "full", "compact", "minimal" } do
+      t.eq({ naive.ui.item(prompt) }, transcript.views[view](turn))
+    end
+  end)
+end)
+
 t.describe("Tool output", function()
   t.it("chooses a formatter from command and provider metadata", function()
     local bodies = transcript.bodies

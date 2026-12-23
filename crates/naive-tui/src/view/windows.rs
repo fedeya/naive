@@ -585,7 +585,12 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
         .iter()
         .position(|row| row.contains("Inspect"))
         .unwrap();
-    assert!(lines[prompt + 1].contains("Sending…"), "{lines:?}");
+    assert!(lines[prompt + 1].trim().is_empty(), "{lines:?}");
+    let activity = lines
+        .iter()
+        .position(|row| row.contains("interrupt"))
+        .unwrap();
+    assert!(lines[activity].contains("Sending…"), "{lines:?}");
     assert_eq!(lines.join("").matches("Inspect").count(), 1);
     assert!(screen.app.current().unwrap().draft.is_empty());
     assert_eq!(screen.app.saved_state().sessions[0].draft, "Inspect");
@@ -619,14 +624,81 @@ fn enter_moves_the_prompt_to_the_transcript_before_confirmation() {
         .iter()
         .position(|row| row.contains("Check tests"))
         .unwrap();
-    assert!(lines[follow + 1].contains("Sending…"));
+    assert!(lines[follow + 1].trim().is_empty());
+    assert!(lines[activity].contains("Sending…"), "{lines:?}");
     screen.runtime.update(
         &mut screen.app,
         event(Change::Steered(Err("Rejected".into()))),
     );
     let (_, lines) = screen.render(60);
+    assert!(!lines.join("").contains("Sending…"));
     assert!(lines[follow + 1].contains("Send failed"), "{lines:?}");
     assert_eq!(screen.app.current().unwrap().draft, "Check tests");
+
+    assert!(matches!(
+        screen.app.dispatch(Command::SubmitDraft(session)),
+        Effect::Agent(Action::Steer { .. })
+    ));
+    let (_, lines) = screen.render(60);
+    assert!(lines[activity].contains("Sending…"));
+    screen
+        .runtime
+        .update(&mut screen.app, event(Change::Steered(Ok(()))));
+    let (_, lines) = screen.render(60);
+    assert!(!lines.join("").contains("Sending…"));
+}
+
+#[test]
+fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        naive.transcript.progress.sending = nil
+        naive.transcript.progress.indexing = { ui.span("Building index", "info") }
+        naive.transcript.render = function(turn)
+          local blocks = { ui.item(turn.prompt) }
+          if turn.progress then
+            blocks[#blocks + 1] = ui.text("Phase: " .. turn.progress, { key = "phase" })
+          end
+          return blocks
+        end
+        "#,
+    );
+    let run = screen.start("Inspect");
+    let text = screen.render(60).1.join("\n");
+    assert!(
+        text.contains("Phase: sending") && !text.contains("Sending…"),
+        "{text}"
+    );
+    let indexing = || {
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Progress("indexing".into()),
+        })
+    };
+    let update = screen.runtime.update(&mut screen.app, indexing());
+    assert!(update.redraw && !update.persist);
+    assert_eq!(screen.app.saved_state().sessions[0].draft, "Inspect");
+    let (_, lines) = screen.render(60);
+    assert!(lines.iter().any(|row| row.trim() == "› Inspect"));
+    assert!(lines.iter().any(|row| row.trim() == "Phase: indexing"));
+    let row = lines.iter().find(|row| row.contains("interrupt")).unwrap();
+    assert!(
+        row.chars()
+            .skip(4)
+            .collect::<String>()
+            .starts_with("Building index"),
+        "{row}"
+    );
+    assert_eq!(lines.join("").matches("Building index").count(), 1);
+    screen.confirm(run);
+    // Late progress cannot reopen an acknowledged submission.
+    screen.runtime.update(&mut screen.app, indexing());
+    let text = screen.render(60).1.join("\n");
+    assert!(
+        !text.contains("Phase:") && !text.contains("Building index"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -651,6 +723,18 @@ fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
         assert!(row.trim_end().ends_with(label), "{row}");
         assert!(!lines.join("").contains("working"));
     }
+}
+
+#[test]
+fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
+    let mut screen = Screen::new();
+    screen.start("Inspect");
+    screen.keys(" wv");
+    let (hits, lines) = screen.render(36);
+    let row = lines.iter().find(|row| row.contains("stop")).unwrap();
+    assert_eq!(row.matches("stop").count(), 2, "{lines:?}");
+    assert!(!lines.join("").contains("Sending…"));
+    assert!(hits.redraw_at.is_some());
 }
 
 #[tokio::test]

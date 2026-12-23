@@ -423,13 +423,21 @@ naive.transcript.blocks.message.before = 1
 
 The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and replies separately. Each block accepts a `background` name and a first-line `prefix` span. Wrapped lines align with the text after the prefix. The horizontal `margin` sits outside the background and `padding` sits inside it. Both are measured in columns per side. Use `top` and `bottom` for rows inside the background, and `before` and `after` for blank rows outside it. Adjacent gaps use the larger value. Gaps only appear between blocks. Set `naive.transcript.gutter` to change the horizontal margin of tool and thinking blocks.
 
-While the agent is sending or working, the [default spinner](../runtime/lua/naive/transcript.lua) rotates beside the interrupt action below the transcript. It pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
+While the agent is sending or working, the [default spinner](../runtime/lua/naive/transcript.lua) rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
 
 ```lua
 naive.transcript.spinner = {
   interval = 100,
   frames = { "◜", "◝", "◞", "◟" },
 }
+```
+
+Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress key](backends.md#turn-events) can have a string or an array of spans. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read them through `turn.progress`.
+
+```lua
+naive.transcript.progress.resuming = { naive.ui.span("Reopening session…", "info") }
+naive.transcript.progress.indexing = "Building index…"
+naive.transcript.progress.sending = nil
 ```
 
 Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that moves the agent and its options to the left side of the composer.

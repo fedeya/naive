@@ -474,6 +474,10 @@ fn transcript(
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
         let can_interrupt = turn.active() && caps.is_none_or(|c| c.interrupt);
+        let progress = turn
+            .progress
+            .as_ref()
+            .and_then(|key| palette.0.progress.get(key));
         let spinner = palette
             .0
             .spinner
@@ -490,7 +494,9 @@ fn transcript(
             } else {
                 0
             }),
-            Length(u16::from(can_interrupt || spinner.is_some())),
+            Length(u16::from(
+                can_interrupt || spinner.is_some() || progress.is_some(),
+            )),
         ])
         .areas(content);
         if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
@@ -529,14 +535,24 @@ fn transcript(
             hits.targets.push((right, stop));
             frame.render_widget(label.fg(palette.fg("muted")), right);
         }
-        if let Some(spinner) = spinner
-            && !activity.is_empty()
-        {
-            let index = transcripts.spinner_frame(turn.id, spinner, hits);
-            frame.render_widget(
-                palette.line(&spinner.frames[index]).right_aligned(),
-                activity,
-            );
+        if !activity.is_empty() {
+            let mut line = Line::default();
+            if let Some(spinner) = spinner {
+                let index = transcripts.spinner_frame(turn.id, spinner, hits);
+                line = palette.line(&spinner.frames[index]);
+            }
+            if let Some(label) = progress {
+                let label = palette.line(label);
+                if line.width() + label.width() + usize::from(spinner.is_some())
+                    <= usize::from(activity.width)
+                {
+                    if spinner.is_some() {
+                        line.push_span(" ");
+                    }
+                    line.spans.extend(label.spans);
+                }
+            }
+            frame.render_widget(line, activity);
         }
     } else if let Some(setup) = &current.setup {
         if matches!(setup, Setup::Failed(_)) {

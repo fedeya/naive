@@ -270,7 +270,6 @@ fn message(
     }
     let end = rows.last().unwrap().anchor.offset + 1;
     let delivery = match prompt {
-        Some(ItemStatus::Running) => Some("Sending…"),
         Some(ItemStatus::Failed | ItemStatus::Declined) => Some("Send failed"),
         Some(ItemStatus::Interrupted) => Some("Not confirmed"),
         _ => None,
@@ -1409,7 +1408,7 @@ mod tests {
                 .chain(next.visible_rows())
                 .map(|r| r.line.text.as_str())
                 .collect::<Vec<_>>(),
-            ["• one", "", "", "next", "Sending…"]
+            ["• one", "", "", "next", ""]
         );
     }
 }

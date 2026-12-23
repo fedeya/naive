@@ -590,6 +590,23 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
 }
 
 #[test]
+fn adapters_can_report_their_own_progress_keys() {
+    let (_, _, output) = local_adapter(
+        r#"
+        return { connect = function() return {
+          submit = function(run)
+            assert(not pcall(function() run:progress("") end))
+            run:progress("indexing")
+          end,
+        } end }
+        "#,
+    );
+    assert!(matches!(&output[..], [Output::Event(AgentEvent::Turn {
+        change: Change::Progress(key), ..
+    })] if key == "indexing"));
+}
+
+#[test]
 fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
     let (mut protocol, run, output) = local_adapter(
         r#"

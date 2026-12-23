@@ -66,6 +66,20 @@ To apply this view to just one [conversation window](ui.md#conversation-windows)
 
 The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 
+While a prompt or follow-up awaits confirmation, `turn.progress` holds the [delivery key](backends.md#turn-events). The same field is available through `naive.sessions.turns`. For example, to show a separate block during reconnection, hide that key in the activity row and wrap the current projection.
+
+```lua
+local render = naive.transcript.render
+naive.transcript.progress.resuming = nil
+naive.transcript.render = function(turn, view)
+  local blocks = render(turn, view)
+  if turn.progress == "resuming" then
+    blocks[#blocks + 1] = naive.ui.text("Resuming session…", { key = "resume" })
+  end
+  return blocks
+end
+```
+
 Return an array in display order. Leaving out a source hides it. An empty array hides the turn. The conversation and backend history stay intact.
 
 - `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
