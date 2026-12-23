@@ -29,6 +29,8 @@ local prefix = ""
 
 ---@class TestApp
 ---@field open fun(self: TestApp, path: string)
+---@field terminal_tab fun(self: TestApp) Add a terminal tab without launching a process.
+---@field tab fun(self: TestApp): {number: integer, name: string, terminal?: integer}
 ---@field restore fun(self: TestApp, sessions: {parent?: integer, updated_at?: integer, stage?: string, title?: string}[])
 ---@field current fun(self: TestApp): Naive.Session?
 ---@field feed fun(self: TestApp, keys: string): "quit"?

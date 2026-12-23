@@ -1,7 +1,7 @@
 //! Run Lua specs against the bundled configuration without a terminal or workers.
 use super::*;
 use mlua::{Error, Result, UserData, UserDataMethods};
-use naive_client::ItemId;
+use naive_client::{ItemId, ResourceId, TerminalPlacement, TerminalSpec};
 
 struct TestApp {
     app: App,
@@ -86,6 +86,28 @@ impl UserData for TestApp {
             this.app.open(path);
             this.runtime.scene.refresh();
             Ok(())
+        });
+        // Seed the client layout without handling launch effects or starting a PTY.
+        methods.add_method_mut("terminal_tab", |_, this, ()| {
+            let cwd = this
+                .app
+                .current()
+                .map_or_else(|| "/work".into(), |s| s.directory.clone());
+            this.app
+                .show_terminal(TerminalSpec { cwd, argv: vec![] }, TerminalPlacement::Tab)
+                .map_err(Error::runtime)?;
+            Ok(())
+        });
+        methods.add_method("tab", |lua, this, ()| {
+            let number = this.app.tab_number();
+            let (name, resource) = this.app.tab_label(number).unwrap_or_default();
+            let tab = lua.create_table()?;
+            tab.set("number", number)?;
+            tab.set("name", name)?;
+            if let Some(ResourceId::Terminal(id)) = resource {
+                tab.set("terminal", id)?;
+            }
+            Ok(tab)
         });
         methods.add_method_mut("restore", |_, this, rows: Vec<Table>| {
             if !this.app.sessions().is_empty() {
