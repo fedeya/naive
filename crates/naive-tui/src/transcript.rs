@@ -250,7 +250,6 @@ fn message(
     }
     let end = rows.last().unwrap().anchor.offset + 1;
     let delivery = match prompt {
-        Some(ItemStatus::Running) => Some("Sending…"),
         Some(ItemStatus::Failed | ItemStatus::Declined) => Some("Send failed"),
         Some(ItemStatus::Interrupted) => Some("Not confirmed"),
         _ => None,
@@ -963,6 +962,6 @@ mod tests {
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", "Sending…"]);
+        assert_eq!(texts(&app)[7..], ["• one", "", "", "next", ""]);
     }
 }

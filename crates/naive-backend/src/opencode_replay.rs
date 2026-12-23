@@ -2,7 +2,7 @@
 use super::{Output, Protocol};
 use crate::{Provider, process};
 use naive_core::{
-    Action, ConversationRef, ItemStatus, Outcome, Record, Response, Status, Workspace,
+    Action, ConversationRef, ItemStatus, Outcome, PromptPhase, Record, Response, Status, Workspace,
 };
 use serde_json::{Value, json};
 
@@ -30,12 +30,24 @@ impl Agent {
         }
     }
 
-    fn begin(&mut self, action: Action, steering: bool) -> Value {
-        let output = self.protocol.command(action).unwrap();
+    fn begin(&mut self, action: Action, steering: bool, ws: &mut Workspace) -> Value {
+        let session = action.session();
+        let submitting = matches!(action, Action::Submit(_));
+        let mut output = self.protocol.command(action).unwrap().into_iter();
+        if submitting {
+            let Some(Output::Event(event)) = output.next() else {
+                panic!("expected connection progress")
+            };
+            assert!(ws.apply(event));
+            assert_eq!(
+                ws.get(session).unwrap().latest().unwrap().prompt_phase(),
+                Some(PromptPhase::Connecting)
+            );
+        }
         let [
             Output::Process(process::Request::Start(id, spec)),
             Output::Process(process::Request::Send(target, init)),
-        ] = &output[..]
+        ] = output.as_slice()
         else {
             panic!("{output:?}")
         };
@@ -47,6 +59,7 @@ impl Agent {
         assert_eq!(init["method"], "initialize");
         assert_eq!(init["params"]["protocolVersion"], 1);
         send(
+            ws,
             self.receive(json!({"id":init["id"],"result":{
                 "protocolVersion":1, "_meta":{"steering":{"supported":steering}},
                 "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}
@@ -65,12 +78,10 @@ impl Agent {
     }
 }
 
-fn send(output: Vec<Output>) -> Value {
-    let [Output::Process(process::Request::Send(_, message))] = &output[..] else {
-        panic!("{output:?}")
-    };
+fn send(ws: &mut Workspace, output: Vec<Output>) -> Value {
+    let [message] = apply(ws, output).try_into().unwrap();
     assert_eq!(message["jsonrpc"], "2.0");
-    message.clone()
+    message
 }
 
 fn apply(ws: &mut Workspace, output: Vec<Output>) -> Vec<Value> {
@@ -145,10 +156,11 @@ fn configure_stream_approve_and_cancel() {
         .insert("permissions".into(), "full".into());
     submission.options.insert("reasoning".into(), "high".into());
     let run = submission.run;
-    let new = p.begin(Action::Submit(submission), true);
+    let new = p.begin(Action::Submit(submission), true, &mut ws);
     assert_eq!(new["method"], "session/new");
     assert_eq!(new["params"], json!({"cwd":"/project","mcpServers":[]}));
     let set = send(
+        &mut ws,
         p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
             .unwrap(),
     );
@@ -161,6 +173,12 @@ fn configure_stream_approve_and_cancel() {
     let prompt = &apply(&mut ws, output)[0];
     assert_eq!(prompt["method"], "session/prompt");
     assert!(prompt["id"].is_number());
+    let session = ws.get(id).unwrap();
+    assert_eq!(
+        session.latest().unwrap().prompt_phase(),
+        Some(PromptPhase::Working)
+    );
+    assert!(session.conversation.is_none());
     assert_eq!(
         prompt["params"]["prompt"],
         json!([{"type":"text","text":"hello"}])
@@ -170,6 +188,7 @@ fn configure_stream_approve_and_cancel() {
         &mut ws,
         json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking"}}),
     );
+    assert_eq!(ws.get(id).unwrap().latest().unwrap().prompt_phase(), None);
     update(
         &mut p,
         &mut ws,
@@ -204,7 +223,7 @@ fn configure_stream_approve_and_cancel() {
             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
         );
     }
-    let cancel = send(p.command(Action::Interrupt(run)).unwrap());
+    let cancel = send(&mut ws, p.command(Action::Interrupt(run)).unwrap());
     assert_eq!(
         cancel,
         json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}})
@@ -237,7 +256,7 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
             ..Default::default()
         },
     );
-    let load = p.begin(ws.load_history(id).unwrap(), true);
+    let load = p.begin(ws.load_history(id).unwrap(), true, &mut ws);
     assert_eq!(load["method"], "session/load");
     assert_eq!(
         load["params"],
@@ -265,13 +284,23 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
     assert_eq!(turns[1].status, Status::Finished(Outcome::Interrupted));
     ws.set_draft(id, "three".into());
     let submission = ws.submit(id).unwrap();
-    let resume = p.begin(Action::Submit(submission), true);
+    let resume = p.begin(Action::Submit(submission), true, &mut ws);
     assert_eq!(resume["method"], "session/resume");
     assert_eq!(resume["params"]["sessionId"], "s");
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().prompt_phase(),
+        Some(PromptPhase::Resuming)
+    );
     let output = p.receive(json!({"id":resume["id"],"result":{}})).unwrap();
     let prompt = &apply(&mut ws, output)[0];
     assert_eq!(prompt["method"], "session/prompt");
     assert_eq!(prompt["params"]["sessionId"], "s");
+    let session = ws.get(id).unwrap();
+    assert_eq!(
+        session.latest().unwrap().prompt_phase(),
+        Some(PromptPhase::Working)
+    );
+    assert_eq!(session.draft_for_save(), "three");
     apply(
         &mut ws,
         p.receive(json!({"id":prompt["id"],"error":{"code":-32000,"message":"Sign in"}}))
@@ -288,7 +317,7 @@ fn interrupt_before_session_creation_never_sends_the_prompt() {
     ws.set_draft(id, "draft".into());
     let submission = ws.submit(id).unwrap();
     let run = submission.run;
-    let new = p.begin(Action::Submit(submission), true);
+    let new = p.begin(Action::Submit(submission), true, &mut ws);
     let interrupted = p.command(Action::Interrupt(run)).unwrap();
     assert!(matches!(
         &interrupted[0],
@@ -326,8 +355,9 @@ fn steering(supported: bool) -> (Agent, Workspace, naive_core::SessionId, Value,
     let mut ws = Workspace::default();
     let id = ws.create("/app".into());
     ws.set_draft(id, "first".into());
-    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), supported);
+    let new = p.begin(Action::Submit(ws.submit(id).unwrap()), supported, &mut ws);
     let prompt = send(
+        &mut ws,
         p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
             .unwrap(),
     );
@@ -344,7 +374,7 @@ fn steering(supported: bool) -> (Agent, Workspace, naive_core::SessionId, Value,
 #[test]
 fn steer_joins_the_running_prompt_without_a_second_submission() {
     let (mut p, mut ws, id, prompt, output) = steering(true);
-    let steer = send(output);
+    let steer = send(&mut ws, output);
     assert_eq!(steer["method"], "_session/steering");
     assert_eq!(
         steer["params"],
@@ -385,13 +415,17 @@ fn follow_up_waits_for_the_turn_to_end_and_for_explicit_redirection() {
             .unwrap();
         let next = if supported {
             assert!(ended.is_empty());
-            let steer = send(output);
-            send(p.receive(json!({"id":steer["id"],"result":{"outcome":"promptRequired","reason":"noRunningTurn"}})).unwrap())
+            let steer = send(&mut ws, output);
+            send(&mut ws, p.receive(json!({"id":steer["id"],"result":{"outcome":"promptRequired","reason":"noRunningTurn"}})).unwrap())
         } else {
             assert!(output.is_empty());
-            send(ended)
+            send(&mut ws, ended)
         };
         assert_eq!(next["method"], "session/prompt");
+        assert_eq!(
+            ws.get(id).unwrap().latest().unwrap().prompt_phase(),
+            Some(PromptPhase::Working)
+        );
         assert_eq!(next["params"]["prompt"][0]["text"], "follow-up");
         assert_eq!(ws.get(id).unwrap().draft_for_save(), "follow-up");
         let end = p
@@ -410,7 +444,7 @@ fn follow_up_waits_for_the_turn_to_end_and_for_explicit_redirection() {
 #[test]
 fn rejected_steering_restores_the_draft_without_retrying() {
     let (mut p, mut ws, id, prompt, output) = steering(true);
-    let steer = send(output);
+    let steer = send(&mut ws, output);
     let rejected = p
         .receive(json!({"id":steer["id"],"error":{"code":-32602,"message":"Rejected"}}))
         .unwrap();
@@ -441,7 +475,7 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
             "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":token}},
             "instructions":format!("instructions-{name}")
         })));
-        let new = p.begin(Action::Submit(submission), true);
+        let new = p.begin(Action::Submit(submission), true, &mut ws);
         assert!(!processes.contains(&p.process));
         processes.push(p.process);
         assert_eq!(
@@ -452,6 +486,7 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
             }])
         );
         let prompt = send(
+            &mut ws,
             p.receive(json!({"id":new["id"],"result":{"sessionId":name}}))
                 .unwrap(),
         );
@@ -474,8 +509,9 @@ fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn()
         ws.set_draft(id, "Revisá las vistas\nDetalles".into());
         let mut submission = ws.submit(id).unwrap();
         submission.title_seed = Some("Revisá las vistas".into());
-        let new = p.begin(Action::Submit(submission), true);
+        let new = p.begin(Action::Submit(submission), true, &mut ws);
         let prompt = send(
+            &mut ws,
             p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
                 .unwrap(),
         );

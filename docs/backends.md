@@ -108,7 +108,8 @@ The [Codex options](../runtime/lua/naive/backends/codex/options.lua) read `confi
 
 Store the run handle with its corresponding remote turn. The host binds the handle to one local session and turn. `run.session` is a numeric local ID. Keep different sessions independent while responses interleave.
 
-- Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment removes the pending label from the prompt. The editor is already available for the next draft.
+- While waiting for confirmation, use `run:phase("connecting")`, `run:phase("resuming")` or `run:phase("working")` to replace the default **Sending…** label. These optional updates leave the saved draft intact.
+- Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment clears the progress label from the activity row. The editor is already available for the next draft.
 - If the agent generates a title itself, omit the module’s `title` job. When `run.wants_title` is true, call `run:title(text)` after `run:started`. The first valid suggestion can replace the initial local title even after `run:finish`.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
 - Publish a [transcript item](#transcript-items) with `run:item(snapshot)`.
@@ -201,6 +202,7 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 
 Select **OpenCode** in `:agent` before sending a prompt. The [adapter](../runtime/lua/naive/backends/opencode/init.lua) runs `opencode acp` on your `PATH`. It uses OpenCode's account, project configuration and tools. Run `naive doctor` to check the executable.
 
+- **Delivery.** The activity row shows **Connecting…** during startup and **Resuming…** when reopening an existing session. Once Naive sends `session/prompt`, it shows **Working…**. ACP has no separate delivery acknowledgment, so Naive keeps the draft recoverable until OpenCode streams text or reasoning, invokes a tool, requests permission or returns a successful result.
 - **Model and mode.** Naive runs `opencode models --standalone` to populate `:set model=` before the first prompt. Once a session opens, OpenCode supplies the choices for `model`, `mode` and, when available, `reasoning`. A **Current** choice leaves that setting as it is in the OpenCode session.
 - **Permissions.** OpenCode decides when to ask. Choose an action in Naive, or use `y` to allow once and `n` to reject when offered. Configure `permissions` defaults separately for Codex and Claude Code. A shared `full` default leaves OpenCode’s own checks in place. Other shared permission levels block submission because the adapter cannot enforce those restrictions.
 - **Titles.** Naive saves OpenCode’s [background title](persistence.md#session-titles) for new conversations. OpenCode selects the model using its own settings.

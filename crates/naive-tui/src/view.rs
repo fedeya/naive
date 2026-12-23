@@ -20,8 +20,8 @@ use crate::{
     transcript::Transcripts,
 };
 use naive_client::{
-    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Session, Setup, Status,
-    ViewState,
+    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, PromptPhase, Session,
+    Setup, Status, ViewState,
 };
 
 pub fn render(
@@ -456,6 +456,12 @@ fn transcript(
     if let Some(turn) = current.latest() {
         let caps = app.capabilities(current.id);
         let can_interrupt = turn.active() && caps.is_none_or(|c| c.interrupt);
+        let progress = turn.prompt_phase().map(|phase| match phase {
+            PromptPhase::Sending => "Sending…",
+            PromptPhase::Connecting => "Connecting…",
+            PromptPhase::Resuming => "Resuming…",
+            PromptPhase::Working => "Working…",
+        });
         let spinner = palette
             .0
             .spinner
@@ -472,7 +478,9 @@ fn transcript(
             } else {
                 0
             }),
-            Length(u16::from(can_interrupt || spinner.is_some())),
+            Length(u16::from(
+                can_interrupt || spinner.is_some() || progress.is_some(),
+            )),
         ])
         .areas(content);
         if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
@@ -511,14 +519,24 @@ fn transcript(
             hits.targets.push((right, stop));
             frame.render_widget(label.fg(palette.fg("muted")), right);
         }
-        if let Some(spinner) = spinner
-            && !activity.is_empty()
-        {
-            let index = transcripts.spinner_frame(turn.id, spinner, hits);
-            frame.render_widget(
-                palette.line(&spinner.frames[index]).right_aligned(),
-                activity,
-            );
+        if !activity.is_empty() {
+            let mut line = Line::default();
+            if let Some(spinner) = spinner {
+                let index = transcripts.spinner_frame(turn.id, spinner, hits);
+                line = palette.line(&spinner.frames[index]);
+            }
+            if let Some(label) = progress {
+                let label = label.fg(palette.fg("muted"));
+                if line.width() + label.width() + usize::from(spinner.is_some())
+                    <= usize::from(activity.width)
+                {
+                    if spinner.is_some() {
+                        line.push_span(" ");
+                    }
+                    line.push_span(label);
+                }
+            }
+            frame.render_widget(line, activity);
         }
     } else if let Some(setup) = &current.setup {
         if matches!(setup, Setup::Failed(_)) {

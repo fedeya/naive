@@ -71,6 +71,7 @@
 ---@field title fun(self: Naive.Run, text: string) Suggest a title after started, even after finish.
 ---@field item fun(self: Naive.Run, snapshot: Naive.ItemSnapshot)
 ---@field session integer Zero-based worker session index.
+---@field phase fun(self: Naive.Run, phase: "connecting"|"resuming"|"working") Report progress without confirming delivery.
 ---@field started fun(self: Naive.Run, native_id: string)
 ---@field delta fun(self: Naive.Run, item: string, text: string)
 ---@field final fun(self: Naive.Run, item: string, text: string)

@@ -111,7 +111,7 @@ local blocks = {
   message = { margin = 2, before = 1, after = 1 },
 }
 
--- One cell beside the interrupt action, even on narrow splits.
+-- Keep the spinner to one cell so narrow splits have room for the stop action.
 ---@type Naive.Line[]
 local frames = {}
 for i, dot in ipairs({ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }) do

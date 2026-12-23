@@ -97,6 +97,7 @@ pub enum AgentEvent {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
+    PromptPhase(PromptPhase),
     Started(ConversationRef),
     Steered(Result<(), String>),
     Item(ItemSnapshot),
@@ -173,6 +174,15 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// Progress while waiting for the agent to confirm delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptPhase {
+    Sending,
+    Connecting,
+    Resuming,
+    Working,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
     Sending,
@@ -194,11 +204,16 @@ pub struct Turn {
     draft_revision: u64,
     // Draft revision and index of the unacknowledged prompt item.
     steering: Option<(u64, usize)>,
+    phase: PromptPhase,
 }
 
 impl Turn {
     pub fn active(&self) -> bool {
         !matches!(self.status, Status::Finished(_))
+    }
+
+    pub fn prompt_phase(&self) -> Option<PromptPhase> {
+        (self.status == Status::Sending || self.steering.is_some()).then_some(self.phase)
     }
 
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
@@ -223,6 +238,7 @@ impl Turn {
             notice: None,
             draft_revision,
             steering: None,
+            phase: PromptPhase::Sending,
         }
     }
 
@@ -371,6 +387,7 @@ impl Session {
             revision: 1,
         });
         turn.steering = Some((self.draft_revision, index));
+        turn.phase = PromptPhase::Sending;
         turn.notice = None;
         self.revision += 1;
         Some(Action::Steer { run: turn.id, text })
@@ -381,6 +398,8 @@ impl Session {
             return false;
         };
         match change {
+            Change::PromptPhase(phase) if turn.prompt_phase().is_some() => turn.phase = phase,
+            Change::PromptPhase(_) => return false,
             Change::Started(reference) if turn.status == Status::Sending => {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);

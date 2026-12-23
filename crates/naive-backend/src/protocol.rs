@@ -8,7 +8,8 @@ use mlua::{
 };
 use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, ItemInfo,
-    ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction, RunId,
+    ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, PromptPhase, Request,
+    RequestAction, RunId,
 };
 use serde_json::Value;
 
@@ -238,6 +239,15 @@ impl UserData for Run {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("phase", |lua, run, phase: String| {
+            let phase = match phase.as_str() {
+                "connecting" => PromptPhase::Connecting,
+                "resuming" => PromptPhase::Resuming,
+                "working" => PromptPhase::Working,
+                _ => return Err(mlua::Error::runtime("Unknown prompt phase")),
+            };
+            run.emit(lua, Change::PromptPhase(phase))
+        });
         methods.add_method_mut("started", |lua, run, native_id: String| {
             if native_id.is_empty() || run.expected.as_ref().is_some_and(|id| id != &native_id) {
                 return Err(mlua::Error::runtime(
