@@ -18,6 +18,24 @@ The background process exits by itself when the last terminal leaves and nothing
 
 Processes inherit the environment of the terminal that started the workspace. Relative paths and new shells without a session start where you ran the `naive` you are typing in.
 
+## Connect over SSH
+
+Leave Naive running on a Mac or Linux host you can reach with SSH. From another computer with Naive and OpenSSH installed, run one of these commands.
+
+```sh
+naive connect work
+naive connect user@work
+naive connect work --remote-bin /home/user/pro/naive/target/debug/naive
+```
+
+`work` can be a host name, IP address or alias from `~/.ssh/config`. SSH handles authentication, host key checks, ports and jump hosts. The command requests a terminal and runs `naive` on the host. From a phone or a computer with only an SSH client, log in and run `naive` there for the same experience.
+
+Use the same remote user, data directory and configuration to see the same workspace. For example, `naive connect work --clean` joins the host's `naive --clean` workspace. If no matching workspace is running, Naive starts one with the SSH session's environment. Your projects, agents and shells all run on the host.
+
+If SSH can't find Naive, pass the executable's absolute path with `--remote-bin`. Both that option and `--config` take literal paths on the host. Relative paths start in the SSH session's working directory, usually your home directory.
+
+Detach as usual or close the SSH connection. Run the same command to reconnect. Both terminals share the same view and follow the sizing rules below.
+
 ## Different window sizes
 
 All terminals share one layout, because a program such as Neovim can only have one size. The terminal you used last sets it. A smaller one shows the top left part, and a larger one leaves the rest blank. Pressing a key adapts the layout to your window and still reaches its target. A click only adapts it, since it pointed at the previous layout. Moving the mouse or resizing an idle window changes nothing for the others.

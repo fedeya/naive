@@ -41,7 +41,7 @@ fn help_version_and_completions_ignore_broken_config() {
     for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
         let script = naive(dir, &["completions", shell], 0);
         assert!(
-            script.contains("naive") && script.contains("doctor"),
+            script.contains("naive") && script.contains("doctor") && script.contains("connect"),
             "{shell}"
         );
     }
@@ -94,6 +94,9 @@ fn invalid_arguments_fail_before_entering_the_workspace() {
         &["--clean", "doctor", "--config", "test.lua"],
         &["--config", "test.lua", "doctor", "--clean"],
         &["completions", "unknown"],
+        &["connect"],
+        &["--standalone", "connect", "host"],
+        &["--clean", "connect", "host", "--config", "remote.lua"],
         &["unknown"],
         &["--config"],
     ] {
@@ -101,6 +104,7 @@ fn invalid_arguments_fail_before_entering_the_workspace() {
     }
     assert!(naive(dir, &[], 1).contains("interactive terminal"));
     assert!(naive(dir, &["--standalone"], 1).contains("interactive terminal"));
+    assert!(naive(dir, &["connect", "host"], 1).contains("interactive terminal"));
     #[cfg(unix)]
     assert!(naive(dir, &["stop"], 0).contains("not running"));
     assert!(!dir.join("data").exists());
@@ -127,6 +131,10 @@ mod attached {
 
     impl Terminal {
         fn open(dir: &Path, cols: u16) -> Self {
+            Self::with_args(dir, cols, &["--clean"])
+        }
+
+        fn with_args(dir: &Path, cols: u16, args: &[&str]) -> Self {
             let size = PtySize {
                 rows: 24,
                 cols,
@@ -134,7 +142,7 @@ mod attached {
             };
             let pty = native_pty_system().openpty(size).unwrap();
             let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_naive"));
-            command.arg("--clean");
+            command.args(args);
             command.cwd(dir);
             command.env("NAIVE_DATA_DIR", dir.join("data"));
             command.env("NAIVE_PROJECTS", dir.join("projects"));
@@ -179,6 +187,51 @@ mod attached {
                 seen.extend(bytes);
             }
         }
+    }
+
+    #[test]
+    fn connect_passes_literal_arguments_to_the_remote_shell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir(dir.join("bin")).unwrap();
+        // Simulate how SSH interprets the command on the host.
+        let ssh = dir.join("bin/ssh");
+        fs::write(
+            &ssh,
+            r#"#!/bin/sh
+set -e
+test "$#" = 4
+test "$1" = -t
+test "$2" = --
+test "$3" = user@work
+exec /bin/sh -c "$4"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let binary = dir.join("bin/naive");
+        fs::write(&binary, "#!/bin/sh\necho \"remote:$#:$1\"\nexit 42\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::hard_link(&binary, dir.join("host's naive")).unwrap();
+        for (flags, expected) in [
+            (&[][..], "remote:0:"),
+            (&["--clean"], "remote:1:--clean"),
+            (
+                &[
+                    "--remote-bin",
+                    "./host's naive",
+                    "--config",
+                    "a'b $(echo changed).lua",
+                ],
+                "remote:1:--config=a'b $(echo changed).lua",
+            ),
+        ] {
+            let args = [&["connect", "user@work"][..], flags].concat();
+            let mut terminal = Terminal::with_args(dir, 80, &args);
+            terminal.wait(expected);
+            assert_eq!(terminal.child.wait().unwrap().exit_code(), 42);
+        }
+        assert!(!dir.join("data").exists());
     }
 
     /// Leave no background process behind, even after a failed assertion.

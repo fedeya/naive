@@ -2,7 +2,7 @@
 use std::{
     env,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
@@ -37,6 +37,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open the workspace on another computer over SSH.
+    ///
+    /// Naive runs on the host, where --clean and --config select the
+    /// workspace just as they do locally.
+    Connect {
+        /// SSH alias, host name or [user@]host.
+        #[arg(value_hint = ValueHint::Hostname)]
+        host: String,
+        /// Naive executable on the host. Use an absolute path if it isn't on PATH.
+        #[arg(long, default_value = "naive", value_name = "PATH")]
+        remote_bin: String,
+    },
     /// Serve this agent session's Naive tools over MCP on stdio.
     #[cfg(unix)]
     Mcp,
@@ -72,6 +84,17 @@ pub fn run() -> io::Result<()> {
             )
             .exit();
     }
+    if let Some(Command::Connect { host, remote_bin }) = args.command {
+        if args.standalone {
+            Cli::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "--standalone cannot be used with connect",
+                )
+                .exit();
+        }
+        return connect(&host, &remote_bin, args.clean, args.config.as_deref());
+    }
     if let Some(Command::Window(command)) = args.command {
         return crate::ipc::send(command);
     }
@@ -105,6 +128,43 @@ pub fn run() -> io::Result<()> {
         )),
         _ if args.standalone => crate::standalone(source),
         _ => crate::shared(source),
+    }
+}
+
+fn connect(host: &str, binary: &str, clean: bool, config: Option<&Path>) -> io::Result<()> {
+    crate::require_terminal()?;
+    // SSH passes one command string to the remote shell. Keep paths literal.
+    let quote = |path: &str| format!("'{}'", path.replace('\'', "'\\''"));
+    let mut remote = quote(binary);
+    if clean {
+        remote.push_str(" --clean");
+    } else if let Some(path) = config {
+        let path = path.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Remote paths must be UTF-8")
+        })?;
+        remote.push_str(&format!(" --config={}", quote(path)));
+    }
+
+    let mut ssh = std::process::Command::new("ssh");
+    ssh.args(["-t", "--", host, &remote]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Hand the terminal and exit status directly to ssh.
+        let error = ssh.exec();
+        Err(io::Error::new(
+            error.kind(),
+            format!("Cannot start ssh: {error}"),
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = ssh.status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("ssh exited with {status}")))
+        }
     }
 }
 
