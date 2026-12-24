@@ -17,11 +17,13 @@ local function link(text, style, click)
 end
 
 ---@param ctx Naive.Context
----@return Naive.Node
-return function(ctx)
+---@param scope? "workspace"|"agent"
+---@return Naive.Node?
+local function render(ctx, scope)
+  local local_bar = scope == "agent"
   local native = ui.surface(ctx.surfaces.statusline, { height = 1 })
   local s = ctx.session
-  if not s or ctx.width < 54 then return native end
+  if not s or (not local_bar and ctx.width < 54) then return native end
 
   -- Leave room for the mode, path, notices, pending requests and scroll position.
   local running, pending = 0, 0
@@ -32,6 +34,7 @@ return function(ctx)
     end
   end
   local budget = ctx.width - 29 - (pending > 0 and 19 or 0) - (#ctx.terminals > 0 and 16 or 0)
+  if local_bar then budget = ctx.width - 1 end
   local icons = naive.g.statusline_icons ~= false
   local padding = ctx.width >= 100 and "  " or " "
   local sections = {}
@@ -57,12 +60,12 @@ return function(ctx)
   end
 
   local label = labels[s.status]
-  if label and not (naive.tabs.key(s.id) and s.busy) then
+  if scope ~= "workspace" and label and not (naive.tabs.key(s.id) and s.busy) then
     local icon = conversation.icons[s.status]
     local action = s.status == "needs_input" and pickers.requests or pickers.sessions
     add("activity", { link(icon.text .. " " .. label, icon.style, action) })
   end
-  if running > 0 then
+  if not local_bar and running > 0 then
     add("activity", { link("↗ " .. running .. " running", "info", pickers.sessions) })
   end
 
@@ -74,13 +77,13 @@ return function(ctx)
       agent[#agent + 1] = link(option.label or option.value, "status_ink", function() pickers.options(option.id) end)
     end
   end
-  local shows_agent = s.provider ~= "" and add("agent", agent)
+  local shows_agent = scope ~= "workspace" and s.provider ~= "" and add("agent", agent)
   if shows_agent and not sections.activity then
     gap = padding
     budget = budget - #gap
   end
   local branch_width = budget - 2 * #padding - (icons and 4 or 2)
-  if s.ready and branch_width >= 3 and naive.g.statusline_git ~= false then
+  if not local_bar and s.ready and branch_width >= 3 and naive.g.statusline_git ~= false then
     local repo = git(s.cwd)
     if repo.branch then
       local branch = naive.str.truncate(repo.branch, math.min(24, branch_width), "start")
@@ -93,8 +96,11 @@ return function(ctx)
     end
   end
   local pr = github.label(s)
-  if pr ~= "" then add("git", { ui.span(pr, "special") }) end
-  if not next(sections) then return native end
+  if not local_bar and pr ~= "" then add("git", { ui.span(pr, "special") }) end
+  if not next(sections) then
+    if local_bar then return end
+    return native
+  end
 
   -- The two edges face the center and sit on the panel background.
   local middle = sections.activity or {}
@@ -106,17 +112,25 @@ return function(ctx)
   elseif sections.git and gap ~= "" then middle[#middle + 1] = ui.span(gap) end
   if icons and sections.agent then middle[#middle + 1] = ui.span("", "status_agent") end
 
-  local row = { height = 1, shows_agent = shows_agent, native }
+  local row = { height = 1, shows_agent = shows_agent, local_bar and ui.text({}) or native }
   local function append(name, line, background)
     if not line or #line == 0 then return end
     line.background = background
     if line ~= middle then line[#line + 1] = ui.span(padding) end
     local width = 0
     for _, span in ipairs(line) do width = width + naive.str.width(span.text) end
-    row[#row + 1] = ui.text({ line }, { key = "status-" .. name, width = width })
+    row[#row + 1] = ui.text({ line }, { key = (local_bar and "split-" or "status-") .. name, width = width })
   end
   append("git", sections.git, "status_git")
   append("activity", middle, "panel")
   append("agent", sections.agent, "status_agent")
   return ui.row(row)
+end
+
+return function(ctx, scope)
+  local bar = render(ctx, scope)
+  if bar and scope == "workspace" then
+    bar.agent_status = function(pane) return render(pane, "agent") end
+  end
+  return bar
 end

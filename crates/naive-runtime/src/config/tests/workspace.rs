@@ -547,6 +547,9 @@ fn invalid_resources_and_keys_fail_into_the_native_layout() {
         "return ui.window {key='bad', resource=ctx.draft}",
         "return ui.input {key='bad', buffer=ctx.session.conversation, on_submit=print}",
         "return ui.row {w,w}",
+        "w.decorate = function() return ui.text('missing') end return w",
+        "w.decorate = function(_, view) return ui.row {view,view} end return w",
+        "w.decorate = function(_, view) return ui.row {view,ui.surface(ctx.surfaces.header)} end return w",
         "return ui.window {resource=ctx.session.conversation}",
     ] {
         let mut rt = parse(&format!(
@@ -852,7 +855,15 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         let panes = rt.compose(app, 202, 45);
         panes.iter().find(|p| p.id == app.panel()).unwrap().bounds
     };
-    let full = bounds(&mut rt, &mut app);
+    let mut full = bounds(&mut rt, &mut app);
+    // A zoomed terminal also occupies the rows used by the conversation's draft.
+    full.height += rt
+        .compose(&mut app, 202, 45)
+        .iter()
+        .find(|p| p.input.is_some())
+        .unwrap()
+        .bounds
+        .height;
     rt.try_window_action(&mut app, SplitRight).unwrap();
     let right = bounds(&mut rt, &mut app);
     let split = TerminalSplit {

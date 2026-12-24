@@ -423,7 +423,21 @@ require("naive.defaults").setup {
 - `render` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- `title` names the window in the status line and split headings. The title can repeat. The active session's composer and turn controls are shared across views.
+- `title` names the window in the status line and split headings. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
+
+Use `decorate(view, content)` on `ui.window` to compose a layout inside each visible split. For example, a plugin can add a toolbar to every terminal in a conversation group.
+
+```lua
+ui.window {
+  key = "review", resource = ctx.session.conversation,
+  decorate = function(view, content)
+    if view.resource == ctx.session.conversation then return content end
+    return ui.column { content, ui.text({ "Shell" }, { height = 1 }) }
+  end,
+}
+```
+
+The callback receives the leaf's `id`, `resource`, `width` and `height`. Include `content` exactly once and use ordinary layout, text, list or input nodes around it. Other windows and surfaces belong in the outer layout. Keys must be unique across the whole layout. Use `view.primary` for a control that should appear once per group. It selects the last focused conversation view if visible, otherwise the first visible leaf showing the requested resource. If that resource is hidden, no leaf is primary. Before layout, `ctx.groups[key]` lists the resources of an existing group in tree order, including hidden leaves.
 
 Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
 
@@ -502,7 +516,7 @@ end, { desc = "Careful mode" })
 
 ### Interactive requests
 
-The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once below all conversation splits. Click an action or focus the list and press `Enter`. In normal mode, `<leader>r` searches actions across all pending requests in the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the list and keep the picker.
+The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt in the conversation pane. Click an action or focus the list and press `Enter`. In normal mode, `<leader>r` searches actions across all pending requests in the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the list and keep the picker.
 
 Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
 
@@ -652,7 +666,7 @@ The header is hidden by default. To move the project path back to the top, use `
 
 The [status line](../runtime/lua/naive/components/statusline.lua) combines the native surface with clickable Lua text. Set `naive.g.statusline_icons = false` for terminals without a Nerd Font. This keeps the section colors and drops the Powerline edges. Click the branch or line counts to open the unstaged diff. Git runs in the background while the segment fits, refreshing every five seconds in a repository. Set `naive.g.statusline_git = false` to disable these checks. Linked PRs come from session links.
 
-Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. The default layout passes the status node as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
+Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. In a split, the default layout keeps the agent controls inside the conversation. It calls the status component with `"workspace"` as its second argument for the global row. The returned node can supply an `agent_status(ctx)` function for the conversation row. The default layout passes the local status node, or the global node when there is no local row, as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
 
 The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. This example keeps its actions and styling while showing the newest sessions first.
 

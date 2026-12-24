@@ -324,9 +324,7 @@ impl App {
             .filter(|&id| self.panels.window(id).is_some())
             .collect();
         let preferred = self
-            .active
-            .and_then(|id| self.windows.last.get(&id))
-            .copied()
+            .last_conversation_window()
             .filter(|id| self.windows.visible.contains(id))
             .or_else(|| {
                 self.windows

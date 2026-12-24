@@ -6,16 +6,40 @@ local ui = require("naive.ui")
 ---@return Naive.Node
 return function(ctx, components, window)
   local header = components.header and components.header(ctx)
-  local status = components.statusline and components.statusline(ctx)
+  local transcript = not window and components.transcript and components.transcript(ctx)
+  local chat = transcript and transcript.kind == "window" and ctx.session
+    and transcript.resource == ctx.session.conversation
+  local group = chat and ctx.groups[transcript.key]
+  local split = group and (#group > 1 or group[1] ~= transcript.resource)
+  local status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
   local height = ctx.height - (header and header.height or 0) - (status and status.height or 0)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
   if window then
     main[1] = window
-  else
-    for _, component in ipairs({ components.transcript, components.requests }) do
-      if component then main[#main + 1] = component(ctx) end
+  elseif chat then
+    local decorate = transcript.decorate
+    -- A plugin may reuse its window spec across frames.
+    local group_node = {}
+    for key, value in pairs(transcript) do group_node[key] = value end
+    group_node.decorate = function(view, content)
+      if decorate then content = decorate(view, content) end
+      if not view.primary then return content end
+      local pane = split and setmetatable({ width = view.width, height = view.height }, { __index = ctx }) or ctx
+      local controls
+      if split and view.height >= 8 and status and status.agent_status then
+        controls = status.agent_status(pane)
+      end
+      local rows = { content }
+      if components.requests then rows[#rows + 1] = components.requests(pane) end
+      if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
+      rows[#rows + 1] = controls
+      return ui.column(rows)
     end
+    main[1] = group_node
+  else
+    if transcript then main[1] = transcript end
+    if components.requests then main[#main + 1] = components.requests(ctx) end
     if components.composer then main[#main + 1] = components.composer(ctx, status) end
   end
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then

@@ -109,8 +109,7 @@ impl Hits {
         })
     }
 
-    // Return to the last conversation window when several splits share an edge
-    // with the composer or sidebar. Otherwise render order breaks ties.
+    // Skip passive rows such as window toolbars. Prefer the last conversation on ties.
     fn neighbor(&self, app: &App, direction: Direction) -> Option<PanelId> {
         let (_, from) = self.panels.iter().find(|(p, _)| *p == app.panel())?;
         self.panels
@@ -118,15 +117,17 @@ impl Hits {
             .filter_map(|(panel, to)| {
                 let overlap_x = from.left() < to.right() && from.right() > to.left();
                 let overlap_y = from.top() < to.bottom() && from.bottom() > to.top();
-                let adjacent = match direction {
-                    Direction::Left => overlap_y && to.right() == from.left(),
-                    Direction::Right => overlap_y && to.left() == from.right(),
-                    Direction::Up => overlap_x && to.bottom() == from.top(),
-                    Direction::Down => overlap_x && to.top() == from.bottom(),
-                };
-                adjacent.then_some(*panel)
+                let gap = match direction {
+                    Direction::Left if overlap_y => from.left().checked_sub(to.right()),
+                    Direction::Right if overlap_y => to.left().checked_sub(from.right()),
+                    Direction::Up if overlap_x => from.top().checked_sub(to.bottom()),
+                    Direction::Down if overlap_x => to.top().checked_sub(from.bottom()),
+                    _ => None,
+                }?;
+                Some((gap, *panel))
             })
-            .min_by_key(|id| *id != app.panels.transcript())
+            .min_by_key(|(gap, id)| (*gap, *id != app.panels.transcript()))
+            .map(|(_, id)| id)
     }
 }
 
@@ -339,6 +340,9 @@ mod tests {
         app.dispatch(Command::FocusPanel(left));
         assert_eq!(hits.neighbor(&app, Direction::Right), Some(right));
         hits.panels[0].1 = Rect::new(15, 10, 15, 10);
+        assert_eq!(hits.neighbor(&app, Direction::Up), Some(right));
+        // A passive status row between the two panes has no focus target.
+        hits.panels[1].1.height -= 1;
         assert_eq!(hits.neighbor(&app, Direction::Up), Some(right));
         assert_eq!(hits.neighbor(&app, Direction::Right), None);
         assert!(app.panels.remove(left));

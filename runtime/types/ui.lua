@@ -34,6 +34,9 @@
 ---@field height integer
 
 ---@class Naive.Node: Naive.Size
+---@field decorate? Naive.DecorateWindow
+---@field resource? Naive.Conversation|Naive.TerminalResource
+---@field agent_status? Naive.Component Controls rendered inside a split.
 ---@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
@@ -61,10 +64,20 @@
 ---@field key string
 ---@field text string
 
+---@class Naive.WindowLeaf
+---@field id integer
+---@field resource Naive.Conversation|Naive.TerminalResource
+---@field primary boolean Preferred visible leaf for the group's requested resource.
+---@field width integer
+---@field height integer
+
+---@alias Naive.DecorateWindow fun(view: Naive.WindowLeaf, content: Naive.Node): Naive.Node
+
 ---@class Naive.WindowSpec: Naive.Size
 ---@field key string
 ---@field title? string
 ---@field resource Naive.Conversation|Naive.TerminalResource
+---@field decorate? Naive.DecorateWindow
 ---@field follow? boolean
 ---@field render? Naive.TranscriptProjection Overrides naive.transcript.render for this conversation window.
 
@@ -123,6 +136,7 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
+---@field groups table<string, (Naive.Conversation|Naive.TerminalResource)[]> Resources in each existing split tree.
 ---@field windows table<string, Naive.TerminalResource> Selected terminal resource by window key.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
@@ -144,7 +158,7 @@
 ---@field transcript? Naive.Component|false
 ---@field requests? Naive.Component|false
 ---@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
----@field statusline? Naive.Component|false
+---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 

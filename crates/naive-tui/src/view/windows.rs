@@ -796,8 +796,18 @@ fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
     screen.start("Inspect");
     screen.keys(" wv");
     let (hits, lines) = screen.render(36);
-    let row = lines.iter().find(|row| row.contains("stop")).unwrap();
-    assert_eq!(row.matches("stop").count(), 2, "{lines:?}");
+    // The primary view reserves room for the prompt, so the two footers differ in height.
+    for start in [0, 18] {
+        assert!(
+            lines.iter().any(|row| row
+                .chars()
+                .skip(start)
+                .take(18)
+                .collect::<String>()
+                .contains("stop")),
+            "{lines:?}"
+        );
+    }
     assert!(!lines.join("").contains("Sending…"));
     assert!(hits.redraw_at.is_some());
 }

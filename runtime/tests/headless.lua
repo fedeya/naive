@@ -105,3 +105,57 @@ click_glyph("Q", '"https://example.org/Q"')
 click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
+
+-- The prompt and approval belong to the chat, including while the shell has focus.
+local function pane(app, title)
+  local match
+  for _, window in ipairs(app:inspect().windows) do
+    if window.title == title then
+      assert(not match, "Duplicate " .. title)
+      match = window
+    end
+  end
+  return match
+end
+
+local split = naive.headless.new({ width = 100, height = 24 })
+split:open("/work/chat")
+split:submit("Inspect")
+split:notify("approval", { session = 1, text = "Run tests?" })
+split:lua('naive.sessions.set_draft(1, "keep this draft")')
+split:feed("<prefix>%")
+local chat = pane(split, "Transcript").bounds
+local shell = pane(split, "Terminal").bounds
+assert(shell[1] == chat[1] + chat[3] and shell[4] == 23)
+for _, title in ipairs({ "Requests", "Prompt" }) do
+  local bounds = pane(split, title).bounds
+  assert(bounds[1] == chat[1] and bounds[3] == chat[3])
+end
+assert(split:screen():find("Codex"))
+split:feed("<prefix>wz")
+assert(not pane(split, "Prompt") and not pane(split, "Requests"))
+assert(not split:screen():find("Codex") and not split:screen():find("keep this draft"))
+split:feed("<prefix>wz")
+assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))
+
+local below = naive.headless.new({ width = 60, height = 24 })
+below:open("/work/chat")
+below:feed('<prefix>"')
+local prompt = pane(below, "Prompt")
+assert(prompt.bounds[2] + prompt.bounds[4] <= pane(below, "Terminal").bounds[2])
+below:feed("<C-k><C-k>")
+assert(below:inspect().focused == prompt.id)
+below:feed("<C-j>")
+assert(below:inspect().focused == pane(below, "Terminal").id)
+
+-- Two views of the same stream share one draft, attached to the last focused view.
+local views = naive.headless.new({ width = 60, height = 18 })
+views:open("/work/chat")
+views:submit("Inspect")
+views:notify("reply", { session = 1, text = "Hello" })
+views:feed("<Esc><leader>wv")
+local right = pane(views, "Prompt")
+assert(right.bounds[1] == 30 and right.bounds[3] == 30)
+views:feed("<C-h>")
+local left = pane(views, "Prompt")
+assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 30)

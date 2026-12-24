@@ -190,20 +190,9 @@ impl Scene {
         let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(root, &mut seen, 0)?;
-        let layout = tree
-            .layout_measured(width, height, |leaf, columns| {
-                let Leaf::Input(spec) = leaf else { return None };
-                if !spec.view.vim {
-                    return None;
-                }
-                let limit = spec.max_rows?.max(1);
-                let inner = columns.saturating_sub(2 * spec.view.inset());
-                let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
-                    .take(limit.into())
-                    .count();
-                Some((rows as u16).saturating_add(spec.view.extra_rows()))
-            })
-            .map_err(Error::external)?;
+        let mut layout = layout_nodes(app, tree, width, height)?;
+        // Process in display order, expanding groups before their next sibling.
+        layout.reverse();
         let mut surfaces: HashMap<_, _> = app
             .panels
             .iter()
@@ -216,7 +205,7 @@ impl Scene {
             .collect();
         let mut sources = Vec::new();
         let mut terminals = HashSet::new();
-        for (leaf, bounds) in layout {
+        while let Some((leaf, bounds)) = layout.pop() {
             if bounds.width == 0
                 || bounds.height == 0
                 || bounds.x.saturating_add(bounds.width) > width
@@ -233,6 +222,7 @@ impl Scene {
                     title,
                     follow,
                     render,
+                    decorate,
                 } => {
                     let windows = match resource {
                         ResourceId::Conversation(session) => {
@@ -250,23 +240,45 @@ impl Scene {
                             return Err(Error::runtime("Use ui.input for a draft"));
                         }
                     };
-                    for (id, bounds) in windows {
-                        if let Some(ResourceId::Terminal(key)) =
-                            app.panels.window(id).map(|v| v.resource)
+                    let primary = windows
+                        .iter()
+                        .filter(|(id, _)| app.panels.window(*id).unwrap().resource == resource)
+                        .min_by_key(|(id, _)| Some(*id) != app.last_conversation_window())
+                        .map(|(id, _)| *id);
+                    for (id, area) in windows.into_iter().rev() {
+                        let actual = app.panels.window(id).unwrap().resource;
+                        if let ResourceId::Terminal(key) = actual
                             && !terminals.insert(key)
                         {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
-                        sources.push(Source {
-                            text: None,
-                            render: render.clone(),
-                            id,
-                            bounds,
-                            list: None,
-                            actions: None,
-                            input: None,
-                        });
+                        let Some(callback) = &decorate else {
+                            layout.push((Leaf::Mounted(id, render.clone()), area));
+                            continue;
+                        };
+                        let children = decorate_window(
+                            lua,
+                            app,
+                            callback,
+                            &mut seen,
+                            (id, area),
+                            Some(id) == primary,
+                            &render,
+                        )?;
+                        layout.extend(children.into_iter().rev());
                     }
+                    continue;
+                }
+                Leaf::Mounted(id, render) => {
+                    sources.push(Source {
+                        text: None,
+                        render,
+                        id,
+                        bounds,
+                        list: None,
+                        actions: None,
+                        input: None,
+                    });
                     continue;
                 }
                 Leaf::Surface(handle) => {
@@ -936,6 +948,14 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         windows.set(key, Resource(resource))?;
     }
     ctx.set("windows", windows)?;
+    let groups = lua.create_table()?;
+    for (key, resources) in app.window_groups() {
+        groups.set(
+            key,
+            lua.create_sequence_from(resources.into_iter().map(Resource))?,
+        )?;
+    }
+    ctx.set("groups", groups)?;
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
@@ -976,12 +996,14 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
+    Mounted(PanelId, Option<Function>),
     Surface(u64),
     Window {
         resource: ResourceId,
         key: String,
         title: String,
         follow: Option<bool>,
+        decorate: Option<Function>,
         render: Option<Function>,
     },
     List(Box<ListSpec>),
@@ -992,6 +1014,76 @@ enum Leaf {
         scroll: bool,
     },
     Input(Box<InputSpec>),
+}
+
+// Lay out each decoration in local coordinates, then splice its panels into
+// the workspace. The content surface retains the original view and projection.
+fn decorate_window(
+    lua: &Lua,
+    app: &App,
+    callback: &Function,
+    seen: &mut HashSet<String>,
+    (id, area): (PanelId, Bounds),
+    primary: bool,
+    render: &Option<Function>,
+) -> Result<Vec<(Leaf, Bounds)>> {
+    let info = lua.create_table()?;
+    info.set("id", id.get())?;
+    info.set(
+        "resource",
+        Resource(app.panels.window(id).unwrap().resource),
+    )?;
+    info.set("primary", primary)?;
+    info.set("width", area.width)?;
+    info.set("height", area.height)?;
+    let content = lua.create_table()?;
+    content.set("kind", "surface")?;
+    content.set("id", id.get())?;
+    let node = callback.call::<Table>((info, content))?;
+    let tree = parse_node(node, seen, 0)?;
+    let mut children = layout_nodes(app, tree, area.width, area.height)?;
+    let mut mounted = false;
+    for (child, rect) in &mut children {
+        match child {
+            Leaf::Surface(handle) if *handle == id.get() && !mounted => {
+                *child = Leaf::Mounted(id, render.clone());
+                mounted = true;
+            }
+            Leaf::Window { .. } | Leaf::Surface(_) => {
+                return Err(Error::runtime(
+                    "Window decoration cannot mount another window or surface",
+                ));
+            }
+            _ => {}
+        }
+        rect.x += area.x;
+        rect.y += area.y;
+    }
+    if !mounted {
+        return Err(Error::runtime("Window decoration must include its content"));
+    }
+    Ok(children)
+}
+
+fn layout_nodes(
+    app: &App,
+    tree: Node<Leaf>,
+    width: u16,
+    height: u16,
+) -> Result<Vec<(Leaf, Bounds)>> {
+    tree.layout_measured(width, height, |leaf, columns| {
+        let Leaf::Input(spec) = leaf else { return None };
+        if !spec.view.vim {
+            return None;
+        }
+        let limit = spec.max_rows?.max(1);
+        let inner = columns.saturating_sub(2 * spec.view.inset());
+        let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
+            .take(limit.into())
+            .count();
+        Some((rows as u16).saturating_add(spec.view.extra_rows()))
+    })
+    .map_err(Error::external)
 }
 
 fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
@@ -1049,6 +1141,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                             title
                         },
                         follow: node.get("follow")?,
+                        decorate: node.get("decorate")?,
                         render: node.get("render")?,
                     }
                 }

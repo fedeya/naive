@@ -18,5 +18,9 @@ return function(ctx)
       ui.span(elapsed, "muted"),
     } }
   end, { height = 1 })
-  return ui.column { window, status }
+  window.decorate = function(view, content)
+    if not view.primary or view.height < 5 then return content end
+    return ui.column { content, status }
+  end
+  return window
 end

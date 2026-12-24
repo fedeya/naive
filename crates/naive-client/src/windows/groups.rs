@@ -20,6 +20,26 @@ impl Windows {
 }
 
 impl App {
+    pub fn last_conversation_window(&self) -> Option<WindowId> {
+        self.windows.last.get(&self.active?).copied()
+    }
+
+    /// Resources in tree order, including leaves hidden by zoom or a small viewport.
+    pub fn window_groups(&self) -> impl Iterator<Item = (&str, Vec<ResourceId>)> + '_ {
+        self.windows
+            .groups
+            .get(&self.active)
+            .into_iter()
+            .flatten()
+            .map(|(key, group)| {
+                let mut resources = Vec::new();
+                group
+                    .tree
+                    .visit(&mut |id| resources.push(self.panels.window(id).unwrap().resource));
+                (key.as_str(), resources)
+            })
+    }
+
     pub fn terminal_windows(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
         self.windows
             .groups
