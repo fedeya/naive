@@ -205,7 +205,7 @@ fn plugins_can_replace_the_provider_and_extend_replay_without_rebuilding() {
 }
 
 #[test]
-fn assistant_links_render_inside_the_project_only() {
+fn assistant_image_links_render_inside_and_outside_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::create_dir(dir.path().join("screens")).unwrap();

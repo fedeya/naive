@@ -1101,7 +1101,7 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
 }
 
 #[test]
-fn image_views_and_mcp_results_keep_bounded_previews_in_live_and_saved_turns() {
+fn image_previews_match_in_live_and_saved_turns() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.png");
@@ -1127,11 +1127,13 @@ fn image_views_and_mcp_results_keep_bounded_previews_in_live_and_saved_turns() {
             .data["thumbnail"]
             .is_null()
     );
-    for item in [&view, &mcp, &missing] {
+    let reply = json!({"type":"agentMessage","id":"reply",
+        "text":format!("![Screenshot](<{}>)", path.display())});
+    for item in [&view, &mcp, &missing, &reply] {
         apply(&mut ws, p.receive(item_event("item/completed", item)));
     }
     let live = &ws.get(session).unwrap().latest().unwrap().items;
-    assert_eq!(live.len(), 3);
+    assert_eq!(live.len(), 4);
     let thumb = &live[0].info.data["thumbnail"];
     assert_eq!(thumb["width"], 320);
     assert_eq!(thumb["rows"], 80);
@@ -1139,12 +1141,13 @@ fn image_views_and_mcp_results_keep_bounded_previews_in_live_and_saved_turns() {
     assert_eq!(live[1].text, "[Image]\ncaption");
     assert!(live[2].info.data["thumbnail"].is_null());
     assert!(live[2].text.ends_with("missing.png"));
+    assert_eq!(live[3].info.data["images"][0]["thumbnail"], *thumb);
 
     let (mut saved, id, mut p) = restored();
     apply(
         &mut saved,
         p.receive(json!({"id":1,"result":{"data":[{"status":"completed",
-            "items":[view,mcp,missing]}]}})),
+            "items":[view,mcp,missing,reply]}]}})),
     );
     let items = &saved.get(id).unwrap().turns[0].items;
     assert_eq!(items.len(), live.len());

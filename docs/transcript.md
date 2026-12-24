@@ -4,7 +4,7 @@
 
 Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to move between blocks. Each prompt, reply, tool call and thinking block is a separate stop. The focused conversation starts at the latest block while following output and the first visible block after scrolling. If the start of that block is above the screen, `k` brings it back into view.
 
-Use `Ctrl-d` and `Ctrl-u` to scroll down and up three rows at a time, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
+Use `Ctrl-d` and `Ctrl-u` to scroll down and up a quarter of a page, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
 
 Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
 
@@ -198,7 +198,7 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 Click a preview to see it fit the entire terminal. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc`, `q` or click the image to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
 
-When an assistant finishes a reply, Naive displays local images below their Markdown references. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. References in code, remote URLs and files outside the session directory stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four images per reply.
+When an assistant finishes a reply, Naive displays local images below their Markdown references. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. Relative paths start in the session directory. Previews can read images anywhere the backend has access, including absolute paths such as `/tmp/screenshot.png` and `file://` links. References in code and remote URLs stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four images per reply.
 
 Tool previews appear independently. When Codex opens an image, Naive shows a thumbnail under the tool header. Claude Code, OpenCode and Codex MCP calls also show the first decodable image in a result. Click the header to enlarge it and see the path or tool output.
 

@@ -38,6 +38,11 @@ assert(app:screen() == screen)
 app:resize(50, 24)
 assert(app:screen():find("▀"))
 
+local external = reply("[External](../outside.png)")
+assert(external:screen():find("▀"), external:screen())
+external:feed(":images<CR>")
+assert(external:screen():find("Esc close"), external:screen())
+
 local skipped = reply([[
 `![example](two.PNG)`
 
@@ -45,7 +50,6 @@ local skipped = reply([[
 [Example](one%20shot.png)
 ```
 
-[External](../outside.png)
 ![Remote](https://example.invalid/image.png)
 [Missing](missing.png)
 ]])

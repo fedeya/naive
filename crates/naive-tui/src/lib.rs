@@ -39,17 +39,6 @@ use input::Hits;
 
 pub use naive_ui::Appearance;
 
-// A fresh keypress replaces the remaining steps so key repeat never builds a backlog.
-struct ScrollMotion {
-    window: WindowId,
-    session: SessionId,
-    binding: Binding,
-    remaining: u8,
-    due: Instant,
-}
-
-const SCROLL_FRAME: Duration = Duration::from_millis(16);
-
 enum PrefixInput {
     Forward,
     Consumed,
@@ -71,7 +60,6 @@ pub struct Tui {
     pending: PendingKeys,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
-    motion: Option<ScrollMotion>,
     last_fill: Option<(SessionId, u64)>,
     prefetch: Option<(naive_client::SessionId, Instant)>,
     editors: Editors,
@@ -92,7 +80,6 @@ impl Tui {
             pending: PendingKeys::default(),
             float_keys: float::Pending::default(),
             preview_at: None,
-            motion: None,
             last_fill: None,
             prefetch: None,
             editors: Editors::default(),
@@ -361,25 +348,6 @@ impl Tui {
         commands.get(steps - 1).cloned()
     }
 
-    fn scroll_step(&mut self, app: &App) -> Option<Command> {
-        let mut motion = self.motion.take()?;
-        if app.mode() != Mode::Normal
-            || app.float().is_some()
-            || app.terminal().is_some()
-            || app.panel() != motion.window
-            || app.current()?.id != motion.session
-        {
-            return None;
-        }
-        let cmd = input::binding_command(app, &self.hits, motion.binding)?;
-        if motion.remaining > 1 {
-            motion.remaining -= 1;
-            motion.due = Instant::now() + SCROLL_FRAME;
-            self.motion = Some(motion);
-        }
-        Some(cmd)
-    }
-
     /// None requests a redraw for a local change (another size or cursor movement).
     pub async fn next_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
@@ -403,8 +371,7 @@ impl Tui {
             }
             let target = self.is_attached().then(|| app.prefetch_target()).flatten();
             if self.prefetch.map(|(id, _)| id) != target {
-                self.prefetch =
-                    target.map(|id| (id, Instant::now() + std::time::Duration::from_millis(150)));
+                self.prefetch = target.map(|id| (id, Instant::now() + Duration::from_millis(150)));
             }
             let deadline = self.insert_deadline(app);
             if deadline.is_some_and(|at| at <= Instant::now()) {
@@ -424,8 +391,6 @@ impl Tui {
                         },
                         _ = sleep_until(deadline.unwrap_or_else(Instant::now)),
                             if deadline.is_some() => return self.flush_insert(app),
-                        _ = sleep_until(self.motion.as_ref().map_or_else(Instant::now, |m| m.due)),
-                            if self.motion.is_some() => return self.scroll_step(app),
                         _ = sleep_until(self.prefetch.map_or_else(Instant::now, |(_, at)| at)),
                             if self.prefetch.is_some() =>
                         {
@@ -449,11 +414,6 @@ impl Tui {
                 {
                     self.next_input = Some(input);
                     return self.flush_insert(app);
-                }
-                if !matches!(&input, Input::Event(_, Event::Key(k)) if k.kind == KeyEventKind::Release)
-                    && !matches!(&input, Input::Event(_, Event::Mouse(m)) if m.kind == MouseEventKind::Moved)
-                {
-                    self.motion = None;
                 }
                 match input {
                     Input::Attach(id, mut view) => {
@@ -583,23 +543,7 @@ impl Tui {
                 };
             }
             let previous = self.pending.prefix().len();
-            let cmd = input::resolve(app, &self.hits, &mut self.pending, &event, |binding| {
-                let cmd = input::binding_command(app, &self.hits, binding)?;
-                if matches!(binding, Binding::ScrollUp | Binding::ScrollDown)
-                    && let Command::Read {
-                        window, session, ..
-                    } = &cmd
-                {
-                    self.motion = Some(ScrollMotion {
-                        window: *window,
-                        session: *session,
-                        binding,
-                        remaining: 2,
-                        due: Instant::now() + SCROLL_FRAME,
-                    });
-                }
-                Some(cmd)
-            });
+            let cmd = input::command(app, &self.hits, &mut self.pending, &event);
             let cmd = self.wheel(&event).or(cmd);
             if self.update_preview(previous) || cmd.is_some() {
                 return cmd;
