@@ -1,0 +1,169 @@
+//! Run each step in a separate process, as the agent does.
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+fn dev(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_naive"))
+        .arg("dev")
+        .args(args)
+        .current_dir(dir)
+        .env("NAIVE_DATA_DIR", dir.join("data"))
+        .env("XDG_CONFIG_HOME", dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!dir.join("data/naive.db").exists());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn input_resize_click_and_replay_share_the_rendered_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| dev(dir.path(), args);
+    fs::create_dir(dir.path().join("naive")).unwrap();
+    fs::write(
+        dir.path().join("naive/init.lua"),
+        "error('personal config')",
+    )
+    .unwrap();
+    let initial = run(&["start", "--size", "80x16"]);
+    assert!(
+        ["alpha", "beta", "gamma"]
+            .iter()
+            .all(|name| initial.contains(name))
+    );
+    let wide = run(&["type", "be"]);
+    assert!(wide.contains("/work/beta"));
+    let narrow = run(&["resize", "46x14"]);
+    assert!(narrow.contains("beta") && !narrow.contains("/work/beta"));
+    assert!(!narrow.contains("alpha") && !narrow.contains("gamma"));
+    let row = narrow.lines().position(|s| s.contains("beta")).unwrap();
+    let saved = run(&["save"]);
+    assert!(run(&["click", "6", &row.to_string()]).contains("/work/beta"));
+    let inspect: Value = serde_json::from_str(&run(&["inspect"])).unwrap();
+    assert_eq!(inspect["size"], json!([46, 14]));
+    assert_eq!(inspect["mode"], "Insert");
+    assert!(
+        inspect["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] == inspect["focused"])
+    );
+    assert!(run(&["keys", "<Esc><leader>s"]).contains("Sessions"));
+    assert_eq!(run(&["fixture", &saved]), narrow);
+    assert_eq!(run(&["reload"]), narrow);
+}
+
+#[test]
+fn simulations_never_start_providers_or_plugin_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| dev(dir.path(), args);
+    fs::write(
+        dir.path().join("config.lua"),
+        r#"
+        naive.keymap.set("n", "X", function()
+          naive.system({"touch", "leaked"}, {cwd="."}, function(r) naive.notify(r.error) end)
+        end)
+    "#,
+    )
+    .unwrap();
+    let scenario = include_str!("../../../examples/preview.json");
+    let screen = run(&["fixture", scenario]);
+    assert!(screen.contains("1 awaiting input") && screen.contains("sidebar"));
+    let output = run(&["--config", "config.lua", "keys", "X"]);
+    assert!(output.contains("Processes are disabled"), "{output}");
+    assert!(!dir.path().join("leaked").exists());
+    run(&["fixture", scenario]);
+    let requests = run(&["keys", "<leader>s<CR><leader>r"]);
+    assert!(requests.contains("Approve") && requests.contains("Decline"));
+    run(&["keys", "<CR>"]);
+    let result = run(&["reply", "Testing 界A & <ok>"]);
+    assert!(result.contains("界A & <ok>"));
+    let svg = run(&["screen", "--svg"]);
+    assert!(svg.contains("<svg") && svg.contains("&amp;") && svg.contains("&lt;"));
+}
+
+#[test]
+fn invalid_input_cannot_replace_a_working_scenario() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dev(dir.path(), &["start"]);
+    for args in [
+        ["resize", "65535x65535"],
+        ["reply", "no turn"],
+        ["keys", "<unknown>"],
+        ["fixture", r#"{"backend":"demo"}"#],
+        ["fixture", r#"{"sessions":{}}"#],
+        ["fixture", r#"{"steps":[{"run":{"file":"bad.lua"}}]}"#],
+        ["fixture", r#"{"steps":[{"type":{"text":false}}]}"#],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_naive"))
+            .arg("dev")
+            .args(args)
+            .current_dir(dir.path())
+            .env("NAIVE_DATA_DIR", dir.path().join("data"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(dev(dir.path(), &["screen"]), original);
+    }
+}
+
+#[test]
+fn scripts_drive_independent_clients_without_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["runtime/tests/headless.lua", "examples/headless.lua"] {
+        dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);
+    }
+    assert!(!dir.path().join("data/previews").exists());
+}
+
+#[test]
+fn plugins_can_replace_the_provider_and_extend_replay_without_rebuilding() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("plugin.lua"),
+        r#"
+        local preview = require("naive.preview")
+        preview.backend = "demo"
+        preview.register("review", {"text"}, "Review", function(app, args)
+          app:submit(args.text)
+        end)
+    "#,
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("lua")).unwrap();
+    let provider = |label| {
+        let code = r#"
+            return { connect = function()
+              return { submit = function(run, text)
+                run:started("demo")
+                run:final("reply", "LABEL " .. text)
+                run:finish("completed")
+              end }
+            end }
+        "#;
+        fs::write(
+            dir.path().join("lua/demo.lua"),
+            code.replace("LABEL", label),
+        )
+        .unwrap();
+    };
+    provider("first");
+    let run = |args: &[&str]| {
+        dev(
+            dir.path(),
+            &[&["--plugin", "plugin.lua"][..], args].concat(),
+        )
+    };
+    run(&["fixture", r#"{"sessions":[{"path":"/work/demo"}]}"#]);
+    assert!(run(&["actions"]).contains("review text"));
+    assert!(run(&["review", "change"]).contains("first change"));
+    provider("second");
+    assert!(run(&["reload"]).contains("second change"));
+}

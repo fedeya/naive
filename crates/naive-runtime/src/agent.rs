@@ -5,6 +5,12 @@ use mlua::{Error, Function, LuaSerdeExt, Result, Table};
 use naive_client::{App, SessionId};
 use serde_json::Value;
 
+#[derive(Debug, PartialEq)]
+pub enum ToolReply {
+    Value(Value),
+    Program(naive_client::ProcessSpec),
+}
+
 impl Runtime {
     fn tool_context(&self, app: &App, id: SessionId) -> Result<(Table, Option<String>)> {
         let s = app
@@ -37,7 +43,7 @@ impl Runtime {
         id: SessionId,
         name: &str,
         args: Value,
-    ) -> Result<Value> {
+    ) -> Result<ToolReply> {
         let (session, model) = self.tool_context(app, id)?;
         if app.sessions()[id.index()].active_turn().is_none() || app.read_only(id) {
             return Err(Error::runtime("No active turn in the calling session"));
@@ -57,6 +63,23 @@ impl Runtime {
                 ));
             }
         }
+        let program: Function = self.tools()?.get("program")?;
+        if let Some(path) = program.call::<Option<String>>(name)? {
+            if pending.contains_key("links")? {
+                return Err(Error::runtime("Program tools cannot change links"));
+            }
+            let mut argv = vec![path];
+            argv.extend(pending.get::<Vec<String>>("value")?);
+            return Ok(ToolReply::Program(naive_client::ProcessSpec {
+                argv,
+                cwd: Some(app.sessions()[id.index()].directory.clone()),
+                env: vec![],
+                stdin: None,
+                timeout: Some(std::time::Duration::from_secs(25)),
+                stream_stdout: false,
+                stream_stderr: false,
+            }));
+        }
         let value = self.lua.from_value(pending.get("value")?)?;
         let links = pending
             .get::<Option<Vec<Table>>>("links")?
@@ -74,7 +97,7 @@ impl Runtime {
             }
             self.scene.refresh();
         }
-        Ok(value)
+        Ok(ToolReply::Value(value))
     }
 }
 
@@ -130,7 +153,7 @@ mod tests {
         );
         assert_eq!(
             rt.call_tool(&mut app, id, "custom", json!({})).unwrap(),
-            "/project/first"
+            ToolReply::Value(json!("/project/first"))
         );
         assert!(
             rt.call_tool(&mut app, id, "link_pull_request", json!({}))

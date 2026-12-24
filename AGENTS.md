@@ -11,6 +11,10 @@ Start with the public Lua API. Bundled features in `runtime/lua/naive/` should b
 
 Check whether a plugin author could replace the behavior and appearance without recompiling Naive. Test feature behavior in `runtime/tests/` and shared mechanics in Rust. When a change needs Rust, explain the missing capability and how a plugin can use it.
 
+## Reviewing UI changes
+
+Use [the headless preview](docs/preview.md) to exercise real input and inspect rendered frames without opening a terminal. Start with `scripts/preview replay examples/preview.json`, then try `scripts/preview keys '<leader>s'`, `scripts/preview resize 80x24` and `scripts/preview inspect`. After edits, `scripts/preview reload` rebuilds as needed and replays the scenario. The preview is shared within this worktree. Use synthetic data.
+
 ## Conventions
 
 - Write code comments, documentation, keybinding descriptions, and user-facing strings in English.

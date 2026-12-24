@@ -54,12 +54,23 @@ pub struct Runtime {
     loads: Vec<(SessionId, Function)>,
 }
 
+/// Install the same bundled modules for the UI and standalone Lua clients.
+pub fn install_modules(lua: &Lua) -> mlua::Result<()> {
+    #[cfg(feature = "live-lua")]
+    lua.load(include_str!("live.lua"))
+        .call::<()>(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/lua"))?;
+    #[cfg(not(feature = "live-lua"))]
+    let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
+    #[cfg(not(feature = "live-lua"))]
+    for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
+        preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+    }
+    Ok(())
+}
+
 impl Runtime {
     pub fn load(lua: Lua) -> mlua::Result<Self> {
-        let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
-        for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
-            preload.set(name, lua.load(source).set_name(name).into_function()?)?;
-        }
+        install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         let strings = lua.create_table()?;
         strings.set(

@@ -1450,6 +1450,7 @@ dependencies = [
  "bstr",
  "either",
  "erased-serde",
+ "futures-util",
  "libc",
  "maybe-dangling",
  "mlua-sys",
@@ -1493,6 +1494,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "crossterm",
+ "mlua",
  "naive-backend",
  "naive-client",
  "naive-mcp",
@@ -1506,6 +1508,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "unicode-width",
  "which",
 ]
 

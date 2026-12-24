@@ -3,6 +3,7 @@ mod attach;
 mod cli;
 #[cfg(unix)]
 mod daemon;
+mod dev;
 mod ipc;
 mod process;
 mod projects;
@@ -383,7 +384,13 @@ async fn event_loop(
                             saves.send_replace(std::sync::Arc::new(app.saved_state()));
                             frames.request(Instant::now(), true);
                         }
-                        let _ = call.reply.send(result.map_err(|e| e.to_string()));
+                        match result {
+                            Ok(naive_runtime::ToolReply::Program(spec)) => {
+                                tokio::spawn(process::tool(spec, call.reply));
+                            }
+                            Ok(naive_runtime::ToolReply::Value(value)) => { let _ = call.reply.send(Ok(value)); }
+                            Err(error) => { let _ = call.reply.send(Err(error.to_string())); }
+                        }
                     }
                 }
                 Some(request) = control.requests.recv() => {

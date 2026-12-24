@@ -43,6 +43,16 @@ pub struct Picture {
     pub terminal_keys: bool,
 }
 
+impl Picture {
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    pub fn cursor(&self) -> Option<Position> {
+        self.cursor
+    }
+}
+
 /// Compose frames without a terminal. Ratatui already keeps the cells, so this
 /// backend only answers for the size and remembers the cursor.
 #[derive(Default)]

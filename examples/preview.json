@@ -1,0 +1,8 @@
+{
+  "size": "100x26",
+  "sessions": [
+    {"path": "/work/alpha", "prompt": "Check the build", "error": "Compilation failed"},
+    {"path": "/work/beta", "prompt": "Run the tests", "approval": "Run cargo test?"},
+    {"path": "/work/gamma", "prompt": "Review the changes", "reply": "The **sidebar** fits.\n\n- Check the picker\n- Try a narrow window"}
+  ]
+}

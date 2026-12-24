@@ -12,9 +12,9 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 # keeps this directory private to the worktree and deletes both together.
 NAIVE_DATA_DIR=$(git -C "$root" rev-parse --absolute-git-dir)/naive-dev
 export NAIVE_DATA_DIR
+export NAIVE_DEV_ROOT="$root"
 
-cargo build --locked --quiet --manifest-path "$root/Cargo.toml"
-naive=${CARGO_TARGET_DIR:-$root/target}/debug/naive
+naive=$("$root/scripts/build-dev")
 
 # Replace an idle workspace from an earlier build. One with work in progress
 # keeps running, and Naive shows a notice if its build is old.

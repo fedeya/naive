@@ -28,6 +28,10 @@ fn modules(dir: &Path, prefix: &str, sources: &mut String) {
 }
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_LIVE_LUA").is_some() {
+        println!("cargo::rerun-if-changed=build.rs");
+        return;
+    }
     let dir = Path::new("../../runtime/lua/naive");
     println!("cargo::rerun-if-changed={}", dir.display());
     let mut sources = String::from("[\n");

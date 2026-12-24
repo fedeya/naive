@@ -391,6 +391,48 @@ fn history(lua: &Lua, turns: Table) -> Result<Vec<HistoricalTurn>> {
         .collect()
 }
 
+/// Drive a Lua backend synchronously for headless clients or adapter tests.
+/// No transport is attached, so process requests and outgoing RPCs are errors.
+pub struct InMemory(Protocol);
+
+impl InMemory {
+    pub fn new(lua: Lua, name: String, module: String) -> Result<Self> {
+        let path = lua.globals().get::<Table>("package")?.get("path")?;
+        let provider = Provider { name, module, path };
+        let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
+        if backend.command.is_some() || !backend.ready() || !backend.drain().is_empty() {
+            return Err(mlua::Error::runtime(
+                "Expected a synchronous Lua backend without I/O",
+            ));
+        }
+        Ok(Self(backend))
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        self.0.capabilities
+    }
+
+    pub fn command(&mut self, action: Action) -> Result<Vec<AgentEvent>> {
+        Self::events(self.0.command(action)?)
+    }
+
+    pub fn receive(&mut self, message: Value) -> Result<Vec<AgentEvent>> {
+        Self::events(self.0.receive(message)?)
+    }
+
+    fn events(output: Vec<Output>) -> Result<Vec<AgentEvent>> {
+        output
+            .into_iter()
+            .map(|item| match item {
+                Output::Event(event) => Ok(event),
+                _ => Err(mlua::Error::runtime(
+                    "In-memory backends may only emit agent events",
+                )),
+            })
+            .collect()
+    }
+}
+
 pub(crate) struct Protocol {
     lua: Lua,
     provider: String,
@@ -404,7 +446,10 @@ pub(crate) struct Protocol {
 
 impl Protocol {
     pub fn new(provider: &Provider) -> Result<Self> {
-        let (lua, module) = provider.load()?;
+        Self::connect(provider, provider.load()?)
+    }
+
+    fn connect(provider: &Provider, (lua, module): (Lua, Table)) -> Result<Self> {
         lua.set_app_data(Queue::default());
         lua.set_app_data(Callbacks::default());
         lua.globals()

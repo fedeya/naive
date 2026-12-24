@@ -1,0 +1,8 @@
+local app = naive.headless.new({ width = 100, height = 24 })
+app:open("/work/alpha")
+app:open("/work/beta")
+app:feed("<leader>s")
+local screen = app:screen()
+assert(screen:find("Sessions", 1, true))
+assert(screen:find("alpha", 1, true) and screen:find("beta", 1, true))
+print(screen)

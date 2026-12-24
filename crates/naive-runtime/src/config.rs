@@ -20,6 +20,7 @@ pub struct Config {
     pub title_model: Option<String>,
 }
 
+#[derive(Clone)]
 pub enum Source {
     Bundled,
     Default(PathBuf),
@@ -67,7 +68,8 @@ fn parse(source: &str) -> mlua::Result<Config> {
     parse_config(source, None)
 }
 
-fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
+/// Give a configuration or controller its own sibling Lua module directory.
+pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
     let lua = Lua::new();
     if let Some(dir) = file.and_then(Path::parent) {
         let package: Table = lua.globals().get("package")?;
@@ -79,6 +81,11 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
             format!("{modules}/?.lua;{modules}/?/init.lua;{path}"),
         )?;
     }
+    Ok(lua)
+}
+
+fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
+    let lua = lua_for(file)?;
     // Expand <leader> after init.lua finishes, including in the defaults.
     let (settings, finish): (Table, Function) = lua
         .load(include_str!("keymap.lua"))

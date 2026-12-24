@@ -254,6 +254,8 @@
 ---@field tools table<string, boolean>
 
 ---@class Naive.Tool
+---@field cwd? string Restrict the tool to one absolute session directory.
+---@field program? string Fixed absolute executable. Requires cwd and a run callback returning argument strings.
 ---@field description string
 ---@field input_schema? table JSON Schema for the tool arguments.
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?

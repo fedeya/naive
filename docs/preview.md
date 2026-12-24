@@ -1,0 +1,86 @@
+# Review a change in Naive
+
+Run `scripts/preview` from a checkout with Git, Python 3 and the [usual build dependencies](../README.md#try-it). The script builds the checkout and runs `naive dev`. It needs no interactive terminal, agent account or tmux. Use `scripts/preview actions` to list the available commands.
+
+## Reproduce a screen
+
+```sh
+scripts/preview start --size 90x18
+scripts/preview type be
+scripts/preview resize 46x14
+scripts/preview keys '<CR>'
+scripts/preview type 'Review this diff'
+scripts/preview keys '<CR>'
+scripts/preview approval 'Run cargo test?'
+scripts/preview inspect
+scripts/preview save > /tmp/approval.json
+```
+
+Each action prints the resulting screen. The filter should select beta. After resizing, the name stays visible and the path disappears. Pressing Enter creates a synthetic session. The next Enter submits to a simulated provider. Use `reply 'All tests passed'` or `error 'Build failed'` on an active turn. The [example fixture](../examples/preview.json) seeds three sessions, including an outstanding approval. Use `replay examples/preview.json` or pass the JSON directly to `fixture`.
+
+- `keys '<Esc><leader>s'` uses the configured leader. Use `type -- '--literal'` for literal text starting with a dash.
+- `click 6 4` and `scroll 6 4 down` use zero-based columns and rows. `inspect` reports the cursor, mode, session and input targets with bounds in x, y, width, height order. A modal dialog takes over input.
+- `wait 400` lets timers run for 400 ms. Delays are recorded and repeated during replay. Keep scenarios short.
+- `screen` prints text. `screen --svg` exports the cell grid with RGB colors, bold, italic and cursor. Font metrics and glyphs can vary by viewer.
+- `save` prints the scenario including typed text. Use synthetic data. Keep a useful case with your tests and assert the expected behavior in [Lua](../README.md#lua-tests) or [Rust](../crates/naive-cli/tests/dev.rs).
+
+## Iterate
+
+Edit a UI module, then run `scripts/preview reload`. The scripts use the `live-lua` feature to read UI modules under `runtime/lua/naive` from disk. Changes to Rust, embedded host code and bundled backend modules trigger a build. Ordinary builds still embed the UI. Run `scripts/preview replay /tmp/approval.json` to restore a saved case and `start` to reset.
+
+The [build helper](../scripts/build-dev) uses the common Git directory's `naive-target` cache, or `CARGO_TARGET_DIR` when set. Worktrees share third-party builds. A distinct workspace wrapper path separates local crates. The helper serializes builds and copies the executable into each worktree's private Git directory before releasing the lock. Share the cache only between trusted checkouts.
+
+Each command recreates the client, Lua runtime and TUI, feeds input through the same event handler as an attached terminal and reads the finished Ratatui frame. A file lock and atomic replacement protect the saved scenario. Each successful step replays all earlier steps with the current code. A changed mapping may therefore produce a different result. The script uses one scenario per worktree, shared by all callers. Direct `naive dev` commands use a separate scenario per current directory under the selected Naive data directory.
+
+The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The preview host starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
+
+## Drive a client from Lua
+
+Run `scripts/preview run examples/headless.lua` to execute [a standalone test](../examples/headless.lua). A failing assertion exits with an error. Scripts can create several independent clients and leave the shared scenario untouched.
+
+```lua
+local app = naive.headless.new({ width = 100, height = 24 })
+app:open("/work/alpha")
+app:submit("Check the build")
+app:notify("reply", { session = app:inspect().session, text = "Build passed" })
+assert(app:screen():find("Build passed", 1, true))
+app:feed("<leader>s")
+print(app:screen())
+```
+
+The controller has access to `naive.headless` and `naive.json`. Each client has a separate UI and backend Lua state. Use `--config FILE` to configure the UI inside the client. The host provides the input router and the rendered grid so Lua can drive a regression test or control the shared interactive preview.
+
+- `new` accepts `width` and `height` (default 100×30, maximum 500×200), `cwd` (default `/work`), a list of `projects` and a `backend` module name. Use `app:picker()` to start project selection or `app:open(path)` to create a session directly.
+- Use `app:feed(keys)`, `app:type(text)`, `app:click(x, y)`, `app:scroll(x, y, direction)`, `app:resize(width, height)` and `app:wait(ms)` as in the CLI. Scroll directions are `"up"` and `"down"`. Waits are limited to 5000 ms. The viewer passes serialized terminal events to `app:input(event)`.
+- `app:submit(text)` submits a draft. `app:notify(method, params)` dispatches an RPC notification to the backend. The [default backend](../runtime/lua/naive/preview/backend.lua) accepts `reply`, `error` and `approval` with a one-based session number and text.
+- `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
+
+## Extend the preview
+
+The [preview plugin](../runtime/lua/naive/preview/init.lua) owns the scenario format and replay. Load a trusted controller extension on each call that uses its actions, including `watch` and `reload`.
+
+```sh
+scripts/preview start
+scripts/preview --plugin examples/preview-plugin.lua filter beta
+scripts/preview --plugin examples/preview-plugin.lua reload
+```
+
+The [example extension](../examples/preview-plugin.lua) registers an action with a name, ordered argument names, description and callback. Arguments are strings except for the nonnegative integers `x`, `y` and `ms`. The callback receives the client and named arguments. It runs again on each replay. You can replace an action by registering it again, or override `preview.defaults`, `preview.seed`, `preview.replay` or `preview.svg`.
+
+Set `preview.backend = "demo"` to use a synchronous provider from `lua/demo.lua` next to the extension. A standalone script can pass `backend = "demo"` to `new` and use its own sibling `lua/` directory. The backend uses the normal Lua run and RPC handlers. It can emit agent events. Requests for process I/O or outgoing RPCs fail. Only use trusted scripts, plugins and UI configurations. JSON scenarios cannot select a script or backend module.
+
+## Share the preview with an agent
+
+Run `scripts/dev --config examples/dev.lua` and open the listed checkout. This starts a real development workspace with isolated storage. It also completes the first build before the agent calls a tool. To opt in from an existing configuration, add the following line and restart the workspace.
+
+```lua
+require("naive.dev").setup("/absolute/path/to/trusted/worktree")
+```
+
+Only sessions running in that exact directory get the [plugin](../runtime/lua/naive/dev.lua). It executes the worktree's build scripts with your permissions. A session in a different worktree needs its own configuration. Use `:tools` to check the list. Start or resume the agent after loading the plugin.
+
+The tools are `dev_start`, `dev_fixture`, `dev_keys`, `dev_type`, `dev_click`, `dev_scroll`, `dev_wait`, `dev_resize`, `dev_reply`, `dev_error`, `dev_approval`, `dev_screen`, `dev_save`, `dev_inspect` and `dev_reload`. They use the [fixed program API](agent-tools.md#register-a-fixed-program). The agent has no controls for the outer workspace.
+
+To share custom actions, pass an absolute plugin path as the second argument to `setup`. The plugin loads in the outer configuration to register its tools and again in each preview controller to run them. Restart the workspace after changing tool definitions. For example, the sample plugin adds `dev_filter`. The agent cannot choose the plugin path or invoke `run` or `replay` through these tools.
+
+Use `:dev` to open the preview in a right split or `scripts/preview watch` in a separate terminal. You can type and click in the same scenario as the agent. The viewer crops to its terminal. Use `resize` to change the layout. After an edit, `scripts/preview reload` or `dev_reload` refreshes the viewer, including after a Rust rebuild. Ctrl-C closes the viewer.

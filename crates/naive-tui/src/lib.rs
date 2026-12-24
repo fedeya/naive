@@ -97,6 +97,11 @@ impl Tui {
         self.screen.pictures()
     }
 
+    /// Input geometry of the last paint. A modal dialog hides underlying targets.
+    pub fn panels(&self) -> &[(naive_client::PanelId, ratatui::layout::Rect)] {
+        &self.hits.panels
+    }
+
     pub fn is_attached(&self) -> bool {
         !self.screen.is_empty()
     }

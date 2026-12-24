@@ -67,7 +67,10 @@ async fn exercise() {
                 Some(call) = server.calls.recv() => {
                     assert_eq!(call.session,session);
                     let result = runtime.call_tool(&mut app,call.session,&call.name,call.args);
-                    call.reply.send(result.map_err(|e| e.to_string())).unwrap();
+                    call.reply.send(result.map(|reply| match reply {
+                        naive_runtime::ToolReply::Value(value) => value,
+                        naive_runtime::ToolReply::Program(_) => panic!("unexpected tool program"),
+                    }).map_err(|e| e.to_string())).unwrap();
                 }
                 line = lines.next_line() => {
                     let msg:Value = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
