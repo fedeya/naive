@@ -89,3 +89,19 @@ t.describe("Activity footer", function()
     t.eq(nil, activity(ctx))
   end)
 end)
+
+t.describe("Image previews", function()
+  t.it("sizes the image for each view and honors an explicit text formatter", function()
+    local thumbnail = { width = 640, height = 480 }
+    local item = { status = "completed", title = "View    sample.png", data = { thumbnail = thumbnail } }
+    local view = { expanded = false, width = 64 }
+    local body = transcript.bodies.tool(item, view)
+    t.eq({ format = "image", thumbnail = thumbnail, columns = 48, rows = 10 }, body)
+    local summary = transcript.renderers.tool(item, view).summary
+    assert(summary[#summary].text:find("640×480"))
+    view.expanded = true
+    t.eq(40, transcript.bodies.tool(item, view).rows)
+    transcript.formats.tool = "text"
+    t.eq(nil, transcript.bodies.tool(item, view))
+  end)
+end)

@@ -155,3 +155,43 @@ lifecycle:lua('naive.projects.open("/work/beta")')
 lifecycle:lua('naive.sessions.focus(1)')
 lifecycle:wait(40)
 assert(lifecycle:lua('=table.concat(seen, ",")') == '"new alpha,enter 1,new beta,enter 2,enter 1"')
+
+-- A one-column PNG with a red pixel above a blue one.
+local images = naive.headless.new({ width = 100, height = 30 })
+images:open("/work/example")
+images:submit("Review this image")
+images:notify("image", {
+  session = 1, name = "sample.png",
+  base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==",
+})
+images:notify("reply", { session = 1, text = "Done" })
+local left, top, red, blue
+for x, y, symbol, fg, bg in images:cells() do
+  if symbol == "▀" then
+    left, top = left or x, top or y
+    red = red or fg == "#ff0000"
+    blue = blue or bg == "#0000ff"
+  end
+end
+assert(red and blue and images:screen():find("1×2"))
+images:click(left, top - 1)
+assert(images:screen():find(string.rep("▀", 40)))
+images:click(left, top - 1)
+assert(not images:screen():find(string.rep("▀", 11)))
+images:resize(36, 20)
+assert(images:screen():find("▀"))
+
+-- The thumbnail opens a full-window dialog. The header still toggles output.
+images:resize(100, 30)
+local before = images:screen()
+images:click(left, top)
+assert(images:screen():find("Esc close") and images:screen():find(string.rep("▀", 28)), images:screen())
+images:resize(60, 18)
+assert(images:screen():find(string.rep("▀", 16)))
+images:feed("<Esc>")
+images:resize(100, 30)
+assert(images:screen() == before, images:screen())
+images:feed(":images<CR>")
+assert(images:screen():find("Esc close"), images:screen())
+images:feed("q")
+assert(images:screen() == before)

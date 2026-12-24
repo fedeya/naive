@@ -225,6 +225,13 @@ fn configure_stream_approve_and_cancel() {
         &mut ws,
         json!({"sessionUpdate":"tool_call_update","toolCallId":"shell","status":"completed","content":[{"type":"content","content":{"type":"text","text":"/project"}}]}),
     );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"tool_call","toolCallId":"read","title":"sample.png","status":"completed",
+            "content":[{"type":"content","content":{"type":"image","mimeType":"image/png",
+                "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="}}]}),
+    );
     for text in ["a", "b"] {
         update(
             &mut p,
@@ -247,7 +254,8 @@ fn configure_stream_approve_and_cancel() {
     assert_eq!(turn.items[0].info.status, ItemStatus::Completed);
     assert_eq!(turn.items[1].info.kind, "command");
     assert_eq!(turn.items[1].text, "/project");
-    assert_eq!(turn.items[2].text, "ab");
+    assert_eq!(turn.items[2].info.data["thumbnail"]["height"], 2);
+    assert_eq!(turn.items[3].text, "ab");
     assert!(turn.requests.is_empty());
 }
 

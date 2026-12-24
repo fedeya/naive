@@ -1,4 +1,5 @@
 -- ACP replays the same updates for session/load that it sends during a turn.
+local worker = naive --[[@as Naive.Worker]]
 local diff = require("naive.backends.diff")
 local M = {}
 
@@ -37,7 +38,16 @@ local function tool(state, update)
         local before = type(block.oldText) == "string" and block.oldText or ""
         lines[#lines + 1] = block.path .. "\n" .. diff.change(before, block.newText)
       elseif block.type == "content" then
-        lines[#lines + 1] = text(block.content)
+        local content = block.content
+        if type(content) == "table" and content.type == "image" then
+          item.data = item.data or {}
+          if not item.data.thumbnail and type(content.data) == "string" then
+            item.data.thumbnail = worker.thumbnail { base64 = content.data }
+          end
+          lines[#lines + 1] = "[Image]"
+        else
+          lines[#lines + 1] = text(content)
+        end
       end
     end
     if #lines > 0 then item.text = table.concat(lines, "\n") end
@@ -52,6 +62,8 @@ function M.flush(state)
     if item.kind == "thinking" then
       item.status, item.title = "completed", "Thought"
       state.run:item(item)
+    else
+      state.run:final(item.id, table.concat(state.parts))
     end
   else
     item.text = table.concat(state.parts)
@@ -93,16 +105,17 @@ function M.update(state, update)
       id = kind .. "-" .. state.serial, kind = kind, status = state.run and "running" or "completed",
       title = state.run and "Thinking…" or "Thought",
     }
+    if not state.run or kind == "message" then state.parts = {} end
     if not state.run then
       table.insert(state.turn.items, state.chunk)
-      state.parts = {}
     elseif kind == "thinking" then
       state.run:item(state.chunk)
     end
   end
   if state.run then
     state.run:delta(state.chunk.id, delta)
-  else
+  end
+  if not state.run or kind == "message" then
     table.insert(state.parts, delta)
   end
 end

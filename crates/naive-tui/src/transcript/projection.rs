@@ -233,8 +233,7 @@ fn measure_block(
             message(
                 &mut rows,
                 anchor,
-                Some(turn.prompt_status),
-                &turn.prompt,
+                Message::Prompt(&turn.prompt, turn.prompt_status),
                 gap,
                 width,
                 ui,

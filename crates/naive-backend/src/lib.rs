@@ -2,10 +2,12 @@
 //! ordinary Rust messages cross the boundary with the configuration VM.
 mod process;
 mod protocol;
+mod thumbnail;
 mod title;
 mod transport;
 
 pub use protocol::InMemory;
+pub use thumbnail::graphic;
 pub use transport::{Event, Host};
 
 use std::collections::HashMap;
@@ -212,6 +214,14 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/codex/command.lua"),
             ),
             (
+                "naive.link_target",
+                include_str!("../../../runtime/lua/naive/link_target.lua"),
+            ),
+            (
+                "naive.backends.codex.image",
+                include_str!("../../../runtime/lua/naive/backends/codex/image.lua"),
+            ),
+            (
                 "naive.backends.codex.mcp",
                 include_str!("../../../runtime/lua/naive/backends/codex/mcp.lua"),
             ),
@@ -276,8 +286,20 @@ impl Provider {
         }
         let api = lua.create_table()?;
         api.set("json", json_api(&lua)?)?;
+        api.set("thumbnail", lua.create_function(thumbnail::thumbnail)?)?;
+        api.set(
+            "markdown_links",
+            lua.create_function(thumbnail::markdown_links)?,
+        )?;
         api.set("version", env!("CARGO_PKG_VERSION"))?;
-        lua.globals().set("naive", api)?;
+        lua.globals().set("naive", &api)?;
+        let images = lua
+            .load(include_str!(
+                "../../../runtime/lua/naive/backends/images.lua"
+            ))
+            .set_name("naive.backends.images")
+            .eval::<mlua::Function>()?;
+        api.set("message_data", images)?;
         let module = lua
             .globals()
             .get::<mlua::Function>("require")?

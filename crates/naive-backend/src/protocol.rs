@@ -111,6 +111,7 @@ fn outcome(status: String, error: Option<String>) -> Result<Outcome> {
 }
 
 struct Run {
+    directory: std::path::PathBuf,
     id: RunId,
     provider: String,
     expected: Option<String>,
@@ -285,7 +286,19 @@ impl UserData for Run {
         methods.add_method("delta", |lua, run, (item, text)| {
             run.emit(lua, Change::Delta { item, text })
         });
-        methods.add_method("final", |lua, run, (item, text)| {
+        methods.add_method("final", |lua, run, (item, text): (String, String)| {
+            if let Some(data) = message_data(lua, &text, run.directory.to_str()) {
+                let mut info = ItemInfo::message(ItemStatus::Completed);
+                info.data = data;
+                return run.emit(
+                    lua,
+                    Change::Item(ItemSnapshot {
+                        id: item,
+                        info,
+                        text: Some(text),
+                    }),
+                );
+            }
             run.emit(lua, Change::Final { item, text })
         });
         methods.add_method("notice", |lua, run, message| {
@@ -358,30 +371,47 @@ impl UserData for Run {
     }
 }
 
-fn history(lua: &Lua, turns: Table) -> Result<Vec<HistoricalTurn>> {
+fn message_data(lua: &Lua, text: &str, cwd: Option<&str>) -> Option<Value> {
+    let api = lua.globals().get::<Table>("naive").ok()?;
+    let render = api.get::<Function>("message_data").ok()?;
+    let data = render.call::<Option<Table>>((text, cwd)).ok()??;
+    lua.from_value(mlua::Value::Table(data)).ok()
+}
+
+fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalTurn>> {
     turns
         .sequence_values::<Table>()
         .map(|turn| {
             let turn = turn?;
-            let items = if let Some(items) = turn.get::<Option<Table>>("items")? {
-                items
-                    .sequence_values::<Table>()
-                    .map(|item| snapshot(lua, item?))
-                    .collect::<Result<_>>()?
-            } else {
-                // Original backends only returned completed assistant messages.
-                turn.get::<Table>("messages")?
-                    .sequence_values::<Table>()
-                    .map(|m| {
-                        let m = m?;
-                        Ok(ItemSnapshot {
-                            id: m.get("id")?,
-                            info: ItemInfo::message(ItemStatus::Completed),
-                            text: Some(m.get("text")?),
+            let mut items: Vec<ItemSnapshot> =
+                if let Some(items) = turn.get::<Option<Table>>("items")? {
+                    items
+                        .sequence_values::<Table>()
+                        .map(|item| snapshot(lua, item?))
+                        .collect::<Result<_>>()?
+                } else {
+                    // Original backends only returned completed assistant messages.
+                    turn.get::<Table>("messages")?
+                        .sequence_values::<Table>()
+                        .map(|m| {
+                            let m = m?;
+                            Ok(ItemSnapshot {
+                                id: m.get("id")?,
+                                info: ItemInfo::message(ItemStatus::Completed),
+                                text: Some(m.get("text")?),
+                            })
                         })
-                    })
-                    .collect::<Result<_>>()?
-            };
+                        .collect::<Result<_>>()?
+                };
+            for item in &mut items {
+                if item.info.kind == "message"
+                    && item.info.data.is_null()
+                    && let Some(text) = &item.text
+                    && let Some(data) = message_data(lua, text, cwd)
+                {
+                    item.info.data = data;
+                }
+            }
             Ok(HistoricalTurn {
                 prompt: turn.get("prompt")?,
                 items,
@@ -589,6 +619,7 @@ impl Protocol {
             Action::Submit(s) => {
                 let native_id = s.conversation.map(|r| r.native_id);
                 let handle = self.lua.create_userdata(Run {
+                    directory: s.directory.clone(),
                     id: s.run,
                     provider: self.provider.clone(),
                     expected: native_id.clone(),
@@ -627,6 +658,7 @@ impl Protocol {
                 limit,
             } => {
                 let native_id = conversation.native_id.clone();
+                let root = directory.clone();
                 let done = self.lua.create_function(
                     move |lua,
                           (turns, error, older): (
@@ -635,7 +667,7 @@ impl Protocol {
                         Option<String>,
                     )| {
                         let result = match turns {
-                            Some(turns) => Ok(history(lua, turns)?),
+                            Some(turns) => Ok(history(lua, turns, root.to_str())?),
                             None => Err(error.unwrap_or_else(|| "History unavailable".into())),
                         };
                         push(

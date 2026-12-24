@@ -162,7 +162,7 @@ async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
     #[cfg(unix)]
     let build = executable.metadata()?.modified()?;
     let (mut console, mut events) = Console::open()?;
-    let mut painter = Painter::default();
+    let mut painter = Painter::new(Console::kitty_cell());
     let path = dir.join("scenario.json");
     let mut cmd = ("reload", None);
     loop {
@@ -194,5 +194,66 @@ async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
                 }
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn one_reply_can_be_painted_as_pixels_and_as_text() {
+    let host = Host {
+        source: Source::Bundled,
+        plugin: None,
+    };
+    let lua = host.controller(None).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs")
+        .canonicalize()
+        .unwrap();
+    lua.globals().set("root", root).unwrap();
+    let app: AnyUserData = lua
+        .load(
+            r#"
+        local app = naive.headless.new({width=120, height=42})
+        app:open(root)
+        app:submit("Review")
+        app:notify("reply", {session=1, text="![Screenshot](transcript.png)"})
+        return app
+    "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    let picture = app.borrow::<driver::Preview>().unwrap().picture();
+    let size = picture.buffer().area.as_size();
+    let mut native = Painter::new(Some((8, 16)));
+    let frame = String::from_utf8(native.paint(&picture, size).unwrap()).unwrap();
+    assert!(frame.contains("\x1b_Ga=t,t=d,f=100,") && frame.contains("\x1b_Ga=p,"));
+    assert!(!frame.contains('▀'));
+    assert!(native.paint(&picture, size).unwrap().is_empty());
+    let plain = String::from_utf8(Painter::default().paint(&picture, size).unwrap()).unwrap();
+    assert!(plain.contains('▀') && !plain.contains("\x1b_G"));
+
+    lua.globals().set("app", &app).unwrap();
+    let width = |bytes: &str| -> u16 {
+        bytes
+            .split_once(",c=")
+            .unwrap()
+            .1
+            .split_once(',')
+            .unwrap()
+            .0
+            .parse()
+            .unwrap()
+    };
+    let inline = width(&frame);
+    assert!(inline < size.width - 2);
+    for (input, columns) in [(":images<CR>", size.width - 2), ("<Esc>", inline)] {
+        lua.load("app:feed(...)")
+            .call_async::<()>(input)
+            .await
+            .unwrap();
+        let picture = app.borrow::<driver::Preview>().unwrap().picture();
+        let frame = String::from_utf8(native.paint(&picture, size).unwrap()).unwrap();
+        assert_eq!(width(&frame), columns);
+        assert!(!frame.contains("a=t,") && !frame.contains('▀'));
     }
 }

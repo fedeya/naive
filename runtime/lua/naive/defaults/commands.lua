@@ -17,6 +17,7 @@ add("diff", windows.diff_right, { desc = "Git diff on the right [base]", args = 
 add("events", require("naive.events").show, "Inspect event listeners")
 add("sounds", require("naive.sounds").toggle, "Toggle agent sounds")
 add("requests", pickers.requests, "Pending requests")
+add("images", function() require("naive.images").open() end, "View session images")
 add("links", require("naive.links").pick, "Open agent link")
 add("options", pickers.options, "All options")
 add("agent", pickers.agent, "Choose agent")

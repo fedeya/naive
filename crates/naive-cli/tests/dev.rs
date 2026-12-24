@@ -203,3 +203,20 @@ fn plugins_can_replace_the_provider_and_extend_replay_without_rebuilding() {
     provider("second");
     assert!(run(&["reload"]).contains("second change"));
 }
+
+#[test]
+fn assistant_links_render_inside_the_project_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::create_dir(dir.path().join("screens")).unwrap();
+    for path in ["screens/one shot.png", "screens/two.PNG", "outside.png"] {
+        fs::copy(root.join("docs/transcript.png"), dir.path().join(path)).unwrap();
+    }
+    dev(
+        dir.path(),
+        &[
+            "run",
+            root.join("runtime/tests/images.lua").to_str().unwrap(),
+        ],
+    );
+}

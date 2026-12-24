@@ -7,6 +7,12 @@ return {
     local function current(params)
       return assert(runs[params.session], "No active simulated turn")
     end
+    rpc:on("image", function(params)
+      current(params):item({
+        id = "image", kind = "tool", title = "View    " .. params.name, status = "completed",
+        text = params.name, data = { thumbnail = naive.thumbnail { base64 = params.base64 } },
+      })
+    end)
     rpc:on("reply", function(params)
       local run = current(params)
       run:final("answer", params.text)

@@ -42,6 +42,7 @@ pub enum Input {
 /// A finished frame. Each client compares it with what its terminal shows.
 #[derive(Default)]
 pub struct Picture {
+    graphics: Vec<crate::graphics::Strip>,
     buffer: Buffer,
     cursor: Option<Position>,
     /// An embedded program has the keyboard, so escape codes must be unambiguous.
@@ -213,15 +214,17 @@ impl Screen {
         changed
     }
 
-    pub fn draw(&mut self, terminal_keys: impl FnOnce(&mut Frame) -> bool) {
-        let mut keys = false;
-        let Ok(frame) = self.terminal.draw(|frame| keys = terminal_keys(frame));
+    pub fn draw(&mut self, render: impl FnOnce(&mut Frame) -> (bool, Vec<crate::graphics::Strip>)) {
+        let mut result = (false, Vec::new());
+        let Ok(frame) = self.terminal.draw(|frame| result = render(frame));
+        let (keys, graphics) = result;
         let buffer = frame.buffer.clone();
         let canvas = self.terminal.backend();
         self.pictures.send_replace(Arc::new(Picture {
             buffer,
             cursor: canvas.visible.then_some(canvas.cursor),
             terminal_keys: keys,
+            graphics,
         }));
     }
 }
@@ -229,30 +232,43 @@ impl Screen {
 /// What one outer terminal currently shows.
 #[derive(Default)]
 pub struct Painter {
+    graphics: crate::graphics::Graphics,
     shown: Buffer,
     cursor: Option<Position>,
 }
 
 impl Painter {
+    pub fn new(kitty_cell: Option<(u16, u16)>) -> Self {
+        Self {
+            graphics: crate::graphics::Graphics::new(kitty_cell),
+            ..Self::default()
+        }
+    }
+
     /// Bytes that turn the current contents into this picture, cropped to `size`.
     pub fn paint(&mut self, picture: &Picture, size: Size) -> io::Result<Vec<u8>> {
         let area = Rect::from((Position::ORIGIN, size));
-        let next = crop(&picture.buffer, area);
+        let mut next = crop(&picture.buffer, area);
         let cursor = picture.cursor.filter(|cursor| area.contains(*cursor));
         let mut out = Vec::new();
         queue!(out, BeginSynchronizedUpdate)?;
         let start = out.len();
-        if self.shown.area != area {
+        let resized = self.shown.area != area;
+        if resized {
             self.shown = Buffer::empty(area);
             self.cursor = None;
             queue!(out, Hide, Clear(Erase::All))?;
         }
+        let before = out.len();
+        self.graphics
+            .paint(&picture.graphics, &mut next, resized, &mut out)?;
+        let placed = out.len() != before;
         let mut cells = self.shown.diff_iter(&next).peekable();
         let moved = cells.peek().is_some();
         if moved {
             CrosstermBackend::new(&mut out).draw(cells)?;
         }
-        if moved || cursor != self.cursor {
+        if moved || placed || cursor != self.cursor {
             match cursor {
                 Some(at) => queue!(out, MoveTo(at.x, at.y), Show)?,
                 None => queue!(out, Hide)?,
@@ -378,7 +394,7 @@ mod tests {
                 if let Some(cursor) = cursor {
                     frame.set_cursor_position(cursor);
                 }
-                false
+                (false, Vec::new())
             });
             pictures.borrow().clone()
         };
