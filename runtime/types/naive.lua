@@ -19,12 +19,13 @@
 ---@field title_model? string
 ---@field inactive_dim? number
 ---@field hide_sidebar? boolean
+---@field insert_timeout integer Milliseconds to wait for the next key in an insert mapping.
 ---@field which_key_delay? integer Milliseconds before a partial mapping shows its continuations.
 ---@field which_key_groups table<string, string>
 
 ---@class Naive.Keymap
----@field set fun(mode: "n", keys: string, action: Naive.Mapping, opts?: {desc?: string})
----@field del fun(mode: "n", keys: string)
+---@field set (fun(mode: "n", keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field del fun(mode: "n"|"i", keys: string)
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---@class Naive.Project

@@ -75,7 +75,15 @@ struct Mapping {
     description: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertAction {
+    Escape,
+    Run(Binding),
+}
+
 pub struct Keymap {
+    pub insert_timeout: std::time::Duration,
+    insert: Vec<(String, InsertAction)>,
     /// Control chord that substitutes for the leader in any input mode.
     pub prefix: Option<char>,
     leader: char,
@@ -89,8 +97,12 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    pub const DEFAULT_INSERT_TIMEOUT_MS: u64 = 300;
+
     pub fn new(leader: char) -> Self {
         let mut map = Self {
+            insert_timeout: std::time::Duration::from_millis(Self::DEFAULT_INSERT_TIMEOUT_MS),
+            insert: Vec::new(),
             prefix: Some('a'),
             leader,
             bindings: Vec::new(),
@@ -171,6 +183,30 @@ impl Keymap {
             self.bindings.retain(|m| m.keys != expanded);
         }
         Ok(())
+    }
+
+    pub fn set_insert(&mut self, keys: &str, action: Option<InsertAction>) -> Result<(), String> {
+        let keys = crate::parse_keys(&self.expand(keys))?;
+        if keys.iter().any(|k| k.chars().count() != 1) {
+            return Err("Insert mappings require printable characters".into());
+        }
+        let keys = keys.concat();
+        if let Some(action) = action {
+            self.insert
+                .retain(|(old, _)| !old.starts_with(&keys) && !keys.starts_with(old));
+            self.insert.push((keys, action));
+        } else {
+            self.insert.retain(|(old, _)| *old != keys);
+        }
+        Ok(())
+    }
+
+    /// A matching prefix returns the remaining keys and the action. An empty
+    /// remainder completes the mapping.
+    pub fn insert_mapping(&self, prefix: &str) -> Option<(&str, InsertAction)> {
+        self.insert
+            .iter()
+            .find_map(|(keys, action)| keys.strip_prefix(prefix).map(|rest| (rest, *action)))
     }
 
     pub fn describe(&mut self, keys: &str, description: String) {
