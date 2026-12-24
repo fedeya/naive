@@ -21,6 +21,7 @@ local lent = ...
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
 ---@field commit? function
+---@field redraw? boolean
 ---@field edit? boolean
 ---@field release? string
 ---@field window? {action: string, amount?: integer}
@@ -365,6 +366,24 @@ end
 ---@param message string
 function naive.notify(message)
   request("notice", tostring(message))
+end
+
+-- Run a plugin action before choosing a fallback UI. A failed action
+-- discards its requests. A successful one may already own the next view.
+function naive.try_action(callback)
+  assert(pending, "call this function from an action callback")
+  for key in pairs(pending) do
+    assert(key == "close", "run the action before making other requests")
+  end
+  local previous = pending
+  pending = { close = previous.close }
+  local ok, value = pcall(callback)
+  if not ok then pending = previous end
+  -- A plugin can also change Lua state read by the root layout.
+  pending.redraw = true
+  local busy = pending.float or pending.window or pending.focus or pending.open
+    or pending.discover or pending.draft or pending.response
+  return ok, value, not not busy
 end
 
 ---@param callback function

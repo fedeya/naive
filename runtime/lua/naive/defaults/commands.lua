@@ -49,3 +49,8 @@ add("tabprev", naive.tabs.previous, "Previous tab")
 add("tablast", naive.tabs.last, "Last tab")
 add("tabclose", naive.tabs.close, "Close tab and keep processes running")
 add("tabrename", tabs.rename, "Rename tab")
+
+local eval = require("naive.eval")
+add("lua", eval.command, { desc = "Run Lua or inspect =expression", args = true, prompt = false })
+add("luafile", eval.file, { desc = "Run a Lua file", args = true, prompt = false })
+add("luascratch", eval.scratch, { desc = "Edit and run Lua lines", prompt = false })

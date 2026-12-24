@@ -12,6 +12,7 @@ t.it("only offers development controls inside the trusted checkout", function(ap
   local session = app:current()
   local _, instructions = tools.describe(session)
   assert(instructions:find("dev_start"))
+  t.eq(nil, tools.program("dev_lua"))
   t.eq("/work/naive/scripts/preview", tools.program("dev_screen"))
   t.eq({ "click", "--", "4", "8" }, tools.call(session, nil, "dev_click", { x = 4, y = 8 }))
   t.eq({ "type", "--", "--config=bad" }, tools.call(session, nil, "dev_type", { text = "--config=bad" }))
@@ -62,7 +63,7 @@ end)
 
 t.it("keeps executable commands out of the preview action registry", function()
   local preview = require("naive.preview")
-  for _, name in ipairs({ "run", "replay", "watch", "--plugin" }) do
+  for _, name in ipairs({ "lua", "run", "replay", "watch", "--plugin" }) do
     assert(not pcall(preview.register, name, {}, "Reserved", function() end))
   end
 end)

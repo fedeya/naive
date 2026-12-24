@@ -2,7 +2,7 @@
 -- config file or working directory. Each call addresses the same preview.
 local M = {}
 
-function M.setup(root, plugin)
+function M.setup(root, plugin, opts)
   assert(type(root) == "string" and root:sub(1, 1) == "/", "expected an absolute worktree directory")
   root = root:gsub("/+$", "")
   local program = root .. "/scripts/preview"
@@ -40,6 +40,9 @@ function M.setup(root, plugin)
     })
   end
   register("start", "Reset the preview at WIDTHxHEIGHT, e.g. 100x30.", { "size" })
+  if opts and opts.lua == true then
+    register("lua", "Run trusted Lua once in the preview UI. Returns prints, results and screen. Has filesystem access. Changes are not replayed.", { "code" })
+  end
   register("screen", "Read the current rendered preview.")
   register("save", "Return the current scenario as JSON for regression tests.")
   register("inspect", "Inspect mode, focus, cursor and visible preview windows.")

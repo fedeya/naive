@@ -34,6 +34,16 @@ Each command recreates the client, Lua runtime and TUI, feeds input through the 
 
 The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The preview host starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
 
+## Run Lua in the preview
+
+```sh
+scripts/preview replay examples/preview.json
+scripts/preview lua '=naive.sessions.list()'
+scripts/preview lua 'print(naive.projects.current()); naive.windows.split("right")'
+```
+
+The snippet runs once as a UI action after replay. The command prints captured output, formatted return values and the resulting screen. Errors exit with a failure status. The next command starts from the unchanged scenario. The viewer does not see temporary changes. Saved steps cannot contain a `lua` action, and replayed input cannot run the bundled [Lua commands](ui.md#run-lua). Only run trusted code. A fresh UI does not isolate filesystem writes or other external effects.
+
 ## Drive a client from Lua
 
 Run `scripts/preview run examples/headless.lua` to execute [a standalone test](../examples/headless.lua). A failing assertion exits with an error. Scripts can create several independent clients and leave the shared scenario untouched.
@@ -53,6 +63,7 @@ The controller has access to `naive.headless` and `naive.json`. Each client has 
 - `new` accepts `width` and `height` (default 100×30, maximum 500×200), `cwd` (default `/work`), a list of `projects` and a `backend` module name. Use `app:picker()` to start project selection or `app:open(path)` to create a session directly.
 - Use `app:feed(keys)`, `app:type(text)`, `app:click(x, y)`, `app:scroll(x, y, direction)`, `app:resize(width, height)` and `app:wait(ms)` as in the CLI. Scroll directions are `"up"` and `"down"`. Waits are limited to 5000 ms. The viewer passes serialized terminal events to `app:input(event)`.
 - `app:submit(text)` submits a draft. `app:notify(method, params)` dispatches an RPC notification to the backend. The [default backend](../runtime/lua/naive/preview/backend.lua) accepts `reply`, `error` and `approval` with a one-based session number and text.
+- `app:lua(code)` runs trusted code inside this client's UI state and returns its prints and formatted results as a string. Use `app:lua("=naive.windows.current()")` for inspection. Changes remain available to later calls on this client, including `app:feed` and `app:screen`. Each client has its own globals. A standalone `run` script can also drive `:lua` with real input.
 - `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
 
 ## Extend the preview
@@ -80,6 +91,18 @@ require("naive.dev").setup("/absolute/path/to/trusted/worktree")
 Only sessions running in that exact directory get the [plugin](../runtime/lua/naive/dev.lua). It executes the worktree's build scripts with your permissions. A session in a different worktree needs its own configuration. Use `:tools` to check the list. Start or resume the agent after loading the plugin.
 
 The tools are `dev_start`, `dev_fixture`, `dev_keys`, `dev_type`, `dev_click`, `dev_scroll`, `dev_wait`, `dev_resize`, `dev_reply`, `dev_error`, `dev_approval`, `dev_screen`, `dev_save`, `dev_inspect` and `dev_reload`. They use the [fixed program API](agent-tools.md#register-a-fixed-program). The agent has no controls for the outer workspace.
+
+### Allow Lua from an agent
+
+`dev_lua` is disabled by default. To opt in for a trusted checkout, launch the sample configuration with `NAIVE_DEV_LUA=1 scripts/dev --config examples/dev.lua` or use this setup call in your own configuration.
+
+```lua
+require("naive.dev").setup("/absolute/path/to/trusted/worktree", nil, { lua = true })
+```
+
+Restart the development workspace and start or resume the agent. Check `:tools` in that checkout. The tool takes one string field, `code`, and runs [preview lua](#run-lua-in-the-preview) in a separate process. This grants the agent arbitrary Lua execution with your user permissions, including access to files and environment variables. The preview uses synthetic sessions, but it is not a security sandbox.
+
+### Share custom actions
 
 To share custom actions, pass an absolute plugin path as the second argument to `setup`. The plugin loads in the outer configuration to register its tools and again in each preview controller to run them. Restart the workspace after changing tool definitions. For example, the sample plugin adds `dev_filter`. The agent cannot choose the plugin path or invoke `run` or `replay` through these tools.
 

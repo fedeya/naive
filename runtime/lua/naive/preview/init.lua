@@ -11,7 +11,7 @@ end
 local reserved = {
   run = true, watch = true, smoke = true, input = true, actions = true,
   fixture = true, replay = true, inspect = true, screen = true, save = true,
-  reload = true, start = true,
+  reload = true, start = true, lua = true,
 }
 
 function M.register(name, fields, description, run)
@@ -88,7 +88,7 @@ end
 function M.replay(state)
   local width, height = dimensions(state.size)
   local app = naive.headless.new({
-    width = width, height = height, projects = state.projects, backend = M.backend,
+    width = width, height = height, projects = state.projects, backend = M.backend, replay = true,
   })
   if not state.sessions or #state.sessions == 0 then app:picker() end
   for _, session in ipairs(state.sessions or {}) do M.seed(app, session) end
@@ -124,7 +124,7 @@ end
 
 local function help()
   local rows = { "start [--size WIDTHxHEIGHT]", "fixture JSON", "replay FILE", "save",
-    "screen [--svg]", "inspect", "reload", "watch", "run FILE" }
+    "screen [--svg]", "inspect", "reload", "watch", "run FILE", "lua CODE    Run once in the preview UI and print results and screen." }
   for name, action in pairs(M.actions) do
     rows[#rows + 1] = name .. " " .. table.concat(action.fields, " ") .. "    " .. action.description
   end
@@ -155,6 +155,8 @@ function M.execute(command, args, saved, input)
     saved = assert(file:read("a"))
   elseif command == "screen" then
     assert(#args == 0 or (#args == 1 and args[1] == "--svg"), "expected screen [--svg]")
+  elseif command == "lua" then
+    assert(#args == 1, "expected lua CODE")
   elseif command == "input" then
     step = { input = assert(input, "expected a viewer event") }
   elseif command == "save" or command == "inspect" or command == "reload" or command == "actions" then
@@ -179,6 +181,10 @@ function M.execute(command, args, saved, input)
     table.insert(state.steps, step)
   end
   local app = M.replay(state)
+  if command == "lua" then
+    local output = app:lua(args[1])
+    return app, (output ~= "" and output .. "\n" or "") .. app:screen()
+  end
   if command == "inspect" then return app, json.encode(app:inspect()) end
   if command == "save" then return app, json.encode(state) end
   if command == "actions" then return app, help() end

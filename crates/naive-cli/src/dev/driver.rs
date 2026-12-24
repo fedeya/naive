@@ -84,12 +84,13 @@ impl Preview {
     // Only state transitions run here. Never forward a simulated prompt, path
     // or process to the host's workers, storage, shell or terminal manager.
     fn update(&mut self, msg: Msg) -> Result<()> {
-        let mut queue = VecDeque::from([msg]);
+        let effect = self.runtime.update(&mut self.app, msg).effect;
+        self.drive(effect)
+    }
+
+    fn drive(&mut self, mut effect: Effect) -> Result<()> {
+        let mut queue = VecDeque::new();
         for _ in 0..256 {
-            let Some(msg) = queue.pop_front() else {
-                return Ok(());
-            };
-            let effect = self.runtime.update(&mut self.app, msg).effect;
             for request in self.runtime.process_requests() {
                 if let ProcessRequest::Start(id, _) = request {
                     queue.push_back(Msg::Process(
@@ -123,6 +124,10 @@ impl Preview {
                 Effect::None | Effect::Connect(_) | Effect::GenerateTitle { .. } => (),
                 Effect::Ui(_) => unreachable!("handled by runtime"),
             }
+            let Some(msg) = queue.pop_front() else {
+                return Ok(());
+            };
+            effect = self.runtime.update(&mut self.app, msg).effect;
         }
         Err(Error::runtime("Preview effect loop"))
     }
@@ -234,6 +239,14 @@ impl Preview {
 
 impl UserData for Preview {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method_mut("lua", |_, p, code: String| {
+            let (update, output) = p
+                .runtime
+                .run_action(&mut p.app, "naive.eval", "run", &code)?;
+            p.drive(update.effect)?;
+            p.draw()?;
+            Ok(output)
+        });
         m.add_method_mut("open", |_, p, path: PathBuf| {
             p.app.open(path);
             p.command(Command::Focus(p.app.current().unwrap().id))
