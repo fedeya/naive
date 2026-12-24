@@ -321,7 +321,15 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
 
+---@class Naive.TranscriptAction
+---@field first integer First source byte, one-based.
+---@field last integer Last source byte, inclusive.
+---@field value string
+---@field underline? boolean
+
 ---@class Naive.Transcript
+---@field actions? fun(kind: "message"|"prompt", text: string): Naive.TranscriptAction[]
+---@field on_click? fun(value: string)
 ---@field render Naive.TranscriptProjection
 ---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
 ---@field invalidate fun() Refresh all projections after changing a captured value.

@@ -245,9 +245,11 @@ fn message(
         ("message", &theme.message)
     };
     let geometry = Geometry::new(style, width);
-    let lines = ui
-        .transcript_format(kind)
-        .message_rows(text, geometry.width.into());
+    let lines = ui.transcript_format(kind).message_rows_with_actions(
+        text,
+        geometry.width.into(),
+        &ui.transcript_actions(kind, text),
+    );
     let blank = |offset, part| Row {
         anchor: Anchor { offset, ..anchor },
         line: TextRow::plain(offset, String::new()),
@@ -910,6 +912,22 @@ impl Transcripts {
                 line = line.bg(palette.bg("selected"));
             }
             frame.render_widget(line, content);
+            for action in &row.line.actions {
+                let start = action.range.start.min(content.width.into()) as u16;
+                let end = action.range.end.min(content.width.into()) as u16;
+                if start < end {
+                    let rect = Rect::new(content.x + start, content.y, end - start, 1);
+                    if action.underline {
+                        frame
+                            .buffer_mut()
+                            .set_style(rect, ratatui::style::Style::default().underlined());
+                    }
+                    hits.targets.push((
+                        rect,
+                        Command::TranscriptAction(session.id, action.value.clone()),
+                    ));
+                }
+            }
         }
         if state.is_some() {
             use std::ops::Bound::{Excluded, Unbounded};

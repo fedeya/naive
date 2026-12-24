@@ -135,7 +135,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `y` / `n` | Approve or decline the first pending request. In the prompt, these work while the draft is empty. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
-| `<leader>u` | Find files and web links in agent replies with `:links`. Press `Enter` or click a result to open it with the default app on the workspace host. Relative paths start in the session directory. File references such as `src/main.rs:42` open the file without jumping to the line. |
+| `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
 | `<leader>ag` | Choose the agent for a new session. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
 

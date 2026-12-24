@@ -22,6 +22,31 @@ The old position now points at a tool call.
 
 A successful read takes one line. A failure shows a short diagnostic even when the rest is folded. Clicking a header focuses its window and toggles that item. The commands `transcript.toggle_fold`, `transcript.previous_tool` and `transcript.next_tool` are remappable with `naive.keymap.set`. A second split can keep following the agent.
 
+## Open a link
+
+Click an underlined file or web link in an agent reply to open it with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory. A reference like `src/main.rs:42` opens the file without jumping to the line.
+
+Press `<leader>u` or run `:links` to search the loaded replies in this session, newest first. Each destination appears once. Press `Enter` or click a result. The [bundled plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux.
+
+### Clickable ranges for plugins
+
+Set `naive.transcript.actions(kind, text)` in `init.lua` to mark ranges in the original text of a `message` or `prompt`. Return sorted, non-overlapping ranges with one-based inclusive byte indices, a string value and an optional underline. The layout maps them to visible cells after Markdown formatting and wrapping. It caches the result with the message. A left click calls `naive.transcript.on_click(value)` as a Lua action. Set `actions` to nil to disable the targets.
+
+For example, this replaces the link plugin's click behavior with issue references.
+
+```lua
+naive.transcript.actions = function(kind, text)
+  local ranges = {}
+  for first, issue, after in text:gmatch("()(#%d+)()") do
+    ranges[#ranges + 1] = { first = first, last = after - 1, value = issue, underline = true }
+  end
+  return ranges
+end
+naive.transcript.on_click = function(issue)
+  naive.notify("Selected issue " .. issue)
+end
+```
+
 ## Choosing which blocks to show
 
 In normal mode, type `:set verbosity=` to see the available views. A dot marks the current one. Pick a value and press `Enter`, or type a complete command such as `:set verbosity compact`.

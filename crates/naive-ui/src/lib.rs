@@ -7,7 +7,7 @@ mod text;
 mod theme;
 pub use activity::Activity;
 pub use layout::{Bounds, Node, View};
-pub use text::{TextFormat, TextRow, TextStyle, ToolBody};
+pub use text::{TextAction, TextFormat, TextRow, TextStyle, ToolBody};
 pub use theme::{MessageStyle, Paint, Spinner, Theme};
 
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +80,9 @@ pub trait Workspace {
 
     /// How to display the text of an item. Read once per revision.
     fn transcript_format(&self, kind: &str) -> TextFormat;
+
+    /// Sorted, disjoint byte ranges in the original message.
+    fn transcript_actions(&self, kind: &str, text: &str) -> Vec<TextAction>;
 
     /// Select a formatter without sending the output to Lua.
     fn transcript_body(&self, item: &naive_client::Item, expanded: bool, width: usize) -> ToolBody;

@@ -1608,7 +1608,7 @@ pub(super) mod tests {
             assert_eq!(preview.overlay.unwrap().bottom(), height - 1);
             match width {
                 110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
-                54 => assert!(text.contains("+ Windows") && text.contains("… p r s t z")),
+                54 => assert!(text.contains("+ Windows") && text.contains("… p r s t u z")),
                 _ => assert!(text.contains("+ Agent") && text.contains("… g w b c d e l n o")),
             }
             let (nested, text) = screen(" w");

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use super::{Glyph, MUTED, Run, TextRow, TextStyle, Writer, glyphs, wrap};
+use super::{Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, wrap};
 
 const MARKER: TextStyle = TextStyle::tone("accent");
 const CODE: TextStyle = TextStyle::tone("special");
@@ -27,6 +27,7 @@ struct Table<'a> {
 
 #[derive(Default)]
 struct Renderer<'a> {
+    actions: &'a [TextAction],
     writer: Writer,
     width: usize,
     containers: Vec<Container>,
@@ -51,15 +52,28 @@ struct Code<'a> {
 
 type Part = (String, TextStyle);
 
-pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
+pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<TextRow> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut renderer = Renderer {
+        actions,
         width,
         ..Default::default()
     };
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        // Inline code includes its backticks in the parser range.
+        let range = if let Event::Code(code) = &event
+            && let Some(offset) = text[range.clone()].find(code.as_ref())
+        {
+            let start = range.start + offset;
+            start..start + code.len()
+        } else {
+            range
+        };
         renderer.event(event, range);
+    }
+    if renderer.writer.rows.is_empty() {
+        return vec![TextRow::plain(1, String::new())];
     }
     renderer.writer.rows
 }
@@ -258,11 +272,25 @@ impl<'a> Renderer<'a> {
                 let label: String = self.runs[first..].iter().map(|r| &*r.text).collect();
                 // Local references already say where they point.
                 if url.starts_with("http") && !url.ends_with(&label) {
-                    self.runs.push(Run {
-                        text: format!(" ({url})").into(),
-                        source: range.end - 1..range.end,
-                        style: MUTED,
-                    });
+                    // Empty source ranges keep the added punctuation out of click targets.
+                    let at = range.end - 1;
+                    self.runs.extend([
+                        Run {
+                            text: " (".into(),
+                            source: at..at,
+                            style: MUTED,
+                        },
+                        Run {
+                            text: url.into(),
+                            source: at..range.end,
+                            style: MUTED,
+                        },
+                        Run {
+                            text: ")".into(),
+                            source: at..at,
+                            style: MUTED,
+                        },
+                    ]);
                 }
             }
             _ => {}
@@ -364,13 +392,19 @@ impl<'a> Renderer<'a> {
                     _ => None,
                 };
             }
-            let line = glyphs[range].iter().map(|g| (g.text, g.style));
-            let margin = [(" ", TextStyle::default())].into_iter().take(margin);
+            let line = &glyphs[range];
+            let prefix = if index == 0 { &first } else { &rest };
+            let padding = [(" ", TextStyle::default())].into_iter().take(margin);
             self.push(
                 at,
-                if index == 0 { &first } else { &rest },
-                margin.chain(line),
+                prefix,
+                padding.chain(line.iter().map(|g| (g.text, g.style))),
                 code.map(|_| diff.unwrap_or("code")),
+            );
+            self.writer.rows.last_mut().unwrap().map_actions(
+                self.actions,
+                line,
+                cells(prefix) + margin,
             );
         }
     }
@@ -445,6 +479,8 @@ impl<'a> Renderer<'a> {
             for line in 0..height {
                 let mut parts: Vec<(String, TextStyle)> = Vec::new();
                 let mut at = None;
+                let mut offset = self::cells(&rest);
+                let mut targets = Vec::new();
                 for (column, width) in widths.iter().enumerate() {
                     if column > 0 {
                         parts.push((" │ ".into(), MUTED));
@@ -458,6 +494,10 @@ impl<'a> Renderer<'a> {
                         Some(Alignment::Center) => space / 2,
                         _ => 0,
                     };
+                    if !self.actions.is_empty() {
+                        targets.push((offset + left, text));
+                        offset += width + 3;
+                    }
                     parts.push((" ".repeat(left), TextStyle::default()));
                     parts.extend(text.iter().map(|g| (g.text.to_owned(), g.style)));
                     if column + 1 < columns {
@@ -466,6 +506,10 @@ impl<'a> Renderer<'a> {
                 }
                 let parts = parts.iter().map(|(text, style)| (text.as_str(), *style));
                 self.push(at.unwrap_or(source), &rest, parts, None);
+                let row = self.writer.rows.last_mut().unwrap();
+                for (offset, text) in targets {
+                    row.map_actions(self.actions, text, offset);
+                }
             }
             if index == 0 {
                 let line: Vec<_> = widths.iter().map(|w| "─".repeat(*w)).collect();
@@ -565,6 +609,34 @@ mod tests {
         );
         assert_eq!(rows[1].offset, text.find("gamma").unwrap() + 1);
         assert_eq!(rows[2].offset, text.find("super").unwrap() + 1);
+    }
+
+    #[test]
+    fn actions_follow_visible_cells_across_styles_wrapping_and_table_alignment() {
+        let text = "- 界 [**go**](file) and `src/file`";
+        let actions = ["[**go**](file)", "src/file"].map(|value| {
+            let start = text.find(value).unwrap();
+            TextAction {
+                range: start..start + value.len(),
+                value: value.into(),
+                underline: true,
+            }
+        });
+        let rows = rows(text, 12, &actions);
+        assert_eq!(rows[0].actions[0].range, 5..7);
+        assert_eq!(rows[1].actions[0].range, 2..10);
+        assert_eq!(&*rows[1].actions[0].value, "src/file");
+
+        let text = "a | heading\n--- | ---:\nx | target";
+        let action = TextAction {
+            range: text.find("target").unwrap()..text.len(),
+            value: "pick".into(),
+            underline: false,
+        };
+        let table = super::rows(text, 40, &[action]);
+        let row = table.last().unwrap();
+        assert_eq!(row.actions.len(), 1);
+        assert_eq!(row.actions[0].range, 5..11);
     }
 
     #[test]

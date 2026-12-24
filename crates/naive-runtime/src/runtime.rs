@@ -589,6 +589,14 @@ impl Runtime {
                 }
                 self.apply(app, pending)
             }
+            UiEvent::TranscriptAction(value) => {
+                let api: Table = self.lua.globals().get("naive")?;
+                let transcript: Table = api.get("transcript")?;
+                let Some(callback) = transcript.get::<Option<Function>>("on_click")? else {
+                    return Ok(Effect::None);
+                };
+                self.call(app, callback, value.as_ref())
+            }
             UiEvent::Activate(panel, key) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
