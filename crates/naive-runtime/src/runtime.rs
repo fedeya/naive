@@ -10,9 +10,9 @@ use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
-    LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec,
-    ResourceId, Response, SessionId, SetupEvent, Stream, TerminalPlacement, TerminalSplit, UiEvent,
-    Update, WindowAction, project_name,
+    LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
+    ProcessSpec, ResourceId, Response, SessionId, SetupEvent, Stream, TerminalPlacement,
+    TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -97,6 +97,7 @@ impl Runtime {
             })?,
         )?;
         api.set("str", strings)?;
+        api.set("json", naive_backend::json_api(&lua)?)?;
         api.set(
             "traceback",
             lua.create_function(|lua, message: String| lua.traceback(Some(&message), 1))?,
@@ -1138,6 +1139,12 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
     if spec.contains_key("kill")? {
         return Ok((ProcessRequest::Kill(id), ProcessCallbacks::default()));
     }
+    if let Some(text) = spec.get::<Option<String>>("write")? {
+        return Ok((ProcessRequest::Write(id, text), ProcessCallbacks::default()));
+    }
+    if spec.contains_key("close_stdin")? {
+        return Ok((ProcessRequest::CloseStdin(id), ProcessCallbacks::default()));
+    }
     let callbacks = ProcessCallbacks {
         stdout: spec.get("on_stdout")?,
         stderr: spec.get("on_stderr")?,
@@ -1148,7 +1155,12 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         argv: spec.get("command")?,
         cwd: spec.get("cwd")?,
         env: env.unwrap_or_default().into_iter().collect(),
-        stdin: spec.get("stdin")?,
+        stdin: match spec.get::<Value>("stdin")? {
+            Value::Nil => None,
+            Value::Boolean(true) => Some(ProcessInput::Pipe),
+            Value::String(text) => Some(ProcessInput::Text(text.to_str()?.to_owned())),
+            _ => return Err(mlua::Error::runtime("expected stdin to be text or true")),
+        },
         timeout: spec
             .get::<Option<u64>>("timeout")?
             .map(Duration::from_millis),

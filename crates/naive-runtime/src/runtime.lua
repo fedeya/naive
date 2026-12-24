@@ -114,6 +114,20 @@ Process.__index = Process
 ---@param self Naive.Process
 function Process.kill(self) process({ id = self.id, kill = true }) end
 
+---@param self Naive.Process
+---@param text string
+function Process.write(self, text)
+  assert(self.writable, "start the process with stdin = true to write")
+  assert(type(text) == "string", "expected text to write")
+  process({ id = self.id, write = text })
+end
+
+---@param self Naive.Process
+function Process.close_stdin(self)
+  assert(self.writable, "start the process with stdin = true to close stdin")
+  process({ id = self.id, close_stdin = true })
+end
+
 local processes = 0
 ---@param command string[]
 ---@param opts? Naive.ProcessOptions
@@ -130,7 +144,7 @@ local function start(command, opts, on_exit)
     on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
-  return setmetatable({ id = processes }, Process)
+  return setmetatable({ id = processes, writable = opts.stdin == true }, Process)
 end
 
 ---@overload fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult
@@ -140,6 +154,7 @@ end
 ---@return Naive.Process
 function naive.system(command, opts, on_exit)
   if on_exit then return start(command, opts, on_exit) end
+  assert(not opts or opts.stdin ~= true, "stdin = true requires an exit callback")
   return tasks.wait(function(done)
     local child = start(command, opts, done)
     return function() process({ id = child.id, kill = true, cancelled = true }) end

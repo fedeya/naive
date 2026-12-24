@@ -18,6 +18,7 @@ add("requests", pickers.requests, "Pending requests")
 add("links", require("naive.links").pick, "Open agent link")
 add("options", pickers.options, "All options")
 add("agent", pickers.agent, "Choose agent")
+add("usage", require("naive.usage"), "Show agent usage")
 
 add("split", windows.split_down, "Split down")
 add("splitsh", windows.shell_below, "Shell below")

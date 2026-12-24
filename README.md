@@ -137,6 +137,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
 | `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
 | `<leader>ag` | Choose the agent for a new session. |
+| `<leader>au` | Show [agent usage](#agent-usage). |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
 
 Codex shows `Thinking…` during reasoning and the elapsed time when available. If Codex shares a summary or Claude Code shares thinking text, the transcript previews the latest two lines. Press `za` on a folded block to read it again. A dot marks activity with no text to expand.
@@ -271,6 +272,12 @@ New sessions use Codex. Press `<leader>ag` or type `:agent` before the first pro
 ```lua
 naive.g.backend = "opencode"
 ```
+
+### Agent usage
+
+Press `<leader>au` or type `:usage` to check all three agents without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
+
+Codex and Claude Code show the percentage used for each reported account limit and the next reset in local time. These limits include activity outside Naive. OpenCode shows today's local token count, including cached tokens, and the cost reported by `opencode stats` across projects. Each CLI runs independently when you open or refresh the dialog. Older CLIs or accounts without usage data may leave a section unavailable.
 
 ### Model, reasoning and permissions
 

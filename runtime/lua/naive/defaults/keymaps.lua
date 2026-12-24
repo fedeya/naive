@@ -41,6 +41,7 @@ naive.g.which_key_groups = {
 shared("ac", naive.tabs.agent, { desc = "Open agent tab" })
 shared("aa", pickers.options)
 shared("ag", pickers.agent)
+shared("au", require("naive.usage"))
 shared("am", function() pickers.options("model") end, { desc = "Model" })
 shared("ar", function() pickers.options("reasoning") end, { desc = "Reasoning" })
 shared("ap", function() pickers.options("permissions") end, { desc = "Permissions" })

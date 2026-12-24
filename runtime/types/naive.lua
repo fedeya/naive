@@ -230,7 +230,7 @@
 ---@class Naive.ProcessOptions
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
----@field stdin? string
+---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
 ---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
@@ -244,6 +244,9 @@
 
 ---@class Naive.Process
 ---@field id integer
+---@field writable boolean Whether the process was started with stdin = true.
+---@field write fun(self: Naive.Process, text: string) Queue text as-is, without adding a newline.
+---@field close_stdin fun(self: Naive.Process) Send EOF after all queued writes.
 ---@field kill fun(self: Naive.Process) Stop it with its descendants. `on_exit` still runs.
 
 ---@class Naive.Strings
@@ -298,6 +301,7 @@
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field str Naive.Strings
+---@field json Naive.Json
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
