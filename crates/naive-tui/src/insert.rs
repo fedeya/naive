@@ -16,7 +16,7 @@ impl Tui {
             && self.hits.vim == Some(app.panel())
             && app.float().is_none()
             && app.terminal().is_none()
-            && !self.global_prefix
+            && !self.pending.is_global()
         {
             Some(app.current()?.id)
         } else {

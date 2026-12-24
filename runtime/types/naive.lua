@@ -12,9 +12,9 @@
 ---@field mcp? boolean Expose Naive tools to agent sessions.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
----@field mapleader string
+---@field mapleader string Printable character for <leader> in normal mode.
 ---@field default_tab "agent"|"shell"
----@field prefix? string Global Ctrl chord, or nil to disable.
+---@field prefix? string Global Ctrl chord for <prefix>, or nil to disable.
 ---@field backend string
 ---@field title_model? string
 ---@field inactive_dim? number
@@ -23,6 +23,7 @@
 ---@field which_key_delay? integer Milliseconds before a partial mapping shows its continuations.
 ---@field which_key_groups table<string, string>
 
+---Use <prefix> at the start for a global shortcut. Normal-mode <leader> mappings are independent.
 ---@class Naive.Keymap
 ---@field set (fun(mode: "n", keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
 ---@field del fun(mode: "n"|"i", keys: string)

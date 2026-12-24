@@ -56,13 +56,23 @@ pub const DEFAULT_LEADER: char = ' ';
 #[derive(PartialEq)]
 enum Keys {
     Text(String),
+    Global(String),
     Ctrl(char),
 }
 
 impl Keys {
+    fn sequence(&self, global: bool) -> Option<&str> {
+        match (self, global) {
+            (Self::Text(keys), false) | (Self::Global(keys), true) => Some(keys),
+            _ => None,
+        }
+    }
+
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Text(a), Self::Text(b)) => a.starts_with(b) || b.starts_with(a),
+            (Self::Text(a), Self::Text(b)) | (Self::Global(a), Self::Global(b)) => {
+                a.starts_with(b) || b.starts_with(a)
+            }
             _ => self == other,
         }
     }
@@ -84,7 +94,7 @@ pub enum InsertAction {
 pub struct Keymap {
     pub insert_timeout: std::time::Duration,
     insert: Vec<(String, InsertAction)>,
-    /// Control chord that substitutes for the leader in any input mode.
+    /// Control chord that starts a global sequence in any input mode.
     pub prefix: Option<char>,
     leader: char,
     bindings: Vec<Mapping>,
@@ -131,6 +141,10 @@ impl Keymap {
     }
 
     fn keys(&self, keys: &str) -> Keys {
+        if let Some(rest) = keys.strip_prefix("<prefix>") {
+            // Keep the preview API's normalized first character in both maps.
+            return Keys::Global(format!("{}{}", self.leader, self.expand(rest)));
+        }
         Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
     }
 
@@ -139,6 +153,11 @@ impl Keymap {
         let keys = self.keys(keys);
         let hint = match &keys {
             Keys::Ctrl(ch) => format!("Ctrl-{ch}"),
+            Keys::Global(sequence) => {
+                let Some(ch) = self.prefix else { return };
+                let rest = sequence[self.leader.len_utf8()..].replace(' ', "<space>");
+                format!("Ctrl-{ch} {rest}")
+            }
             Keys::Text(_) if self.leader.is_whitespace() => label,
             Keys::Text(_) => self.expand(&label),
         };
@@ -172,6 +191,16 @@ impl Keymap {
     pub fn set_binding(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
         if keys.is_empty() || keys.chars().any(char::is_control) {
             return Err("Key sequences must contain printable characters".into());
+        }
+        if keys == "<prefix>"
+            || keys
+                .strip_prefix("<prefix>")
+                .unwrap_or(keys)
+                .contains("<prefix>")
+        {
+            return Err(
+                "<prefix> must appear once at the start, followed by printable keys".into(),
+            );
         }
         if matches!(self.keys(keys), Keys::Ctrl('c' | 'i' | 'm')) {
             return Err("Ctrl-c, Tab and Enter are reserved".into());
@@ -221,12 +250,10 @@ impl Keymap {
     pub fn continuations<'a>(
         &'a self,
         prefix: &'a str,
+        global: bool,
     ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
         self.bindings.iter().filter_map(move |m| {
-            let Keys::Text(keys) = &m.keys else {
-                return None;
-            };
-            let rest = keys.strip_prefix(prefix)?;
+            let rest = m.keys.sequence(global)?.strip_prefix(prefix)?;
             if rest.is_empty() {
                 return None;
             }
@@ -270,28 +297,42 @@ impl Keymap {
 
 /// Private to one input stream. A partial sequence produces no command.
 #[derive(Default)]
-pub struct PendingKeys(String);
+pub struct PendingKeys {
+    sequence: String,
+    global: bool,
+}
 
 impl PendingKeys {
     pub fn prefix(&self) -> &str {
-        &self.0
+        &self.sequence
+    }
+
+    pub fn is_global(&self) -> bool {
+        self.global
+    }
+
+    pub fn start_global(&mut self, keymap: &Keymap) {
+        self.clear();
+        self.global = true;
+        self.sequence.push(keymap.leader());
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.global = false;
+        self.sequence.clear();
     }
 
     pub fn push(&mut self, keymap: &Keymap, ch: char) -> Option<Binding> {
-        self.0.push(ch);
+        self.sequence.push(ch);
         for mapping in &keymap.bindings {
-            let Keys::Text(keys) = &mapping.keys else {
+            let Some(keys) = mapping.keys.sequence(self.global) else {
                 continue;
             };
-            if *keys == self.0 {
+            if keys == self.sequence {
                 self.clear();
                 return Some(mapping.action);
             }
-            if keys.starts_with(&self.0) {
+            if keys.starts_with(&self.sequence) {
                 return None;
             }
         }

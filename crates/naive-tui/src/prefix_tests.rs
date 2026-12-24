@@ -46,11 +46,12 @@ async fn next(tui: &mut Tui, app: &mut App) -> Option<Command> {
 }
 
 #[tokio::test]
-async fn global_prefix_uses_the_configured_leader_and_preserves_insert_on_cancel() {
+async fn global_prefix_uses_its_own_map_and_preserves_insert_on_cancel() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     app.keymap = naive_client::Keymap::new(',');
     app.keymap.prefix = Some('g');
-    app.keymap.set("<leader>ab", Some("projects.pick")).unwrap();
+    app.keymap.set("<leader>ab", Some("sessions.new")).unwrap();
+    app.keymap.set("<prefix>ab", Some("projects.pick")).unwrap();
     app.dispatch(Command::Insert);
     tui.draw(&mut app, &mut runtime);
     press(&tx, KeyCode::Char('g'), KeyModifiers::CONTROL);

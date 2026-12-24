@@ -1606,10 +1606,10 @@ pub(super) mod tests {
             let (preview, text) = screen(" ");
             assert_eq!(preview.panels, base.panels);
             assert_eq!(preview.overlay.unwrap().bottom(), height - 1);
-            if width >= 54 {
-                assert!(text.contains("+ Windows") && text.contains("Switch project"));
-            } else {
-                assert!(text.contains("+ Agent") && text.contains("… w b c d e l n o"));
+            match width {
+                110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
+                54 => assert!(text.contains("+ Windows") && text.contains("… p r s t z")),
+                _ => assert!(text.contains("+ Agent") && text.contains("… g w b c d e l n o")),
             }
             let (nested, text) = screen(" w");
             assert_eq!(nested.panels, base.panels);

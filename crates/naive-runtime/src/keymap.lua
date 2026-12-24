@@ -1,4 +1,4 @@
--- Record edits in order. Rust expands <leader> once init.lua returns.
+-- Record edits in order. Rust resolves <leader> and <prefix> once init.lua returns.
 ---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i" }
 local leader, timeout = ...
 ---@type {mapleader: string, default_tab: string, prefix?: string, insert_timeout: integer}, Naive.KeyEdit[]?

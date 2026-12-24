@@ -18,7 +18,7 @@ scripts/preview save > /tmp/approval.json
 
 Each action prints the resulting screen. The filter should select beta. After resizing, the name stays visible and the path disappears. Pressing Enter creates a synthetic session. The next Enter submits to a simulated provider. Use `reply 'All tests passed'` or `error 'Build failed'` on an active turn. The [example fixture](../examples/preview.json) seeds three sessions, including an outstanding approval. Use `replay examples/preview.json` or pass the JSON directly to `fixture`.
 
-- `keys '<Esc><leader>s'` uses the configured leader. Use `type -- '--literal'` for literal text starting with a dash.
+- `keys '<Esc><leader>s'` uses the configured leader. `keys '<prefix>s'` uses the global prefix from any mode. Use `type -- '--literal'` for literal text starting with a dash.
 - `click 6 4` and `scroll 6 4 down` use zero-based columns and rows. `inspect` reports the cursor, mode, session and input targets with bounds in x, y, width, height order. A modal dialog takes over input.
 - `wait 400` lets timers run for 400 ms. Delays are recorded and repeated during replay. Keep scenarios short.
 - `screen` prints text. `screen --svg` exports the cell grid with RGB colors, bold, italic and cursor. Font metrics and glyphs can vary by viewer.

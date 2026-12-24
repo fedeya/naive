@@ -7,6 +7,7 @@ naive.commands.add("hello", greet, "Say hello")
 map("n", "<leader>h", greet)
 naive.commands.add("s", function() end)
 naive.keymap.del("n", "<leader>d")
+naive.keymap.del("n", "<prefix>d")
 naive.keymap.del("n", "<leader>ws")
 map("n", "gs", require("naive.windows").split_down)
 
