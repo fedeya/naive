@@ -1198,9 +1198,21 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
         data
     );
     assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
+    // A timestamp change alone should invalidate a cached frame.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+        .unwrap();
+    assert_eq!(
+        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        data
+    );
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
     std::fs::write(path, b"invalid frame").unwrap();
     assert!(super::message_data(lua, link, dir.path().to_str()).is_none());
-    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 3);
 }
 
 #[cfg(unix)]
@@ -1219,4 +1231,33 @@ fn worker_system_captures_binary_output_and_reports_missing_programs() {
         )
         .exec()
         .unwrap();
+}
+
+#[test]
+fn worker_stat_reports_file_and_directory_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample");
+    std::fs::write(&path, b"abc").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+        .unwrap();
+    let p = Protocol::default();
+    let lua = &p.0.lua;
+    lua.globals()
+        .set("root", dir.path().to_str().unwrap())
+        .unwrap();
+    lua.load(
+        r#"
+        assert(naive.fs.stat(root).type == "directory")
+        local stat = naive.fs.stat(root .. "/sample")
+        assert(stat.type == "file" and stat.size == 3)
+        assert(math.type(stat.mtime) == "integer" and stat.mtime == 100000000000)
+        assert(naive.fs.stat(root .. "/missing") == nil)
+    "#,
+    )
+    .exec()
+    .unwrap();
 }

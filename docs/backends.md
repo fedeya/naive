@@ -208,7 +208,7 @@ process:send({ type = "prompt", text = text })
 
 `send` never waits for the program. `close` ends its input and lets it exit. `close_after(ms)` schedules the end of input while allowing the program to send late events. Calling `close` ends the wait early. `kill` asks it to stop, along with its descendants, and forces it after two seconds. `on_exit` runs once in every case, including when the program could not start, which sets `error`. `stderr` holds the last 4 KB. By default, lines that are not JSON objects are ignored. For plain text output, supply `on_line = function(line) end` in place of `on_message`. Naive stops every process when the workspace ends.
 
-For a short command in a live backend handler, `naive.system(argv, opts)` returns `code`, `signal`, `stdout`, `stderr` and `error` like the UI process result. Both output strings preserve arbitrary bytes. The worker accepts two options. `stdin_path` opens a regular file as standard input, which defaults to EOF. `timeout` sets the deadline in milliseconds and defaults to 1000. The worker waits for the command, so prefer `naive.spawn` for long-running work. A timeout or more than 16 MiB on either output stream stops the command and returns an error with empty output.
+For a short command in a live backend handler, `naive.system(argv, opts)` returns `code`, `signal`, `stdout`, `stderr` and `error` like the UI process result. Both output strings preserve arbitrary bytes. The process-free preview omits `naive.system`. The worker accepts two options. `stdin_path` opens a regular file as standard input, which defaults to EOF. `timeout` sets the deadline in milliseconds and defaults to 1000. The worker waits for the command, so prefer `naive.spawn` for long-running work. A timeout or more than 16 MiB on either output stream stops the command and returns an error with empty output.
 
 For example, a plugin can read a PNG from Git without writing a temporary file.
 
@@ -219,7 +219,11 @@ if result.code == 0 then
 end
 ```
 
-Use `naive.file_version(path)` to check for changes before repeating work such as parsing a project config or extracting a video frame. It returns an opaque token based on size and modification time, or `nil` for a missing or unreadable timestamp or a nonregular file. Compare tokens for the same path only. The process-free preview omits both functions.
+### File metadata
+
+Backend plugins can call `naive.fs.stat(path)` to inspect a file or directory. It follows symlinks and returns `nil` if the metadata lookup fails. The result contains `type` (`"file"`, `"directory"` or `"other"`), `size` in bytes and `mtime` in nanoseconds since the Unix epoch. The timestamp is absent when unavailable or outside the range of a Lua integer.
+
+A file picker can use `type` to distinguish directories from files. The video plugin compares `size` and `mtime` for the same path before reusing a frame. It skips caching when the timestamp is unavailable.
 
 ### RPC and lifetime
 

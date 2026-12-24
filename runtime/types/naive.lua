@@ -380,11 +380,16 @@
 ---@field rows integer Sample height.
 ---@field rgba string Base64-encoded RGBA8 samples in row order.
 
+---@class Naive.FileStat
+---@field type "file"|"directory"|"other"
+---@field size integer Size in bytes.
+---@field mtime? integer Modification time in nanoseconds since the Unix epoch.
+
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
 ---@field thumbnail fun(source: {path: string, root?: string}|{base64: string}|{bytes: string}): Naive.Thumbnail?
 ---@field system? fun(command: string[], opts?: {stdin_path?: string, timeout?: integer}): Naive.ProcessResult Wait for a short command and capture binary stdout and stderr.
----@field file_version? fun(path: string): string? Opaque size and modification time token for a regular file.
+---@field fs {stat: fun(path: string): Naive.FileStat?} Follow symlinks and return file metadata.
 ---@field markdown_links fun(text: string): {url: string, image: boolean, offset: integer}[]
 ---@field message_data? fun(text: string, cwd?: string): table? Metadata for final and restored assistant messages.
 ---@field version string

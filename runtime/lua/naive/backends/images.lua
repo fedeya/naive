@@ -18,13 +18,13 @@ local poster = table.concat({
 -- thumbnail again also restores the graphic if the shared cache evicted it.
 local frames = {}
 local function video(path, container)
-  if not worker.system or not worker.file_version then return end
-  local version = worker.file_version(path)
-  if not version then return end
+  if not worker.system then return end
+  local stat = worker.fs.stat(path)
+  if not stat or stat.type ~= "file" then return end
   for i, frame in ipairs(frames) do
     if frame.path == path then
       table.remove(frames, i)
-      if frame.version == version then
+      if frame.size == stat.size and frame.mtime == stat.mtime then
         table.insert(frames, 1, frame)
         return worker.thumbnail { bytes = frame.bytes }
       end
@@ -40,8 +40,8 @@ local function video(path, container)
   }, { stdin_path = path, timeout = 1000 })
   if result.code ~= 0 then return end
   local thumbnail = worker.thumbnail { bytes = result.stdout }
-  if thumbnail and #result.stdout <= 1024 * 1024 then
-    table.insert(frames, 1, { path = path, version = version, bytes = result.stdout })
+  if thumbnail and stat.mtime and #result.stdout <= 1024 * 1024 then
+    table.insert(frames, 1, { path = path, size = stat.size, mtime = stat.mtime, bytes = result.stdout })
     if #frames > 8 then table.remove(frames) end
   end
   return thumbnail

@@ -99,20 +99,6 @@ fn system(lua: &Lua, (argv, opts): (Vec<String>, Option<Table>)) -> Result<Table
     Ok(result)
 }
 
-fn file_version(_: &Lua, path: String) -> Result<Option<String>> {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Ok(None);
-    };
-    if !meta.is_file() {
-        return Ok(None);
-    }
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
-    Ok(modified.map(|time| format!("{}-{}", meta.len(), time.as_nanos())))
-}
-
 fn spawn(lua: &Lua, (argv, options): (Vec<String>, Table)) -> Result<Process> {
     if argv.first().is_none_or(|program| program.is_empty()) {
         return Err(mlua::Error::runtime("Expected a program and its arguments"));
@@ -526,7 +512,6 @@ impl Protocol {
         let (lua, module) = provider.load()?;
         let api = lua.globals().get::<Table>("naive")?;
         api.set("system", lua.create_function(system)?)?;
-        api.set("file_version", lua.create_function(file_version)?)?;
         Self::connect(provider, (lua, module))
     }
 
