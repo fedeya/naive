@@ -1,5 +1,5 @@
 use mlua::{Error, Lua, Result, Table};
-use naive_ui::{MessageStyle, Paint, Span, Spinner, Theme};
+use naive_ui::{MessageStyle, Paint, Span, Theme};
 
 fn colors(table: Table) -> Result<std::collections::HashMap<String, [u8; 3]>> {
     table
@@ -43,28 +43,13 @@ fn block(spec: Table) -> Result<MessageStyle> {
     })
 }
 
-fn spinner(spec: Table) -> Result<Spinner> {
-    let interval = spec.get::<u32>("interval")?;
-    let frames = spec
-        .get::<Table>("frames")?
-        .sequence_values()
-        .map(|frame| crate::workspace::line(frame?))
-        .collect::<Result<Vec<_>>>()?;
-    if interval < 16 || frames.is_empty() {
-        return Err(Error::runtime(
-            "A spinner needs at least one frame and an interval of at least 16 ms",
-        ));
-    }
-    Ok(Spinner {
-        interval: std::time::Duration::from_millis(interval.into()),
-        frames,
-    })
-}
-
 pub(super) fn parse(lua: &Lua) -> Result<Theme> {
     let api: Table = lua.globals().get("naive")?;
     let theme: Table = api.get::<Table>("ui")?.get("theme")?;
     let transcript: Table = api.get("transcript")?;
+    transcript
+        .get::<mlua::Function>("_validate")?
+        .call::<()>(())?;
     let blocks: Table = transcript.get("blocks")?;
     let palette = colors(theme.get("colors")?)?;
     let mut styles = std::collections::HashMap::new();
@@ -95,19 +80,6 @@ pub(super) fn parse(lua: &Lua) -> Result<Theme> {
     Ok(Theme {
         styles,
         backgrounds: colors(theme.get("backgrounds")?)?,
-        progress: transcript
-            .get::<Table>("progress")?
-            .pairs::<String, mlua::Value>()
-            .map(|pair| {
-                let (key, value) = pair?;
-                Ok((key, crate::workspace::line(value)?))
-            })
-            .collect::<Result<_>>()?,
-        activity_before: transcript.get("activity_before")?,
-        spinner: transcript
-            .get::<Option<Table>>("spinner")?
-            .map(spinner)
-            .transpose()?,
         gutter: transcript.get("gutter")?,
         prompt: block(blocks.get("prompt")?)?,
         message: block(blocks.get("message")?)?,

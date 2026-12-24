@@ -17,6 +17,69 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
 }
 
 impl Runtime {
+    pub(super) fn footer(
+        &mut self,
+        app: &App,
+        window: PanelId,
+        width: u16,
+        height: u16,
+    ) -> Result<naive_ui::StyledText> {
+        let api: Table = self
+            .lua
+            .globals()
+            .get::<Table>("naive")?
+            .get("transcript")?;
+        let Some(render) = api.get::<Option<Function>>("footer")? else {
+            return Ok(Default::default());
+        };
+        let Some(turn) = app.current().and_then(Session::latest) else {
+            return Ok(Default::default());
+        };
+        let ctx = self.lua.create_table()?;
+        status(&ctx, turn)?;
+        ctx.set("window", window.get())?;
+        ctx.set("session", turn.id.session.index() + 1)?;
+        ctx.set("width", width)?;
+        ctx.set("height", height)?;
+        ctx.set("waiting", !turn.requests.is_empty())?;
+        ctx.set("vim", self.scene.modal_input(app.panel()))?;
+        ctx.set(
+            "mode",
+            match app.mode() {
+                naive_client::Mode::Normal => "normal",
+                naive_client::Mode::Insert => "insert",
+                naive_client::Mode::Terminal => "terminal",
+            },
+        )?;
+        let (id, start) = self
+            .scene
+            .visible_run
+            .get_or_insert_with(|| (turn.id, std::time::Instant::now()));
+        if *id != turn.id {
+            *id = turn.id;
+            *start = std::time::Instant::now();
+        }
+        ctx.set("elapsed_ms", start.elapsed().as_millis() as u64)?;
+        if let Some(run) = app.interrupt_target() {
+            let interrupt = self
+                .lent
+                .get::<Function>("interrupt")?
+                .call::<Function>((run.session.index() + 1, run.index))?;
+            ctx.set("interrupt", interrupt)?;
+        }
+        let (rows, delay): (Option<Table>, Option<u32>) = render.call(ctx)?;
+        let Some(rows) = rows else {
+            return Ok(Default::default());
+        };
+        let mut actions = Vec::new();
+        let mut text = text::styled_text(rows, height, &mut actions)?;
+        if !text.lines.is_empty() {
+            text.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
+        }
+        self.scene.span_actions.insert(window, actions);
+        Ok(text)
+    }
+
     pub(super) fn projection(&self, window: PanelId) -> Result<(Table, Function)> {
         let api: Table = self
             .lua

@@ -727,19 +727,67 @@ fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
     screen.confirm(run);
     for width in [24, 60] {
         let (hits, lines) = screen.render(width);
+        let label = if width < 40 { "stop" } else { "interrupt" };
+        let y = lines.iter().position(|row| row.contains(label)).unwrap();
+        let row = &lines[y];
         let (target, _) = hits
             .targets
             .iter()
-            .find(|(_, cmd)| *cmd == Command::Interrupt(run))
+            .find(|(rect, cmd)| usize::from(rect.y) == y && matches!(cmd, Command::Activate(..)))
             .unwrap();
-        let row = &lines[usize::from(target.y)];
-        let label = if width < 40 { "stop" } else { "interrupt" };
+        assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
         let prefix: String = row.chars().take(usize::from(target.x)).collect();
         assert_eq!(prefix.trim().chars().count(), 1);
         assert!(prefix.ends_with(' '));
         assert!(row.trim_end().ends_with(label), "{row}");
         assert!(!lines.join("").contains("working"));
     }
+}
+
+#[test]
+fn footer_click_targets_the_displayed_turn_even_after_a_new_submission() {
+    let mut screen = projected_screen(
+        r#"
+        naive.transcript.footer = function(ctx)
+          return { { { text = "Cancel", on_click = ctx.interrupt } } }
+        end
+    "#,
+    );
+    let run = screen.start("First");
+    screen.confirm(run);
+    let (hits, lines) = screen.render(60);
+    let row = lines.iter().position(|row| row.trim() == "Cancel").unwrap();
+    let event = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 0,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    });
+    let click = input::command(&screen.app, &hits, &mut PendingKeys::default(), &event).unwrap();
+    let update = screen
+        .runtime
+        .update(&mut screen.app, Msg::Command(click.clone()));
+    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Interrupted),
+        }),
+    );
+    screen.start("Second");
+    let update = screen.runtime.update(&mut screen.app, Msg::Command(click));
+    assert_eq!(update.effect, Effect::None);
+}
+
+#[test]
+fn hiding_the_footer_keeps_the_interrupt_binding() {
+    let mut screen = projected_screen(r#"require("naive.defaults").setup { activity = false }"#);
+    let run = screen.start("Inspect");
+    let (hits, lines) = screen.render(60);
+    assert!(!lines.join("").contains("interrupt"));
+    assert!(hits.redraw_at.is_none());
+    assert_eq!(hits.interrupt, Some(Command::Interrupt(run)));
 }
 
 #[test]

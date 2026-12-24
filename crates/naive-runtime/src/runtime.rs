@@ -853,6 +853,11 @@ impl Runtime {
                 });
             }
             Effect::None
+        } else if let Some(spec) = pending.get::<Option<Table>>("interrupt")? {
+            app.dispatch(Command::Interrupt(naive_client::RunId {
+                session: session_id(app, spec.get("id")?)?,
+                index: spec.get("index")?,
+            }))
         } else if let Some(spec) = pending.get::<Option<Table>>("response")? {
             if window.is_some()
                 || draft.is_some()

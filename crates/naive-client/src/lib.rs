@@ -824,6 +824,14 @@ impl App {
         self.capabilities.get(self.backend(id))
     }
 
+    /// The active turn available to interrupt through a key or a click.
+    pub fn interrupt_target(&self) -> Option<RunId> {
+        let run = self.current()?.active_turn()?.id;
+        self.capabilities(run.session)
+            .is_none_or(|c| c.interrupt)
+            .then_some(run)
+    }
+
     /// The option values that the next prompt will use. Empty until the backend
     /// has connected.
     pub fn options(&self, id: SessionId) -> Vec<(&OptionSpec, &OptionChoice)> {
