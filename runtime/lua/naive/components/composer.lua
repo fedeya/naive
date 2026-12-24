@@ -1,4 +1,5 @@
 local conversation = require("naive.conversation")
+local engine = require("naive.defaults.completion")
 local side = require("naive.side")
 local ui = require("naive.ui")
 
@@ -10,6 +11,7 @@ return function(ctx, status)
   if not id then return nil end
   local session = ctx.session
   ---@cast session Naive.ActiveSession
+  local hint
   -- Keep permissions visible when other panes leave little room.
   ---@param width integer
   ---@return Naive.InputFooter
@@ -21,7 +23,8 @@ return function(ctx, status)
         fields[#fields + 1] = option.label or option.value
       end
     end
-    if #fields == 0 then return {} end
+    local left = hint and { ui.span(hint, "muted") } or nil
+    if #fields == 0 then return { left = left } end
     local first = #fields
     width = width - naive.str.width(fields[first])
     while first > 1 do
@@ -33,31 +36,16 @@ return function(ctx, status)
     for i = first + 1, #fields do
       right[#right + 1] = ui.span(" · " .. fields[i], "muted")
     end
-    return { right = right }
+    return { left = left, right = right }
   end
 
-  ---@param text string
-  ---@return Naive.Completion[]?
+  local suggest = engine:provider({ session = session, cwd = session.ready and session.cwd or session.root })
   local function complete(text)
-    if text:sub(1, 1) ~= "/" then return end
-    local items = naive.commands.complete(text:sub(2), session.options, true)
-    local naming = not text:find("%s")
-    local side_index
-    for i, item in ipairs(items) do
-      if item.text == "side" then
-        side_index = i
-        item.text = "side "
-        item.detail = "Open a side chat with an optional question"
-        item.run = nil
-      end
-      item.text = "/" .. item.text
-      if naming then item.label = "/" .. item.label end
-    end
-    if side_index and items[1].text ~= text then
-      local entry = table.remove(items, side_index)
-      table.insert(items, 1, entry)
-    end
-    return items
+    local matches
+    matches, hint = suggest(text)
+    local agent = side.mention(text)
+    if agent and not hint then hint = "@" .. agent .. " · background task" end
+    return matches
   end
 
   local top = ctx.height >= 12 and 1 or 0

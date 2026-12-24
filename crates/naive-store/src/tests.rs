@@ -757,7 +757,7 @@ async fn session_uuids_link_children_across_client_orders_promotion_and_deletion
     let parent = b.app.current().unwrap().id;
     let uuid = b.app.current().unwrap().uuid;
     assert_eq!(uuid.get_version_num(), 7);
-    b.app.create_child(parent, None, None);
+    b.app.create_child(parent, Default::default());
     let child = b.app.current().unwrap().id;
     let child_uuid = b.app.current().unwrap().uuid;
     assert_ne!(child_uuid, uuid);
@@ -776,7 +776,7 @@ async fn session_uuids_link_children_across_client_orders_promotion_and_deletion
     b.save().await;
     a.sync().await;
     assert_eq!(a.app.sessions()[2].parent, None);
-    b.app.create_child(parent, None, None);
+    b.app.create_child(parent, Default::default());
     let second = b.app.current().unwrap().uuid;
     b.edit(3, "keep me");
     b.save().await;

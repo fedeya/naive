@@ -1133,8 +1133,12 @@ impl Runtime {
             } else if let Some(parent) = open.get::<Option<usize>>("inherit")? {
                 app.create_child(
                     session_id(app, parent)?,
-                    open.get("prompt")?,
-                    open.get("consume")?,
+                    naive_client::ChildOptions {
+                        backend: open.get("backend")?,
+                        prompt: open.get("prompt")?,
+                        consume: open.get("consume")?,
+                        background: open.get("background")?,
+                    },
                 )
             } else {
                 let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {

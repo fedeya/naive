@@ -10,12 +10,34 @@ local function current()
   naive.notify("Open a session first")
 end
 
+---Only a registered agent at the start of the draft is a destination.
+---@param text string
+---@return string?, string?
+function M.mention(text)
+  local name, tail = text:match("^@(%S+)(.*)$")
+  if not name then return end
+  for _, backend in ipairs(naive.backends.list()) do
+    if name == backend then return name, (tail:gsub("^%s+", "")) end
+  end
+end
+
 local excerpt = require("naive.conversation").excerpt
 
 ---@param id Naive.SessionId
 ---@param text string
 ---@return boolean
 function M.submit(id, text)
+  local agent, task = M.mention(text)
+  if agent then
+    if task == "" then
+      naive.notify("Add a task after @" .. agent)
+    else
+      naive.sessions.create({
+        parent = id, backend = agent, background = true, prompt = task, consume = text,
+      })
+    end
+    return true
+  end
   if text ~= "/side" and not text:match("^/side%s") then return false end
   local question = text:sub(6):gsub("^%s+", "")
   if question ~= "" then

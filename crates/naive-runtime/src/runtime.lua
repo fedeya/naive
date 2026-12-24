@@ -425,12 +425,15 @@ function naive.sessions.create(opts)
   if opts.resource and not opts.tab and not opts.fresh then
     return request("open", { resource = opts.resource, split = opts.split })
   end
-  if not opts.cwd then
-    assert(parent and not (opts.project or opts.backend or opts.prepare), "expected a directory or a parent session")
-    return request("open", { inherit = parent, prompt = opts.prompt, consume = opts.consume })
-  end
-  assert(not (opts.prompt or opts.consume), "prompt and consume require an inherited directory")
   if opts.backend then check_backend(opts.backend) end
+  if not opts.cwd then
+    assert(parent and not (opts.project or opts.prepare), "expected a directory or a parent session")
+    return request("open", {
+      inherit = parent, backend = opts.backend, prompt = opts.prompt,
+      consume = opts.consume, background = opts.background,
+    })
+  end
+  assert(not (opts.prompt or opts.consume or opts.background), "prompt, consume and background require an inherited directory")
   request("open", { path = opts.cwd, create = true, parent = parent, project = opts.project, backend = opts.backend, prepare = opts.prepare })
 end
 

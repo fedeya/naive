@@ -1,4 +1,12 @@
 -- Run through the CLI so these checks exercise the real TUI and backend bridge.
+local function eventually(app, ready)
+  for _ = 1, 20 do
+    app:wait(10)
+    if ready() then return end
+  end
+  error(app:screen())
+end
+
 local a = naive.headless.new()
 local b = naive.headless.new({ width = 64, height = 16 })
 for _, app in ipairs({ a, b }) do
@@ -37,8 +45,7 @@ assert(ui:screen():find("Sessions"))
 ui:feed("<Esc>:lua naive.g.hide_sidebar = true<CR>")
 assert(not ui:screen():find("Sessions"))
 ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
-ui:wait(10)
-assert(ui:inspect().notice == "split")
+eventually(ui, function() return ui:inspect().notice == "split" end)
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
 
@@ -130,9 +137,10 @@ chat:lua([[
 chat:feed("<leader>agclaude<CR>")
 assert(chat:screen():find("Codex → Claude"), chat:screen())
 chat:feed("<leader>agcodex<CR>")
-chat:wait(10)
+eventually(chat, function()
+  return chat:lua("=table.concat(switches, ',')") == '"codex/claude,claude/codex"'
+end)
 assert(chat:lua("=submissions") == "0")
-assert(chat:lua("=table.concat(switches, ',')") == '"codex/claude,claude/codex"')
 chat:submit("One more check")
 chat:notify("reply", { session = 1, text = "Parser is ready" })
 chat:feed("<Esc><leader>agclaude<CR>")
@@ -373,3 +381,37 @@ assert(custom:screen():find("Active 30x19 / 2"), custom:screen())
 assert(not pane(custom, "Prompt") and pane(custom, "Terminal").bounds[2] == 1)
 custom:feed("<prefix>wz")
 assert(custom:screen():find("Active 60x19 / 1"), custom:screen())
+
+-- Completing a reference in a task must leave the parent turn running.
+local tasks = naive.headless.new()
+tasks:open("/work/example")
+tasks:submit("Keep working")
+tasks:lua([[
+  local system = naive.system
+  naive.system = function(argv, opts, done)
+    if argv[1] ~= "gh" then return system(argv, opts, done) end
+    done({ code = 0, stdout = '[{"number":2,"title":"Add tabs","url":"https://github.com/demo/app/pull/2"}]' })
+  end
+]])
+tasks:feed("<Esc>i")
+tasks:type("@")
+tasks:feed("<C-n>")
+assert(tasks:screen():find("▌ @codex", 1, true), tasks:screen())
+tasks:feed("<C-p>")
+assert(tasks:screen():find("▌ @claude", 1, true), tasks:screen())
+tasks:feed("<Tab>")
+tasks:type("Review")
+tasks:feed("<C-n>")
+tasks:type("#pr:2")
+eventually(tasks, function() return tasks:screen():find("Add tabs") end)
+tasks:feed("<Tab><CR>")
+assert(tasks:inspect().session == 1 and tasks:inspect().sessions == 2, tasks:screen())
+tasks:lua([[
+  local parent, child = table.unpack(naive.sessions.list())
+  assert(parent.busy and not parent.has_draft)
+  assert(child.busy and child.provider == "claude" and child.parent == parent.id)
+  assert(naive.sessions.turns(child.id)[1].prompt == "Review\nhttps://github.com/demo/app/pull/2 ")
+]])
+tasks:notify("reply", { session = 2, text = "Review complete" })
+tasks:notify("reply", { session = 1, text = "Parent complete" })
+assert(tasks:screen():find("Parent complete"))
