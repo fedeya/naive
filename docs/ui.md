@@ -207,6 +207,39 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 - `naive.ui.cursor()` returns the `list` key and item `id` under the cursor while a list has focus, so a shortcut can act on a row without opening it.
 - `naive.notify(text)` shows a message in the status line.
 
+### Notifications
+
+Use `naive.ui.toast(content, opts)` to show a short message without moving focus. The three newest notices stack at the top right. A completed agent turn shows a check mark and includes the session name for background turns. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
+
+A toast accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
+
+```lua
+local ui = naive.ui
+naive.commands.add("check", function()
+  local job = ui.toast("Checking files", { kind = "loading" })
+  local result = naive.system({ "git", "diff", "--check" })
+  if result.error or result.code ~= 0 then
+    job:update("Check failed", { kind = "error", duration = 6000 })
+    return
+  end
+  job:update(ui.column {
+    width = 22, height = 2,
+    ui.text("Check complete"),
+    ui.text({ { ui.span("No whitespace errors", "muted") } }),
+  }, { kind = "success" })
+end)
+```
+
+- `kind` selects `"info"` (default), `"success"`, `"error"` or `"loading"`. Loading animates until updated or closed. Other messages expire after 3500 ms. Set `duration` in milliseconds or use `0` to keep a message open.
+- Strings use one line up to 48 cells. A custom view uses its own dimensions or 32 × 1 cells. Pass `width` and `height` to set the content size. The host clips views to the available space.
+- `job:update(content, opts)` replaces the content and resets the options and timer. `job:close()` dismisses it. Further calls on a closed handle do nothing.
+
+#### Passive overlays
+
+Plugins can wrap or replace `naive.ui.overlays(ctx)` to draw notifications, key hints or other passive views. It receives the screen size in cells (`width`, `height`) and monotonic `elapsed_ms` since workspace startup. Return an array of `{ x, y, width, height, view }` entries in paint order, or nil to hide them. Coordinates start at zero and default to centered. A second result requests a redraw after that many milliseconds. When wrapping, preserve the earlier renderer's views and use the shorter pending delay.
+
+Overlays share the dialog layout and support rows, columns, text, frames, rules and images. They cannot contain input fields. They leave panel geometry and keyboard focus alone and block mouse input to covered cells. Click and scroll callbacks are ignored. Dialogs and completion menus hide overlays while their timers continue.
+
 ### Session stages
 
 A stage is any name you choose. The host saves it as `stage` and gives it no meaning. The bundled sidebar folds sessions whose stage is `settled`, and the bundled composer clears that stage when you send a prompt. A custom composer can do the same by calling `set_stage(id)` before `submit(id)`. This shortcut marks the current session for review.

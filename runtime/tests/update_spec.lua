@@ -1,5 +1,10 @@
 local t = require("test")
 
+local function progress()
+  local views, delay = naive.ui.overlays({ width = 100, height = 24, elapsed_ms = 0 })
+  return views[1].view[2].text, delay, #views
+end
+
 local function update(app, command)
   app:feed(":")
   app:filter(command or "update")
@@ -11,7 +16,6 @@ t.it("updates the executable checkout once and restarts only after building", fu
   naive.executable = "/work/naive app/target/release/naive"
   local calls, finish, restarted = {}, nil, false
   naive.restart = function(opts) t.eq(false, opts.force) restarted = true end
-  naive.notify = function() end
   naive.system = function(argv, opts)
     t.eq("/work/naive app", opts.cwd)
     calls[#calls + 1] = argv
@@ -20,38 +24,40 @@ t.it("updates the executable checkout once and restarts only after building", fu
   update(app)
   update(app)
   t.eq(1, #calls)
+  t.eq({ "Checking Naive", 90, 1 }, { progress() })
   finish({ code = 0, stdout = "## main...origin/main [behind 1]\n" })
+  t.eq({ "Updating Naive", 90, 1 }, { progress() })
   t.eq({ "git", "pull", "--ff-only", "--no-rebase", "--no-autostash", "origin", "main" }, calls[2])
   finish({ code = 0, stdout = "" })
+  t.eq({ "Building Naive", 90, 1 }, { progress() })
   t.eq({ "cargo", "build", "--locked", "--bin", "naive", "--target-dir", "target", "--release" }, calls[3])
   update(app, "update!")
   t.eq(3, #calls)
   t.eq(false, restarted)
   finish({ code = 0 })
   t.eq(true, restarted)
+  t.eq({ "Restarting Naive", nil, 1 }, { progress() })
 end)
 
 t.it("leaves other branches and local changes alone", function(app)
   naive.executable = "/src/target/debug/naive"
-  local status, notice
-  naive.notify = function(message) notice = message end
+  local status
   naive.system = function(argv)
     t.eq("status", argv[2])
     return { code = 0, stdout = status }
   end
   status = "## feature...origin/feature\n"
   update(app)
-  assert(notice:find("main branch"))
+  assert(progress():find("main branch"))
   status = "## main\n M Cargo.lock\n"
   update(app)
-  assert(notice:find("clean"))
+  assert(progress():find("clean"))
 end)
 
 t.it("keeps the workspace open on Git and Cargo failures and permits retry", function(app)
   naive.executable = "/src/target/debug/naive"
-  local fail, notice
+  local fail
   naive.restart = function() error("unexpected restart") end
-  naive.notify = function(message) notice = message end
   naive.system = function(argv)
     if argv[2] == fail then return { code = 1, stderr = "error: " .. fail } end
     return { code = 0, stdout = "## main\n" }
@@ -59,6 +65,8 @@ t.it("keeps the workspace open on Git and Cargo failures and permits retry", fun
   for _, step in ipairs({ "pull", "build" }) do
     fail = step
     update(app)
+    local notice, delay = progress()
+    t.eq(nil, delay)
     assert(notice:find("error: " .. step), notice)
   end
 end)

@@ -1660,3 +1660,34 @@ fn slash_menu_renders_clickable_rows_above_the_prompt() {
         Some(crate::completion::Action::Accept("/side "))
     ));
 }
+
+#[tokio::test]
+async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
+    let panels = tui.hits.panels.clone();
+    let focus = app.panel();
+    runtime
+        .run_action(
+            &mut app,
+            "naive.eval",
+            "run",
+            r#"
+        naive.ui.overlays = function()
+          return { { x = 0, y = 1, width = 24, height = 1, view = naive.ui.text("Hint") } }
+        end
+    "#,
+        )
+        .unwrap();
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(panels, tui.hits.panels);
+    assert_eq!(tui.hits.passive, [Rect::new(0, 1, 24, 1)]);
+    send(Event::Mouse(MouseEvent {
+        column: 5,
+        row: 1,
+        kind: MouseEventKind::Down(MouseButton::Left),
+        modifiers: KeyModifiers::NONE,
+    }));
+    send(Event::Key(KeyEvent::from(KeyCode::Char('i'))));
+    assert_eq!(tui.next_command(&mut app).await, Some(Command::Insert));
+    assert_eq!(app.panel(), focus);
+}

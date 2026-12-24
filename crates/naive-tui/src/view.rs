@@ -123,7 +123,13 @@ fn draw_dialog(
     // Lua can fail to draw the dialog, which closes it.
     let float = app.float()?;
     dim_background(palette, frame.buffer_mut(), area, appearance.inactive_dim);
-    Some(crate::float::draw(frame, float, &view, editors, palette))
+    Some(crate::float::draw(
+        frame,
+        Some(float),
+        &view,
+        editors,
+        palette,
+    ))
 }
 
 /// Paint above the finished frame without adding a focus target or resizing a PTY.
@@ -325,8 +331,7 @@ fn styled_text(
     text: &naive_ui::StyledText,
 ) {
     if let Some(delay) = text.redraw_after {
-        let next = tokio::time::Instant::now() + delay;
-        hits.redraw_at = Some(hits.redraw_at.map_or(next, |old| old.min(next)));
+        hits.redraw_after(delay);
     }
     let mut index = 0;
     for (line, row) in text.lines.iter().zip(area.rows()) {

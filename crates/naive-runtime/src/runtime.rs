@@ -43,6 +43,7 @@ struct Timer {
 
 pub struct Runtime {
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
+    pub(crate) started: Instant,
     pub(crate) theme: std::rc::Rc<naive_ui::Theme>,
     pub(crate) lua: Lua,
     pub(crate) scene: Scene,
@@ -301,6 +302,7 @@ impl Runtime {
         lua.load("require('naive.defaults').setup()").exec()?;
         Ok(Self {
             modal,
+            started: Instant::now(),
             scene: Scene::default(),
             theme: Default::default(),
             lua,

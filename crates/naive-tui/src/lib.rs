@@ -283,6 +283,22 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
+            if self.hits.dialog.is_none() && self.hits.completion.is_none() {
+                let area = frame.area();
+                let (views, delay) = workspace.overlays(app, area.width, area.height);
+                if let Some(delay) = delay {
+                    self.hits.redraw_after(delay);
+                }
+                let palette = palette::Palette(workspace.theme());
+                for view in views {
+                    let overlay = float::draw(frame, None, &view, &mut self.editors, &palette);
+                    self.hits.passive.push(overlay.area);
+                    self.hits
+                        .graphics
+                        .retain(|strip| !strip.area.intersects(overlay.area));
+                    self.hits.graphics.extend(overlay.graphics);
+                }
+            }
             if self.preview_at.is_none() && !self.pending.prefix().is_empty() {
                 self.hits.overlay = view::key_preview(
                     frame,
@@ -472,6 +488,15 @@ impl Tui {
                     self.cancel_prefix();
                     return None;
                 }
+                continue;
+            }
+            if let Event::Mouse(mouse) = &event
+                && self
+                    .hits
+                    .passive
+                    .iter()
+                    .any(|area| area.contains((mouse.column, mouse.row).into()))
+            {
                 continue;
             }
             match self.global_input(app, &event) {

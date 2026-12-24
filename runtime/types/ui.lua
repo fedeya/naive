@@ -244,7 +244,22 @@
 ---@field backgrounds table<string, string> Named background colors in #RRGGBB.
 ---@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
 
+---@class Naive.ToastOptions: Naive.Size
+---@field kind? "info"|"loading"|"success"|"error"
+---@field duration? integer Milliseconds until dismissal. Zero keeps the toast open.
+
+---@class Naive.Toast
+---@field update fun(self: Naive.Toast, content: string|Naive.Node, opts?: Naive.ToastOptions)
+---@field close fun(self: Naive.Toast)
+
+---@class Naive.OverlayContext
+---@field width integer
+---@field height integer
+---@field elapsed_ms integer Monotonic time since workspace startup.
+
 ---@class Naive.UI
+---@field overlays? fun(ctx: Naive.OverlayContext): Naive.FloatView[]?, integer? Passive views and optional redraw delay in milliseconds.
+---@field toast fun(content: string|Naive.Node, opts?: Naive.ToastOptions): Naive.Toast
 ---@field compose Naive.Root
 ---@field terminal_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field theme Naive.Theme

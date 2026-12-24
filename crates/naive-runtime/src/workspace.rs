@@ -596,6 +596,24 @@ impl Workspace for Runtime {
             })
     }
 
+    fn overlays(
+        &self,
+        app: &mut App,
+        width: u16,
+        height: u16,
+    ) -> (Vec<FloatView>, Option<std::time::Duration>) {
+        crate::float::overlays(
+            &self.lua,
+            width,
+            height,
+            self.started.elapsed().as_millis() as u64,
+        )
+        .unwrap_or_else(|error| {
+            app.notify(format!("Lua · {error}"));
+            Default::default()
+        })
+    }
+
     fn key_preview(
         &self,
         app: &App,

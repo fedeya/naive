@@ -196,6 +196,7 @@ assert(sounds:lua("=#played") == "1")
 sounds:notify("reply", { session = 1, text = "Done" })
 sounds:wait(20)
 assert(sounds:lua("=#played == 2 and played[1] ~= played[2]") == "true")
+assert(sounds:screen():find("Agent finished · review", 1, true), sounds:screen())
 sounds:submit("fail")
 sounds:notify("error", { session = 2, text = "Failed" })
 sounds:wait(20)
@@ -344,3 +345,28 @@ assert(custom:screen():find("Active 30x19 / 2"), custom:screen())
 assert(not pane(custom, "Prompt") and pane(custom, "Terminal").bounds[2] == 1)
 custom:feed("<prefix>wz")
 assert(custom:screen():find("Active 60x19 / 1"), custom:screen())
+
+-- Passive notifications leave the editor focused.
+local alerts = naive.headless.new({ width = 80, height = 20 })
+alerts:open("/work/alpha")
+alerts:submit("Review")
+alerts:notify("reply", { session = 1, text = "Ready" })
+alerts:wait(30)
+assert(alerts:screen():find("✓ Agent finished", 1, true), alerts:screen())
+alerts:feed("<Esc>i")
+local focus = alerts:inspect().focused
+alerts:lua([[
+  local ui = naive.ui
+  progress = ui.toast(ui.column {
+    height = 2, ui.text("Indexing"), ui.text({ { ui.span("3 files", "muted") } }),
+  }, { width = 15, kind = "loading" })
+]])
+assert(alerts:screen():find("Indexing") and alerts:screen():find("3 files"))
+alerts:type("draft")
+assert(alerts:inspect().focused == focus and alerts:screen():find("draft"))
+alerts:resize(32, 10)
+assert(alerts:screen():find("Indexing"))
+alerts:lua('progress:update("Indexed", { kind = "success", duration = 100 })')
+assert(alerts:screen():find("✓ Indexed", 1, true))
+alerts:wait(150)
+assert(not alerts:screen():find("Indexed"))

@@ -2,6 +2,7 @@ local ui = require("naive.ui")
 local layout = require("naive.defaults.layout")
 local M = {}
 require("naive.handoff")
+require("naive.notifications")
 
 ---@param opts? Naive.Components
 function M.setup(opts)

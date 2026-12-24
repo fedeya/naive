@@ -105,41 +105,86 @@ impl FloatSpec {
         ctx.set("text", float.text.as_str())?;
         ctx.set("mode", mode_name(float.mode))?;
         let spec: Table = lend(lua, lent, app, || self.render.call(ctx))?;
-        let size =
-            |key, limit: u16| -> Result<u16> { Ok(spec.get::<u16>(key)?.clamp(3, limit.max(3))) };
-        let (columns, rows) = (size("width", width)?, size("height", height)?);
-        let place = |key, room: u16| -> Result<u16> {
-            Ok(spec.get::<Option<u16>>(key)?.unwrap_or(room / 2).min(room))
-        };
-        let bounds = Bounds {
-            x: place("x", width.saturating_sub(columns))?,
-            y: place("y", height.saturating_sub(rows))?,
-            width: columns,
-            height: rows,
-        };
-        let mut targets = Vec::new();
-        let mut fields = 0;
-        let tree = parse(spec.get("view")?, rows, &mut targets, &mut fields, 0)?;
-        if fields > 1 {
-            return Err(Error::runtime("A float can only have one text field"));
-        }
-        let mut views = Vec::new();
-        self.targets.clear();
-        for ((node, target), mut area) in tree.layout(columns, rows).map_err(Error::external)? {
-            // A view that does not fit is hidden instead of spilling out.
-            if area.x >= columns || area.y >= rows {
-                area = Bounds::default();
-            }
-            area.width = area.width.min(columns - area.x);
-            area.height = area.height.min(rows - area.y);
-            area.x += bounds.x;
-            area.y += bounds.y;
-            self.targets
-                .push(target.map_or_else(Target::default, |i| std::mem::take(&mut targets[i])));
-            views.push((area, node));
-        }
-        Ok(Some(FloatView { bounds, views }))
+        layout(spec, width, height, Some(&mut self.targets)).map(Some)
     }
+}
+
+pub(crate) fn overlays(
+    lua: &Lua,
+    width: u16,
+    height: u16,
+    elapsed_ms: u64,
+) -> Result<(Vec<FloatView>, Option<std::time::Duration>)> {
+    let ui = lua.globals().get::<Table>("naive")?.get::<Table>("ui")?;
+    let Some(render) = ui.get::<Option<Function>>("overlays")? else {
+        return Ok((vec![], None));
+    };
+    let ctx = lua.create_table()?;
+    ctx.set("width", width)?;
+    ctx.set("height", height)?;
+    ctx.set("elapsed_ms", elapsed_ms)?;
+    let (specs, delay): (Option<Table>, Option<u32>) = render.call(ctx)?;
+    let Some(specs) = specs else {
+        return Ok((vec![], None));
+    };
+    let views = specs
+        .sequence_values::<Table>()
+        .map(|spec| layout(spec?, width, height, None))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((
+        views,
+        delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into())),
+    ))
+}
+
+fn layout(
+    spec: Table,
+    width: u16,
+    height: u16,
+    mut handlers: Option<&mut Vec<Target>>,
+) -> Result<FloatView> {
+    let passive = handlers.is_none();
+    let min = if passive { 1 } else { 3 };
+    let size =
+        |key, limit: u16| -> Result<u16> { Ok(spec.get::<u16>(key)?.clamp(min, limit.max(min))) };
+    let (columns, rows) = (size("width", width)?, size("height", height)?);
+    let place = |key, room: u16| -> Result<u16> {
+        Ok(spec.get::<Option<u16>>(key)?.unwrap_or(room / 2).min(room))
+    };
+    let bounds = Bounds {
+        x: place("x", width.saturating_sub(columns))?,
+        y: place("y", height.saturating_sub(rows))?,
+        width: columns,
+        height: rows,
+    };
+    let mut targets = Vec::new();
+    let mut fields = 0;
+    let tree = parse(spec.get("view")?, rows, &mut targets, &mut fields, 0)?;
+    if fields > 1 {
+        return Err(Error::runtime("A float can only have one text field"));
+    }
+    if passive && fields != 0 {
+        return Err(Error::runtime("Overlays cannot contain input fields"));
+    }
+    let mut views = Vec::new();
+    if let Some(list) = &mut handlers {
+        list.clear();
+    }
+    for ((node, target), mut area) in tree.layout(columns, rows).map_err(Error::external)? {
+        // A view that does not fit is hidden instead of spilling out.
+        if area.x >= columns || area.y >= rows {
+            area = Bounds::default();
+        }
+        area.width = area.width.min(columns - area.x);
+        area.height = area.height.min(rows - area.y);
+        area.x += bounds.x;
+        area.y += bounds.y;
+        if let Some(list) = &mut handlers {
+            list.push(target.map_or_else(Target::default, |i| std::mem::take(&mut targets[i])));
+        }
+        views.push((area, node));
+    }
+    Ok(FloatView { bounds, views })
 }
 
 type Leaf = (FloatNode, Option<usize>);

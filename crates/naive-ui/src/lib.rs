@@ -61,6 +61,14 @@ pub trait Workspace {
     /// The dialog above the workspace. An invalid one closes itself.
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView>;
 
+    /// Passive views in paint order and an optional delay until the next frame.
+    fn overlays(
+        &self,
+        app: &mut App,
+        width: u16,
+        height: u16,
+    ) -> (Vec<FloatView>, Option<std::time::Duration>);
+
     /// None selects the shared identity layout. A new token invalidates cached turns.
     fn transcript_view(&self, window: PanelId) -> Option<u64>;
 
