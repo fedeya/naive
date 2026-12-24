@@ -34,6 +34,7 @@ pub struct Vim {
     replaying: bool,
     command: Option<Command>,
     copied: bool,
+    copy_register: Option<char>,
     find: Option<(char, char)>,
     replacing: bool,
     changes: replay::Changes,
@@ -43,6 +44,13 @@ pub struct Vim {
     register_kind: Kind,
     top: usize,
     completion: usize,
+}
+
+fn boundary_at_or_after(s: &str, offset: usize) -> usize {
+    s.grapheme_indices(true)
+        .map(|(i, _)| i)
+        .find(|&i| i >= offset)
+        .unwrap_or(s.len())
 }
 
 fn prev(s: &str, i: usize) -> usize {
@@ -131,15 +139,20 @@ impl Vim {
             crate::completion::Action::Select(index) => self.completion = index,
             crate::completion::Action::Accept(text) if text != self.state.text => {
                 // Undo should recover the prefix that opened the menu.
-                self.inserting = false;
-                self.block_insert = None;
-                self.replacing = false;
-                self.replace(0, self.state.text.len(), text, false);
+                self.replace_draft(text);
                 return Some(self.state.text.clone());
             }
             _ => {}
         }
         None
+    }
+
+    pub(super) fn replace_draft(&mut self, text: &str) {
+        self.cancel();
+        self.inserting = false;
+        self.block_insert = None;
+        self.replacing = false;
+        self.replace(0, self.state.text.len(), text, false);
     }
 
     pub fn visual(&self) -> bool {
@@ -174,7 +187,7 @@ impl Vim {
     fn replace(&mut self, from: usize, to: usize, text: &str, insert: bool) {
         self.changes.edited |= &self.state.text[from..to] != text;
         if !self.inserting {
-            if self.undo.len() == 100 {
+            if self.undo.len() == naive_client::UNDO_LIMIT {
                 self.undo.remove(0);
             }
             self.undo.push(self.state.clone());
@@ -186,11 +199,7 @@ impl Vim {
         s.replace_range(from..to, text);
         let after = from + text.len();
         // Splicing can join a combining mark or a ZWJ sequence across the edit.
-        self.state.at = s
-            .grapheme_indices(true)
-            .map(|(i, _)| i)
-            .find(|&i| i >= after)
-            .unwrap_or(s.len());
+        self.state.at = boundary_at_or_after(s, after);
     }
 
     /// Waiting for a motion or selecting, so the next key belongs to the editor.
@@ -258,8 +267,10 @@ impl Vim {
         let editing = self.press(insert, false, event)?;
         if self.state.text.contains('\n') {
             // Put after dd adds a line in a draft. Here it stays on the only one.
+            let removed = self.state.text[..self.state.at].matches('\n').count();
             self.state.text.retain(|c| c != '\n');
-            self.state.at = normal(&self.state.text, self.state.at.min(self.state.text.len()));
+            let at = boundary_at_or_after(&self.state.text, self.state.at - removed);
+            self.state.at = normal(&self.state.text, at);
         }
         if editing == insert && self.state.text == float.text {
             return Some(Edit::Cursor);
@@ -438,6 +449,8 @@ impl Vim {
                 return Some(false);
             }
         };
+        self.copied = false;
+        self.copy_register = cmd.register;
         if let Some(session) = self.session
             && !self.replaying
         {
@@ -464,7 +477,6 @@ impl Vim {
                     }
                 }
             }
-            self.copied = false;
             let result = self.execute(&cmd).or(Some(false));
             if self.copied {
                 let kind = match self.register_kind {
@@ -478,7 +490,7 @@ impl Vim {
                 };
                 if matches!(cmd.action, Op::Operator | Op::Callback) {
                     self.command = Some(Command::Modal(cmd, Some(value)));
-                } else if let Err(error) = grammar.write(cmd.register, value, session) {
+                } else if let Err(error) = grammar.write(self.copy_register, value, session) {
                     self.command = Some(Command::ModalError(error));
                 }
             }
@@ -1123,6 +1135,15 @@ mod tests {
         assert_eq!(editor.text(), "ab\nab\nab");
         editor.keys("u");
         assert_eq!(editor.text(), "ab");
+    }
+
+    #[test]
+    fn repeated_delete_updates_the_original_shared_register() {
+        for keys in ["abc\x1b0x.p", "abc\x1b0\"ax.\"ap"] {
+            let mut editor = Editor::new();
+            editor.keys(keys);
+            assert_eq!(editor.text(), "cb");
+        }
     }
 
     #[test]

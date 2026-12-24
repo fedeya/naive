@@ -27,7 +27,16 @@ impl Editors {
     pub fn vim(&mut self, app: &App) -> Option<&mut Vim> {
         let session = app.current()?;
         let editor = self.modal.entry(session.id).or_default();
-        editor.sync(&session.draft);
+        let edits = app.take_draft_edits(session);
+        if let Some((initial, rest)) = edits.split_first() {
+            editor.sync(initial);
+            for text in rest {
+                editor.replace_draft(text);
+            }
+            editor.replace_draft(&session.draft);
+        } else {
+            editor.sync(&session.draft);
+        }
         Some(editor)
     }
 

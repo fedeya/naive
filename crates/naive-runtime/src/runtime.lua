@@ -349,9 +349,10 @@ end
 
 ---@param id Naive.SessionId
 ---@param text string
-function naive.sessions.set_draft(id, text)
+---@param opts? {undo?: boolean}
+function naive.sessions.set_draft(id, text, opts)
   assert(type(text) == "string", "expected draft text")
-  request("draft", { id = session_id(id), text = text })
+  request("draft", { id = session_id(id), text = text, undo = opts and opts.undo })
 end
 
 ---@param id string

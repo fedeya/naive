@@ -68,6 +68,8 @@ impl Vim {
             self.replace(0, self.state.text.len(), &trial.state.text, false);
             self.changes.edited = false;
             self.state.at = trial.state.at;
+            self.copied = trial.copied;
+            self.copy_register = trial.copy_register;
             self.register = trial.register;
             self.register_kind = trial.register_kind;
         }

@@ -249,12 +249,18 @@ mod tests {
     use mlua::Lua;
     use naive_client::modal::feed;
 
-    #[test]
-    fn grammar_accepts_an_alternate_vocabulary_and_keeps_prefixes_per_stream() -> Result<()> {
-        let lua = Lua::new();
-        let spec = lua
-            .load(
-                r#"
+    struct Fixture {
+        lua: Lua,
+        spec: Table,
+        bindings: Bindings,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Self> {
+            let lua = Lua::new();
+            let spec = lua
+                .load(
+                    r#"
             return {
                 operators = { ["λ"] = "yank" },
                 normal = { s = "block" },
@@ -264,15 +270,30 @@ mod tests {
                 objects = { ix = function() error("reader ran during parsing") end },
             }
         "#,
-            )
-            .eval()?;
-        let parser = Parser {
-            lua: &lua,
-            bindings: &Bindings::default(),
-            scope: Scope::Draft,
-            spec: &spec,
-            hints: None,
-        };
+                )
+                .eval()?;
+            Ok(Self {
+                lua,
+                spec,
+                bindings: Bindings::default(),
+            })
+        }
+
+        fn parser(&self) -> Parser<'_> {
+            Parser {
+                lua: &self.lua,
+                bindings: &self.bindings,
+                scope: Scope::Draft,
+                spec: &self.spec,
+                hints: None,
+            }
+        }
+    }
+
+    #[test]
+    fn streams_isolate_prefixes_and_compose_register_operator_and_counts() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let parser = fixture.parser();
         let parse = |keys: &str| parser.resolve(keys, Mode::Normal);
         let mut a = String::new();
         let mut b = String::new();
@@ -296,23 +317,70 @@ mod tests {
             (Some('a'), 6, Some('λ'))
         );
         assert!(a.is_empty() && b.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn visual_bindings_toggle_or_switch_shape() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let parser = fixture.parser();
         let block = Mode::Visual(Shape::Block);
         assert_eq!(parser.resolve("s", block)?.unwrap().action, Op::End);
         assert_eq!(
             parser.resolve("l", block)?.unwrap().action,
             Op::Begin(Shape::Line)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn zero_motion_and_unicode_argument_survive_an_operator() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let parser = fixture.parser();
+        let parse = |keys: &str| parser.resolve(keys, Mode::Normal);
         assert_eq!(
             parse("λ0")?.unwrap().target,
             Target::Primitive("start".into())
         );
         assert_eq!(parse("λf界")?.unwrap().argument, Some('界'));
+        Ok(())
+    }
+
+    #[test]
+    fn large_counts_saturate_before_and_after_multiplication() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let parser = fixture.parser();
+        let parse = |keys: &str| parser.resolve(keys, Mode::Normal);
         assert_eq!(
             parse("999999999999999999999λ999λ")?.unwrap().count,
             MAX_COUNT
         );
+        Ok(())
+    }
+
+    #[test]
+    fn escape_cancels_a_prefix_before_exiting_visual_mode() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let parser = fixture.parser();
+        let parse = |keys: &str| parser.resolve(keys, Mode::Normal);
+        let block = Mode::Visual(Shape::Block);
+        assert_eq!(parser.resolve("i\x1b", block)?.unwrap().action, Op::Ignore);
         assert_eq!(parse("λi\x1b")?.unwrap().action, Op::Ignore);
         assert_eq!(parser.resolve("\x1b", block)?.unwrap().action, Op::Cancel);
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_unclaimed_first_key_falls_through() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let parser = fixture.parser();
+        let parse = |keys: &str| parser.resolve(keys, Mode::Normal);
+        let mut prefix = String::new();
+        assert!(feed(&mut prefix, '?', parse)?.is_none());
+        feed(&mut prefix, 'λ', parse)?;
+        assert_eq!(feed(&mut prefix, '?', parse)?.unwrap().action, Op::Ignore);
+        assert!(prefix.is_empty());
+        assert!(feed(&mut prefix, '?', parse)?.is_none());
         Ok(())
     }
 }

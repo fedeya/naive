@@ -41,7 +41,7 @@
 ---@field register? string
 
 ---@class Naive.ModalSpec
----@field position fun(): integer?, integer?, integer?
+---@field position fun(): integer?, integer?, integer?, integer?
 ---@field select fun(cursor: integer, anchor?: integer)
 ---@field read fun(first: integer, last: integer): Naive.Object?
 ---@field put? fun(value: Naive.Object, before: boolean, count: integer)
@@ -171,7 +171,7 @@
 ---@field follow_up fun(id: Naive.SessionId, text: string) Send without changing focus or draft. Requires a loaded, idle conversation.
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
----@field set_draft fun(id: Naive.SessionId, text: string)
+---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
 ---@field options fun(): Naive.SessionOption[] Options of the active session.
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 

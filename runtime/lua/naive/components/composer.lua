@@ -87,7 +87,7 @@ return function(ctx, status)
           return "consume"
         end
         if text == "/set" or text:match("^/set%s") then
-          if first then naive.sessions.set_draft(id, "/" .. first.text)
+          if first then naive.sessions.set_draft(id, "/" .. first.text, { undo = true })
           else naive.notify(reason or "Unknown session option") end
           return
         end

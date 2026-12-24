@@ -2,13 +2,15 @@
 use super::{Bindings, Parser, Position, Scope, checked_range, letter};
 use mlua::{Function, Lua, Result, Table};
 use naive_client::modal::{self, ModalAction, Mode, Op, Target};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Default)]
 struct Stream {
     prefix: String,
     mode: Mode,
     last_put: Option<ModalAction>,
+    // A workspace adapter can serve multiple windows with independent selections.
+    selected_objects: HashMap<Option<usize>, String>,
 }
 
 pub(super) struct Indexed {
@@ -28,20 +30,30 @@ impl Indexed {
         })
     }
 
-    fn position(&self) -> Result<Option<Position>> {
-        let (cursor, anchor, size): (Option<usize>, Option<usize>, Option<usize>) =
-            self.spec.get::<Function>("position")?.call(())?;
+    fn position(&self) -> Result<Option<(Position, Option<usize>)>> {
+        let (cursor, anchor, size, view) = self.spec.get::<Function>("position")?.call::<(
+            Option<usize>,
+            Option<usize>,
+            Option<usize>,
+            Option<usize>,
+        )>(())?;
         let (Some(cursor), Some(size)) = (cursor, size) else {
             return Ok(None);
         };
         if size == 0 {
             return Ok(None);
         }
-        Ok(Some(Position {
-            cursor: cursor.clamp(1, size),
-            anchor: anchor.map(|a| a.clamp(1, size)),
-            size,
-        }))
+        if anchor.is_none() {
+            self.stream.borrow_mut().selected_objects.remove(&view);
+        }
+        Ok(Some((
+            Position {
+                cursor: cursor.clamp(1, size),
+                anchor: anchor.map(|a| a.clamp(1, size)),
+                size,
+            },
+            view,
+        )))
     }
 
     fn select(&self, cursor: usize, anchor: Option<usize>) -> Result<()> {
@@ -53,7 +65,7 @@ impl Indexed {
             return Ok(Mode::OperatorPending);
         }
         Ok(Mode::indexed(
-            self.position()?.is_some_and(|p| p.anchor.is_some()),
+            self.position()?.is_some_and(|(p, _)| p.anchor.is_some()),
         ))
     }
 
@@ -90,7 +102,7 @@ impl Indexed {
     }
 
     fn feed(&self, lua: &Lua, key: char) -> Result<(bool, Option<Function>)> {
-        let mode = Mode::indexed(self.position()?.is_some_and(|p| p.anchor.is_some()));
+        let mode = Mode::indexed(self.position()?.is_some_and(|(p, _)| p.anchor.is_some()));
         let parser = Parser {
             lua,
             bindings: &self.bindings,
@@ -143,7 +155,7 @@ impl Indexed {
             }
             _ => {}
         }
-        let Some(pos) = self.position()? else {
+        let Some((pos, view)) = self.position()? else {
             return self.spec.get("empty");
         };
         let Position {
@@ -151,11 +163,26 @@ impl Indexed {
             anchor,
             size,
         } = pos;
+        if cmd.target == Target::Selection
+            && let Some(key) = self.stream.borrow().selected_objects.get(&view)
+        {
+            cmd.target = Target::Object(key.clone());
+        }
         let count = cmd.count.max(1);
         let end = cursor.saturating_add(count - 1).min(size);
+        let set_selection = |cursor, anchor, object| {
+            self.select(cursor, anchor)?;
+            let mut stream = self.stream.borrow_mut();
+            if let Some(key) = object {
+                stream.selected_objects.insert(view, key);
+            } else {
+                stream.selected_objects.remove(&view);
+            }
+            Ok(None)
+        };
         match cmd.action {
-            Op::Cancel | Op::End => return self.select(cursor, None).map(|_| None),
-            Op::Begin(_) => return self.select(end, Some(cursor)).map(|_| None),
+            Op::Cancel | Op::End => return set_selection(cursor, None, None),
+            Op::Begin(_) => return set_selection(end, Some(cursor), None),
             Op::Swap => {
                 return self
                     .select(anchor.unwrap_or(cursor), Some(cursor))
@@ -168,7 +195,7 @@ impl Indexed {
                 return Ok(None);
             };
             if cmd.action == Op::Select {
-                return self.select(b, Some(a)).map(|_| None);
+                return set_selection(b, Some(a), None);
             }
             (a, b)
         } else {
@@ -200,10 +227,14 @@ impl Indexed {
             let first = value.get::<Option<usize>>("first")?.unwrap_or(a);
             let last = value.get::<Option<usize>>("last")?.unwrap_or(b);
             checked_range((Some(first), Some(last)), size)?;
-            return self.select(last, Some(first)).map(|_| None);
+            let object = match cmd.target {
+                Target::Object(key) => Some(key),
+                _ => None,
+            };
+            return set_selection(last, Some(first), object);
         }
         if anchor.is_some() {
-            self.select(a, None)?;
+            set_selection(a, None, None)?;
         }
         match cmd.action {
             Op::Yank => {

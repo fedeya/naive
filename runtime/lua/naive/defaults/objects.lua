@@ -48,7 +48,7 @@ function spec.put(value, before, count)
   if draft ~= "" then
     text = before and text .. "\n\n" .. draft or draft .. "\n\n" .. text
   end
-  naive.sessions.set_draft(id, text)
+  naive.sessions.set_draft(id, text, { undo = true })
 end
 
 map("n", "<leader>yP", function() modal.workspace:feed("P") end, { desc = "Prepend to draft" })

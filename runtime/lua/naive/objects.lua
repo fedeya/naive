@@ -19,7 +19,7 @@ function spec.position()
   local last = naive.sessions.turns(id, { last = 1, items = 0 })
   if not last or not last[1] then return end
   local view = naive.windows.current() or {}
-  return view.cursor or view.anchor_turn or last[1].index, view.selection_start, last[1].index
+  return view.cursor or view.anchor_turn or last[1].index, view.selection_start, last[1].index, view.id
 end
 spec.select = naive.windows.set_turn
 

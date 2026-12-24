@@ -1007,7 +1007,11 @@ impl Runtime {
                         .get::<String>("text")?
                         .replace("\r\n", "\n")
                         .replace(|c: char| c.is_control() && !(multiline && c == '\n'), " ");
-                    app.dispatch(Command::SetDraft { session, text })
+                    if multiline && draft.get::<bool>("undo")? {
+                        app.edit_draft(session, text)
+                    } else {
+                        app.dispatch(Command::SetDraft { session, text })
+                    }
                 }
             }
         } else if let Some(id) = focus {

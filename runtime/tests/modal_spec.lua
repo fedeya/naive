@@ -102,3 +102,29 @@ t.it("keeps default units, named objects and motions independent", function()
   view:feed("y")
   t.eq("default", modal.get().text)
 end)
+
+t.it("keeps named Visual objects separate across windows of one adapter", function()
+  local id, anchors = 1, {}
+  local view = modal.new {
+    position = function() return 1, anchors[id], 1, id end,
+    select = function(_, anchor) anchors[id] = anchor end,
+    read = function() return { kind = "row", text = "whole" } end,
+    objects = {
+      ip = function() return { kind = "part", text = "part" } end,
+    },
+  }
+  local function feed(keys)
+    for key in keys:gmatch(".") do assert(view:feed(key)) end
+  end
+  feed("vip")
+  id = 2
+  feed("vy")
+  t.eq("whole", modal.get().text)
+  id = 1
+  feed("y")
+  t.eq("part", modal.get().text)
+  feed("vip")
+  view:feed("<Esc>")
+  feed("vy")
+  t.eq("whole", modal.get().text)
+end)

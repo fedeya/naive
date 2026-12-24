@@ -1747,6 +1747,10 @@ pub(super) mod tests {
         send(&mut app, "ddpA2\x1bo");
         let text = &app.float().unwrap().text;
         assert!(!text.contains('\n') && text.ends_with('2'), "{text:?}");
+        send(&mut app, "cc🍊test\x1bVyp");
+        assert_eq!(app.float().unwrap().text, "🍊test🍊test");
+        send(&mut app, "ddp");
+        assert_eq!(app.float().unwrap().text, "🍊test🍊test");
         send(&mut app, "ddggjj\r");
         assert_eq!(app.notice(), Some("chose Item 3"));
     }
