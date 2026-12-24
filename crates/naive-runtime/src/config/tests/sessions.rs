@@ -789,7 +789,8 @@ fn worktree() -> (Runtime, App) {
     let mut state = app.saved_state();
     state.sessions[0].project = Some("/work/project".into());
     let (mut app, first) = App::restore(state);
-    let mut runtime = parse("").unwrap().runtime;
+    // This fixture drives the GitHub timer and its process requests in order.
+    let mut runtime = parse("naive.g.statusline_git = false").unwrap().runtime;
     run(&mut runtime, &mut app, first);
     history(&mut runtime, &mut app, 1, "hello", "hi");
     (runtime, app)

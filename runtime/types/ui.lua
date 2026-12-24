@@ -34,6 +34,7 @@
 ---@field height integer
 
 ---@class Naive.Node: Naive.Size
+---@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
 ---@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
@@ -142,7 +143,7 @@
 ---@field sidebar? Naive.Component|false
 ---@field transcript? Naive.Component|false
 ---@field requests? Naive.Component|false
----@field composer? Naive.Component|false
+---@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
 ---@field statusline? Naive.Component|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false

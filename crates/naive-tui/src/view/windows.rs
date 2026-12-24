@@ -916,7 +916,7 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     screen.keys("v");
     screen.keys("[t");
     let (_, lines) = screen.render(120);
-    assert!(lines.last().unwrap().trim_end().ends_with("turns 1–2"));
+    assert!(lines.last().unwrap().contains("turns 1–2"));
     assert!(!lines[0].contains("Transcript"));
     screen.keys(" wv");
     let right = screen.app.panel();

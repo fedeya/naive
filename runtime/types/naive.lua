@@ -10,6 +10,8 @@
 
 ---@class Naive.Settings
 ---@field mcp? boolean Expose Naive tools to agent sessions.
+---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
+---@field statusline_git? boolean Show the Git branch and unstaged line counts.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string Printable character for <leader> in normal mode.
