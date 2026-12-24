@@ -47,7 +47,11 @@ Each split uses its own rectangle and reserves the last row for a control bar. A
 
 ## Review a Git diff
 
-Press `<leader>gd` or run `:diff` to open a colorized `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files. Use `j` and `k` to scroll in `less`, `/` to search and `q` to close. To see newer changes, quit with `q` and open the diff again.
+Press `<leader>gd` or run `:diff` to open a colorized `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files.
+
+Run `:diff main` to review changes since your branch diverged from `main`. This includes committed, staged and unstaged changes to tracked files. You can also use another branch, a remote-tracking branch like `origin/main`, a tag or a commit.
+
+Use `j` and `k` to scroll in `less`, `/` to search and `q` to close. To see newer changes, quit with `q` and open the diff again.
 
 ## Navigate between Neovim and Naive
 

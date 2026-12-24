@@ -98,7 +98,7 @@ naive.keymap.set("n", "<leader>fc", edit_config) -- Optional
 
 Use the same function for both registrations so the command line can show the current shortcut. The key preview uses the first command description for that function as a fallback. Give the mapping its own `desc` to override it. You can still use `require("naive.commands")` and pass the description as a string.
 
-Set `args = true` in the options to require an argument. The callback receives the remaining text as one string, including internal spaces. Set `prompt = false` for commands that should only run from `:`. Custom composers can use `naive.commands.complete(text, options, true)` to honor this setting.
+Set `args = true` in the options to require an argument or `args = "optional"` to accept a command with or without one. The callback receives the remaining text as one string, including internal spaces, or no arguments when omitted. Set `prompt = false` for commands that should only run from `:`. Custom composers can use `naive.commands.complete(text, options, true)` to honor this setting.
 
 ```lua
 naive.commands.add("echo", function(text) naive.notify(text) end,
