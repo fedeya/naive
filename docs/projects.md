@@ -218,13 +218,13 @@ A shortcut for the next session needing attention (`ga`) is planned.
 
 ## Find a session
 
-`<leader>s` lists every session with its status, title and project. Type words from the title or the project in any order. Sessions waiting for an answer come first, then the most recently updated sessions. The current session goes last, so `<leader>s` and `Enter` switch to another one.
+`<leader>s` lists every session with its status, title and project. The initial order matches the sidebar with Settled expanded. The current session keeps its place. Type words from the title or the project in any order to rank matches.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 
 After a restart, conversations stay with their agent until you need them. Rest the cursor on a session in the sidebar or picker for 150 ms to preload its recent turns. Only one preview loads at a time. The preview leaves the result unread. Naive keeps eight recent sessions in memory and protects active work from eviction. Scroll up in the conversation to fetch earlier pages. Reading never starts a turn. If a conversation cannot be read, the preview shows why and you can still open its session.
 
-The [picker](../runtime/lua/naive/pickers.lua) and the [preview](../runtime/lua/naive/conversation.lua) are Lua. Replace `session_order` to sort differently.
+The [picker](../runtime/lua/naive/pickers.lua) and the [preview](../runtime/lua/naive/conversation.lua) are Lua. Set `session_order` to sort differently.
 
 ```lua
 -- Show the oldest sessions first.
