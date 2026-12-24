@@ -249,8 +249,9 @@ impl UserData for Preview {
             Ok(output)
         });
         m.add_method_mut("open", |_, p, path: PathBuf| {
-            p.app.open(path);
-            p.command(Command::Focus(p.app.current().unwrap().id))
+            let effect = p.app.resolve(path, naive_client::OpenIntent::Resume);
+            p.drive(effect)?;
+            p.draw()
         });
         m.add_method_mut("picker", |_, p, ()| p.command(Command::NewSession));
         m.add_method_mut("submit", |_, p, text: String| {

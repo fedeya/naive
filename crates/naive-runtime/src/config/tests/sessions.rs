@@ -790,14 +790,27 @@ fn worktree() -> (Runtime, App) {
     state.sessions[0].project = Some("/work/project".into());
     let (mut app, first) = App::restore(state);
     // This fixture drives the GitHub timer and its process requests in order.
-    let mut runtime = parse("naive.g.statusline_git = false").unwrap().runtime;
+    let mut runtime = parse("naive.g.statusline_git = false; naive.g.sounds = false")
+        .unwrap()
+        .runtime;
     run(&mut runtime, &mut app, first);
     history(&mut runtime, &mut app, 1, "hello", "hi");
     (runtime, app)
 }
 
-fn lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> bool {
+// Advance to the next timer and run the immediate listeners it schedules.
+fn tick(runtime: &mut Runtime, app: &mut App) {
     runtime.update(app, Msg::Timer);
+    while runtime
+        .next_timer()
+        .is_some_and(|due| due <= std::time::Instant::now())
+    {
+        runtime.update(app, Msg::Timer);
+    }
+}
+
+fn lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> bool {
+    tick(runtime, app);
     finish_lookup(runtime, app, output, branch)
 }
 
@@ -840,7 +853,7 @@ fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &st
         });
         persisted |= runtime.update(app, Msg::Process(*id, exit)).persist;
     }
-    runtime.update(app, Msg::Timer);
+    tick(runtime, app);
     persisted
 }
 
@@ -937,7 +950,7 @@ fn detached_turn_completion_checks_its_worktree_and_protects_drafts() {
     let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
         panic!()
     };
-    runtime.update(&mut app, Msg::Timer);
+    tick(&mut runtime, &mut app);
     assert!(runtime.process_requests().is_empty());
     for change in [
         Change::Started(conversation(1)),
@@ -989,7 +1002,7 @@ fn side_chats_do_not_discover_the_parent_worktree_pr() {
 #[test]
 fn shared_checkout_requires_an_explicit_pr_command() {
     let (mut runtime, mut app, _) = restored(1);
-    runtime.update(&mut app, Msg::Timer);
+    tick(&mut runtime, &mut app);
     assert!(runtime.process_requests().is_empty());
     let colon = window_key(&parse("").unwrap().keymap, ":");
     run(&mut runtime, &mut app, colon);
@@ -1012,6 +1025,30 @@ fn shared_checkout_requires_an_explicit_pr_command() {
 }
 
 #[test]
+fn clearing_the_merge_listener_preserves_github_tracking() {
+    let (_, mut app) = worktree();
+    let mut runtime = parse("naive.group('auto_settle'):clear()").unwrap().runtime;
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    assert!(lookup(
+        &mut runtime,
+        &mut app,
+        &open.replace("OPEN", "MERGED"),
+        "feature"
+    ));
+    assert_eq!(app.sessions()[0].links[PR], "merged");
+    assert!(app.sessions()[0].stage.is_none());
+    runtime
+        .lua
+        .load("naive.group('github'):clear()")
+        .exec()
+        .unwrap();
+    tick(&mut runtime, &mut app);
+    assert!(runtime.process_requests().is_empty());
+    assert!(runtime.next_timer().is_none());
+}
+
+#[test]
 fn github_settings_and_failed_lookups_leave_sessions_active() {
     let (_, mut app) = worktree();
     let mut disabled = parse("naive.g.github = false").unwrap().runtime;
@@ -1023,7 +1060,7 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     for attempt in 1..=3 {
-        runtime.update(&mut app, Msg::Timer);
+        tick(&mut runtime, &mut app);
         let requests = runtime.process_requests();
         let [ProcessRequest::Start(id, _)] = &requests[..] else {
             panic!()
@@ -1033,7 +1070,7 @@ fn github_settings_and_failed_lookups_leave_sessions_active() {
             ..Default::default()
         });
         runtime.update(&mut app, Msg::Process(*id, failure));
-        runtime.update(&mut app, Msg::Timer);
+        tick(&mut runtime, &mut app);
         assert_eq!(runtime.keep_alive(), attempt < 3);
         assert_eq!(app.sessions()[0].links[PR], "open");
     }

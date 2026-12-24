@@ -491,14 +491,28 @@ local function invoke(callback, requests, float, ...)
   return result
 end
 
-local finished = {}
+local events = require("naive.events")
+naive.group = events.group
+naive.on = events.on
+naive.emit = events.emit
+
 function naive.sessions.on_finish(callback)
   assert(type(callback) == "function", "expected a turn callback")
-  finished[#finished + 1] = callback
+  return naive.on("session.finish", function(event)
+    callback(event.session.id, event.outcome)
+  end)
 end
 
-return invoke, function(id)
-  for _, callback in ipairs(finished) do
-    naive.defer(0, function() callback(id) end, true)
-  end
+function naive.sessions.on_request(callback)
+  assert(type(callback) == "function", "expected a turn callback")
+  return naive.on("session.request", function(event)
+    callback(event.session.id, event.request_id)
+  end)
+end
+
+local fields = { ["session.request"] = "request_id", ["session.finish"] = "outcome" }
+return invoke, function(name, session, value)
+  local event = { session = session }
+  if fields[name] then event[fields[name]] = value end
+  naive.emit(name, event)
 end, hooks

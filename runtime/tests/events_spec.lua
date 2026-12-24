@@ -1,0 +1,106 @@
+local t = require("test")
+
+-- Drain actions explicitly so we can unsubscribe between emission and delivery.
+local queue = {}
+naive.defer = function(ms, callback)
+  t.eq(0, ms)
+  table.insert(queue, callback)
+end
+local function drain()
+  while #queue > 0 do table.remove(queue, 1)() end
+end
+
+t.describe("Event listeners", function()
+  t.it("delivers named fields in order and ignores late registrations", function()
+    local calls = {}
+    naive.on("review.ready", function(event) table.insert(calls, event.branch) end)
+    naive.on("review.ready", function() table.insert(calls, "second") end)
+    naive.emit("review.ready", { branch = "feature" })
+    naive.on("review.ready", function() error("too late") end)
+    t.eq({}, calls)
+    drain()
+    t.eq({ "feature", "second" }, calls)
+  end)
+
+  t.it("removes only one registration, including pending calls", function()
+    local calls = 0
+    local function record() calls = calls + 1 end
+    local stop = naive.on("review.ready", record)
+    local other = naive.on("review.ready", record)
+    naive.emit("review.ready")
+    stop()
+    stop()
+    drain()
+    t.eq(1, calls)
+    other()
+    naive.emit("review.ready")
+    t.eq(0, #queue)
+  end)
+
+  t.it("clears a named group across events and replaces queued listeners", function()
+    local group = naive.group("review")
+    local calls = {}
+    group:on("review.ready", function() error("old") end)
+    group:on("review.open", function() error("old") end, { once = true })
+    naive.on("review.open", function() table.insert(calls, "independent") end)
+    naive.emit("review.open")
+    local replacement = naive.group("review", { clear = true })
+    replacement:on("review.ready", function() table.insert(calls, "new") end)
+    naive.emit("review.ready")
+    drain()
+    group:clear()
+    naive.emit("review.ready")
+    drain()
+    t.eq({ "independent", "new" }, calls)
+  end)
+
+  t.it("reserves a one-shot listener for the first emission even during recursion", function()
+    local calls = {}
+    naive.on("review.ready", function(event)
+      table.insert(calls, event.branch)
+      naive.emit("review.ready", { branch = "nested" })
+    end, { once = true })
+    naive.emit("review.ready", { branch = "first" })
+    naive.emit("review.ready", { branch = "second" })
+    t.eq(1, #queue)
+    drain()
+    t.eq({ "first" }, calls)
+  end)
+
+  t.it("lists grouped and independent listeners in the command picker", function(app)
+    naive.on("review.ready", function() end, { once = true, desc = "Show review" })
+    app:feed(":")
+    app:filter("events")
+    app:feed("<CR>")
+    local rows = table.concat(app:dialog(120, 32).rows, "\n")
+    for _, label in ipairs({ "sounds", "github", "auto_settle", "review.ready", "once", "Show review" }) do
+      assert(rows:find(label, 1, true), rows)
+    end
+  end)
+
+  t.it("reads sound commands and honors individual mutes and group removal", function()
+    local sounds = require("naive.sounds")
+    naive.group("github"):clear()
+    local commands = {}
+    naive.system = function(command) table.insert(commands, command) end
+    sounds.request = { "player", "/my sounds/input.wav" }
+    sounds.completed = false
+    naive.emit("session.request", { session = { id = 1 }, request_id = "approve" })
+    naive.emit("session.finish", { session = { id = 1 }, outcome = "completed" })
+    drain()
+    t.eq({ { "player", "/my sounds/input.wav" } }, commands)
+
+    sounds.request = false
+    sounds.completed = { "player", "done.wav" }
+    naive.emit("session.request", { session = { id = 2 }, request_id = "approve" })
+    for _, outcome in ipairs({ "interrupted", "failed", "completed" }) do
+      naive.emit("session.finish", { session = { id = 2 }, outcome = outcome })
+    end
+    drain()
+    t.eq(2, #commands)
+    t.eq({ "player", "done.wav" }, commands[2])
+    naive.group("sounds"):clear()
+    naive.emit("session.finish", { session = { id = 2 }, outcome = "completed" })
+    t.eq(0, #queue)
+  end)
+end)

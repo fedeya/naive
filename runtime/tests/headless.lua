@@ -105,3 +105,53 @@ click_glyph("Q", '"https://example.org/Q"')
 click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
+
+-- Listen to a background agent without playing audio on the test machine.
+local sounds = naive.headless.new()
+sounds:lua([[
+  naive.g.github = false
+  naive.g.statusline_git = false
+  played = {}
+  naive.system = function(argv, opts, on_exit)
+    assert(opts.timeout and on_exit)
+    played[#played + 1] = argv[#argv]
+  end
+]])
+sounds:open("/work/agent")
+sounds:submit("review")
+sounds:open("/work/other")
+sounds:notify("approval", { session = 1, text = "Run tests?" })
+sounds:wait(20)
+assert(sounds:lua("=#played") == "1")
+sounds:notify("reply", { session = 1, text = "Done" })
+sounds:wait(20)
+assert(sounds:lua("=#played == 2 and played[1] ~= played[2]") == "true")
+sounds:submit("fail")
+sounds:notify("error", { session = 2, text = "Failed" })
+sounds:wait(20)
+assert(sounds:lua("=#played") == "2")
+sounds:feed("<Esc>:sounds<CR>")
+assert(sounds:inspect().notice == "Agent sounds off")
+sounds:submit("silent")
+sounds:notify("approval", { session = 2, text = "Run tests?" })
+sounds:notify("reply", { session = 2, text = "Done" })
+sounds:wait(20)
+assert(sounds:lua("=#played") == "2")
+
+-- Creation runs once per local session. Switching back only emits entry.
+local lifecycle = naive.headless.new()
+lifecycle:lua([[
+  seen = {}
+  local group = naive.group("navigation", { clear = true })
+  group:on("session.create", function(event)
+    table.insert(seen, "new " .. event.session.project)
+  end)
+  group:on("session.enter", function(event)
+    table.insert(seen, "enter " .. event.session.id)
+  end)
+]])
+lifecycle:open("/work/alpha")
+lifecycle:lua('naive.projects.open("/work/beta")')
+lifecycle:lua('naive.sessions.focus(1)')
+lifecycle:wait(40)
+assert(lifecycle:lua('=table.concat(seen, ",")') == '"new alpha,enter 1,new beta,enter 2,enter 1"')
