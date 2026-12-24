@@ -182,6 +182,21 @@ end
 
 A key maps to a name in `picker.actions` or to a function that receives the picker. Use `opts.keys` with the same shape for a single picker. The layout receives the screen size, the `total` rows before filtering, and whether the picker is `loading` or can show a `preview`. Replace `picker.row` to draw rows your own way.
 
+By default, pickers use 84% of the screen width, or 92% with a side preview. Short lists shrink to fit their items. The expanded session picker uses 92% of the width and 85% of the height even when filtering leaves a single result.
+
+For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the preview border.
+
+```lua
+local picker = require("naive.ui.picker")
+picker.layout = function(ctx)
+  return {
+    width = 0.8, height = 0.7,
+    preview = ctx.preview and ctx.width >= 100 and "right" or nil,
+    preview_size = 0.5,
+  }
+end
+```
+
 ### Selection API
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
@@ -320,7 +335,7 @@ return function()
 end
 ```
 
-`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return the size in cells and a `view`. The dialog is centered unless you also return `x` and `y`. Build the view from `ui.row`, `ui.column` and these nodes.
+`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered unless you also return `x` and `y`. Build the view from `ui.row`, `ui.column` and these nodes.
 
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to `"selected"`, `"code"`, `"added"` or `"removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.
@@ -441,7 +456,9 @@ You can register a panel from `init.lua` or an action callback. The current text
 
 ## Initial primitives
 
-Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Each constructor returns a Lua table. Set `width` or `height` in terminal cells. Flexible siblings share the remaining space along the layout axis.
+Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Each constructor returns a Lua table. Set `width` and `height` independently. Whole numbers count terminal cells, including `1` for a single cell. A value strictly between 0 and 1 takes a fraction of the parent’s inner width or height. For example, `ui.row { ui.text("Sidebar", { width = 0.25 }), main }` gives the sidebar a quarter of the row. Flexible siblings share the remaining space along the layout axis.
+
+Sizes are recalculated on resize. Nested views share rounded cell boundaries. For a plugin that needs a cell count before drawing, `ui.cells(value, available)` returns whole sizes unchanged and rounds fractions of `available` to the nearest cell, with ties rounded up. Floats and pickers use this rounding for their outer dimensions and center by default. Their `x` and `y` offsets remain in cells.
 
 | Constructor | Behavior |
 |---|---|
@@ -739,7 +756,7 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines the n
 
 Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. In a split, the default layout keeps the agent controls inside the conversation. It calls the status component with `"workspace"` as its second argument for the global row. Set `agent_status` to customize the conversation row. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout. The default layout passes the local status node, or the global node when there is no local row, as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. This example keeps its actions and styling while showing the newest sessions first.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. It takes 29% of the width with a minimum of 27 columns to fit the default shortcut. This example keeps its actions and styling while showing the newest sessions first.
 
 ```lua
 local sidebar = require("naive.components.sidebar")
@@ -748,7 +765,7 @@ require("naive.defaults").setup {
   sidebar = function(ctx)
     local view = sidebar(ctx)
     table.sort(view.items, function(a, b) return a.id > b.id end)
-    view.width = 34
+    view.width = 0.34
     return view
   end,
 }
@@ -772,7 +789,7 @@ ui.root(function(ctx)
   local main = ui.column { transcript(ctx), composer(ctx) }
   if not ctx.active or ctx.width < 72 then return main end
   local sessions = sidebar(ctx)
-  sessions.width = 29
+  sessions.width = 0.29
   return ui.row { main, sessions }
 end)
 ```

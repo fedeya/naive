@@ -17,9 +17,9 @@ return function(prompt)
       keys = { i = keys, n = keys },
       on_change = function(value) text = value end,
       on_close = function() done(nil) end,
-      render = function(ctx)
+      render = function()
         return {
-          width = math.min(64, ctx.width), height = 3,
+          width = 0.64, height = 3,
           view = ui.frame {
             ui.field {}, title = " " .. prompt .. " ", style = "accent",
           },

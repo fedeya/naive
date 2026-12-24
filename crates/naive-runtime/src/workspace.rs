@@ -8,8 +8,8 @@ use naive_client::{
     Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
 };
 use naive_ui::{
-    Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, TextFormat, ToolBody, View,
-    Workspace,
+    Activity, Bounds, Extent, FloatView, InputView, Node, Overlay, Pane, Span, TextFormat,
+    ToolBody, View, Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -1134,6 +1134,22 @@ fn layout_nodes(
     .map_err(Error::external)
 }
 
+pub(crate) fn extent(value: f64) -> Result<Extent> {
+    if value > 0.0 && value < 1.0 {
+        Ok(Extent::Fraction(value))
+    } else if value.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(&value) {
+        Ok(Extent::Cells(value as u16))
+    } else {
+        Err(Error::runtime(
+            "Expected whole cells (0–65535) or a fraction between 0 and 1",
+        ))
+    }
+}
+
+pub(crate) fn node_extent(node: &Table, key: &str) -> Result<Option<Extent>> {
+    node.get::<Option<f64>>(key)?.map(extent).transpose()
+}
+
 fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
     if depth > 32 {
         return Err(Error::runtime("Workspace layout exceeds 32 levels"));
@@ -1206,8 +1222,8 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
         _ => return Err(Error::runtime(format!("Unknown workspace view: {kind}"))),
     };
     Ok(Node {
-        width: node.get("width")?,
-        height: node.get("height")?,
+        width: node_extent(&node, "width")?,
+        height: node_extent(&node, "height")?,
         view,
     })
 }

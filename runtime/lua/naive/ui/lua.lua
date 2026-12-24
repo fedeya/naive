@@ -15,15 +15,16 @@ function M.output(text, failed, back)
       gg = function() offset = 0 end,
     } },
     render = function(ctx)
-      local columns = math.max(3, math.min(96, ctx.width - 2))
+      local columns = math.max(3, ui.cells(0.9, ctx.width))
+      local limit = math.max(3, ui.cells(0.9, ctx.height))
       local rows = 0
       for line in (text .. "\n"):gmatch("(.-)\n") do
         rows = rows + math.max(1, math.ceil(naive.str.width(line) / (columns - 2)))
-        if rows >= 26 then break end
+        if rows >= limit - 2 then break end
       end
       return {
         width = columns,
-        height = math.max(3, math.min(28, ctx.height - 2, rows + 2)),
+        height = math.min(limit, rows + 2),
         view = ui.frame {
           ui.text(text, { wrap = true, offset = offset, on_scroll = move, on_click = close }),
           title = failed and " Lua error " or " Lua output ",
@@ -76,7 +77,7 @@ function M.scratch(execute)
       ["<C-v>"] = function() anchor = not anchor and current or nil end,
     } },
     render = function(ctx)
-      local height = math.max(5, math.min(24, ctx.height - 2))
+      local height = math.max(5, ui.cells(0.8, ctx.height))
       local page = height - 2
       local top = math.max(1, math.min(current - page // 2, #lines - page + 1))
       local first, last = range()
@@ -90,7 +91,7 @@ function M.scratch(execute)
         }
       end
       return {
-        width = math.max(3, math.min(96, ctx.width - 2)), height = height,
+        width = 0.9, height = height,
         view = ui.frame {
           ui.column(body), title = " Lua scratch ",
           status = anchor and (" Lines %d–%d "):format(first, last) or " All lines ",

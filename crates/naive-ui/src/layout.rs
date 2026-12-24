@@ -11,9 +11,31 @@ pub enum View<T> {
     Leaf(T),
 }
 
+#[derive(Clone, Copy)]
+pub enum Extent {
+    Cells(u16),
+    Fraction(f64),
+}
+
+impl Extent {
+    fn dimension(self) -> Dimension {
+        match self {
+            Self::Cells(n) => length(f32::from(n)),
+            Self::Fraction(share) => percent(share as f32),
+        }
+    }
+
+    pub fn resolve(self, available: u16) -> u16 {
+        match self {
+            Self::Cells(n) => n,
+            Self::Fraction(share) => (share * f64::from(available)).round() as u16,
+        }
+    }
+}
+
 pub struct Node<T> {
-    pub width: Option<u16>,
-    pub height: Option<u16>,
+    pub width: Option<Extent>,
+    pub height: Option<Extent>,
     pub view: View<T>,
 }
 
@@ -33,8 +55,8 @@ impl<T> Node<T> {
         let mut tree = TaffyTree::<()>::new();
         let mut leaves = Vec::new();
         let root = Self {
-            width: Some(width),
-            height: Some(height),
+            width: Some(Extent::Cells(width)),
+            height: Some(Extent::Cells(height)),
             ..self
         }
         .build(&mut tree, &mut leaves, true)?;
@@ -97,7 +119,7 @@ impl<T> Node<T> {
         horizontal: bool,
     ) -> Result<NodeId, TaffyError> {
         let fixed = if horizontal { self.width } else { self.height };
-        let dim = |value: Option<u16>| value.map_or(Dimension::AUTO, |n| length(f32::from(n)));
+        let dim = |value: Option<Extent>| value.map_or(Dimension::AUTO, Extent::dimension);
         let row = matches!(self.view, View::Row(_));
         let border = f32::from(u8::from(matches!(self.view, View::Frame(..))));
         let style = Style {
@@ -116,7 +138,7 @@ impl<T> Node<T> {
                 FlexDirection::Column
             },
             flex_grow: if fixed.is_none() { 1. } else { 0. },
-            flex_basis: fixed.map_or(length(0.), |n| length(f32::from(n))),
+            flex_basis: fixed.map_or(length(0.), Extent::dimension),
             ..Default::default()
         };
         match self.view {
@@ -156,7 +178,7 @@ mod tests {
         };
         for width in [73, 98, 121] {
             let mut rail = node(View::Leaf("left"));
-            rail.width = Some(29);
+            rail.width = Some(Extent::Cells(29));
             let right = node(View::Column(vec![
                 node(View::Leaf("top")),
                 node(View::Leaf("bottom")),
@@ -177,6 +199,30 @@ mod tests {
     }
 
     #[test]
+    fn fractions_use_the_parent_content_area() {
+        let part = Node {
+            width: Some(Extent::Fraction(0.5)),
+            height: Some(Extent::Fraction(0.25)),
+            view: View::Leaf("part"),
+        };
+        let frame = Node {
+            width: None,
+            height: None,
+            view: View::Frame("frame", Box::new(part)),
+        };
+        let areas = frame.layout(82, 42).unwrap();
+        assert_eq!(
+            areas[1].1,
+            Bounds {
+                x: 1,
+                y: 1,
+                width: 40,
+                height: 10
+            }
+        );
+    }
+
+    #[test]
     fn frames_come_before_their_contents_and_reserve_the_border() {
         let node = |height, view| Node {
             width: None,
@@ -184,7 +230,7 @@ mod tests {
             view,
         };
         let body = View::Column(vec![
-            node(Some(1), View::Leaf("filter")),
+            node(Some(Extent::Cells(1)), View::Leaf("filter")),
             node(None, View::Leaf("results")),
         ]);
         let areas = node(None, View::Frame("frame", Box::new(node(None, body))))

@@ -6,7 +6,7 @@ use mlua::{Error, Function, Lua, Result, Table, Value};
 use naive_client::{App, Bounds, Float, FloatAction, Mode, parse_keys};
 use naive_ui::{FloatNode, FloatView, Line, Node, Span, View};
 
-use crate::workspace::{lend, line, lines};
+use crate::workspace::{extent, lend, line, lines, node_extent};
 
 pub(crate) struct FloatSpec {
     /// Identifies the dialog in Lua.
@@ -105,8 +105,11 @@ impl FloatSpec {
         ctx.set("text", float.text.as_str())?;
         ctx.set("mode", mode_name(float.mode))?;
         let spec: Table = lend(lua, lent, app, || self.render.call(ctx))?;
-        let size =
-            |key, limit: u16| -> Result<u16> { Ok(spec.get::<u16>(key)?.clamp(3, limit.max(3))) };
+        let size = |key, limit: u16| -> Result<u16> {
+            Ok(extent(spec.get(key)?)?
+                .resolve(limit)
+                .clamp(3, limit.max(3)))
+        };
         let (columns, rows) = (size("width", width)?, size("height", height)?);
         let place = |key, room: u16| -> Result<u16> {
             Ok(spec.get::<Option<u16>>(key)?.unwrap_or(room / 2).min(room))
@@ -225,8 +228,8 @@ fn parse(
         _ => return Err(Error::runtime(format!("Unknown float view: {kind}"))),
     };
     Ok(Node {
-        width: node.get("width")?,
-        height: node.get("height")?,
+        width: node_extent(&node, "width")?,
+        height: node_extent(&node, "height")?,
         view,
     })
 }
