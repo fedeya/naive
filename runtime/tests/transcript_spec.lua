@@ -55,3 +55,37 @@ t.describe("Tool output", function()
     assert(summary(16, false):match("exit 101$"))
   end)
 end)
+
+t.describe("Activity footer", function()
+  local activity = require("naive.components.activity")
+
+  t.it("keeps the gap outside the transcript and yields it in short windows", function()
+    local ctx = { width = 48, height = 8, status = "sending", elapsed_ms = 0,
+      progress = "sending", interrupt = function() end, vim = true }
+    local rows, delay = activity(ctx)
+    t.eq(2, #rows)
+    t.eq("", rows[1])
+    t.eq("Sending…", rows[2][4].text)
+    t.eq("interrupt", rows[2][#rows[2]].text)
+    assert(rows[2][#rows[2]].on_click == ctx.interrupt)
+    t.eq(90, delay)
+    ctx.height = 2
+    t.eq(1, #activity(ctx))
+    ctx.status = "done"
+    t.eq(nil, activity(ctx))
+  end)
+
+  t.it("uses elapsed time and pauses for requests without hiding stop", function()
+    local ctx = { width = 24, height = 8, status = "working", elapsed_ms = 95,
+      interrupt = function() end, vim = true }
+    local rows, delay = activity(ctx)
+    t.eq("⠙", rows[2][2].text)
+    t.eq(85, delay)
+    ctx.waiting = true
+    rows, delay = activity(ctx)
+    t.eq(nil, delay)
+    t.eq("stop", rows[2][#rows[2]].text)
+    ctx.interrupt = nil
+    t.eq(nil, activity(ctx))
+  end)
+end)

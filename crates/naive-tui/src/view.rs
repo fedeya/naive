@@ -20,7 +20,7 @@ use crate::{
     transcript::Transcripts,
 };
 use naive_client::{
-    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status, ViewState,
+    App, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status, ViewState,
 };
 
 pub fn render(
@@ -316,6 +316,45 @@ fn text_panel(
     }
 }
 
+fn styled_text(
+    frame: &mut Frame,
+    palette: &Palette,
+    hits: &mut Hits,
+    id: PanelId,
+    area: Rect,
+    text: &naive_ui::StyledText,
+) {
+    if let Some(delay) = text.redraw_after {
+        let next = tokio::time::Instant::now() + delay;
+        hits.redraw_at = Some(hits.redraw_at.map_or(next, |old| old.min(next)));
+    }
+    let mut index = 0;
+    for (line, row) in text.lines.iter().zip(area.rows()) {
+        if let Some(bg) = &line.background {
+            frame.render_widget(Block::new().bg(palette.bg(bg)), row);
+        }
+        let mut x = row.x;
+        for span in &line.spans {
+            let action = index;
+            index += 1;
+            if x >= row.right() {
+                continue;
+            }
+            let span = palette.span(span);
+            let width = span.width().min(usize::from(row.right() - x)) as u16;
+            let target = Rect::new(x, row.y, width, 1);
+            frame.render_widget(span, target);
+            if text.clickable[action] {
+                hits.targets.push((
+                    target,
+                    Command::Activate(id, Some(naive_client::ItemId::Integer(action as i64))),
+                ));
+            }
+            x += width;
+        }
+    }
+}
+
 fn workspace(
     frame: &mut Frame,
     app: &mut App,
@@ -351,39 +390,7 @@ fn workspace(
             continue;
         }
         if let Some(text) = &pane.text {
-            if text.uses_titles {
-                // Quiet foreground jobs may change titles without producing output.
-                hits.redraw_at =
-                    Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
-            }
-            let mut index = 0;
-            for (line, row) in text.lines.iter().zip(area.rows()) {
-                if let Some(bg) = &line.background {
-                    frame.render_widget(Block::new().bg(palette.bg(bg)), row);
-                }
-                let mut x = row.x;
-                for span in &line.spans {
-                    let action = index;
-                    index += 1;
-                    if x >= row.right() {
-                        continue;
-                    }
-                    let span = palette.span(span);
-                    let width = span.width().min(usize::from(row.right() - x)) as u16;
-                    let target = Rect::new(x, row.y, width, 1);
-                    frame.render_widget(span, target);
-                    if text.clickable[action] {
-                        hits.targets.push((
-                            target,
-                            Command::Activate(
-                                id,
-                                Some(naive_client::ItemId::Integer(action as i64)),
-                            ),
-                        ));
-                    }
-                    x += width;
-                }
-            }
+            styled_text(frame, palette, hits, id, area, text);
             continue;
         }
         if id == app.panels.statusline() {
@@ -509,7 +516,7 @@ fn workspace(
 fn transcript(
     frame: &mut Frame,
     app: &App,
-    layout: &impl Workspace,
+    layout: &mut impl Workspace,
     content: Rect,
     id: PanelId,
     hits: &mut Hits,
@@ -518,31 +525,26 @@ fn transcript(
     let palette = &Palette(layout.theme());
     let Some(current) = app.current() else { return };
     if let Some(turn) = current.latest() {
-        let caps = app.capabilities(current.id);
-        let can_interrupt = turn.active() && caps.is_none_or(|c| c.interrupt);
-        let progress = turn
-            .progress
-            .as_ref()
-            .and_then(|key| palette.0.progress.get(key));
-        let spinner = palette
-            .0
-            .spinner
-            .as_ref()
-            .filter(|_| turn.active() && turn.requests.is_empty());
+        hits.interrupt = app.interrupt_target().map(Command::Interrupt);
         let alert = match &turn.status {
             Status::Finished(Outcome::Failed(reason)) => Some(reason.as_str()),
             _ => turn.notice.as_deref(),
         };
-        let [history, message_area, buttons] = Layout::vertical([
+        let alert_rows = match alert {
+            Some(_) if turn.active() => 1,
+            Some(_) => 2,
+            None => 0,
+        };
+        let footer = layout.transcript_footer(
+            app,
+            id,
+            content.width,
+            content.height.saturating_sub(alert_rows),
+        );
+        let [history, message_area, footer_area] = Layout::vertical([
             Fill(1),
-            Length(if alert.is_some() {
-                if turn.active() { 1 } else { 2 }
-            } else {
-                0
-            }),
-            Length(u16::from(
-                can_interrupt || spinner.is_some() || progress.is_some(),
-            )),
+            Length(alert_rows),
+            Length(footer.lines.len() as u16),
         ])
         .areas(content);
         if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
@@ -557,49 +559,7 @@ fn transcript(
                 message_area,
             );
         }
-        let mut activity = buttons.inner(Margin::new(2, 0));
-        if can_interrupt {
-            let label = if buttons.width < 40 {
-                "stop"
-            } else {
-                "interrupt"
-            };
-            let label = match app.keymap.hint(Binding::Interrupt) {
-                Some(_) if hits.vim == Some(app.panel()) => label.to_owned(),
-                Some(keys) if app.mode() == Mode::Normal => format!("{keys} {label}"),
-                Some(keys) => format!("Esc {keys} {label}"),
-                None => label.to_owned(),
-            };
-            let width = Line::from(label.as_str())
-                .width()
-                .min(usize::from(buttons.width)) as u16;
-            let [left, right] = Layout::horizontal([Fill(1), Length(width)]).areas(activity);
-            activity = left;
-            activity.width = activity.width.saturating_sub(1);
-            let stop = Command::Interrupt(turn.id);
-            hits.interrupt = Some(stop.clone());
-            hits.targets.push((right, stop));
-            frame.render_widget(label.fg(palette.fg("muted")), right);
-        }
-        if !activity.is_empty() {
-            let mut line = Line::default();
-            if let Some(spinner) = spinner {
-                let index = transcripts.spinner_frame(turn.id, spinner, hits);
-                line = palette.line(&spinner.frames[index]);
-            }
-            if let Some(label) = progress {
-                let label = palette.line(label);
-                if line.width() + label.width() + usize::from(spinner.is_some())
-                    <= usize::from(activity.width)
-                {
-                    if spinner.is_some() {
-                        line.push_span(" ");
-                    }
-                    line.spans.extend(label.spans);
-                }
-            }
-            frame.render_widget(line, activity);
-        }
+        styled_text(frame, palette, hits, id, footer_area, &footer);
     } else if let Some(setup) = &current.setup {
         if matches!(setup, Setup::Failed(_)) {
             hits.enter.push((id, Command::SubmitDraft(current.id)));
@@ -907,6 +867,7 @@ pub(super) mod tests {
     use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{Terminal, backend::TestBackend};
 
+    use naive_client::Binding;
     use naive_runtime::{Runtime, config::Source};
 
     fn bundled() -> Runtime {

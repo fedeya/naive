@@ -530,7 +530,9 @@ naive.transcript.blocks.message.before = 1
 
 The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and replies separately. Each block accepts a `background` name and a first-line `prefix` span. Wrapped lines align with the text after the prefix. The horizontal `margin` sits outside the background and `padding` sits inside it. Both are measured in columns per side. Use `top` and `bottom` for rows inside the background, and `before` and `after` for blank rows outside it. Adjacent gaps use the larger value. Gaps only appear between blocks. Set `naive.transcript.gutter` to change the horizontal margin of tool and thinking blocks.
 
-While the agent is sending or working, the [default spinner](../runtime/lua/naive/transcript.lua) rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
+### Conversation footer
+
+While the agent is sending or working, the [activity component](../runtime/lua/naive/components/activity.lua) shows a spinner that rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The component leaves one blank line above the row when space permits. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
 
 ```lua
 naive.transcript.spinner = {
@@ -546,6 +548,22 @@ naive.transcript.progress.resuming = { naive.ui.span("Reopening session…", "in
 naive.transcript.progress.indexing = "Building index…"
 naive.transcript.progress.sending = nil
 ```
+
+Each conversation split has its own fixed footer. Use `require("naive.defaults").setup { activity = false }` to hide it and keep the interrupt shortcut. To replace it, supply a function as `activity` or assign `naive.transcript.footer` directly. For example, this footer keeps a clickable stop action and shows a retry hint after a failure.
+
+```lua
+naive.transcript.footer = function(ctx)
+  if ctx.status == "error" then return { "  Edit the draft to retry" } end
+  if not ctx.interrupt then return end
+  local stop = naive.ui.span("Stop", "warning")
+  stop.on_click = ctx.interrupt
+  return { "", { naive.ui.span("  "), stop } }
+end
+```
+
+The callback runs on each draw with the latest turn's `status`, `progress`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
+
+Return an array of lines with optional clickable spans, or `nil` for no footer. Rows count against the window height and stay in place while history scrolls. For animation, use `ctx.elapsed_ms` (milliseconds since the turn came into view) and return a second value with the delay in milliseconds until the next redraw. Omit the delay for static content.
 
 Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that moves the agent and its options to the left side of the composer.
 

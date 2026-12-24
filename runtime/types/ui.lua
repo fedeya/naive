@@ -144,6 +144,7 @@
 ---@field requests? Naive.Component|false
 ---@field composer? Naive.Component|false
 ---@field statusline? Naive.Component|false
+---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 
 ---@class Naive.FloatContext
@@ -321,7 +322,24 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.TranscriptProjection fun(turn: Naive.TranscriptTurn, view: {window: integer, width: integer}): Naive.Node[]
 
+---@class Naive.TranscriptFooterContext
+---@field window integer
+---@field session Naive.SessionId
+---@field width integer
+---@field height integer Available rows below the window heading and notices.
+---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
+---@field progress? string
+---@field error? string
+---@field waiting boolean The turn has pending requests.
+---@field interrupt? fun() Interrupt the displayed turn if it is still active.
+---@field mode "normal"|"insert"|"terminal"
+---@field vim boolean A modal input has focus.
+---@field elapsed_ms integer Time since this turn first appeared in the current view.
+
+---@alias Naive.TranscriptFooter fun(ctx: Naive.TranscriptFooterContext): Naive.Line[]?, integer?
+
 ---@class Naive.Transcript
+---@field footer? Naive.TranscriptFooter Fixed rows and optional delay until the next redraw in milliseconds.
 ---@field render Naive.TranscriptProjection
 ---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
 ---@field invalidate fun() Refresh all projections after changing a captured value.

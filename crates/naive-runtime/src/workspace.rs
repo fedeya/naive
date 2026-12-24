@@ -83,6 +83,8 @@ pub(crate) struct Scene {
     setup_seconds: Option<u64>,
     pub(super) requests: Option<Table>,
     sources: Vec<Source>,
+    span_actions: HashMap<PanelId, Vec<Option<Function>>>,
+    visible_run: Option<(RunId, std::time::Instant)>,
     panes: Vec<Pane>,
     rows_dirty: bool,
     /// Labels by slot, and the sessions they were computed for.
@@ -152,13 +154,13 @@ impl Scene {
         panel: PanelId,
         key: Option<&ItemId>,
     ) -> Option<(Function, Option<Table>)> {
-        let source = self.sources.iter().find(|s| s.id == panel)?;
-        if let Some(text) = &source.text {
+        if let Some(actions) = self.span_actions.get(&panel) {
             let ItemId::Integer(index) = key? else {
                 return None;
             };
-            return Some((text.actions.get(*index as usize)?.clone()?, None));
+            return Some((actions.get(*index as usize)?.clone()?, None));
         }
+        let source = self.sources.iter().find(|s| s.id == panel)?;
         let list = source.list.as_ref()?;
         match key {
             Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.clone()))),
@@ -425,6 +427,28 @@ impl Workspace for Runtime {
             .flatten()
     }
 
+    fn transcript_footer(
+        &mut self,
+        app: &App,
+        window: PanelId,
+        width: u16,
+        height: u16,
+    ) -> naive_ui::StyledText {
+        self.footer(app, window, width, height)
+            .unwrap_or_else(|error| naive_ui::StyledText {
+                lines: vec![naive_ui::Line {
+                    spans: vec![Span {
+                        text: format!("Lua · {error}").replace(char::is_control, " "),
+                        style: "warning".into(),
+                        ..Default::default()
+                    }],
+                    background: None,
+                }],
+                clickable: vec![false],
+                ..Default::default()
+            })
+    }
+
     fn transcript_blocks(
         &self,
         window: PanelId,
@@ -539,6 +563,7 @@ impl Workspace for Runtime {
         self.bind_hooks(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
+        scene.span_actions.clear();
         // The host redraws during setup even when no input or process event arrives.
         let elapsed = app.current().and_then(|s| match &s.setup {
             Some(Setup::Running { since, .. }) => Some(since.elapsed().as_secs()),
@@ -598,10 +623,11 @@ impl Workspace for Runtime {
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
             }
         }
-        for (source, pane) in scene.sources.iter_mut().zip(&mut scene.panes) {
-            if let Some(spec) = &mut source.text {
+        for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
+            if let Some(spec) = &source.text {
+                let actions = scene.span_actions.entry(source.id).or_default();
                 pane.text = Some(
-                    spec.draw(&self.lua, &self.lent, source.bounds, title)
+                    spec.draw(&self.lua, &self.lent, source.bounds, title, actions)
                         .unwrap_or_else(|error| {
                             app.notify(format!("Lua · {error}"));
                             Default::default()
