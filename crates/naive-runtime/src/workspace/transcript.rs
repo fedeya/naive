@@ -5,6 +5,7 @@ use naive_ui::TranscriptBlock;
 
 pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     let (status, error) = match &turn.status {
+        Status::Queued => ("queued", None),
         Status::Sending => ("sending", None),
         Status::Running => ("working", None),
         Status::Finished(Outcome::Completed) => ("done", None),

@@ -299,7 +299,7 @@ impl App {
                     project: s.project.clone(),
                     pending: s.setup.is_some(),
                     title: s.title.clone(),
-                    draft: s.draft_for_save().to_owned(),
+                    draft: s.draft_for_save(),
                     conversation: s.conversation.clone(),
                     activity: s.activity,
                     summary: s.summary,

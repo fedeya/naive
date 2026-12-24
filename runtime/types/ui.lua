@@ -316,7 +316,7 @@ function ui.select(items, opts, choose) end
 ---@field index integer
 ---@field prompt Naive.TranscriptItem
 ---@field items Naive.TranscriptItem[]
----@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
 ---@field error? string
 
@@ -327,7 +327,7 @@ function ui.select(items, opts, choose) end
 ---@field session Naive.SessionId
 ---@field width integer
 ---@field height integer Available rows below the window heading and notices.
----@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string
 ---@field error? string
 ---@field waiting boolean The turn has pending requests.

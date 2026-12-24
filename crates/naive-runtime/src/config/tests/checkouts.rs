@@ -197,7 +197,7 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     // From a directory inside another worktree of the repository.
     let inside = "web/\n/trees/old\n/work/app/.git\n1234\n";
     finish(&mut runtime, &mut app, id, 0, inside, "");
-    assert_eq!(step(&app), "Creating naive/one");
+    assert_eq!(step(&app), "Creating worktree naive/one");
     let (id, spec) = started(&mut runtime);
     let expected = "wt switch --create naive/one --no-cd --base dev";
     assert_eq!(spec.argv.join(" "), expected);
@@ -213,7 +213,12 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     assert_eq!(step(&app), "Running pre-start user:copy");
     // Repeated submissions neither restart setup nor reach the agent early.
     assert_eq!(run(&mut runtime, &mut app, Command::Submit), Effect::None);
-    assert!(app.current().unwrap().queued() && app.current().unwrap().turns.is_empty());
+    let queued = app.current().unwrap();
+    assert!(queued.queued() && queued.draft.is_empty());
+    assert!(queued.active_turn().is_none());
+    assert_eq!(queued.turns.len(), 1);
+    assert_eq!(queued.turns[0].prompt, "fix it");
+    let run_id = queued.turns[0].id;
 
     finish(&mut runtime, &mut app, id, 0, "anything", "");
     let (id, _) = started(&mut runtime);
@@ -224,6 +229,8 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
     };
     assert_eq!(submission.directory, Path::new("/trees/one/web"));
     assert_eq!(submission.text, "fix it");
+    assert_eq!(submission.run, run_id);
+    assert_eq!(app.current().unwrap().turns.len(), 1);
     let session = app.current().unwrap();
     assert_eq!(session.directory, Path::new("/trees/one/web"));
     assert_eq!(session.project(), Path::new("/work/app/web"));
@@ -242,9 +249,40 @@ fn a_session_opens_at_once_and_sends_its_prompt_when_the_worktree_is_ready() {
 }
 
 #[test]
+fn restart_during_setup_recovers_unsent_text_without_sending() {
+    let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
+    submit(&mut runtime, &mut app);
+    started(&mut runtime);
+    assert_eq!(app.saved_state().sessions[0].draft, "fix it");
+    write(&mut app, "next draft");
+    let (mut app, focus) = App::restore(app.saved_state());
+    run(&mut runtime, &mut app, focus);
+    let session = app.current().unwrap();
+    assert_eq!(session.draft, "fix it\n\nnext draft");
+    assert!(session.turns.is_empty());
+    assert_eq!(step(&app), "deferred");
+    assert!(runtime.process_requests().is_empty());
+}
+
+#[test]
+fn disconnect_during_setup_returns_the_unsent_prompt_when_placed() {
+    let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
+    submit(&mut runtime, &mut app);
+    let (id, _) = started(&mut runtime);
+    let provider = app.backend(app.current().unwrap().id).to_owned();
+    runtime.update(&mut app, Msg::Disconnected(provider, "gone".into()));
+    assert!(app.current().unwrap().queued());
+    let effect = finish(&mut runtime, &mut app, id, 128, "", "not a repository");
+    assert_eq!(resolve(&mut runtime, &mut app, effect), Effect::None);
+    assert_eq!(step(&app), "ready");
+    assert_eq!(app.current().unwrap().draft, "fix it");
+    assert!(app.current().unwrap().turns.is_empty());
+}
+
+#[test]
 fn a_directory_without_a_commit_is_used_as_it_is() {
     let (mut runtime, mut app) = choose("checkouts.create = checkouts.git()");
-    // Editing after Enter keeps the draft here.
+    // Editing after Enter starts a separate draft.
     write(&mut app, "fix");
     run(&mut runtime, &mut app, Command::Submit);
     write(&mut app, "fix more");
@@ -252,7 +290,10 @@ fn a_directory_without_a_commit_is_used_as_it_is() {
     let error = "fatal: not a git repository";
     let effect = finish(&mut runtime, &mut app, id, 128, "", error);
     let effect = resolve(&mut runtime, &mut app, effect);
-    assert_eq!(effect, Effect::None);
+    let Effect::Agent(Action::Submit(submission)) = effect else {
+        panic!("expected the original prompt")
+    };
+    assert_eq!(submission.text, "fix");
     let session = app.current().unwrap();
     assert_eq!(session.directory, Path::new("/work/app"));
     assert_eq!((&session.project, &session.setup), (&None, &None));
@@ -286,9 +327,10 @@ fn a_failed_worktree_keeps_the_session_to_retry_or_work_in_the_project() {
     assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
     assert_eq!(app.notice(), Some("This session is not ready yet"));
 
-    write(&mut app, "fix it");
+    assert_eq!(app.current().unwrap().draft, "fix it");
+    assert!(app.current().unwrap().turns.is_empty());
     run(&mut runtime, &mut app, Command::Submit);
-    assert_eq!(step(&app), "");
+    assert_eq!(step(&app), "Checking repository");
     let (late, _) = started(&mut runtime);
     let effect = run(&mut runtime, &mut app, here());
     let effect = resolve(&mut runtime, &mut app, effect);

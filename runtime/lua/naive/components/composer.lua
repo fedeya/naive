@@ -85,6 +85,10 @@ return function(ctx)
           return
         end
       end
+      if session.queued and text:find("%S") then
+        naive.notify("Message already queued · draft preserved")
+        return
+      end
       -- Picking up a settled session puts it back on the list.
       if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end
       naive.sessions.submit(id)
