@@ -79,11 +79,11 @@ M.keys = {
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
 local function expanded_layout(ctx)
-  local columns = math.max(3, ctx.width - 2 * math.max(1, ctx.width // 24))
-  local height = math.max(5, ctx.height - 2 * math.max(1, ctx.height // 12))
+  local columns = 0.92
+  local height = ui.cells(0.85, ctx.height)
   local placement, size
-  if ctx.preview and columns >= 88 then
-    placement, size = "right", columns * 11 // 20
+  if ctx.preview and ui.cells(columns, ctx.width) >= 88 then
+    placement, size = "right", 0.55
   elseif ctx.preview and height >= 18 then
     -- Leave whole pairs of lines for the list above the preview.
     local items = math.min(math.max(1, ctx.total), (height - 4) // 4)
@@ -91,8 +91,6 @@ local function expanded_layout(ctx)
   end
   return {
     width = columns, height = height,
-    x = math.max(0, (ctx.width - columns) // 2),
-    y = math.max(0, (ctx.height - height) // 2),
     preview = placement, preview_size = size,
   }
 end
@@ -103,24 +101,22 @@ end
 function M.layout(ctx)
   if ctx.expanded then return expanded_layout(ctx) end
   local rows = ctx.loading and ctx.height or math.max(1, ctx.total)
-  local limit = math.max(5, math.min(ctx.height - 2, 24, math.max(12, ctx.height * 3 // 5)))
+  local limit = math.max(5, math.min(ctx.height - 2, math.max(12, ui.cells(0.6, ctx.height))))
   local side = ctx.preview and ctx.width >= 100
   local below = ctx.preview and not side and ctx.height >= 26
-  local columns = math.min(ctx.width - 2, side and 140 or 84)
   local height = math.min(limit, rows + 4)
-  if side then height = math.max(height, math.min(limit, 14)) end
+  if side then height = math.max(height, ui.cells(0.75, limit)) end
   local extra = 0
   if below then
-    height = math.min(height, limit - 7)
-    extra = math.min(limit - height, 9)
+    height = math.min(height, ui.cells(0.55, limit))
+    extra = math.min(limit - height, ui.cells(0.55, limit))
   end
   return {
-    width = columns,
+    width = side and 0.92 or 0.84,
     height = height + extra,
-    x = (ctx.width - columns) // 2,
     y = math.max(0, (ctx.height - limit) // 2),
     preview = side and "right" or below and "below" or nil,
-    preview_size = side and columns // 2 or extra,
+    preview_size = side and 0.5 or extra,
   }
 end
 
@@ -326,11 +322,13 @@ function Picker:render(ctx)
   ctx.total, ctx.loading, ctx.preview = #self.items, self.loading, opts.preview ~= nil
   ctx.expanded = opts.expanded == true
   local bounds = M.layout(ctx)
+  local dialog_width = math.max(3, math.min(ctx.width, ui.cells(bounds.width, ctx.width)))
+  local dialog_height = math.max(3, math.min(ctx.height, ui.cells(bounds.height, ctx.height)))
   local style = editing and "accent" or "info"
   local side, below = bounds.preview == "right", bounds.preview == "below"
-  local size = bounds.preview_size or 0
-  local columns = bounds.width - (side and size or 0) - 2
-  local available = bounds.height - (below and size or 0) - 4
+  local size = ui.cells(bounds.preview_size or 0, side and dialog_width or dialog_height)
+  local columns = dialog_width - (side and size or 0) - 2
+  local available = dialog_height - (below and size or 0) - 4
   local stacked = ctx.expanded and available >= 2
   local row_height = stacked and 2 or 1
   self.page = math.max(1, available // row_height)
@@ -401,8 +399,8 @@ function Picker:render(ctx)
   local view = list
   if side or below then
     local item = self:current()
-    local inner = math.max(1, (side and size or bounds.width) - 4)
-    self.preview_page = math.max(1, (side and bounds.height or size) - 2)
+    local inner = math.max(1, (side and size or dialog_width) - 4)
+    self.preview_page = math.max(1, (side and dialog_height or size) - 2)
     local lines = item ~= nil and opts.preview and opts.preview(item, { width = inner, height = self.preview_page }) or ""
     local overflow = M.overflow(lines, inner, self.preview_page)
     self.preview_top = math.min(self.preview_top, overflow)
@@ -436,7 +434,7 @@ function Picker:render(ctx)
       view = ui.column { list, preview }
     end
   end
-  return { x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height, view = view }
+  return { x = bounds.x, y = bounds.y, width = dialog_width, height = dialog_height, view = view }
 end
 
 ---At most this many rows do not fit in the preview. Wrapping by words wastes

@@ -52,8 +52,8 @@ return function(complete)
       ["<Up>"] = previous_item, ["<C-p>"] = previous_item, ["<C-k>"] = previous_item,
     } },
     render = function(ctx)
-      local columns = math.max(3, math.min(80, ctx.width - 2))
-      local page = math.max(1, math.min(10, ctx.height - 6, #items))
+      local columns = math.max(3, ui.cells(0.8, ctx.width))
+      local page = math.max(1, math.min(ui.cells(0.35, ctx.height), ctx.height - 6, #items))
       top = math.max(1, math.min(top, selected, #items - page + 1), selected - page + 1)
       local last = math.min(#items, top + page - 1)
       local label_width = 0

@@ -42,14 +42,19 @@ return function(ctx, components, window)
   local content = window or (components.transcript and components.transcript(ctx, render))
   split = content and content.kind == "windows" and ctx.splits[content.key]
   status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
-  local height = ctx.height - (header and header.height or 0) - (status and status.height or 0)
+  local height = ctx.height
+    - ui.cells(header and header.height or 0, ctx.height)
+    - ui.cells(status and status.height or 0, ctx.height)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
   if content then main[1] = content end
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then
     local sidebar = components.sidebar(ctx)
     if sidebar then
-      if #main > 0 then sidebar.width = sidebar.width or 29 end
+      if #main > 0 and not sidebar.width then
+        -- Keep the new-session shortcut visible on narrow screens.
+        sidebar.width = math.max(27, ui.cells(0.29, ctx.width))
+      end
       columns[#columns + 1] = sidebar
     end
   end
@@ -60,7 +65,7 @@ return function(ctx, components, window)
   end
   if not window and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
     ---@type Naive.Children
-    local panels = { width = 26 }
+    local panels = { width = 0.26 }
     for i = 1, math.min(#ctx.panels, height // 3) do
       panels[i] = ctx.panels[i]
     end

@@ -53,6 +53,46 @@ t.describe("Picker", function()
     t.eq(nil, app:dialog())
   end)
 
+  t.it("scales with the screen without stretching short lists", function(app)
+    items = {}
+    for i = 1, 60 do items[i] = tostring(i) end
+    app:feed("P")
+    local wide = app:dialog(200, 60)
+    t.eq({ 168, 36, 16, 12 }, { wide.width, wide.height, wide.x, wide.y })
+    local narrow = app:dialog(80, 30)
+    t.eq({ 67, 18 }, { narrow.width, narrow.height })
+    app:feed("<C-c>")
+    items = { "one" }
+    app:feed("P")
+    t.eq(5, app:dialog(200, 60).height)
+  end)
+
+  t.it("resizes a fractional picker and measures its preview inside the dialog", function(app)
+    local layout = { width = 0.8, height = 0.5, preview = "right", preview_size = 0.25 }
+    require("naive.ui.picker").layout = function() return layout end
+    items = {}
+    for i = 1, 30 do items[i] = tostring(i) end
+    local preview
+    options = {
+      preview = function(item, size)
+        preview = size
+        return item
+      end,
+    }
+    app:feed("P")
+    local wide = app:dialog(120, 40)
+    t.eq({ 96, 20, 12, 10 }, { wide.width, wide.height, wide.x, wide.y })
+    t.eq(16, #wide.rows)
+    t.eq({ width = 20, height = 18 }, preview)
+    layout.preview = "below"
+    local narrow = app:dialog(80, 32)
+    t.eq({ 64, 16, 8, 8 }, { narrow.width, narrow.height, narrow.x, narrow.y })
+    t.eq(8, #narrow.rows)
+    t.eq({ width = 60, height = 2 }, preview)
+    app:feed("<PageDown>")
+    t.eq(5, app:dialog(80, 32).selected)
+  end)
+
   t.it("supports custom keys, layout and preview", function(app)
     local picker = require("naive.ui.picker")
     picker.keys.i["<Esc>"] = "close"

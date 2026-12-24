@@ -8,6 +8,13 @@ naive.keymap.set("n", "<leader>r", action)
 naive.keymap.del("n", "<leader>n")
 naive.keymap.del("n", "<prefix>n")
 
+t.it("scales the sidebar and keeps room for the new session shortcut", function(app)
+  app:open("/work")
+  t.eq(27, app:panes(80, 24)[1].bounds.width)
+  t.eq(29, app:panes(100, 24)[1].bounds.width)
+  t.eq(58, app:panes(200, 24)[1].bounds.width)
+end)
+
 t.it("allows hiding and replacing default components", function(app)
   assert(ui == naive.ui and ui.sidebar == nil and ui.workspace == nil)
   defaults.setup {
