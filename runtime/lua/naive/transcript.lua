@@ -149,6 +149,7 @@ return {
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   blocks = blocks, gutter = 2,
+  activity_before = 1,
   spinner = { interval = 90, frames = frames },
   progress = {
     sending = { ui.span("Sending…", "muted") },

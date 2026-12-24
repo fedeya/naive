@@ -702,6 +702,23 @@ fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() 
 }
 
 #[test]
+fn activity_has_one_blank_row_above_it_when_history_fills_the_window() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    screen.confirm(run);
+    for i in 0..20 {
+        add_call(&mut screen, run, &i.to_string());
+    }
+    let (_, lines) = screen.render(60);
+    let activity = lines
+        .iter()
+        .position(|row| row.contains("interrupt"))
+        .unwrap();
+    assert!(lines[activity - 1].trim().is_empty(), "{lines:?}");
+    assert!(lines[activity - 2].contains("Read 19"), "{lines:?}");
+}
+
+#[test]
 fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
     let mut screen = Screen::new();
     let run = screen.start("Inspect");

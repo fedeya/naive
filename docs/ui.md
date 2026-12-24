@@ -530,7 +530,7 @@ naive.transcript.blocks.message.before = 1
 
 The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and replies separately. Each block accepts a `background` name and a first-line `prefix` span. Wrapped lines align with the text after the prefix. The horizontal `margin` sits outside the background and `padding` sits inside it. Both are measured in columns per side. Use `top` and `bottom` for rows inside the background, and `before` and `after` for blank rows outside it. Adjacent gaps use the larger value. Gaps only appear between blocks. Set `naive.transcript.gutter` to change the horizontal margin of tool and thinking blocks.
 
-While the agent is sending or working, the [default spinner](../runtime/lua/naive/transcript.lua) rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
+While the agent is sending or working, the [default spinner](../runtime/lua/naive/transcript.lua) rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. Set `naive.transcript.activity_before` to change the number of blank rows above this shared row (default 1). The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
 
 ```lua
 naive.transcript.spinner = {

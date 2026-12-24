@@ -103,6 +103,7 @@ pub(super) fn parse(lua: &Lua) -> Result<Theme> {
                 Ok((key, crate::workspace::line(value)?))
             })
             .collect::<Result<_>>()?,
+        activity_before: transcript.get("activity_before")?,
         spinner: transcript
             .get::<Option<Table>>("spinner")?
             .map(spinner)

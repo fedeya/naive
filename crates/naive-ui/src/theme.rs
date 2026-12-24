@@ -7,6 +7,7 @@ use crate::Span;
 pub struct Theme {
     pub styles: HashMap<String, Paint>,
     pub backgrounds: HashMap<String, [u8; 3]>,
+    pub activity_before: u8,
     pub spinner: Option<Spinner>,
     pub progress: HashMap<String, Vec<Span>>,
     pub gutter: u16,

@@ -534,16 +534,22 @@ fn transcript(
             Status::Finished(Outcome::Failed(reason)) => Some(reason.as_str()),
             _ => turn.notice.as_deref(),
         };
-        let [history, message_area, buttons] = Layout::vertical([
+        let alert_rows = match alert {
+            Some(_) if turn.active() => 1,
+            Some(_) => 2,
+            None => 0,
+        };
+        let show_activity = can_interrupt || spinner.is_some() || progress.is_some();
+        let gap = if show_activity {
+            u16::from(palette.0.activity_before).min(content.height.saturating_sub(alert_rows + 2))
+        } else {
+            0
+        };
+        let [history, message_area, _, buttons] = Layout::vertical([
             Fill(1),
-            Length(if alert.is_some() {
-                if turn.active() { 1 } else { 2 }
-            } else {
-                0
-            }),
-            Length(u16::from(
-                can_interrupt || spinner.is_some() || progress.is_some(),
-            )),
+            Length(alert_rows),
+            Length(gap),
+            Length(u16::from(show_activity)),
         ])
         .areas(content);
         if let Some(scroll) = transcripts.draw(frame, history, app, id, hits, layout) {
