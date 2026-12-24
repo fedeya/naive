@@ -14,6 +14,7 @@ map("n", "<leader>p", pickers.projects)
 map("n", "<leader>o", pickers.open)
 map("n", "<leader>t", pickers.shell)
 map("n", "<leader>e", pickers.editor)
+map("n", "<leader>gd", windows.diff_right)
 
 -- Vim owns plain keys while the prompt has text. These leader keys work there too.
 map("n", "<leader>ay", naive.requests.approve, { desc = "Approve request" })
@@ -23,7 +24,7 @@ map("n", "y", naive.requests.approve)
 map("n", "n", naive.requests.decline)
 map("n", "<leader>r", pickers.requests)
 
-naive.g.which_key_groups = { ["<leader>w"] = "Windows", ["<leader>a"] = "Agent" }
+naive.g.which_key_groups = { ["<leader>w"] = "Windows", ["<leader>a"] = "Agent", ["<leader>g"] = "Git" }
 
 map("n", "<leader>ac", naive.tabs.agent, { desc = "Open agent tab" })
 map("n", "<leader>aa", pickers.options)
