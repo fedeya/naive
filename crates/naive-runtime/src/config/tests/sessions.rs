@@ -121,6 +121,7 @@ fn titles(runtime: &mut Runtime, app: &mut App) -> Vec<String> {
 fn moving_reads_one_saved_conversation_at_a_time_without_focusing_it() {
     let (mut runtime, mut app, key) = restored(5);
     assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
+    press(&mut runtime, &mut app, "<C-n>");
     let target = app.prefetch_target().unwrap();
     assert_eq!(
         loading(run(&mut runtime, &mut app, Command::Prefetch(target))),
@@ -159,6 +160,7 @@ fn moving_reads_one_saved_conversation_at_a_time_without_focusing_it() {
 fn a_failed_load_shows_the_reason_and_does_not_retry_by_itself() {
     let (mut runtime, mut app, key) = restored(2);
     assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
+    press(&mut runtime, &mut app, "<C-n>");
     let target = app.prefetch_target().unwrap();
     assert_eq!(
         loading(run(&mut runtime, &mut app, Command::Prefetch(target))),
@@ -216,7 +218,7 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
 }
 
 #[test]
-fn sessions_are_ordered_by_attention_and_use_and_found_by_project() {
+fn sessions_are_ordered_by_activity_and_found_by_project() {
     let (mut runtime, mut app, key) = restored(4);
     let focus = |runtime: &mut Runtime, app: &mut App, n: usize| {
         let id = app.sessions()[n - 1].id;
@@ -227,7 +229,7 @@ fn sessions_are_ordered_by_attention_and_use_and_found_by_project() {
     focus(&mut runtime, &mut app, 2);
     run(&mut runtime, &mut app, key.clone());
     let order = titles(&mut runtime, &mut app);
-    assert_eq!(order, ["task 1", "task 4", "task 3", "task 2"]);
+    assert_eq!(order, ["task 4", "task 3", "task 2", "task 1"]);
     filter(&mut runtime, &mut app, "project-3");
     assert_eq!(titles(&mut runtime, &mut app), ["task 3"]);
     press(&mut runtime, &mut app, "<C-c>");
@@ -245,7 +247,7 @@ fn sessions_are_ordered_by_attention_and_use_and_found_by_project() {
     run(&mut runtime, &mut app, key.clone());
     assert_eq!(
         titles(&mut runtime, &mut app),
-        ["task 3", "task 1", "task 4", "task 2"]
+        ["task 3", "task 4", "task 2", "task 1"]
     );
     press(&mut runtime, &mut app, "<C-c>");
 

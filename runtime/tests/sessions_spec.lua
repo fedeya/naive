@@ -42,6 +42,29 @@ t.describe("Session picker", function()
     t.eq("No sessions yet", app:notice())
   end)
 
+  t.it("follows sidebar order and includes folded sessions", function(app)
+    local sessions = projects(5)
+    sessions[1].updated_at = 10
+    sessions[2].stage = "settled"
+    sessions[3].parent = 1
+    sessions[4].stage = "settled"
+    app:restore(sessions)
+    t.eq({ 1, 3, 5, 0 }, app:list_ids("sessions"))
+    app:feed(" s")
+    local rows = app:dialog(120, 40).rows
+    for i, id in ipairs { 1, 3, 5, 4, 2 } do
+      t.eq("task " .. id, rows[2 * i - 1]:match("task %d+$"))
+    end
+  end)
+
+  t.it("lets a plugin override the default order", function(app)
+    require("naive.pickers").session_order = function(a, b) return a.id < b.id end
+    app:restore(projects(2))
+    app:feed(" s")
+    app:feed("<CR>")
+    t.eq(1, app:current().id)
+  end)
+
   t.it("keeps its size while filtering and moves the preview on resize", function(app)
     app:restore(projects(2))
     app:feed(" s")
@@ -67,9 +90,9 @@ t.describe("Session picker", function()
       app:feed(" s")
       for _ = 1, 15 do app:feed("<Down>") end
       local rows = app:dialog().rows
-      assert(rows[1]:match("task 14$") and rows[2]:find("project-14", 1, true))
+      assert(rows[1]:match("task 15$") and rows[2]:find("project-15", 1, true))
       app:click(row)
-      t.eq(14, app:current().id)
+      t.eq(15, app:current().id)
     end)
   end
 end)

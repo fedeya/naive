@@ -1,8 +1,10 @@
 local checkouts = require("naive.checkouts")
 local projects = require("naive.projects")
 local conversation = require("naive.conversation")
+local organize = require("naive.sessions")
 
 ---@class Naive.Pickers
+---@field session_order? fun(a: Naive.Session, b: Naive.Session): boolean
 local M = {}
 
 -- A path opens a directory outside the list. Anything else matches by name.
@@ -73,22 +75,6 @@ function M.new_session()
   end)
 end
 
--- Waiting sessions first, then the most recently updated and the settled ones.
--- The current one goes last, so Enter always leads somewhere else.
----@param a Naive.Session
----@param b Naive.Session
----@return boolean
-function M.session_order(a, b)
-  if a.active ~= b.active then return b.active end
-  local waits, other = a.status == "needs_input", b.status == "needs_input"
-  if waits ~= other then return waits end
-  local settled, done = a.stage == "settled", b.stage == "settled"
-  if settled ~= done then return done end
-  if a.updated_at ~= b.updated_at then return a.updated_at > b.updated_at end
-  if a.visited ~= b.visited then return a.visited > b.visited end
-  return a.id > b.id
-end
-
 function M.sessions()
   local sessions = naive.sessions.list()
   if #sessions == 0 then return naive.notify("No sessions yet") end
@@ -98,7 +84,13 @@ end
 ---@param sessions Naive.Session[]
 ---@param header string
 function M.choose_session(sessions, header)
-  table.sort(sessions, M.session_order)
+  if M.session_order then
+    table.sort(sessions, M.session_order)
+  else
+    local open, settled = organize.split(sessions)
+    for _, session in ipairs(settled) do open[#open + 1] = session end
+    sessions = open
+  end
 
   naive.ui.select(sessions, {
     prompt = header, action = "open", expanded = true,

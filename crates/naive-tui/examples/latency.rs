@@ -313,16 +313,10 @@ async fn main() {
     b.frame();
     measure!("type in the prompt", 20, b.key(KeyCode::Char('x')).await);
 
-    // The current session goes last in the picker.
+    // Typing in the current session moved it to the top of the picker.
     b.app.dispatch(Command::Normal);
-    for key in [
-        KeyCode::Char(' '),
-        KeyCode::Char('s'),
-        KeyCode::Esc,
-        KeyCode::Char('G'),
-    ] {
-        b.key(key).await;
-    }
+    b.key(KeyCode::Char(' ')).await;
+    b.key(KeyCode::Char('s')).await;
     assert!(b.app.float().is_some());
     measure!("stream behind its preview", 60, b.turn(run, delta()));
     // Do not wait for the program in the split.
