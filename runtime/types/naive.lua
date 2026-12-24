@@ -12,6 +12,7 @@
 ---@field mcp? boolean Expose Naive tools to agent sessions.
 ---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
 ---@field statusline_git? boolean Show the Git branch and unstaged line counts.
+---@field sounds? boolean Play system sounds for agent requests and successful turns.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string Printable character for <leader> in normal mode.
@@ -108,7 +109,8 @@
 ---@field on_delete fun(callback: fun(id: integer)): function?
 ---@field edit fun()
 ---@field list fun(opts?: {writable?: boolean}): Naive.Session[] In creation order.
----@field on_finish fun(callback: fun(id: Naive.SessionId)) After an agent finishes a turn.
+---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
+---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
@@ -282,6 +284,32 @@
 ---@field race fun(tasks: function[]): any ... Return the first completion and cancel the rest.
 ---@field wait fun(start: fun(done: function): function?): any ... Adapt a callback with optional cancellation.
 
+---@class Naive.ListenerOptions
+---@field once? boolean Run only on the first emission.
+---@field desc? string Description shown in :events.
+
+---@class Naive.SessionEvent
+---@field session Naive.Session
+
+---@class Naive.RequestEvent
+---@field session Naive.Session Snapshot when the request arrived.
+---@field request_id string
+
+---@class Naive.FinishEvent
+---@field session Naive.Session Snapshot when the turn ended.
+---@field outcome Naive.Outcome
+
+---@class Naive.MergeEvent
+---@field session Naive.Session
+---@field urls string[] Pull requests that changed from open to merged.
+
+---@alias Naive.Listen
+---| (fun(name: "session.create"|"session.enter", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: string, callback: function, opts?: Naive.ListenerOptions): fun())
+
 ---@class Naive.Host
 ---@field traceback fun(message: string): string
 ---@field task Naive.Tasks
@@ -305,6 +333,9 @@
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
+---@field on Naive.Listen Register a listener and return its unsubscribe function.
+---@field group fun(name: string, opts?: {clear?: boolean}): Naive.EventGroup
+---@field emit fun(name: string, event?: table) Schedule each listener as a separate action.
 ---@field on_restart fun(callback: fun(data: string)): function? Handle data passed across a restart.
 ---@field restart fun(opts?: {force?: boolean, data?: string}) Restart the workspace. Force ends active turns, programs and terminals.
 ---@field quit fun() Leave the workspace as with the normal quit key.
