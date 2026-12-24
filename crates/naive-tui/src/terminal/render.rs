@@ -1,4 +1,3 @@
-use super::Presentation;
 use crate::palette::Palette;
 use ghostty_vt::{
     RenderState, Terminal,
@@ -123,7 +122,6 @@ pub(super) fn bar(
     area: Rect,
     spec: &TerminalSpec,
     warning: Option<&str>,
-    presentation: Presentation,
     palette: &Palette,
 ) {
     if area.is_empty() {
@@ -131,26 +129,18 @@ pub(super) fn bar(
     }
     let height = area.height - 1;
     let bar = Rect::new(area.x, area.y + height, area.width, 1);
-    let program = spec.argv.first().map_or("shell", String::as_str);
-    let detail = match warning {
-        Some(text) => text.to_owned(),
-        None => format!("{}   {}", program, spec.cwd.display()),
+    if let Some(text) = warning {
+        let line = Line::from(text.replace(char::is_control, " "))
+            .fg(palette.fg("text"))
+            .bg(palette.bg("panel"));
+        frame.render_widget(line, bar);
+        return;
     }
-    .replace(char::is_control, " ");
-    let color = match presentation {
-        Presentation::Normal | Presentation::Borderless { captured: false } => palette.fg("normal"),
-        _ => palette.fg("terminal"),
-    };
-    let (label, hint) = match presentation {
-        Presentation::Fullscreen => (" F12  Naive ", "  Ctrl-\\ Ctrl-n   "),
-        Presentation::Captured | Presentation::Borderless { .. } => {
-            (" Terminal ", " Ctrl-\\ Ctrl-n   ")
-        }
-        Presentation::Normal => (" Terminal ", " Enter to type   "),
-    };
+    let program = spec.argv.first().map_or("shell", String::as_str);
+    let detail = format!("{}   {}", program, spec.cwd.display()).replace(char::is_control, " ");
     let line = Line::from(vec![
-        label.fg(color).bold(),
-        hint.fg(palette.fg("special")),
+        " F12  Naive ".fg(palette.fg("terminal")).bold(),
+        "  Ctrl-\\ Ctrl-n   ".fg(palette.fg("special")),
         detail.fg(palette.fg("text")),
     ])
     .bg(palette.bg("panel"));

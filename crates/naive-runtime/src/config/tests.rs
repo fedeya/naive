@@ -158,6 +158,25 @@ fn panel_bindings_accept_control_chords_and_normal_sequences() {
 }
 
 #[test]
+fn terminal_mappings_only_accept_ctrl_chords_and_leave_normal_mode_alone() {
+    let map = parse(
+        r#"
+        naive.keymap.set({"n", "t"}, "<C-r>", "panels.right")
+        naive.keymap.del("t", "<C-h>")
+        naive.keymap.set("t", "<C-b>", "panels.left")
+    "#,
+    )
+    .unwrap()
+    .keymap;
+    assert_eq!(map.terminal_control('r'), map.control('l'));
+    assert_eq!(map.control('r'), map.control('l'));
+    assert_eq!(map.terminal_control('h'), None);
+    assert_eq!(map.terminal_control('b'), map.control('h'));
+    assert_eq!(map.control('b'), Some(Binding::PageUp));
+    assert!(parse(r#"naive.keymap.set("t", "jk", "panels.left")"#).is_err());
+}
+
+#[test]
 fn evaluated_lua_can_install_and_remove_insert_callbacks() {
     use naive_client::InsertAction;
     let config = parse("").unwrap();

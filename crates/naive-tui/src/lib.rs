@@ -151,7 +151,7 @@ impl Tui {
                 unreachable!()
             };
             let size = bounds.map_or_else(
-                || self.screen.size(),
+                || ratatui::layout::Size::new(size.width, size.height.saturating_sub(1)),
                 |area| ratatui::layout::Size::new(area.width, area.height),
             );
             match terminal::Terminal::spawn(&spec, size, tx, id, socket) {
@@ -513,6 +513,16 @@ impl Tui {
                 if menu.contains(&event) {
                     continue;
                 }
+            }
+            if (app.mode() == Mode::Terminal || app.terminal().is_some())
+                && let Event::Key(key) = &event
+                && key.modifiers == KeyModifiers::CONTROL
+                && let KeyCode::Char(ch) = key.code
+                && Some(ch) != app.keymap.prefix
+                && let Some(binding) = app.keymap.terminal_control(ch)
+                && let Some(command) = input::binding_command(app, &self.hits, binding)
+            {
+                return Some(command);
             }
             let target = if let Some(live) = app.terminal() {
                 Some((live, Command::ToggleTerminal))

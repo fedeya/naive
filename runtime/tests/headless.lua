@@ -292,6 +292,10 @@ for _, title in ipairs({ "Requests", "Prompt" }) do
   assert(bounds[1] == chat[1] and bounds[3] == chat[3])
 end
 assert(split:screen():find("Codex"))
+split:feed("<C-h>")
+assert(split:inspect().focused == pane(split, "Transcript").id)
+split:feed("<C-l>")
+assert(split:inspect().focused == pane(split, "Terminal").id and split:inspect().mode == "Terminal")
 split:feed("<prefix>wz")
 assert(not pane(split, "Prompt") and not pane(split, "Requests"))
 assert(not split:screen():find("Codex") and not split:screen():find("keep this draft"))
@@ -303,10 +307,35 @@ below:open("/work/chat")
 below:feed('<prefix>"')
 local prompt = pane(below, "Prompt")
 assert(prompt.bounds[2] + prompt.bounds[4] <= pane(below, "Terminal").bounds[2])
-below:feed("<C-k><C-k>")
+below:feed("<C-k>")
 assert(below:inspect().focused == prompt.id)
 below:feed("<C-j>")
-assert(below:inspect().focused == pane(below, "Terminal").id)
+local upper = pane(below, "Terminal").id
+assert(below:inspect().focused == upper)
+below:feed('<prefix>"')
+local lower = below:inspect().focused
+assert(lower ~= upper)
+below:feed("<C-k>")
+assert(below:inspect().focused == upper and below:inspect().mode == "Terminal")
+below:feed("<C-j>")
+assert(below:inspect().focused == lower and below:inspect().mode == "Terminal")
+
+-- Terminal mappings are independent and can replace themselves during dispatch.
+local mapped = naive.headless.new({ width = 100, height = 24 })
+mapped:open("/work/chat")
+mapped:lua([[
+  naive.keymap.del("t", "<C-h>")
+  naive.keymap.set("t", "<C-b>", function()
+    naive.keymap.set("t", "<C-b>", "panels.left")
+    called = true
+  end)
+]])
+mapped:feed("<prefix>%<C-b>")
+assert(mapped:lua("=called") == "true" and mapped:inspect().mode == "Terminal")
+mapped:feed("<C-b>")
+assert(mapped:inspect().focused == pane(mapped, "Transcript").id)
+mapped:feed("<C-h>")
+assert(mapped:inspect().focused == pane(mapped, "Sessions").id)
 
 -- Two views of the same stream share one draft, attached to the last focused view.
 local views = naive.headless.new({ width = 60, height = 18 })

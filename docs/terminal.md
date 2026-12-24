@@ -32,18 +32,30 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 
 These examples use the default `<prefix>` of `Ctrl-a`. The bundled [Lua mappings](../README.md#lua-keybindings) also bind these actions under `<leader>` in normal mode. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
 
-The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. A tab with one visible terminal uses the entire pane. Splits include a control bar for each program. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
+The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. Each terminal uses its entire pane, including the last row. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 
 Opening a tab or a fresh split from a full-screen program gives the existing program its own tab. `F12` switches between the workspace and the latest terminal. In a session with only shells, it switches to the previous tab.
 
 ## Edit alongside the agent
 
 1. Focus a conversation in normal mode. Press `<leader>we` for Neovim on the right or `<leader>wt` for a shell below. Both use the current project directory.
-2. Type directly into the program. Press `Ctrl-\` followed by `Ctrl-n` or click the terminal bar to return to normal mode in the same window. The program stays visible.
-3. Use `Ctrl-h/j/k/l` to focus a neighbor. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Moving into a terminal with a directional key or clicking inside it transfers the keyboard immediately. If you stayed on the same window in normal mode, press `i` or `Enter` to resume typing.
+2. Use `Ctrl-h/j/k/l` to move left, down, up or right while typing in a terminal. Moving into a terminal transfers the keyboard immediately. If there is no neighbor in that direction, the program receives the key. For example, `Ctrl-l` still clears the shell in the rightmost pane.
+3. To stay in the same window in normal mode, press `Ctrl-\` followed by `Ctrl-n`. Use `<leader>wz` to zoom, `<leader>wx` to swap, and `<leader>w+` or `<leader>w-` to resize. Press `i`, `Enter` or click inside the terminal to resume typing.
 4. Press `<leader>wc` in normal mode to close a split. Reopen it with the same shortcut to recover the running process. If the process exits, Naive removes all its windows, including those in other sessions.
 
-Each split uses its own rectangle and reserves the last row for a control bar. An interactive program can have one visible size at a time. Repeating the shortcut focuses an existing visible window for that program. Session changes keep the layout and release keyboard capture. The agent can continue streaming throughout.
+An interactive program can have one visible size at a time. Repeating the shortcut focuses an existing visible window for that program. Session changes keep the layout and release keyboard capture. The agent can continue streaming throughout.
+
+## Terminal keybindings
+
+Use mode `"t"` for single Ctrl chords while a program has the keyboard in a pane or full-screen overlay. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) bind the four navigation keys. Normal and insert mappings stay independent. For example, to give `Ctrl-h` back to the program, move left with `Ctrl-b` and open the session picker with `Ctrl-s`, add these lines to Naive's `init.lua`.
+
+```lua
+naive.keymap.del("t", "<C-h>")
+naive.keymap.set("t", "<C-b>", "panels.left")
+naive.keymap.set("t", "<C-s>", require("naive.pickers").sessions)
+```
+
+To share a shortcut between normal and terminal modes, pass both modes in one call, for example `naive.keymap.set({ "n", "t" }, "<C-r>", "panels.right")`. Mappings can also change inside a Lua action. The global prefix takes priority. Press it twice to send it to the program. Unmapped keys, pasted text and panel moves with no visible neighbor go to the program.
 
 ## Review a Git diff
 
@@ -56,6 +68,14 @@ Git uses your configured pager, including `delta`. If paging is disabled, Naive 
 ## Navigate between Neovim and Naive
 
 The optional [Naive backend](../integrations/smart-splits-backend-naive/lua/smart-splits-backend-naive.lua) implements the [smart-splits.nvim v3 protocol](https://github.com/smart-splits-nvim/smart-splits.nvim/blob/v3.0.0/PROTOCOL.md) on Unix. It works when Neovim starts directly in a split or from an embedded shell.
+
+To let Neovim handle the navigation keys first, remove the terminal mappings in Naive's `init.lua`. This applies to all programs. You can still use `Ctrl-a w h/j/k/l` in any pane.
+
+```lua
+for _, key in ipairs({ "h", "j", "k", "l" }) do
+  naive.keymap.del("t", "<C-" .. key .. ">")
+end
+```
 
 With [smart-splits.nvim](https://github.com/smart-splits-nvim/smart-splits.nvim) v3 on your Neovim runtime path, load the [example](../integrations/smart-splits-backend-naive/example.lua) from your Neovim configuration. Adjust the checkout path as needed.
 
@@ -112,14 +132,14 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 
 Use `<prefix>` in a split or full-screen terminal to run a [global shortcut](../README.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 
-The program receives `Esc`, `Ctrl-c`, the printable leader and panel keys. Naive reserves the global prefix, `F12` and the two-key return sequence. Click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history. The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
+The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix, `F12` and the two-key return sequence. In a full-screen overlay, click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history. The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
 
 Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [detaches this window](server.md) and leaves every process running. Run `naive` again to return to it. `naive stop` refuses to end live terminals unless you add `--force`. **Save files first.** With `naive --standalone`, terminals end with the window, after a second quit within three seconds. SQLite holds agent workspace data only.
 
 ## How the terminal works today
 
 - **Process.** The [terminal host](../crates/naive-tui/src/terminal/mod.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. Each process has one libghostty-vt instance on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
-- **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, reserving a control row in splits and full-screen overlays. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
+- **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, reserving a control row only in full-screen overlays. A temporary warning can occupy the last row of a split. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
 - **Input.** While a terminal has the keyboard, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
 - **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. Only the attached client writes to stdout.
 
