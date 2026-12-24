@@ -107,7 +107,7 @@ t.describe("Chat references", function()
     local complete = require("naive.references").complete
     local start, finish, retry
     naive.defer = function(ms, fn)
-      if ms == 0 then start = fn else retry = fn end
+      if ms == 0 then start = fn elseif ms == 10000 then retry = fn end
     end
     naive.system = function(argv, _, done)
       t.eq("issue", argv[2])

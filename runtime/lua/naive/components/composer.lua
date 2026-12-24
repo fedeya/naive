@@ -1,5 +1,5 @@
 local conversation = require("naive.conversation")
-local references = require("naive.references")
+local engine = require("naive.defaults.completion")
 local side = require("naive.side")
 local ui = require("naive.ui")
 
@@ -39,46 +39,13 @@ return function(ctx, status)
     return { left = left, right = right }
   end
 
-  ---@param text string
-  ---@return Naive.Completion[]?
+  local suggest = engine:provider({ session = session, cwd = session.ready and session.cwd or session.root })
   local function complete(text)
     local matches
-    matches, hint = references.complete(text, session)
-    if matches then return matches end
-    local prefix = text:match("^@(%S*)$")
-    if prefix then
-      local agents = {}
-      for _, name in ipairs(naive.backends.list()) do
-        if name:sub(1, #prefix) == prefix then
-          local label = "@" .. name
-          agents[#agents + 1] = {
-            text = label .. " ", label = label, detail = "Background task · same checkout",
-          }
-        end
-      end
-      return agents
-    end
+    matches, hint = suggest(text)
     local agent = side.mention(text)
-    if agent then hint = "@" .. agent .. " · background task" end
-    if text:sub(1, 1) ~= "/" then return end
-    local items = naive.commands.complete(text:sub(2), session.options, true)
-    local naming = not text:find("%s")
-    local side_index
-    for i, item in ipairs(items) do
-      if item.text == "side" then
-        side_index = i
-        item.text = "side "
-        item.detail = "Open a side chat with an optional question"
-        item.run = nil
-      end
-      item.text = "/" .. item.text
-      if naming then item.label = "/" .. item.label end
-    end
-    if side_index and items[1].text ~= text then
-      local entry = table.remove(items, side_index)
-      table.insert(items, 1, entry)
-    end
-    return items
+    if agent and not hint then hint = "@" .. agent .. " · background task" end
+    return matches
   end
 
   local top = ctx.height >= 12 and 1 or 0

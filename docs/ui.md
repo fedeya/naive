@@ -825,7 +825,7 @@ The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix wi
 
 Type `#` at the start of a word at the end of the draft. Choose `#pr:` or `#issue:`, then narrow the list with a number or a word from the title. For example, try `Review #pr:42`. Press `Tab` or click a result to insert its URL. You can keep writing and add more references. The agent receives the visible text. Choosing a PR leaves [session tracking](projects.md#track-github-pull-requests) unchanged.
 
-The [reference sources](../runtime/lua/naive/references.lua) run `gh pr list` or `gh issue list` in the session directory, using the project root while the checkout is pending. Sign in with `gh auth login` first. Each lookup reads up to 100 open entries and caches them for one minute. Filtering happens locally. Set `naive.g.github = false` to disable the two GitHub sources and automatic GitHub checks.
+The [GitHub sources](../runtime/lua/naive/sources/github.lua) run `gh pr list` or `gh issue list` in the session directory, using the project root while the checkout is pending. Sign in with `gh auth login` first. Each lookup reads up to 100 open entries and caches them for one minute. Filtering happens locally. Set `naive.g.github = false` to disable the two GitHub sources and automatic GitHub checks.
 
 Plugins can add sources or replace the ordered `sources` array in `init.lua`. For example, this adds `#doc:` to the menu.
 
@@ -839,6 +839,59 @@ table.insert(require("naive.references").sources, {
 ```
 
 The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and use `naive.defer` to schedule any I/O. An optional `enabled()` callback can hide a source.
+
+### Completion without an input
+
+The [completion engine](../runtime/lua/naive/completion.lua) takes text and returns edits. You can call it from a custom editor, an action or a Lua script without mounting a view. This example completes a wiki link in the middle of a sentence.
+
+```lua
+local completion = require("naive.completion")
+local wiki = {
+  name = "wiki", trigger = "[[",
+  complete = function(ctx)
+    if ("guide"):sub(1, #ctx.query) == ctx.query then
+      return { { label = "Guide", insert = "[[guide]]" } }
+    end
+    return {}
+  end,
+}
+local engine = completion.new({ sources = { wiki } })
+local text = "Read [[gu today"
+local result = engine:complete({ text = text, cursor = #"Read [[gu" })
+local updated, cursor = completion.apply(text, result.range, result.items[1])
+assert(updated == "Read [[guide]] today" and cursor == #"Read [[guide]]")
+```
+
+`cursor` counts UTF-8 bytes before the caret and defaults to `#text`. The returned `range` starts at the trigger and ends at the cursor. Both offsets are zero-based and `finish` is exclusive. `completion.apply` returns the edited text and cursor without changing the original. Apply it to the same draft revision you queried.
+
+Each source has a `name`, a literal `trigger` and a `complete(ctx, refresh)` function. The default scope matches at the start of the current word, including after a newline. Set `scope = "start"` for a trigger at the beginning of the draft that can take arguments with spaces. An optional `enabled(ctx)` can disable a source. The closest trigger wins, then the longest literal. Sources tied for that range contribute suggestions in registration order.
+
+A source gets the caller's context plus `cursor`, `trigger` and `query` (the text between the trigger and the cursor). It filters its own results and returns an array of `{ label, insert, detail? }` records. The engine adds `source` to each item. Completing or applying a suggestion never submits a message.
+
+To add the same source to the [default composer](../runtime/lua/naive/defaults/completion.lua), register it in `init.lua` with `table.insert(require("naive.defaults.completion").sources, wiki)`. To use your own engine in a modal draft, pass `complete = engine:provider({ session = session })` to `ui.input`. The adapter produces full draft replacements for the built-in end-of-draft menu. The composer handles sending separately, including the decision to start a child session.
+
+#### Asynchronous results
+
+Use a separate engine per independent consumer. The [GitHub source](../runtime/lua/naive/sources/github.lua) accepts a working directory without a session. The [agent](../runtime/lua/naive/sources/agents.lua) and [command](../runtime/lua/naive/sources/commands.lua) sources can be used independently too.
+
+```lua
+local completion = require("naive.completion")
+local github = require("naive.sources.github")
+local agents = require("naive.sources.agents")
+local engine = completion.new({ sources = { github, agents } })
+
+local function display(result)
+  if result.hint then print(result.hint) end
+  for _, item in ipairs(result.items) do print(item.label, item.detail) end
+end
+
+local ctx = { text = "Review #pr:42", cwd = "/work/project" }
+display(engine:complete(ctx, display))
+```
+
+The first call immediately returns `items`, `range`, `pending` and an optional `hint`. When a pending source refreshes its cache, the engine repeats the query and passes the new result to the callback. A newer query on the same engine supersedes earlier callbacks. Use a fresh context for each edit.
+
+A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback. Cache in-flight lookups to avoid starting a process for each frame.
 
 ## Lua workspace
 
