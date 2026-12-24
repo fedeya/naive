@@ -427,7 +427,6 @@ async fn event_loop(
             Effect::None => {}
         }
         msg = loop {
-            let timer = runtime.next_timer().map(Instant::from_std);
             let idle =
                 running(app, processes.len()).is_none() && jobs.is_empty() && !runtime.keep_alive();
             if connections.finished(tui.is_attached(), idle) {
@@ -437,6 +436,8 @@ async fn event_loop(
             if frames.take_due(Instant::now()) {
                 tui.draw(app, &mut runtime);
             }
+            // A Lua view can defer work while drawing this frame.
+            let timer = runtime.next_timer().map(Instant::from_std);
             let preparing = app
                 .current()
                 .is_some_and(|s| matches!(s.setup, Some(Setup::Running { .. })));
