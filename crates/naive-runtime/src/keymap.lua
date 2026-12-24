@@ -1,4 +1,4 @@
--- Record edits in order. Rust expands <leader> using the final startup setting.
+-- Record edits in order. Rust resolves <leader> and <prefix> using the final startup settings.
 ---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i" }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]

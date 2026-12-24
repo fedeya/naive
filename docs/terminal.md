@@ -30,7 +30,7 @@ This setting applies to empty sessions. Saved conversations, drafts, side chats 
 | `Ctrl-a X` | Close a tab. Resume hidden programs with `Ctrl-a o`. Closing the agent tab keeps the conversation and draft. |
 | `Ctrl-a b` / `Ctrl-a B` | Toggle the default sidebar or the tab bar across sessions. |
 
-These are leader mappings. In normal mode you can use `Space` in place of `Ctrl-a`. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
+These examples use the default `<prefix>` of `Ctrl-a`. The bundled [Lua mappings](../README.md#lua-keybindings) also bind these actions under `<leader>` in normal mode. The command line also offers `:chat`, `:tabnew`, `:tabnext`, `:tabprev`, `:tablast`, `:tabrename` and `:tabclose`. With comma as leader, `,,` still switches sessions. Use `:tabrename` or bind another key for renaming.
 
 The bar appears with the second tab. On macOS and Linux the automatic title follows the focused pane's foreground process when available. A tab with one visible terminal uses the entire pane. Splits include a control bar for each program. Use `exit` to end a shell. Exiting the last program removes its tab. Closing or exiting the only shell returns to the session prompt. Detaching preserves the tabs, processes and layout until the background workspace stops.
 
@@ -106,7 +106,7 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 
 `<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. These shortcuts reuse the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
 
-Use `Ctrl-a` in a split or full-screen terminal to run a [leader shortcut](../README.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
+Use `<prefix>` in a split or full-screen terminal to run a [global shortcut](../README.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 
 The program receives `Esc`, `Ctrl-c`, the printable leader and panel keys. Naive reserves the global prefix, `F12` and the two-key return sequence. Click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history. The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
 

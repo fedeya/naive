@@ -276,6 +276,16 @@ impl UserData for Preview {
             },
         );
         m.add_async_method_mut("feed", |_, mut p, keys: String| async move {
+            let keys = if keys.contains("<prefix>") {
+                let chord = p
+                    .app
+                    .keymap
+                    .prefix
+                    .ok_or_else(|| Error::runtime("global prefix is disabled"))?;
+                keys.replace("<prefix>", &format!("<C-{chord}>"))
+            } else {
+                keys
+            };
             let keys = keys.replace("<leader>", &p.app.keymap.leader().to_string());
             for name in naive_client::parse_keys(&keys).map_err(Error::runtime)? {
                 p.event(Event::Key(key(&name)?)).await?;

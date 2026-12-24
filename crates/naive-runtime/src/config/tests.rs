@@ -78,6 +78,47 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
 }
 
 #[test]
+fn prefix_edits_are_independent_and_use_the_final_settings() {
+    let map = parse(
+        r#"
+        naive.keymap.set("n", "<prefix>n", "projects.pick")
+        naive.keymap.del("n", "<prefix>p")
+        naive.keymap.set("n", "<leader>na", "sessions.new")
+        naive.g.mapleader = "界"
+        naive.g.prefix = "<C-g>"
+    "#,
+    )
+    .unwrap()
+    .keymap;
+    let mut keys = PendingKeys::default();
+    assert_eq!(map.hint(Binding::Pick), Some("Ctrl-g n"));
+    assert_eq!(keys.push(&map, '界'), None);
+    assert_eq!(keys.push(&map, 'n'), None);
+    assert_eq!(keys.push(&map, 'a'), Some(Binding::NewSession));
+    keys.start_global(&map);
+    assert_eq!(keys.push(&map, 'n'), Some(Binding::Pick));
+    assert!(!keys.is_global());
+    keys.start_global(&map);
+    assert_eq!(keys.push(&map, 'p'), None);
+    assert!(keys.prefix().is_empty());
+    assert_eq!(keys.push(&map, '界'), None);
+    assert_eq!(keys.push(&map, 'p'), Some(Binding::Pick));
+    keys.start_global(&map);
+    assert_eq!(keys.push(&map, '界'), Some(Binding::Alternate));
+
+    let disabled = parse(
+        r#"
+        naive.keymap.del("n", "<leader>p")
+        naive.g.prefix = nil
+    "#,
+    )
+    .unwrap()
+    .keymap;
+    assert_eq!(disabled.hint(Binding::Pick), None);
+    assert_eq!(disabled.continuations(" ", true).count(), 0);
+}
+
+#[test]
 fn lua_can_use_arbitrary_normal_sequences_without_a_leader() {
     let map = parse(
         r#"
@@ -201,6 +242,9 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.g.prefix = "<C-i>""#,
         r#"naive.g.prefix = "<C-c>""#,
         r#"naive.g.prefix = "<C-m>""#,
+        r#"naive.keymap.set("n", "<prefix>", "quit")"#,
+        r#"naive.keymap.set("n", "a<prefix>b", "quit")"#,
+        r#"naive.keymap.set("n", "<prefix><prefix>", "quit")"#,
         r#"naive.keymap.set("n", "p", "unknown")"#,
         r#"naive.keymap.set("i", "p", "projects.pick")"#,
         r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,

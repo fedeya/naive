@@ -101,7 +101,7 @@ Ask Codex to read a file in your project. The [transcript](docs/transcript.md) s
 
 `Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
 
-**Press `Ctrl-a` instead of the first `<leader>` from any mode**, including a prompt, picker, shell or Neovim. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
+**Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. The bundled shortcuts use the same suffixes after `<prefix>` and `<leader>`. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
 
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
@@ -177,7 +177,14 @@ naive.keymap.del("n", "<leader>p")
 naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
 ```
 
-The global prefix follows the same mappings. With the example above, `Ctrl-a f` opens the project picker and `Ctrl-a ,` switches back. Set `naive.g.prefix = "<C-g>"` to change the prefix or `naive.g.prefix = nil` to disable it.
+The two maps are independent. The example leaves `<prefix>p` bound to the project picker. To move the global shortcut too, add these lines.
+
+```lua
+naive.keymap.del("n", "<prefix>p")
+naive.keymap.set("n", "<prefix>f", require("naive.pickers").projects)
+```
+
+Set `naive.g.prefix = "<C-g>"` to change the prefix or `naive.g.prefix = nil` to disable it. The shortcut for switching back is `<prefix><leader>`, which uses both settings.
 
 To leave insert mode in the [Vim draft editor](docs/ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 

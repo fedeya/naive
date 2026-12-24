@@ -6,6 +6,7 @@ naive.g.mapleader = ","
 local action = function() end
 naive.keymap.set("n", "<leader>r", action)
 naive.keymap.del("n", "<leader>n")
+naive.keymap.del("n", "<prefix>n")
 
 t.it("allows hiding and replacing default components", function(app)
   assert(ui == naive.ui and ui.sidebar == nil and ui.workspace == nil)

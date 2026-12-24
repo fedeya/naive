@@ -42,8 +42,11 @@ return function(ctx)
   ---@type table<string, string>
   local groups = {}
   for keys, name in pairs(naive.g.which_key_groups or {}) do
-    local expanded = keys:gsub("<leader>", function() return naive.g.mapleader end)
-    groups[expanded] = name
+    local normalized, count = keys:gsub("^<prefix>", "<leader>")
+    if (count == 1) == ctx.global then
+      local expanded = normalized:gsub("<leader>", function() return naive.g.mapleader end)
+      groups[expanded] = name
+    end
   end
   ---@type table<string, boolean>, {key: string, name: string, label: string, group: boolean}[]
   local seen, entries = {}, {}

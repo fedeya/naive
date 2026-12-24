@@ -79,7 +79,7 @@ fn simulations_never_start_providers_or_plugin_processes() {
     assert!(output.contains("Processes are disabled"), "{output}");
     assert!(!dir.path().join("leaked").exists());
     run(&["fixture", scenario]);
-    let requests = run(&["keys", "<leader>s<CR><leader>r"]);
+    let requests = run(&["keys", "<prefix>sbeta<CR><leader>r"]);
     assert!(requests.contains("Approve") && requests.contains("Decline"));
     run(&["keys", "<CR>"]);
     let result = run(&["reply", "Testing 界A & <ok>"]);

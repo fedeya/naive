@@ -68,7 +68,6 @@ pub struct Tui {
     hits: Hits,
     children: HashMap<ResourceId, terminal::Terminal>,
     pending: PendingKeys,
-    global_prefix: bool,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
     motion: Option<ScrollMotion>,
@@ -90,7 +89,6 @@ impl Tui {
             hits: Hits::default(),
             children: HashMap::new(),
             pending: PendingKeys::default(),
-            global_prefix: false,
             float_keys: float::Pending::default(),
             preview_at: None,
             motion: None,
@@ -200,7 +198,6 @@ impl Tui {
     }
 
     fn cancel_prefix(&mut self) {
-        self.global_prefix = false;
         self.pending.clear();
         self.preview_at = None;
     }
@@ -224,11 +221,11 @@ impl Tui {
         let key = match event {
             Event::Key(key) if key.kind == KeyEventKind::Release => return Consumed,
             Event::Key(key) => key,
-            Event::Mouse(m) if self.global_prefix && m.kind == MouseEventKind::Moved => {
+            Event::Mouse(m) if self.pending.is_global() && m.kind == MouseEventKind::Moved => {
                 return Consumed;
             }
             _ => {
-                if self.global_prefix {
+                if self.pending.is_global() {
                     self.cancel_prefix();
                 }
                 return Forward;
@@ -236,7 +233,7 @@ impl Tui {
         };
         let chord = key.modifiers == KeyModifiers::CONTROL
             && matches!(key.code, KeyCode::Char(c) if Some(c) == app.keymap.prefix);
-        let ch = if !self.global_prefix {
+        let ch = if !self.pending.is_global() {
             if !chord {
                 return Forward;
             }
@@ -245,8 +242,12 @@ impl Tui {
             for child in self.children.values_mut() {
                 child.reset_prefix();
             }
-            self.global_prefix = true;
-            app.keymap.leader()
+            self.pending.start_global(&app.keymap);
+            return if self.update_preview(0) {
+                Redraw
+            } else {
+                Consumed
+            };
         } else if chord && self.pending.prefix().chars().count() == 1 {
             // A doubled chord passes through exactly once.
             self.cancel_prefix();
@@ -278,7 +279,7 @@ impl Tui {
             self.hits.overlay = None;
             return;
         }
-        if !self.global_prefix
+        if !self.pending.is_global()
             && (app.mode() != Mode::Normal || app.float().is_some() || app.terminal().is_some())
         {
             self.cancel_prefix();
@@ -300,7 +301,7 @@ impl Tui {
                     app,
                     workspace,
                     self.pending.prefix(),
-                    self.global_prefix,
+                    self.pending.is_global(),
                 );
             }
             // Rendering can move the focus away from a panel that disappeared.

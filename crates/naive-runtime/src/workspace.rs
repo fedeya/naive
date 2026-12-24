@@ -385,7 +385,7 @@ fn key_preview(
         return Ok(None);
     };
     let matches = lua.create_table()?;
-    for (keys, desc) in app.keymap.continuations(prefix) {
+    for (keys, desc) in app.keymap.continuations(prefix, global) {
         let entry = lua.create_table()?;
         entry.set("keys", keys)?;
         entry.set("desc", desc)?;

@@ -195,7 +195,9 @@ Panel shortcuts work while editing. Moving away from the prompt returns to norma
 
 The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. `Ctrl-c`, `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
 
-`naive.g.prefix` defaults to `"<C-a>"`. Set it to another Ctrl letter or to `nil` to disable the global prefix. The same reserved keys apply. The prefix takes precedence over a standalone shortcut on that chord. Press it twice to pass the chord through once. From any mode, the prefix replaces the first leader in a mapping, so remaps and deletions apply to both ways of invoking it.
+`naive.g.prefix` defaults to `"<C-a>"`. Set it to another Ctrl letter or to `nil` to disable the global prefix. The same reserved keys apply. The prefix takes precedence over a standalone shortcut on that chord. Press it twice to pass the chord through once. Use `<prefix>` once at the start of a sequence followed by printable keys. You can include `<leader>` in that suffix. Keep the mode argument `"n"` for both maps. Naive intercepts `<prefix>` before routing input to the prompt, a picker or a running program.
+
+The bundled shortcuts are registered in both maps. If your config previously relied on a `<leader>` remap or deletion also changing the global shortcut, repeat the edit with `<prefix>`. You can assign different actions to the same suffix.
 
 ```lua
 naive.g.mapleader = ","
@@ -205,7 +207,7 @@ naive.keymap.set("n", "<leader>c", require("naive.pickers").new_session)
 
 The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) load before your config. Lua functions retain their local state across invocations. The previous string names `"projects.pick"` and `"sessions.new"` still work. For a custom action, pass a function directly. See [Lua pickers](ui.md#lua-pickers) for examples.
 
-The example above moves **New session** to `,c`. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. When two sequences are identical or one is a prefix of the other, the later mapping replaces the earlier one. Complete commands run immediately.
+The example above moves **New session** to `,c` in normal mode. The global shortcuts `<prefix>n` for a new session and `<prefix>c` for a shell tab stay in place. Omit the deletion to keep `,n` as an alias. The last binding for a command appears in shortcut hints. Within each map, when two sequences are identical or one is a prefix of the other, the later mapping replaces the earlier one. Complete commands run immediately.
 
 To move left with `Ctrl-b` and restore the editor's default behavior for `Ctrl-h`, use these mappings.
 
