@@ -9,7 +9,7 @@ mod windows;
 pub use float::{Float, FloatAction, FloatId, KeyMatch, key_name, parse_keys, project_name};
 pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
-pub use process::{ProcessEvent, ProcessRequest, ProcessResult, ProcessSpec, Stream};
+pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{LiveTerminal, TerminalPlacement, TerminalSpec, TerminalSplit};
 use windows::Windows;

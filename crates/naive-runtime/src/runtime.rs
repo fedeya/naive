@@ -10,9 +10,9 @@ use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
-    LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec,
-    ResourceId, Response, SessionId, SetupEvent, Stream, TerminalPlacement, TerminalSplit, UiEvent,
-    Update, WindowAction, project_name,
+    LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
+    ProcessSpec, ResourceId, Response, SessionId, SetupEvent, Stream, TerminalPlacement,
+    TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -39,7 +39,7 @@ pub struct Runtime {
     /// Private host state shared with the Lua runtime.
     pub(crate) lent: Table,
     run: Function,
-    finished: Function,
+    session_event: Function,
     hooks: Table,
     pickers: Table,
     checkouts: Table,
@@ -67,6 +67,40 @@ pub fn install_modules(lua: &Lua) -> mlua::Result<()> {
         preload.set(name, lua.load(source).set_name(name).into_function()?)?;
     }
     Ok(())
+}
+
+// Check the live turn before the update consumes the message. Take the
+// session snapshot afterwards, before a subsequent turn can change it.
+fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
+    use naive_client::{AgentEvent, Change, Outcome};
+    let Msg::Agent(AgentEvent::Turn { run, change }) = msg else {
+        return None;
+    };
+    let index = run.session.index();
+    let active = || {
+        app.sessions()
+            .get(index)?
+            .active_turn()
+            .filter(|turn| turn.id == *run)
+    };
+    match change {
+        Change::Finished(outcome) => {
+            active()?;
+            let status = match outcome {
+                Outcome::Completed => "completed",
+                Outcome::Interrupted => "interrupted",
+                Outcome::Failed(_) => "failed",
+            };
+            Some(("session.finish", index, status.into()))
+        }
+        Change::Requested(request) => {
+            if active()?.requests.iter().any(|r| r.id == request.id) {
+                return None;
+            }
+            Some(("session.request", index, request.id.clone()))
+        }
+        _ => None,
+    }
 }
 
 impl Runtime {
@@ -97,6 +131,7 @@ impl Runtime {
             })?,
         )?;
         api.set("str", strings)?;
+        api.set("json", naive_backend::json_api(&lua)?)?;
         api.set(
             "traceback",
             lua.create_function(|lua, message: String| lua.traceback(Some(&message), 1))?,
@@ -194,7 +229,7 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
-        let (run, finished, hooks) = lua
+        let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
@@ -254,7 +289,7 @@ impl Runtime {
             lua,
             lent,
             run,
-            finished,
+            session_event,
             hooks,
             pickers,
             checkouts,
@@ -453,6 +488,16 @@ impl Runtime {
         Ok((update, value))
     }
 
+    fn emit_session(&self, app: &mut App, name: &str, index: usize, value: Option<String>) {
+        let session = &app.sessions()[index];
+        let snapshot = crate::workspace::session_item(&self.lua, app, session, &app.label(session));
+        if let Err(error) =
+            snapshot.and_then(|item| self.session_event.call::<()>((name, item, value)))
+        {
+            app.notify(format!("Lua · {error}"));
+        }
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
         self.scene.invalidate(app, &msg);
@@ -468,20 +513,14 @@ impl Runtime {
             (current, app.organized())
         };
         let previous = version(app);
-        if let Msg::Agent(naive_client::AgentEvent::Turn {
-            run,
-            change: naive_client::Change::Finished(_),
-        }) = &msg
-            && app
-                .sessions()
-                .get(run.session.index())
-                .and_then(|s| s.active_turn())
-                .is_some_and(|t| t.id == *run)
-            && let Err(error) = self.finished.call::<()>(run.session.index() + 1)
-        {
-            app.notify(format!("Lua · {error}"));
-        }
+        // Session slots are append-only. Rows arriving from storage already
+        // exist and should not run a plugin's new-session setup a second time.
+        let created_from = (!matches!(msg, Msg::Synced(_))).then_some(app.sessions().len());
+        let event = turn_event(app, &msg);
         let mut update = app.update(msg);
+        if let Some((name, index, value)) = event {
+            self.emit_session(app, name, index, Some(value));
+        }
         loop {
             // Work in the background has no claim on the dialog in use.
             let (result, background) = match update.effect {
@@ -569,6 +608,17 @@ impl Runtime {
                     );
                 }
             }
+        }
+
+        if let Some(start) = created_from {
+            for index in start..app.sessions().len() {
+                self.emit_session(app, "session.create", index, None);
+            }
+        }
+        if let Some(id) = app.current().map(|s| s.id)
+            && previous.0.as_ref().map(|s| s.0) != Some(id)
+        {
+            self.emit_session(app, "session.enter", id.index(), None);
         }
         update.persist |= previous != version(app);
         update
@@ -1184,6 +1234,12 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
     if spec.contains_key("kill")? {
         return Ok((ProcessRequest::Kill(id), ProcessCallbacks::default()));
     }
+    if let Some(text) = spec.get::<Option<String>>("write")? {
+        return Ok((ProcessRequest::Write(id, text), ProcessCallbacks::default()));
+    }
+    if spec.contains_key("close_stdin")? {
+        return Ok((ProcessRequest::CloseStdin(id), ProcessCallbacks::default()));
+    }
     let callbacks = ProcessCallbacks {
         stdout: spec.get("on_stdout")?,
         stderr: spec.get("on_stderr")?,
@@ -1194,7 +1250,12 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         argv: spec.get("command")?,
         cwd: spec.get("cwd")?,
         env: env.unwrap_or_default().into_iter().collect(),
-        stdin: spec.get("stdin")?,
+        stdin: match spec.get::<Value>("stdin")? {
+            Value::Nil => None,
+            Value::Boolean(true) => Some(ProcessInput::Pipe),
+            Value::String(text) => Some(ProcessInput::Text(text.to_str()?.to_owned())),
+            _ => return Err(mlua::Error::runtime("expected stdin to be text or true")),
+        },
         timeout: spec
             .get::<Option<u64>>("timeout")?
             .map(Duration::from_millis),

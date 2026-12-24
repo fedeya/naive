@@ -224,9 +224,55 @@ Call `set_stage(id)` without a name to clear it. A session has one stage at a ti
 
 `session.links` maps a string key to its last recorded state. In an action callback, call `naive.sessions.set_link(id, key, state)` to add or update a link. Omit the state to remove it. The host saves the strings unchanged. The [GitHub module](../runtime/lua/naive/github.lua) uses PR URLs as keys and `open`, `merged` and `closed` as states. A plugin can use its own keys and states.
 
-`naive.sessions.on_finish(callback)` runs the callback with the session ID after a turn ends. The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
+The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
+
+### Event listeners
+
+Run `:events` to search active listeners by event, group or description. Register your own with `naive.on(name, callback, opts)` or put related listeners in a named group. This example replaces the [bundled sounds](../runtime/lua/naive/sounds.lua) with a visual alert for background requests.
+
+```lua
+local alerts = naive.group("sounds", { clear = true })
+alerts:on("session.request", function(event)
+  local session = event.session
+  if not session.active then
+    naive.notify((session.title or session.project) .. " needs your input")
+  end
+end, { desc = "Show background requests" })
+```
+
+Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ clear = true }` before registering replacements to avoid duplicates on reload. Use `alerts:clear()` to remove the whole group. Both forms of `on` return a function that removes just that registration. Removing a listener cancels queued calls and leaves running actions alone.
+
+| Group | What clearing it removes |
+|---|---|
+| `sounds` | Input and completion sounds. Use `:sounds` to mute them temporarily instead. |
+| `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
+| `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
+
+Each listener receives one table. Treat it as read-only because listeners share it. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
+
+| Event | Fields | When it runs |
+|---|---|---|
+| `session.create` | `session` | A local action creates a session. Restoring saved sessions and syncing other clients do not count. |
+| `session.enter` | `session` | Focus changes to a different session. For new sessions this follows creation. |
+| `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
+| `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |
+| `github.scan` | Empty table | A scheduled PR check is due. |
+| `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
+| `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |
+
+The session helpers `naive.sessions.on_request(function(id, request_id) ... end)` and `naive.sessions.on_finish(function(id, outcome) ... end)` keep their positional arguments.
+
+Plugins can publish events with `naive.emit(name, event)`. Omit the table for an empty event. Listeners start in registration order as separate actions and can suspend or fail independently. Set `once = true` to handle only the first emission, even when several arrive before the callback starts.
+
+```lua
+local stop = naive.on("review.ready", function(event)
+  naive.notify("Ready to review " .. event.branch)
+end, { once = true, desc = "Show the next review" })
+
+naive.emit("review.ready", { branch = "feature" })
+```
 
 ### Build your own dialog
 
@@ -329,11 +375,25 @@ local branch, status = naive.task.all({
 
 - `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
+- With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues UTF-8 text exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
 
+For example, a plugin can send several lines to a filter and let it finish normally.
+
+```lua
+local process = naive.system({ "sort" }, { stdin = true, timeout = 5000 }, function(result)
+  naive.notify(result.error or result.stdout)
+end)
+process:write("beta\n")
+process:write("alpha\n")
+process:close_stdin()
+```
+
 A program has no terminal, so interactive ones belong in `naive.terminals.open`. It keeps the [workspace](server.md) alive after you detach and stops with it. If a callback raises an error, the programs it requested never start.
+
+UI plugins can use the same [JSON helpers](backends.md#processes) as backend workers. For example, use `naive.json.decode(result.stdout)` to read `gh pr list --json number,title` or decode individual lines in `on_stdout` for a JSON-RPC server. Invalid JSON returns nil and an error string. The [usage dialog](../runtime/lua/naive/usage.lua) shows both forms.
 
 The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen.
 

@@ -8,16 +8,26 @@ pub struct ProcessSpec {
     /// Defaults to the directory of the terminal in use.
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
-    pub stdin: Option<String>,
+    pub stdin: Option<ProcessInput>,
     pub timeout: Option<Duration>,
     /// Report lines as they arrive instead of collecting them.
     pub stream_stdout: bool,
     pub stream_stderr: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessInput {
+    /// Write once, then send EOF.
+    Text(String),
+    /// Accept writes until CloseStdin.
+    Pipe,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProcessRequest {
     Start(u64, ProcessSpec),
+    Write(u64, String),
+    CloseStdin(u64),
     Kill(u64),
 }
 

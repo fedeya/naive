@@ -97,6 +97,24 @@ Switching views preserves unsaved edits and running processes. Quitting Naive de
 
 Ask Codex to read a file in your project. The [transcript](docs/transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
 
+## Agent sounds
+
+Naive plays a sound when an agent asks for approval or input and a different one when a turn succeeds. Both work across sessions. Failed and interrupted turns stay quiet.
+
+Use `:sounds` to toggle both alerts for the running workspace. To start muted, set `naive.g.sounds = false` in `~/.config/naive/init.lua`.
+
+Sounds play on the machine running the workspace, including when you connect over SSH. On macOS, requests use Glass and completions use Tink. Linux uses `canberra-gtk-play` with the desktop sound theme if available.
+
+Set either sound in `init.lua` to a program and its arguments or to `false` to mute it. This macOS example plays Ping for requests and silences completions.
+
+```lua
+local sounds = require("naive.sounds")
+sounds.request = { "afplay", "/System/Library/Sounds/Ping.aiff" }
+sounds.completed = false
+```
+
+Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners). The [sounds plugin](runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.group("sounds"):clear()` to remove them before registering your own.
+
 ## Controls
 
 `Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
@@ -137,6 +155,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
 | `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
 | `<leader>ag` | Choose or switch agents between turns. |
+| `<leader>au` | Show [agent usage](#agent-usage). |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
 
 Codex shows `Thinking…` during reasoning and the elapsed time when available. If Codex shares a summary or Claude Code shares thinking text, the transcript previews the latest two lines. Press `za` on a folded block to read it again. A dot marks activity with no text to expand.
@@ -281,6 +300,12 @@ To make OpenCode the default, add this line to `init.lua`. Use `"claude"` for Cl
 ```lua
 naive.g.backend = "opencode"
 ```
+
+### Agent usage
+
+Press `<leader>au` or type `:usage` to check all three agents without sending a prompt. Press `r` to refresh and `Esc` or `q` to close. Use `j` and `k` to scroll on short screens.
+
+Codex and Claude Code show the percentage used for each reported account limit and the next reset in local time. These limits include activity outside Naive. OpenCode shows today's local token count, including cached tokens, and the cost reported by `opencode stats` across projects. Each CLI runs independently when you open or refresh the dialog. Older CLIs or accounts without usage data may leave a section unavailable.
 
 ### Model, reasoning and permissions
 

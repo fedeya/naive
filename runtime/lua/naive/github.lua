@@ -1,6 +1,7 @@
 -- Discover PRs only for separate checkouts. Sessions in the project itself
 -- can share a branch even when they are working on unrelated tasks.
 local M = {}
+local group = naive.group("github", { clear = true })
 local pr = "^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)$"
 
 local function repository(remote)
@@ -41,7 +42,7 @@ end
 -- Ignore already completed work on a reused branch. Only a transition
 -- from an observed open PR can settle a session, even after a restart.
 local function apply(session, repo, branch, output, manual)
-  local merged, found = false, false
+  local merged, found = {}, false
   for line in output:gmatch("[^\r\n]+") do
     local head, url, state = line:match("^([^\t]+)\t([^\t]+)\t(%u+)$")
     local owner = url and url:match(pr)
@@ -60,14 +61,12 @@ local function apply(session, repo, branch, output, manual)
         if old ~= state then
           naive.sessions.set_link(session.id, url, state)
           session.links[url] = state
-          if state == "merged" and old == "open" then merged = true end
+          if state == "merged" and old == "open" then table.insert(merged, url) end
         end
       end
     end
   end
-  if merged and not tracking(session) and not session.has_draft and naive.g.auto_settle ~= false then
-    naive.sessions.set_stage(session.id, "settled")
-  end
+  if #merged > 0 then naive.emit("github.merged", { session = session, urls = merged }) end
   return found
 end
 
@@ -79,6 +78,15 @@ local function current(snapshot, manual)
       and s.updated_at == snapshot.updated_at and (not s.busy or snapshot.busy) then return s end
   end
 end
+
+naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
+  if naive.g.auto_settle == false then return end
+  local live = current(event.session, true)
+  if not live or live.busy or live.has_draft or tracking(live) then return end
+  for _, url in ipairs(event.urls) do
+    if live.links[url] == "merged" then return naive.sessions.set_stage(live.id, "settled") end
+  end
+end, { desc = "Settle after the last open PR merges" })
 
 local function check(session, manual, done)
   local function run(argv, next)
@@ -119,7 +127,9 @@ end
 local queue, failures, running = {}, {}, false
 local next_scan = os.time() + 1
 local next_check = next_scan
-local scan
+local function scan()
+  if naive.g.github ~= false then naive.emit("github.scan") end
+end
 
 -- A merge often follows a turn. Keep idle worktrees and failed lookups
 -- on the normal discovery schedule.
@@ -160,7 +170,7 @@ local function advance()
   naive.defer(delay * 1000, scan, watch)
 end
 
-scan = function()
+group:on("github.scan", function()
   if naive.g.github == false then return end
   local now = os.time()
   local discover = next_check == next_scan or now >= next_scan
@@ -173,7 +183,7 @@ scan = function()
     end
   end
   if not running then advance() end
-end
+end, { desc = "Check tracked pull requests" })
 
 local function refresh(id)
   local manual = id == nil
@@ -209,7 +219,7 @@ function M.link(ctx, args)
   if not state or state == "unlinked" then
     state = "linked"
     naive.sessions.set_link(ctx.session, url, state)
-    if naive.g.github ~= false then naive.defer(0, function() refresh(ctx.session) end, true) end
+    if naive.g.github ~= false then naive.emit("github.link", { session_id = ctx.session, url = url }) end
   end
   return { url = url, state = state }
 end
@@ -225,8 +235,12 @@ end
 
 function M.refresh() refresh(nil) end
 
-naive.sessions.on_finish(function(id)
-  if naive.g.github ~= false then refresh(id) end
-end)
+group:on("github.link", function(event)
+  if naive.g.github ~= false then refresh(event.session_id) end
+end, { desc = "Verify linked pull request" })
+
+group:on("session.finish", function(event)
+  if naive.g.github ~= false then refresh(event.session.id) end
+end, { desc = "Refresh pull requests" })
 naive.defer(1000, scan)
 return M
