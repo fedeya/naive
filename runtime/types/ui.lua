@@ -344,7 +344,6 @@ function ui.select(items, opts, choose) end
 ---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }
 ---@field invalidate fun() Refresh all projections after changing a captured value.
 ---@field progress table<string, Naive.Line> Activity labels by progress key. Omit a key to hide its label.
----@field activity_before integer Blank rows above the activity row.
 ---@field spinner? Naive.Spinner Shown during a turn. Set to nil to hide it.
 ---@field blocks {prompt: Naive.MessageStyle, message: Naive.MessageStyle}
 ---@field gutter integer Columns on each side of tools and thinking blocks.

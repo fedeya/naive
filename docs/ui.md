@@ -532,7 +532,7 @@ The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and r
 
 ### Conversation footer
 
-While the agent is sending or working, the [activity component](../runtime/lua/naive/components/activity.lua) shows a spinner that rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. Set `naive.transcript.activity_before` to change the number of blank rows above this shared row (default 1). The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
+While the agent is sending or working, the [activity component](../runtime/lua/naive/components/activity.lua) shows a spinner that rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The component leaves one blank line above the row when space permits. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
 
 ```lua
 naive.transcript.spinner = {

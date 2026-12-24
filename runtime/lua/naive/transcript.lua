@@ -156,10 +156,7 @@ return {
         and type(spinner.frames) == "table" and #spinner.frames > 0,
         "A spinner needs at least one frame and an interval of at least 16 ms")
     end
-    local before = naive.transcript.activity_before
-    assert(math.type(before) == "integer" and before >= 0, "Expected a non-negative activity margin")
   end,
-  activity_before = 1,
   spinner = { interval = 90, frames = frames },
   progress = {
     sending = { ui.span("Sending…", "muted") },

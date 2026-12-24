@@ -56,9 +56,7 @@ return function(ctx)
     line[#line + 1] = stop
   end
 
-  local rows = {}
   -- Keep at least one history row in short splits.
-  for _ = 1, math.min(config.activity_before, ctx.height - 2) do rows[#rows + 1] = "" end
-  rows[#rows + 1] = line
-  return rows, delay
+  if ctx.height < 3 then return { line }, delay end
+  return { "", line }, delay
 end
