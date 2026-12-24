@@ -6,7 +6,7 @@ use mlua::{Error, Function, Lua, Result, Table, Value};
 use naive_client::{App, Bounds, Float, FloatAction, Mode, parse_keys};
 use naive_ui::{FloatNode, FloatView, Line, Node, Span, View};
 
-use crate::workspace::{lend, line, lines};
+use crate::workspace::{extent, lend, line, lines, node_extent};
 
 pub(crate) struct FloatSpec {
     /// Identifies the dialog in Lua.
@@ -130,8 +130,11 @@ fn layout(
 ) -> Result<FloatView> {
     let passive = handlers.is_none();
     let min = if passive { 1 } else { 3 };
-    let size =
-        |key, limit: u16| -> Result<u16> { Ok(spec.get::<u16>(key)?.clamp(min, limit.max(min))) };
+    let size = |key, limit: u16| -> Result<u16> {
+        Ok(extent(spec.get(key)?)?
+            .resolve(limit)
+            .clamp(min, limit.max(min)))
+    };
     let (columns, rows) = (size("width", width)?, size("height", height)?);
     let anchor = spec.get::<Option<String>>("anchor")?;
     let (right, bottom) = match anchor.as_deref() {
@@ -269,8 +272,8 @@ fn parse(
         _ => return Err(Error::runtime(format!("Unknown float view: {kind}"))),
     };
     Ok(Node {
-        width: node.get("width")?,
-        height: node.get("height")?,
+        width: node_extent(&node, "width")?,
+        height: node_extent(&node, "height")?,
         view,
     })
 }

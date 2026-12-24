@@ -479,7 +479,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     assert_eq!(screen.app.panel(), right);
     let wheel = Event::Mouse(MouseEvent {
         kind: MouseEventKind::ScrollUp,
-        column: 34,
+        column: hits.panels[1].1.x + 5,
         row: 6,
         modifiers: KeyModifiers::NONE,
     });
@@ -1132,7 +1132,8 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
             run,
             change: Change::Delta {
                 item: "answer".into(),
-                text: "Visible stream".into(),
+                // Keep the last line below the picker even when it spans both splits.
+                text: format!("{}Visible stream", "streaming\n".repeat(8)),
             },
         }),
     );

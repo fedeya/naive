@@ -59,7 +59,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
         Bounds {
             x: 0,
             y: 0,
-            width: 29,
+            width: 35,
             height: 23
         }
     );

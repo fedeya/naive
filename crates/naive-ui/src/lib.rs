@@ -6,7 +6,7 @@ mod layout;
 mod text;
 mod theme;
 pub use activity::Activity;
-pub use layout::{Bounds, Node, View};
+pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     Graphic, PixelRow, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
 };

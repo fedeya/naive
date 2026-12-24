@@ -16,9 +16,9 @@ function M.rename()
         naive.tabs.rename(name)
       end,
     } },
-    render = function(ctx)
+    render = function()
       return {
-        width = math.min(ctx.width - 2, 48), height = 3,
+        width = 0.48, height = 3,
         view = ui.frame {
           ui.field { placeholder = "Leave empty for automatic title" },
           title = { ui.span(" Rename tab ", "info", true) },

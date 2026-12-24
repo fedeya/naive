@@ -172,6 +172,12 @@ impl Runtime {
         )?;
         let ui = lua.create_table()?;
         ui.set(
+            "cells",
+            lua.create_function(|_, (value, available): (f64, u16)| {
+                Ok(crate::workspace::extent(value)?.resolve(available))
+            })?,
+        )?;
+        ui.set(
             "panel",
             lua.create_function(|lua, spec: Table| {
                 let title = spec.get::<String>("title")?;

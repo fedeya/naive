@@ -33,10 +33,10 @@ local function open()
     },
     on_change = function(text) command = text end,
     render = function(ctx)
-      local height = math.min(20, ctx.height)
+      local height = math.max(5, ui.cells(0.7, ctx.height))
       local first = math.max(1, #lines - (height - 4) + 1)
       return {
-        width = math.min(90, ctx.width), height = height,
+        width = 0.9, height = height,
         view = ui.frame {
           ui.column {
             ui.row { ui.text(" $ ", { width = 3 }), ui.field { placeholder = "Command…" }, height = 1 },

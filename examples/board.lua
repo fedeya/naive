@@ -55,7 +55,7 @@ ui.root(function(ctx)
   return ui.column {
     header(ctx),
     ui.row {
-      height = math.min(9, (ctx.height - 2) // 2),
+      height = 0.38,
       lane("Attention", attention, ctx.active),
       lane("Running", running, ctx.active),
       lane("Other", other, ctx.active),

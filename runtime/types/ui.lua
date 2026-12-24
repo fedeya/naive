@@ -23,15 +23,17 @@
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
 
+---@alias Naive.Extent number Whole cells or a fraction strictly between 0 and 1.
+
 ---@class Naive.Size
----@field width? integer
----@field height? integer
+---@field width? Naive.Extent
+---@field height? Naive.Extent
 
 ---@class Naive.Rect
----@field x integer Zero-based column.
----@field y integer Zero-based row.
----@field width integer
----@field height integer
+---@field x? integer Zero-based column. Centered by default.
+---@field y? integer Zero-based row. Centered by default.
+---@field width Naive.Extent
+---@field height Naive.Extent
 
 ---@class Naive.Node: Naive.Size
 ---@field resource? Naive.Conversation|Naive.TerminalResource
@@ -167,12 +169,8 @@
 ---@field text string Contents of the text field.
 ---@field mode "insert"|"normal"
 
----@class Naive.FloatView
+---@class Naive.FloatView: Naive.Rect
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right" Offsets count inward from this corner.
----@field width integer
----@field height integer
----@field x? integer Centered by default.
----@field y? integer
 ---@field view Naive.Node Built from row, column, frame, rule, field and text.
 
 ---@class Naive.FloatKeys Key sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>`.
@@ -234,7 +232,7 @@
 
 ---@class Naive.PickerLayout: Naive.Rect
 ---@field preview? "right"|"below"
----@field preview_size? integer Columns or rows, borders included.
+---@field preview_size? Naive.Extent Columns, rows or a fraction of the picker, borders included.
 
 ---@class Naive.Theme
 ---@field colors table<string, string> Named foreground colors in #RRGGBB.
@@ -264,6 +262,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.UI
+---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field toast fun(content: string|Naive.Node, opts?: Naive.ToastOptions): Naive.Toast
 ---@field compose Naive.Root
 ---@field terminal_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node

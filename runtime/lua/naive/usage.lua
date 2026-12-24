@@ -206,7 +206,7 @@ return function()
       j = down, k = up, ["<Down>"] = down, ["<Up>"] = up,
     } },
     render = function(ctx)
-      local width = math.min(68, ctx.width)
+      local width = ui.cells(0.68, ctx.width)
       local lines = {}
       for i, provider in ipairs(providers) do
         if i > 1 then lines[#lines + 1] = {} end

@@ -30,10 +30,10 @@ local function render(ctx, index)
   local toast = active[index]
   if not toast then return end
   local y = 1
-  for i = 1, index - 1 do y = y + active[i].height + 1 end
-  local height = math.min(toast.height, ctx.height - y - 2)
+  for i = 1, index - 1 do y = y + math.max(1, ui.cells(active[i].height, ctx.height)) + 1 end
+  local height = math.min(math.max(1, ui.cells(toast.height, ctx.height)), ctx.height - y - 2)
   if height < 1 then return end
-  local width = math.min(toast.width, ctx.width - 6)
+  local width = math.min(math.max(1, ui.cells(toast.width, ctx.width)), ctx.width - 6)
   local content = toast.content
   if type(content) == "string" then
     width = math.min(width, 48)
@@ -74,10 +74,17 @@ function Toast:update(content, opts)
     width, height = math.max(1, naive.str.width(content)), 1
   else
     width, height = content.width or 32, content.height or 1
+    -- The row already reserves the requested size. Avoid applying fractions twice.
+    local body = {}
+    for key, value in pairs(content) do
+      if key ~= "width" and key ~= "height" then body[key] = value end
+    end
+    content = body
   end
   width, height = opts.width or width, opts.height or height
-  assert(math.type(width) == "integer" and width > 0 and math.type(height) == "integer" and height > 0,
-    "Invalid toast size")
+  assert(width > 0 and height > 0, "Invalid toast size")
+  ui.cells(width, 1)
+  ui.cells(height, 1)
   self.kind, self.content = kind, content
   self.width, self.height = width, height
   self.duration, self.expire = duration, nil
