@@ -115,17 +115,24 @@ chat:feed("<Esc><leader>ag")
 assert(chat:inspect().notice:find("Wait for the current turn"))
 chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
 chat:lua([[
-  calls = 0
-  local context = naive.sessions.context
-  naive.sessions.context = function(...)
-    calls = calls + 1
-    captured = context(...)
-    return captured
-  end
+  calls, submissions, switches = 0, 0, {}
+  naive.on("session.backend_changed", function(event)
+    switches[#switches + 1] = event.from .. "/" .. event.session.provider
+  end)
+  naive.on("session.before_submit", function(event)
+    submissions = submissions + 1
+    if event.context then
+      calls = calls + 1
+      captured = event.context
+    end
+  end)
 ]])
 chat:feed("<leader>agclaude<CR>")
 assert(chat:screen():find("Codex → Claude"), chat:screen())
 chat:feed("<leader>agcodex<CR>")
+chat:wait(10)
+assert(chat:lua("=submissions") == "0")
+assert(chat:lua("=table.concat(switches, ',')") == '"codex/claude,claude/codex"')
 chat:submit("One more check")
 chat:notify("reply", { session = 1, text = "Parser is ready" })
 chat:feed("<Esc><leader>agclaude<CR>")
@@ -145,6 +152,28 @@ local delta = chat:lua("=captured")
 assert(delta:find("Added parser checks") and not delta:find("Parser is ready"), delta)
 chat:notify("reply", { session = 1, text = "All green" })
 chat:submit("One more thing")
+assert(chat:lua("=calls") == "2")
+
+-- A plugin can veto a switch and replace context, thread selection and labels.
+chat:notify("reply", { session = 1, text = "Done" })
+chat:lua([[
+  naive.group("handoff"):clear()
+  naive.on("session.before_backend_change", function(event)
+    event.cancelled = true
+  end, { once = true })
+  naive.on("session.before_submit", function(event)
+    assert(not event.context and not event.resume)
+    replacement = event.session.provider
+    event.context = "Custom project notes"
+  end)
+]])
+chat:feed("<Esc><leader>agclaude<CR>")
+assert(not chat:screen():find("Codex → Claude"))
+chat:feed("<leader>agclaude<CR>")
+assert(chat:screen():find("Codex → Claude") and not chat:screen():find("· resume"))
+assert(chat:lua("=replacement") == "nil")
+chat:submit("With my own plugin")
+assert(chat:lua("=replacement") == '"claude"')
 assert(chat:lua("=calls") == "2")
 
 -- Listen to a background agent without playing audio on the test machine.

@@ -342,34 +342,19 @@ impl Session {
             .map_or(default, |name| name)
     }
 
-    pub fn next_conversation(&self) -> Option<&ConversationRef> {
-        if self.failed_resume {
-            return None;
-        }
-        let provider = self.provider_or("");
-        self.conversation
-            .iter()
-            .chain(
-                self.previous_conversations
-                    .iter()
-                    .rev()
-                    .map(|s| &s.conversation),
-            )
-            .find(|r| r.provider == provider)
-    }
-
-    /// How many completed turns the selected conversation has missed.
-    pub fn unseen_turns(&self) -> Option<usize> {
-        let target = self.next_conversation()?;
-        if Some(target) == self.conversation.as_ref() {
-            return Some(0);
-        }
-        let last = self
-            .previous_conversations
+    /// Only a thread already owned by this session and provider can be resumed.
+    pub fn previous_segment(&self) -> Option<&crate::Segment> {
+        self.previous_conversations
             .iter()
             .rev()
-            .find(|s| &s.conversation == target)?;
-        Some(self.activity.saturating_sub(last.end))
+            .find(|segment| segment.conversation.provider == self.provider_or(""))
+    }
+
+    pub fn unseen_turns(&self) -> Option<usize> {
+        if self.conversation.as_ref()?.provider == self.provider_or("") {
+            return Some(0);
+        }
+        Some(self.activity.saturating_sub(self.previous_segment()?.end))
     }
 
     pub fn latest(&self) -> Option<&Turn> {
@@ -430,7 +415,11 @@ impl Session {
             }
             self.push_prompt(prompt);
         }
-        let conversation = self.next_conversation().cloned();
+        let conversation = self
+            .conversation
+            .as_ref()
+            .filter(|r| r.provider == self.provider_or(""))
+            .cloned();
         let turn = self.turns.last_mut()?;
         turn.status = Status::Sending;
         turn.progress = Some("sending".into());
@@ -470,8 +459,6 @@ impl Session {
     }
 
     pub(crate) fn apply(&mut self, run: RunId, change: Change) -> bool {
-        let resuming = matches!(change, Change::Finished(Outcome::Failed(_)))
-            && self.unseen_turns().is_some_and(|n| n > 0);
         let Some(turn) = self.turns.last_mut().filter(|t| t.id == run && t.active()) else {
             return false;
         };
@@ -482,7 +469,7 @@ impl Session {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
                 }
-                self.failed_resume = false;
+                self.send_failed = false;
                 self.updated_at = crate::now_micros();
                 if let Some(old) = self.conversation.replace(reference)
                     && self.conversation.as_ref() != Some(&old)
@@ -539,9 +526,7 @@ impl Session {
             Change::Finished(outcome) => {
                 // A turn can end before either send is acknowledged.
                 if turn.status == Status::Sending {
-                    if resuming {
-                        self.failed_resume = true;
-                    }
+                    self.send_failed = matches!(outcome, Outcome::Failed(_));
                     turn.prompt_status = if matches!(outcome, Outcome::Failed(_)) {
                         ItemStatus::Failed
                     } else {

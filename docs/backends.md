@@ -43,13 +43,33 @@ Naive uses the configured default until a turn is acknowledged. SQLite then reco
 
 Call `naive.sessions.set_backend(name)` between turns. The picker changes the selected provider and restores its options. The last agent to accept a prompt remains `session.conversation_provider` until the next acceptance. A returning provider gets its own most recent native ID. Always verify that ID before sending, and start a fresh thread when it is nil even if the adapter has a cached thread for this session.
 
-The workspace calls `naive.sessions.context(id, from, to, missed, more)` when submitting to a new thread or returning to a different agent. Plugins can replace this callback to supply onboarding notes for new sessions or select messages for handoffs. Return a string to include extra user text, or nil to omit it.
+The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy and updates the label. Only `session.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
 
-- `from` is the previous agent or nil for a new session. `to` is the selected agent.
-- `missed` counts completed turns since the selected thread last answered. It is nil when starting a fresh thread. `more` indicates older history outside the loaded window.
-- Set `naive.sessions.context_turns` in `init.lua` to control how many recent accepted turns to load at send time. The default is 32. The callback reads `naive.sessions.turns(id)` and checks `turn.accepted` to skip failed sends and the pending prompt.
+Configure the defaults in `init.lua`. The byte budget applies to chat before quoting. Tool output and reasoning are excluded.
 
-The default callback includes up to 48,000 bytes of chat, excluding tools and reasoning. Naive frames this text in the user message and removes the frame when reading history. Preserve the complete prompt in `history`. A failed resume before acceptance keeps the draft. While `session.failed_resume` is true, the next explicit send uses a fresh thread.
+```lua
+local handoff = require("naive.handoff")
+handoff.max_turns = 32
+handoff.max_bytes = 48000
+handoff.resume = true
+```
+
+To replace the plugin, clear its group. This example keeps per-agent options and sends a fixed note to a fresh thread on every switch. The current agent continues its own thread when you send without switching.
+
+```lua
+local group = naive.group("handoff", { clear = true })
+group:on("session.before_backend_change", function(event)
+  event.remember = event.session.saved
+end)
+group:on("session.before_submit", function(event)
+  local session = event.session
+  if session.saved and session.conversation_provider ~= session.provider then
+    event.context = "Read the project notes in AGENTS.md before continuing."
+  end
+end)
+```
+
+Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. Preserve the complete prompt in `history`. The receiving provider can store both fields.
 
 ## Module contract
 

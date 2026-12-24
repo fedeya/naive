@@ -336,6 +336,7 @@ fn agent_selection_is_locked_during_a_turn() {
     run(&mut rt, &mut app, agent);
     assert!(app.float().is_none() && app.notice().unwrap().contains("Wait for the current turn"));
     app.dispatch(Command::SetBackend {
+        remember: true,
         session,
         backend: "codex".into(),
     });

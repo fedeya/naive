@@ -61,7 +61,7 @@ pub struct Session {
     pub conversation: Option<ConversationRef>,
     pub previous_conversations: Vec<Segment>,
     pub provider_options: std::collections::BTreeMap<String, Settings>,
-    pub failed_resume: bool,
+    pub send_failed: bool,
     pub history: History,
     pub older: Option<String>,
     // Index of the oldest loaded segment. The active one follows the previous ones.
@@ -150,7 +150,7 @@ impl Session {
             previous_conversations,
             provider_options,
             conversation,
-            failed_resume: false,
+            send_failed: false,
             draft_revision: 0,
             turns: Vec::new(),
             activity,
@@ -623,7 +623,7 @@ impl Workspace {
     }
 
     /// Keep the last accepted thread until another provider accepts a turn.
-    pub fn set_backend(&mut self, id: SessionId, backend: String) -> bool {
+    pub fn set_backend(&mut self, id: SessionId, backend: String, remember: bool) -> bool {
         let Some(session) = self
             .sessions
             .get_mut(id.0)
@@ -632,17 +632,20 @@ impl Workspace {
             return false;
         };
         if session.backend.as_ref() != Some(&backend) {
-            if session.conversation.is_some() {
+            if remember {
                 let old = session.provider_or("").to_owned();
                 session
                     .provider_options
                     .insert(old, std::mem::take(&mut session.options));
+                session.options = session
+                    .provider_options
+                    .remove(&backend)
+                    .unwrap_or_default();
+            } else {
+                session.options.clear();
+                session.provider_options.clear();
             }
-            session.options = session
-                .provider_options
-                .remove(&backend)
-                .unwrap_or_default();
-            session.failed_resume = false;
+            session.send_failed = false;
             session.backend = Some(backend);
             session.options_revision += 1;
         }

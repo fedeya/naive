@@ -16,6 +16,8 @@ use naive_client::{
 };
 use naive_ui::TextFormat;
 
+mod submission;
+
 /// Lent to action callbacks with the current values of the active session.
 struct SessionOptions(Vec<(OptionSpec, String)>);
 
@@ -52,7 +54,8 @@ pub struct Runtime {
     /// Requests from callbacks that ran after an update with its own effect.
     deferred: VecDeque<Effect>,
     /// Callbacks waiting for a conversation to load.
-    loads: Vec<(SessionId, Function)>,
+    loads: Vec<(SessionId, Function, bool)>,
+    submissions: Vec<submission::Pending>,
 }
 
 /// Install the same bundled modules for the UI and standalone Lua clients.
@@ -301,6 +304,7 @@ impl Runtime {
             requested: vec![],
             deferred: VecDeque::new(),
             loads: vec![],
+            submissions: vec![],
         })
     }
 
@@ -314,6 +318,9 @@ impl Runtime {
     }
 
     pub fn next_timer(&self) -> Option<Instant> {
+        if self.submissions.iter().any(submission::Pending::ready) {
+            return Some(Instant::now());
+        }
         self.lua
             .app_data_ref::<Vec<Timer>>()
             .unwrap()
@@ -424,12 +431,6 @@ impl Runtime {
         }
         let lua = self.lua.clone();
         let hooks = self.hooks.clone();
-        app.context_turns = lua
-            .globals()
-            .get::<Table>("naive")
-            .and_then(|api| api.get::<Table>("sessions"))
-            .and_then(|sessions| sessions.get::<usize>("context_turns"))
-            .unwrap_or_default();
         app.on_enter = Some(Box::new(move |session| {
             session_start(&lua, &hooks, session).map_err(|err| format!("Lua · {err}"))
         }));
@@ -522,11 +523,39 @@ impl Runtime {
             self.emit_session(app, name, index, Some(value));
         }
         loop {
+            for event in app.take_setup_events() {
+                let (id, result) = match event {
+                    SetupEvent::Created(id) => {
+                        let args = (id.index() + 1, app.awaiting_terminal(id));
+                        (id, self.checkout_hook(app, "created", args))
+                    }
+                    SetupEvent::Submitted(id) => {
+                        (id, self.checkout_hook(app, "on_submit", id.index() + 1))
+                    }
+                };
+                match result {
+                    Ok(Effect::None) => {}
+                    Ok(effect) if update.effect == Effect::None => update.effect = effect,
+                    Ok(effect) => self.deferred.push_back(effect),
+                    Err(error) => app.fail_setup(id, error.to_string()),
+                }
+            }
             // Work in the background has no claim on the dialog in use.
             let (result, background) = match update.effect {
                 Effect::Ui(event) => {
                     let background = matches!(event, UiEvent::Process(..) | UiEvent::Timer);
                     (self.handle(app, event), background)
+                }
+                Effect::Agent(naive_client::Action::Submit(submit)) => {
+                    let run = submit.run;
+                    update.effect = Effect::None;
+                    match self.begin_submit(app, submit) {
+                        Ok(effect) => {
+                            update.effect = effect;
+                            continue;
+                        }
+                        Err(error) => return self.finish_locally(app, update, run, Some(error)),
+                    }
                 }
                 // One at a time, because each callback can request an effect.
                 Effect::None => match self.loaded(app) {
@@ -534,7 +563,7 @@ impl Runtime {
                     None => match self.deferred.pop_front() {
                         Some(effect) => {
                             update.effect = effect;
-                            break;
+                            continue;
                         }
                         None => break,
                     },
@@ -549,67 +578,9 @@ impl Runtime {
                 Effect::None
             });
         }
-        for event in app.take_setup_events() {
-            let (id, result) = match event {
-                SetupEvent::Created(id) => {
-                    let args = (id.index() + 1, app.awaiting_terminal(id));
-                    (id, self.checkout_hook(app, "created", args))
-                }
-                SetupEvent::Submitted(id) => {
-                    (id, self.checkout_hook(app, "on_submit", id.index() + 1))
-                }
-            };
-            match result {
-                Ok(Effect::None) => {}
-                Ok(effect) if update.effect == Effect::None => update.effect = effect,
-                Ok(effect) => self.deferred.push_back(effect),
-                Err(error) => app.fail_setup(id, error.to_string()),
-            }
-        }
         if app.float().is_none() {
             self.float = None;
         }
-        if let Effect::Agent(naive_client::Action::Submit(submit)) = &mut update.effect
-            && (submit.conversation.is_none()
-                || submit.conversation != app.sessions()[submit.run.session.index()].conversation)
-        {
-            let id = submit.run.session;
-            let from = app.sessions()[id.index()]
-                .conversation
-                .as_ref()
-                .map(|r| r.provider.as_str());
-            let context = lend(&self.lua, &self.lent, app, || {
-                let api: Table = self.lua.globals().get("naive")?;
-                let sessions: Table = api.get("sessions")?;
-                let Some(callback) = sessions.get::<Option<Function>>("context")? else {
-                    return Ok(None);
-                };
-                let session = &app.sessions()[id.index()];
-                callback.call::<Option<String>>((
-                    id.index() + 1,
-                    from,
-                    app.backend(id),
-                    session.unseen_turns(),
-                    session.has_older(),
-                ))
-            });
-            match context {
-                Ok(Some(text)) if !text.is_empty() => submit.attach_context(&text),
-                Ok(_) => {}
-                Err(error) => {
-                    return self.update(
-                        app,
-                        Msg::Agent(naive_client::AgentEvent::Turn {
-                            run: submit.run,
-                            change: naive_client::Change::Finished(naive_client::Outcome::Failed(
-                                format!("Session context · {error}"),
-                            )),
-                        }),
-                    );
-                }
-            }
-        }
-
         if let Some(start) = created_from {
             for index in start..app.sessions().len() {
                 self.emit_session(app, "session.create", index, None);
@@ -620,6 +591,7 @@ impl Runtime {
         {
             self.emit_session(app, "session.enter", id.index(), None);
         }
+        update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
         update
     }
@@ -645,9 +617,15 @@ impl Runtime {
 
     /// The next callback whose conversation finished loading, or could not.
     fn loaded(&mut self, app: &App) -> Option<Function> {
-        let settled = |(id, _): &(SessionId, Function)| {
+        let settled = |(id, _, older): &(SessionId, Function, bool)| {
             let session = app.sessions().get(id.index());
-            session.is_none_or(|s| s.history != History::Loading)
+            session.is_none_or(|s| {
+                if *older {
+                    !s.loading_older
+                } else {
+                    s.history != History::Loading
+                }
+            })
         };
         let index = self.loads.iter().position(settled)?;
         Some(self.loads.remove(index).1)
@@ -719,6 +697,9 @@ impl Runtime {
                     }
                     (Some((callback, argument)), _) => self.call(app, callback, argument),
                 }
+            }
+            UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {
+                Ok(Effect::None)
             }
             UiEvent::Timer => {
                 let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
@@ -815,11 +796,17 @@ impl Runtime {
         let draft = pending.get::<Option<Table>>("draft")?;
         let window = pending.get::<Option<Table>>("window")?;
         let options = pending.get::<Option<Vec<Table>>>("options")?;
-        let backend = pending.get::<Option<String>>("backend")?;
+        let backend = pending.get::<Option<Table>>("backend")?;
         let float = float.map(|spec| FloatSpec::parse(&spec)).transpose()?;
         let load = pending
             .get::<Option<Table>>("load")?
-            .map(|spec| mlua::Result::Ok((session_id(app, spec.get("id")?)?, spec.get("done")?)))
+            .map(|spec| {
+                mlua::Result::Ok((
+                    session_id(app, spec.get("id")?)?,
+                    spec.get("done")?,
+                    spec.get::<Option<usize>>("older")?,
+                ))
+            })
             .transpose()?;
         let processes = pending
             .get::<Option<Vec<Table>>>("processes")?
@@ -922,12 +909,23 @@ impl Runtime {
         }
         let effect = if pending.get::<bool>("edit")? {
             app.edit_session()
-        } else if let Some(backend) = backend {
-            let session = app
-                .current()
-                .ok_or_else(|| mlua::Error::runtime("Open a session first"))?
-                .id;
-            app.dispatch(Command::SetBackend { session, backend })
+        } else if let Some(spec) = backend {
+            let session = session_id(app, spec.get("id")?)?;
+            let from: String = spec.get("from")?;
+            if app.current().map(|s| s.id) != Some(session) || app.backend(session) != from {
+                return Err(mlua::Error::runtime(
+                    "Session changed before switching agents",
+                ));
+            }
+            let effect = app.dispatch(Command::SetBackend {
+                session,
+                backend: spec.get("name")?,
+                remember: spec.get("remember")?,
+            });
+            if app.backend(session) != from {
+                self.emit_session(app, "session.backend_changed", session.index(), Some(from));
+            }
+            effect
         } else if let Some(choices) = options {
             if window.is_some()
                 || draft.is_some()
@@ -1152,10 +1150,13 @@ impl Runtime {
                 app.discover()
             }
             None => match load {
-                Some((session, done)) => {
-                    self.loads.push((session, done));
+                Some((session, done, older)) => {
+                    self.loads.push((session, done, older.is_some()));
                     if matches!(effect, Effect::None) {
-                        app.load_history(session)
+                        match older {
+                            Some(limit) => app.load_older(session, limit),
+                            None => app.load_history(session),
+                        }
                     } else {
                         effect
                     }

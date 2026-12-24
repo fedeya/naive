@@ -875,6 +875,7 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
     assert!(!s.has_older());
     assert_eq!(app.backend(session), "opencode");
     app.dispatch(Command::SetBackend {
+        remember: true,
         session,
         backend: "claude".into(),
     });
@@ -883,6 +884,14 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
     let Effect::Agent(Action::Submit(submit)) = app.dispatch(Command::Submit) else {
         panic!()
     };
-    assert_eq!(submit.conversation, Some(reference("claude", "b")));
+    assert_eq!(submit.conversation, None);
+    assert_eq!(
+        app.current()
+            .unwrap()
+            .previous_segment()
+            .unwrap()
+            .conversation,
+        reference("claude", "b")
+    );
     assert_eq!(submit.text, "café 🍊");
 }

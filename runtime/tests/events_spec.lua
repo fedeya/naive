@@ -104,3 +104,37 @@ t.describe("Event listeners", function()
     t.eq(0, #queue)
   end)
 end)
+
+t.describe("Ordered dispatch", function()
+  t.it("shares changes, respects removals and stops on cancellation", function()
+    local stop
+    naive.on("edit", function(event)
+      stop()
+      naive.on("edit", function() error("too late") end)
+      event.text = "changed"
+    end)
+    stop = naive.on("edit", function() error("removed") end)
+    naive.on("edit", function(event)
+      event.text = event.text .. " again"
+      event.cancelled = true
+    end)
+    naive.on("edit", function() error("cancelled") end)
+    local event = naive.dispatch("edit", {})
+    t.eq({ text = "changed again", cancelled = true }, event)
+    t.eq(0, #queue)
+  end)
+
+  t.it("reserves once across nested dispatch and queued notifications", function()
+    local calls = {}
+    naive.on("action", function()
+      calls[#calls + 1] = "first"
+      naive.dispatch("action")
+    end, { once = true })
+    naive.dispatch("action")
+    naive.on("action", function(event) calls[#calls + 1] = event.name end, { once = true })
+    naive.emit("action", { name = "queued" })
+    naive.dispatch("action", { name = "late" })
+    drain()
+    t.eq({ "first", "queued" }, calls)
+  end)
+end)

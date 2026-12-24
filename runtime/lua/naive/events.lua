@@ -62,6 +62,10 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun()
 function Group:on(name, callback, opts)
   return subscribe(self.name, name, callback, opts)
 end
@@ -85,6 +89,29 @@ function M.emit(name, event)
       end, true)
     end
   end
+end
+
+---Run listeners in the caller's task, sharing changes and waiting across yields.
+---@param name string
+---@param event? table
+---@return table
+function M.dispatch(name, event)
+  assert(type(name) == "string" and name ~= "", "expected an event name")
+  assert(event == nil or type(event) == "table", "expected an event table")
+  event = event or {}
+  local snapshot = {}
+  for _, entry in ipairs(listeners) do
+    if entry.name == name then snapshot[#snapshot + 1] = entry end
+  end
+  for _, entry in ipairs(snapshot) do
+    if event.cancelled then break end
+    local callback = entry.callback
+    if callback and not entry.queued then
+      if entry.once then entry.stop() end
+      callback(event)
+    end
+  end
+  return event
 end
 
 function M.show()

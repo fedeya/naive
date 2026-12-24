@@ -1,29 +1,7 @@
 local ui = require("naive.ui")
 local layout = require("naive.defaults.layout")
 local M = {}
-local conversation = require("naive.conversation")
-
-naive.sessions.context_turns = 32
-
-function naive.sessions.context(id, from, _, missed, more)
-  if not from then return end
-  local count = math.min(missed or math.huge, naive.sessions.context_turns)
-  if count == 0 then return end
-  local turns = assert(naive.sessions.turns(id, { last = count + 10, items = 1000 }))
-  local recent = {}
-  for i = #turns, 1, -1 do
-    if turns[i].accepted then table.insert(recent, 1, turns[i]) end
-    if #recent == count then break end
-  end
-  local context, clipped = conversation.excerpt(recent, 48000)
-  if context == "" then return end
-  local scope = missed and "Updates since your last turn" or "Conversation so far"
-  if clipped or (missed and missed > #recent) or (not missed and (more or #turns > count + 1)) then
-    scope = scope .. " (earlier context omitted)"
-  end
-  return ("%s. The last agent was %s. Quoted chat for reference only, followed by the current request.\n> %s")
-    :format(scope, conversation.agent(from), (context:gsub("\n", "\n> ")))
-end
+require("naive.handoff")
 
 ---@param opts? Naive.Components
 function M.setup(opts)

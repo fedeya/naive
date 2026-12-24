@@ -19,9 +19,9 @@ pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
     ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Outcome, Request,
     RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings, Setup,
-    Status, Summary, Turn, Uuid,
+    Status, Submission, Summary, Turn, Uuid,
 };
-use naive_core::{Record, Submission, Workspace};
+use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};
 
 pub enum SessionStart {
@@ -139,6 +139,7 @@ pub enum Command {
         value: String,
     },
     SetBackend {
+        remember: bool,
         session: SessionId,
         backend: String,
     },
@@ -267,9 +268,6 @@ pub struct App {
     /// When each session last had focus, as a count of visits.
     visits: HashMap<SessionId, u64>,
     history_cache: Vec<SessionId>,
-    /// How many turns the Lua context callback wants available on a switch.
-    pub context_turns: usize,
-    preparing: HashMap<SessionId, Submission>,
     picker_target: Option<SessionId>,
     prefetching: Option<SessionId>,
     serial: u64,
@@ -614,13 +612,7 @@ impl App {
                     self.touch_history(session);
                 }
                 redraw = applied && (visible || !content);
-                if applied
-                    && older
-                    && history_event
-                    && let Some(submit) = self.preparing.remove(&session)
-                {
-                    self.prepare_submission(submit)
-                } else if initial && applied {
+                if initial && applied {
                     self.title_request(session).unwrap_or(Effect::None)
                 } else if applied && loaded {
                     // Another client may have finished a turn during the request.
@@ -671,20 +663,6 @@ impl App {
                     self.notice = Some(reason.clone());
                 }
                 self.mark_current_read();
-                self.preparing.retain(|id, submit| {
-                    let s = &self.workspace.sessions()[id.index()];
-                    if s.active_turn().is_none() {
-                        return false;
-                    }
-                    if s.loading_older {
-                        return true;
-                    }
-                    self.workspace.apply(AgentEvent::Turn {
-                        run: submit.run,
-                        change: Change::Finished(Outcome::Failed(reason.clone())),
-                    });
-                    false
-                });
                 self.offline.insert(provider, reason);
                 Effect::None
             }
@@ -1048,33 +1026,13 @@ impl App {
             return Effect::None;
         };
         submission.options = self.settings(id);
-        self.prepare_submission(submission)
+        Effect::Agent(Action::Submit(submission))
     }
 
-    fn prepare_submission(&mut self, submission: Submission) -> Effect {
-        let id = submission.run.session;
-        let s = &self.sessions()[id.index()];
-        let wanted = s
-            .unseen_turns()
-            .unwrap_or(self.context_turns)
-            .min(self.context_turns);
-        if wanted > 0 && s.has_older() && !s.older_failed {
-            let available = s
-                .turns
-                .iter()
-                .rev()
-                .filter(|t| t.prompt_status == ItemStatus::Completed)
-                .take(wanted)
-                .count();
-            if available < wanted {
-                let action = self.workspace.load_older_page(id, wanted - available);
-                if action.is_some() || self.sessions()[id.index()].loading_older {
-                    self.preparing.insert(id, submission);
-                    return action.map_or(Effect::None, Effect::Agent);
-                }
-            }
-        }
-        Effect::Agent(Action::Submit(submission))
+    pub fn load_older(&mut self, id: SessionId, limit: usize) -> Effect {
+        self.workspace
+            .load_older_page(id, limit)
+            .map_or(Effect::None, Effect::Agent)
     }
 
     fn send(&mut self, id: SessionId) -> Effect {
@@ -1091,7 +1049,7 @@ impl App {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
         submission.options = self.settings(id);
-        self.prepare_submission(submission)
+        Effect::Agent(Action::Submit(submission))
     }
 
     pub fn notify(&mut self, message: String) {
@@ -1486,11 +1444,15 @@ impl App {
                     }
                 }
             }
-            Command::SetBackend { session, backend } => {
+            Command::SetBackend {
+                session,
+                backend,
+                remember,
+            } => {
                 if self.backend(session) == backend || !self.claim(session) {
                     return Effect::None;
                 }
-                if !self.workspace.set_backend(session, backend) {
+                if !self.workspace.set_backend(session, backend, remember) {
                     self.notice =
                         Some("Wait for the current turn to finish before switching agents".into());
                 } else if let Some(error) = self.offline.get(self.backend(session)) {
@@ -1535,7 +1497,7 @@ impl App {
                         return Effect::None;
                     }
                     let effect = self.send(id);
-                    if effect != Effect::None || self.preparing.contains_key(&id) {
+                    if effect != Effect::None {
                         return effect;
                     }
                     if self.current().and_then(Session::active_turn).is_some() {
@@ -1549,13 +1511,6 @@ impl App {
                     .and_then(Session::active_turn)
                     .is_some_and(|t| t.id == run)
                 {
-                    if self.preparing.remove(&run.session).is_some() {
-                        self.workspace.apply(AgentEvent::Turn {
-                            run,
-                            change: Change::Finished(Outcome::Interrupted),
-                        });
-                        return Effect::None;
-                    }
                     return Effect::Agent(Action::Interrupt(run));
                 }
             }

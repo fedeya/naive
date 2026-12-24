@@ -1264,6 +1264,7 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             }),
         );
         let switch = Command::SetBackend {
+            remember: true,
             session,
             backend: "claude".into(),
         };
@@ -1304,6 +1305,7 @@ fn a_failed_resume_keeps_the_draft_and_the_next_send_can_start_fresh() {
     app.open("/project".into());
     let session = app.current().unwrap().id;
     let choose = |backend: &str| Command::SetBackend {
+        remember: true,
         session,
         backend: backend.into(),
     };
@@ -1350,4 +1352,68 @@ fn a_failed_resume_keeps_the_draft_and_the_next_send_can_start_fresh() {
     assert!(fresh.conversation.is_none());
     assert!(fresh.text.contains("User: first") && fresh.text.contains("User: second"));
     assert_eq!(fresh.text.matches("next").count(), 1);
+}
+
+#[test]
+fn submit_listeners_can_wait_for_history_and_a_timer_without_following_focus() {
+    let mut rt = parse(
+        r#"
+        naive.g.statusline_git = false
+        naive.g.github = false
+        naive.on("session.before_submit", function(event)
+          assert(not naive.sessions.load_older(event.session.id, 4))
+          naive.sleep(0)
+          event.context = "note"
+          event.text = event.text .. " edited"
+        end)
+        naive.on("session.before_submit", function(event)
+          event.context = event.context .. " for " .. event.session.id
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/one".into());
+    let first = app.current().unwrap().id;
+    assert_eq!(composer(&mut rt, &mut app, "original"), Effect::None);
+    app.open("/two".into());
+    let Effect::Agent(Action::Submit(submit)) = rt.update(&mut app, Msg::Timer).effect else {
+        panic!("{:?}", app.notice())
+    };
+    assert_ne!(app.current().unwrap().id, first);
+    assert_eq!(submit.run.session, first);
+    assert!(submit.text.contains("note for 1"));
+    assert!(submit.text.ends_with("original edited"));
+    assert_eq!(app.sessions()[0].latest().unwrap().prompt, "original");
+}
+
+#[test]
+fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() {
+    for result in [
+        "event.cancelled = true",
+        "error('no context')",
+        "event.resume = true",
+    ] {
+        let mut rt = parse(&format!(
+            r#"
+            naive.g.statusline_git = false
+            naive.g.github = false
+            naive.on("session.before_submit", function(event)
+              naive.sleep(0)
+              event.text = "replaced"
+              {result}
+            end)
+        "#
+        ))
+        .unwrap()
+        .runtime;
+        let mut app = App::default();
+        app.open("/project".into());
+        assert_eq!(composer(&mut rt, &mut app, "draft"), Effect::None);
+        assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
+        let session = app.current().unwrap();
+        assert!(session.active_turn().is_none());
+        assert_eq!(session.draft, "draft");
+    }
 }

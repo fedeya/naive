@@ -43,8 +43,7 @@ function M.agent_label(session)
   local label = M.agent(session.provider)
   if session.conversation_provider and session.conversation_provider ~= session.provider then
     label = M.agent(session.conversation_provider) .. " → " .. label
-    if session.failed_resume then label = label .. " · retry in new thread"
-    elseif session.unseen_turns then label = label .. " · resume" end
+    return naive.dispatch("session.agent_label", { session = session, label = label }).label
   end
   return label
 end
@@ -68,6 +67,11 @@ function M.excerpt(turns, budget)
     if #text <= budget then return text, false end
     -- Keep the opening request even when one long answer fills the window.
     local gap = "\n[… omitted …]\n"
+    if budget < #gap + 8 then
+      local first = utf8.offset(text, 0, #text - budget + 1)
+      if #text - first + 1 > budget then first = utf8.offset(text, 2, first) end
+      return text:sub(first), true
+    end
     local cut = utf8.offset(text, 0, math.min(4097, budget // 4 + 1))
     local start = utf8.offset(text, 0, #text - budget + cut + #gap)
     return text:sub(1, cut - 1) .. gap .. text:sub(utf8.offset(text, 2, start)), true
