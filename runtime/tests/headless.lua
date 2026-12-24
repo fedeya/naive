@@ -21,3 +21,22 @@ for x, y, symbol, fg, bg in cells do
   count = count + 1
 end
 assert(count == 64 * 16 and styled)
+
+-- Actions run inside the chosen UI state and go through normal dispatch.
+assert(a:lua("probe = 12; print('hi'); return naive.projects.current()") == 'hi\n"/work/project"')
+assert(a:lua("=probe") == "12" and b:lua("=probe") == "nil")
+local before = #a:inspect().windows
+a:lua("naive.windows.split('right')")
+assert(#a:inspect().windows == before + 1)
+a:lua("naive.projects.open('/work/other')")
+assert(a:lua("=naive.projects.current()") == '"/work/other"')
+
+local ui = naive.headless.new()
+ui:open("/work/example")
+assert(ui:screen():find("Sessions"))
+ui:feed("<Esc>:lua naive.g.hide_sidebar = true<CR>")
+assert(not ui:screen():find("Sessions"))
+ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
+ui:wait(10)
+assert(ui:inspect().notice == "split")
+assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)

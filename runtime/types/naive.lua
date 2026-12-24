@@ -262,6 +262,7 @@
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
 ---@class Naive.Host
+---@field traceback fun(message: string): string
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap
 ---@field commands Naive.Commands
@@ -271,6 +272,7 @@
 ---@field sessions Naive.Sessions
 ---@field windows Naive.Windows
 ---@field terminals Naive.Terminals
+---@field try_action fun(callback: function): boolean, unknown, boolean
 ---@field after_action fun(callback: fun())
 ---@field tabs Naive.Tabs
 ---@field requests Naive.Requests

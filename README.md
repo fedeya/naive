@@ -109,7 +109,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 
 | Normal mode | Action |
 |---|---|
-| `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options. `Tab` completes, `Enter` runs and `Esc` cancels. |
+| `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](docs/ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+ New session**. |

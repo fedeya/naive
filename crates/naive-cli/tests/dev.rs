@@ -98,6 +98,8 @@ fn invalid_input_cannot_replace_a_working_scenario() {
         ["keys", "<unknown>"],
         ["fixture", r#"{"backend":"demo"}"#],
         ["fixture", r#"{"sessions":{}}"#],
+        ["fixture", r#"{"steps":[{"lua":{"code":"return 1"}}]}"#],
+        ["lua", "error('failed probe')"],
         ["fixture", r#"{"steps":[{"run":{"file":"bad.lua"}}]}"#],
         ["fixture", r#"{"steps":[{"type":{"text":false}}]}"#],
     ] {
@@ -110,6 +112,40 @@ fn invalid_input_cannot_replace_a_working_scenario() {
             .unwrap();
         assert!(!out.status.success());
         assert_eq!(dev(dir.path(), &["screen"]), original);
+    }
+}
+
+#[test]
+fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| dev(dir.path(), args);
+    let scenario = include_str!("../../../examples/preview.json");
+    let original = run(&["fixture", scenario]);
+    let saved = run(&["save"]);
+    let result = run(&[
+        "lua",
+        "--",
+        "print(naive.projects.current()); naive.windows.split('right'); return 42",
+    ]);
+    assert!(result.starts_with("/work/gamma\n42\n"), "{result}");
+    assert_eq!(result.matches("Transcript · live").count(), 2);
+    assert_eq!(run(&["save"]), saved);
+    assert_eq!(run(&["screen"]), original);
+
+    fs::write(
+        dir.path().join("probe.lua"),
+        "error('unexpected execution')",
+    )
+    .unwrap();
+    for keys in [
+        ":lua error('unexpected')<CR>",
+        ":luafile probe.lua<CR>",
+        ":luascratch<CR>",
+    ] {
+        run(&["fixture", scenario]);
+        run(&["keys", keys]);
+        let state: Value = serde_json::from_str(&run(&["inspect"])).unwrap();
+        assert_eq!(state["notice"], "Use preview lua to run trusted code");
     }
 }
 

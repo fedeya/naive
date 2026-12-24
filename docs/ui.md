@@ -63,6 +63,27 @@ Use `:set verbosity=compact` to group successful tool calls immediately. This se
 
 Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. `:quit` behaves like `q` in normal mode.
 
+### Run Lua
+
+Use the command line in normal mode to try trusted Lua in the current UI. These commands have the same access as your configuration, including files and processes. Code runs synchronously and can block the workspace. The composer does not execute these commands with `/`.
+
+```vim
+:lua =naive.projects.current()
+:lua =naive.sessions.list()
+:lua print("focused", naive.windows.current().id)
+:lua naive.windows.split("right")
+:luafile /absolute/path/to/my plugin.lua
+:luascratch
+```
+
+Start an expression with `=` or use `return`. Globals survive until the UI runtime restarts. Configuration settings read only at startup, including keymaps, still require a restart. `:luafile` treats the whole argument as an unquoted path. Relative paths use the workspace process's working directory.
+
+Use `j` and `k` to scroll through prints, results and runtime tracebacks. Press `Esc` to close. When the code also needs the UI for navigation or editing, output goes to the status line. Failed code discards staged UI requests. Changes to globals and files can survive an error.
+
+`:luascratch` keeps a separate in-memory list of lines across openings. Use `Enter` to add a line below, arrows to move and `Ctrl-d` to delete the current line. `Ctrl-r` runs all lines. To run a range, press `Ctrl-v`, move to the other end with the arrows and press `Ctrl-r`. Press `Ctrl-v` again to clear the range. `Esc` from results returns to the editor.
+
+To experiment on synthetic data, use [preview lua](preview.md#run-lua-in-the-preview).
+
 ### Lua commands
 
 Register a function in `init.lua` to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d")` keeps `:settle` working.
@@ -76,6 +97,15 @@ naive.keymap.set("n", "<leader>fc", edit_config) -- Optional
 ```
 
 Use the same function for both registrations so the command line can show the current shortcut. The key preview uses the first command description for that function as a fallback. Give the mapping its own `desc` to override it. You can still use `require("naive.commands")` and pass the description as a string.
+
+Set `args = true` in the options to require an argument. The callback receives the remaining text as one string, including internal spaces. Set `prompt = false` for commands that should only run from `:`. Custom composers can use `naive.commands.complete(text, options, true)` to honor this setting.
+
+```lua
+naive.commands.add("echo", function(text) naive.notify(text) end,
+  { desc = "Show a message", args = true, prompt = false })
+```
+
+For plugins that run other actions, `naive.try_action(callback)` returns success, the first result or error, and whether the callback requested a view or operation that conflicts with another float. Call it before staging any requests except closing the current dialog. It refreshes the layout and discards requests on callback failure. Host validation still runs after the outer action returns. Use `naive.traceback(message)` inside an `xpcall` error handler to capture the Lua stack.
 
 To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives `naive.commands.complete`, a function that takes the text after the colon and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
@@ -479,7 +509,7 @@ Try `naive --config examples/theme.lua` to see a [compact layout](../examples/th
 
 The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separate `ui.input` bound to the active session. Press `Esc` to edit the draft in normal mode. Use `Ctrl-k` to move up toward the conversation and `Ctrl-j` to move down toward the draft. Both work while typing. A pending request can occupy a panel in between. Returning to the draft enters normal mode with the cursor preserved.
 
-Type `/` at the start of a draft to see the [registered commands](#command-line), including those added with `naive.commands.add`. Type more letters to narrow the list. Use `↑` and `↓` or the mouse wheel to move. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match or runs a fully typed command. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
+Type `/` at the start of a draft to see the [registered commands](#command-line), including those added with `naive.commands.add` unless they set `prompt = false`. Type more letters to narrow the list. Use `↑` and `↓` or the mouse wheel to move. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match or runs a fully typed command. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
 
 Try `/si` followed by `Tab` to start a side question, or `/set model=` to browse the active agent's models.
 

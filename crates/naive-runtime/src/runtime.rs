@@ -90,6 +90,10 @@ impl Runtime {
             })?,
         )?;
         api.set("str", strings)?;
+        api.set(
+            "traceback",
+            lua.create_function(|lua, message: String| lua.traceback(Some(&message), 1))?,
+        )?;
         lua.set_app_data(Vec::<Timer>::new());
         api.set(
             "defer",
@@ -358,6 +362,39 @@ impl Runtime {
             }
             .map_err(|err| format!("Lua · {err}"))
         }));
+    }
+
+    /// Run a one-shot UI action through the same update as a mapped key.
+    /// The caller and the client can have separate Lua states.
+    pub fn run_action(
+        &mut self,
+        app: &mut App,
+        module: &str,
+        method: &str,
+        argument: &str,
+    ) -> mlua::Result<(Update, String)> {
+        let output = self.lua.create_table()?;
+        let action = self
+            .lua
+            .load(
+                r#"
+                local module, method, arg, out = ...
+                return function() out.value = require(module)[method](arg) end
+                "#,
+            )
+            .call((module, method, argument, &output))?;
+        let id = self.callbacks.len();
+        self.callbacks.push(action);
+        let update = self.update(app, Msg::Command(Command::Callback(id)));
+        self.callbacks.pop();
+        let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
+            mlua::Error::runtime(
+                app.notice()
+                    .unwrap_or("Expected a string from UI action")
+                    .to_owned(),
+            )
+        })?;
+        Ok((update, value))
     }
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
@@ -912,7 +949,7 @@ impl Runtime {
             acted = organized || pending.contains_key("commit")?;
             Effect::None
         };
-        if acted {
+        if acted || pending.contains_key("redraw")? {
             self.scene.refresh();
         }
         if let Some((spec, float)) = float {

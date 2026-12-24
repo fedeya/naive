@@ -33,7 +33,7 @@ return function(ctx)
   ---@return Naive.Completion[]?
   local function complete(text)
     if text:sub(1, 1) ~= "/" then return end
-    local items = naive.commands.complete(text:sub(2), session.options)
+    local items = naive.commands.complete(text:sub(2), session.options, true)
     local naming = not text:find("%s")
     local side_index
     for i, item in ipairs(items) do
@@ -73,7 +73,7 @@ return function(ctx)
     on_submit = function(text)
       if side.submit(id, text) then return end
       if text:sub(1, 1) == "/" then
-        local items, reason = naive.commands.complete(text:sub(2))
+        local items, reason = naive.commands.complete(text:sub(2), nil, true)
         local first = items[1]
         if first and first.run and "/" .. first.text == text then
           first.run()

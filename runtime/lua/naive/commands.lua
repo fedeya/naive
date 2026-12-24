@@ -8,13 +8,13 @@ local M = {}
 ---@field current? boolean
 ---@field run? fun() Absent when another argument is needed.
 
----@type {name: string, run: fun(), desc: string}[]
+---@type {name: string, run: function, desc: string, args: boolean, prompt: boolean}[]
 local commands = {}
 
 ---Register a command independently of its shortcut.
 ---@param name string
----@param run fun()
----@param opts? string|{desc?: string}
+---@param run function
+---@param opts? string|{desc?: string, args?: boolean, prompt?: boolean}
 function M.add(name, run, opts)
   local desc = opts
   if type(opts) == "table" then desc = opts.desc end
@@ -25,11 +25,15 @@ function M.add(name, run, opts)
   for _, command in ipairs(commands) do
     assert(command.name ~= name, "duplicate command: " .. name)
   end
-  commands[#commands + 1] = { name = name, run = run, desc = desc or "" }
+  local options = type(opts) == "table" and opts or {}
+  commands[#commands + 1] = {
+    name = name, run = run, desc = desc or "",
+    args = options.args == true, prompt = options.prompt ~= false,
+  }
 end
 
 ---Use the first named command as a fallback label for a shortcut.
----@param run fun()
+---@param run function
 ---@return string?
 function M.description(run)
   for _, command in ipairs(commands) do
@@ -62,8 +66,9 @@ end
 
 ---@param text string
 ---@param options? Naive.SessionOption[] Available when completing from a render callback.
+---@param prompt? boolean Complete a slash command in the composer.
 ---@return Naive.Completion[], string? empty
-function M.complete(text, options)
+function M.complete(text, options, prompt)
   ---@type Naive.Completion[]
   local items = {}
   -- Prefer an exact match even when a longer name was registered first.
@@ -80,12 +85,22 @@ function M.complete(text, options)
   local args = text:match("^set%s+(.*)$")
   if not args then
     offer(text, { text = "set ", label = "set", detail = "Change an option" })
+    local name, tail = text:match("^(%S+)%s+(.*)$")
     for _, command in ipairs(commands) do
+      if prompt and not command.prompt then goto continue end
+      if command.args and command.name == name then
+        return { {
+          text = text, label = name, detail = command.desc,
+          run = tail ~= "" and function() command.run(tail) end or nil,
+        } }
+      end
       local hint = naive.keymap.hint(command.run)
       offer(text, {
-        text = command.name, label = command.name, run = command.run,
+        text = command.name .. (command.args and " " or ""), label = command.name,
+        run = not command.args and command.run or nil,
         detail = command.desc .. (hint and "  " .. hint or ""),
       })
+      ::continue::
     end
     return items, "Unknown command"
   end
