@@ -66,7 +66,7 @@ return function(ctx)
     add("activity", { link("↗ " .. running .. " running", "info", pickers.sessions) })
   end
 
-  local agent = { link(conversation.agent(s.provider), "status_ink", pickers.agent) }
+  local agent = { link(conversation.agent_label(s), "status_ink", pickers.agent) }
   agent[1].bold = true
   for _, option in ipairs(s.options) do
     if option.id == "model" or option.id == "reasoning" then

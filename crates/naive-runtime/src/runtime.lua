@@ -19,7 +19,7 @@ local lent = ...
 ---@field restart? {force?: boolean, data?: string}
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
----@field load? {id: integer, done: fun()}
+---@field load? {id: integer, done: fun(), older?: integer}
 ---@field open? {path?: string, resource?: Naive.TerminalResource, window?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
@@ -32,7 +32,7 @@ local lent = ...
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
----@field backend? string
+---@field backend? {id: integer, from: string, name: string, remember: boolean}
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
 ---@field focus? integer
 ---@field links? {id: integer, key: string, state?: string}[]
@@ -316,6 +316,15 @@ function naive.sessions.load(id, done)
   tasks.wait(load)
 end
 
+---@param id Naive.SessionId
+---@param limit integer
+---@return boolean changed
+---@return boolean has_older
+function naive.sessions.load_older(id, limit)
+  assert(math.type(limit) == "integer" and limit > 0, "expected a positive page size")
+  return tasks.wait(function(done) request("load", { id = session_id(id), older = limit, done = done }) end)
+end
+
 ---@param id Naive.SessionId?
 function naive.sessions.prefetch(id)
   request("prefetch", id and session_id(id) or 0)
@@ -435,7 +444,18 @@ end
 ---@param name string
 function naive.sessions.set_backend(name)
   check_backend(name)
-  request("backend", name)
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then
+      local id, from = session.id, session.provider
+      if from == name then return end
+      local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
+      if not event.cancelled then
+        request("backend", { id = id, from = from, name = name, remember = event.remember == true })
+      end
+      return
+    end
+  end
+  error("Open a session first")
 end
 
 ---@param message string
@@ -495,6 +515,23 @@ local events = require("naive.events")
 naive.group = events.group
 naive.on = events.on
 naive.emit = events.emit
+naive.dispatch = events.dispatch
+
+function hooks.before_submit(event, state)
+  state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)
+  local ok, err = pcall(state.task.join, state.task)
+  state.done = true
+  if not ok and not state.cancelled then
+    state.error = tostring(err)
+    -- Fail the host action too, so invoke discards any requests staged on this resume.
+    error(err, 0)
+  end
+end
+
+function hooks.cancel_submit(state)
+  state.cancelled = true
+  state.task:cancel()
+end
 
 function naive.sessions.on_finish(callback)
   assert(type(callback) == "function", "expected a turn callback")
@@ -510,7 +547,7 @@ function naive.sessions.on_request(callback)
   end)
 end
 
-local fields = { ["session.request"] = "request_id", ["session.finish"] = "outcome" }
+local fields = { ["session.backend_changed"] = "from", ["session.request"] = "request_id", ["session.finish"] = "outcome" }
 return invoke, function(name, session, value)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end

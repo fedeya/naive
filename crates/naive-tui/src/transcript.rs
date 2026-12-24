@@ -683,7 +683,8 @@ impl Transcripts {
         };
         // Estimate missing turns from wrapped rows. Splits share one request
         // sized for the largest gap, then remeasure after the page arrives.
-        if rows.len < page && session.older.is_some() && !session.loading_older {
+        if rows.len < page && session.has_older() && !session.loading_older && !session.older_failed
+        {
             let limit = ((page - rows.len) * session.turns.len()).div_ceil(rows.len);
             if !matches!(hits.fill_history, Some(Command::FillHistory { limit: n, .. }) if n >= limit)
             {
@@ -738,7 +739,7 @@ impl Transcripts {
         };
         // Even a whole page of short turns can fit on screen. Scrolling up
         // must still anchor the first row so the client requests older turns.
-        let has_older = session.older.is_some();
+        let has_older = session.has_older();
         let read_up = |distance| {
             if bottom == 0 && has_older {
                 Command::Read {

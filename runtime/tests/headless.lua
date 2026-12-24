@@ -41,6 +41,7 @@ ui:wait(10)
 assert(ui:inspect().notice == "split")
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
+
 -- Wait for a synthetic checkout with a submitted prompt and a separate draft.
 local pending = naive.headless.new({ width = 60, height = 14 })
 pending:lua([[
@@ -105,6 +106,75 @@ click_glyph("Q", '"https://example.org/Q"')
 click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
+
+-- Changing agents keeps the current chat and sends context only on submit.
+local chat = naive.headless.new()
+chat:open("/work/project")
+chat:submit("Review the parser")
+chat:feed("<Esc><leader>ag")
+assert(chat:inspect().notice:find("Wait for the current turn"))
+chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
+chat:lua([[
+  calls, submissions, switches = 0, 0, {}
+  naive.on("session.backend_changed", function(event)
+    switches[#switches + 1] = event.from .. "/" .. event.session.provider
+  end)
+  naive.on("session.before_submit", function(event)
+    submissions = submissions + 1
+    if event.context then
+      calls = calls + 1
+      captured = event.context
+    end
+  end)
+]])
+chat:feed("<leader>agclaude<CR>")
+assert(chat:screen():find("Codex → Claude"), chat:screen())
+chat:feed("<leader>agcodex<CR>")
+chat:wait(10)
+assert(chat:lua("=submissions") == "0")
+assert(chat:lua("=table.concat(switches, ',')") == '"codex/claude,claude/codex"')
+chat:submit("One more check")
+chat:notify("reply", { session = 1, text = "Parser is ready" })
+chat:feed("<Esc><leader>agclaude<CR>")
+assert(chat:lua("=calls") == "0")
+chat:submit("Continue")
+assert(chat:lua("=calls") == "1")
+assert(chat:lua("=captured"):find("Check unicode 🍊"))
+assert(chat:lua("=captured"):find("Parser is ready"))
+assert(chat:screen():find("Review the parser") and chat:screen():find("Continue"))
+chat:notify("reply", { session = 1, text = "Added parser checks" })
+chat:feed("<Esc><leader>agcodex<CR>")
+assert(chat:screen():find("Claude → Codex · resume"), chat:screen())
+assert(chat:lua("=calls") == "1")
+chat:submit("Review those tests")
+assert(chat:lua("=calls") == "2")
+local delta = chat:lua("=captured")
+assert(delta:find("Added parser checks") and not delta:find("Parser is ready"), delta)
+chat:notify("reply", { session = 1, text = "All green" })
+chat:submit("One more thing")
+assert(chat:lua("=calls") == "2")
+
+-- A plugin can veto a switch and replace context, thread selection and labels.
+chat:notify("reply", { session = 1, text = "Done" })
+chat:lua([[
+  naive.group("handoff"):clear()
+  naive.on("session.before_backend_change", function(event)
+    event.cancelled = true
+  end, { once = true })
+  naive.on("session.before_submit", function(event)
+    assert(not event.context and not event.resume)
+    replacement = event.session.provider
+    event.context = "Custom project notes"
+  end)
+]])
+chat:feed("<Esc><leader>agclaude<CR>")
+assert(not chat:screen():find("Codex → Claude"))
+chat:feed("<leader>agclaude<CR>")
+assert(chat:screen():find("Codex → Claude") and not chat:screen():find("· resume"))
+assert(chat:lua("=replacement") == "nil")
+chat:submit("With my own plugin")
+assert(chat:lua("=replacement") == '"claude"')
+assert(chat:lua("=calls") == "2")
 
 -- Listen to a background agent without playing audio on the test machine.
 local sounds = naive.headless.new()

@@ -15,7 +15,7 @@ return function(ctx, status)
   ---@return Naive.InputFooter
   local function footer(width)
     local compact = status and status.shows_agent
-    local fields = compact and {} or { conversation.agent(session.provider) }
+    local fields = compact and {} or { conversation.agent_label(session) }
     for _, option in ipairs(session.options) do
       if not compact or (option.id ~= "model" and option.id ~= "reasoning") then
         fields[#fields + 1] = option.label or option.value

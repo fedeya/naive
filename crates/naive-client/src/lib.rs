@@ -18,8 +18,8 @@ pub use windows::{Bounds, ViewState, WindowAction};
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
     ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Outcome, Request,
-    RequestAction, ResourceId, Response, RunId, Session, SessionId, Settings, Setup, Status,
-    Summary, Turn, Uuid,
+    RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings, Setup,
+    Status, Submission, Summary, Turn, Uuid,
 };
 use naive_core::{Record, Workspace};
 use std::{collections::HashMap, path::PathBuf};
@@ -139,6 +139,7 @@ pub enum Command {
         value: String,
     },
     SetBackend {
+        remember: bool,
         session: SessionId,
         backend: String,
     },
@@ -413,7 +414,8 @@ impl App {
             || matches!(
                 &msg,
                 Msg::Command(
-                    Command::SetDraft { .. }
+                    Command::Interrupt(_)
+                        | Command::SetDraft { .. }
                         | Command::ChangeDraft { .. }
                         | Command::SetOption { .. }
                         | Command::SetBackend { .. }
@@ -544,19 +546,16 @@ impl App {
                 ) && self.needs_title(session)
                     && self.capabilities(session).is_none_or(|caps| caps.title_job);
                 let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
-                let mut prepended = 0;
+                let before = self.workspace.get(session).map_or(0, |s| s.turns.len());
                 if let AgentEvent::History { result, .. } = &event {
                     if self.prefetching == Some(session) {
                         self.prefetching = None;
                     }
-                    if older {
-                        match result {
-                            Ok(turns) => prepended = turns.len(),
-                            Err(reason) if self.active == Some(session) => {
-                                self.notify(format!("Could not load older turns · {reason}"))
-                            }
-                            _ => {}
-                        }
+                    if older
+                        && self.active == Some(session)
+                        && let Err(reason) = result
+                    {
+                        self.notify(format!("Could not load older turns · {reason}"))
                     }
                 }
                 let finished = matches!(
@@ -566,21 +565,45 @@ impl App {
                         ..
                     }
                 );
-                let loaded = matches!(&event, AgentEvent::History { result: Ok(_), .. });
+                let history_event = matches!(&event, AgentEvent::History { .. });
                 // A reload keeps earlier items in place, so only the first load
                 // has a saved position to translate.
-                let first = self
-                    .workspace
-                    .get(session)
-                    .is_some_and(|s| s.turns.is_empty());
+
                 let applied = self.workspace.apply(event);
+                if applied
+                    && history_event
+                    && let Some(action) = self
+                        .workspace
+                        .get(session)
+                        .and_then(Session::remaining_history)
+                {
+                    return Update {
+                        effect: Effect::Agent(action),
+                        redraw: false,
+                        persist: false,
+                    };
+                }
+                let loaded = history_event
+                    && self.workspace.get(session).is_some_and(|s| {
+                        s.history == History::Ready && (!older || !s.older_failed)
+                    });
+                if applied
+                    && loaded
+                    && self.active == Some(session)
+                    && self.current().is_some_and(|s| s.older_failed)
+                {
+                    self.notify("Some earlier turns are unavailable".into());
+                }
                 if applied && self.active == Some(session) && (finished || loaded) {
                     self.mark_current_read();
                 }
                 if applied && loaded {
-                    if prepended > 0 {
-                        self.prepend_positions(session, prepended);
-                    } else if first {
+                    if older {
+                        self.prepend_positions(
+                            session,
+                            self.sessions()[session.index()].turns.len() - before,
+                        );
+                    } else if before == 0 {
                         self.resolve_anchor(session);
                     }
                     self.prune_views(session);
@@ -1006,6 +1029,12 @@ impl App {
         Effect::Agent(Action::Submit(submission))
     }
 
+    pub fn load_older(&mut self, id: SessionId, limit: usize) -> Effect {
+        self.workspace
+            .load_older_page(id, limit)
+            .map_or(Effect::None, Effect::Agent)
+    }
+
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
             && let Some(action) = self.workspace.steer(id)
@@ -1337,10 +1366,9 @@ impl App {
                 revision,
                 limit,
             } => {
-                if self
-                    .current()
-                    .is_some_and(|s| s.id == session && s.history_revision == revision)
-                    && !self.offline.contains_key(self.backend(session))
+                if self.current().is_some_and(|s| {
+                    s.id == session && s.history_revision == revision && !s.older_failed
+                }) && !self.offline.contains_key(self.backend(session))
                     && let Some(action) = self.workspace.load_older_page(session, limit)
                 {
                     return Effect::Agent(action);
@@ -1416,12 +1444,17 @@ impl App {
                     }
                 }
             }
-            Command::SetBackend { session, backend } => {
+            Command::SetBackend {
+                session,
+                backend,
+                remember,
+            } => {
                 if self.backend(session) == backend || !self.claim(session) {
                     return Effect::None;
                 }
-                if !self.workspace.set_backend(session, backend) {
-                    self.notice = Some("Start a new session to use another agent".into());
+                if !self.workspace.set_backend(session, backend, remember) {
+                    self.notice =
+                        Some("Wait for the current turn to finish before switching agents".into());
                 } else if let Some(error) = self.offline.get(self.backend(session)) {
                     self.notice = Some(error.clone());
                 } else if self.capabilities(session).is_none() {

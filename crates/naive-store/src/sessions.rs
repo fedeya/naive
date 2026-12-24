@@ -22,6 +22,8 @@ struct SessionRow {
     anchor_offset: Option<i64>,
     anchor_item_id: Option<String>,
     active_conversation_id: Option<i64>,
+    previous: String,
+    provider_options: String,
     provider: Option<String>,
     native_id: Option<String>,
     activity: i64,
@@ -66,6 +68,21 @@ impl SessionRow {
             draft: self.draft,
             anchor,
             anchor_item_id: self.anchor_item_id,
+            provider_options: serde_json::from_str(&self.provider_options)
+                .map_err(|e| sqlx::Error::Decode(e.into()))?,
+            previous_conversations: serde_json::from_str::<Vec<(String, String, usize)>>(
+                &self.previous,
+            )
+            .map_err(|e| sqlx::Error::Decode(e.into()))?
+            .into_iter()
+            .map(|(provider, native_id, end)| naive_client::Segment {
+                conversation: ConversationRef {
+                    provider,
+                    native_id,
+                },
+                end,
+            })
+            .collect(),
             conversation,
             activity: index(self.activity)?,
             summary: Summary {
@@ -129,6 +146,10 @@ impl Store {
     async fn sessions(&mut self) -> sqlx::Result<Vec<(i64, SavedSession)>> {
         sqlx::query_as::<_, SessionRow>(
             "SELECT s.id, s.uuid, s.parent_uuid, s.directory, s.project, s.pending, s.draft, s.anchor_turn, s.anchor_item, s.anchor_offset, s.anchor_item_id,
+                    s.provider_options,
+                    (SELECT json_group_array(json_array(t.provider, t.native_id, p.end_activity) ORDER BY p.position)
+                       FROM conversation_segments p JOIN conversations t ON p.conversation_id=t.id
+                       WHERE p.session_id=s.id) AS previous,
                     s.active_conversation_id, c.provider, c.native_id, s.title, s.activity, s.updated_at, s.options, s.backend,
                     s.stage, s.links, s.deleted, s.last_result, s.completed_at, s.read_at, s.anchor_window
              FROM sessions s LEFT JOIN conversations c
@@ -252,6 +273,39 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                 }
+                if old.map(|s| &s.provider_options) != Some(&record.provider_options) {
+                    let options = serde_json::to_string(&record.provider_options)
+                        .map_err(|e| sqlx::Error::Encode(e.into()))?;
+                    sqlx::query("UPDATE sessions SET provider_options=?2 WHERE id=?1")
+                        .bind(id)
+                        .bind(options)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                let prior = old.map_or(&[][..], |s| s.previous_conversations.as_slice());
+                let segments = &record.previous_conversations;
+                if prior != segments {
+                    let retained = prior
+                        .iter()
+                        .zip(segments)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    sqlx::query(
+                        "DELETE FROM conversation_segments WHERE session_id=?1 AND position>=?2",
+                    )
+                    .bind(id)
+                    .bind(integer(retained)?)
+                    .execute(&mut *tx)
+                    .await?;
+                    for (i, segment) in segments.iter().enumerate().skip(retained) {
+                        let thread = &segment.conversation;
+                        ensure_conversation(&mut tx, id, thread).await?;
+                        sqlx::query("INSERT INTO conversation_segments(session_id, position, conversation_id, end_activity)
+                            VALUES (?1,?2,(SELECT id FROM conversations WHERE provider=?3 AND native_id=?4),?5)")
+                            .bind(id).bind(integer(i)?).bind(&thread.provider).bind(&thread.native_id)
+                            .bind(integer(segment.end)?).execute(&mut *tx).await?;
+                    }
+                }
                 let reference = record.conversation.as_ref();
                 if old.and_then(|s| s.conversation.as_ref()) != reference {
                     set_conversation(&mut tx, id, reference).await?;
@@ -323,7 +377,8 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
         "UPDATE sessions SET deleted=1, parent_uuid=NULL, directory=x'', project=NULL, pending=0, title=NULL,
            draft='', active_conversation_id=NULL, anchor_turn=NULL, anchor_item=NULL,
            anchor_offset=NULL, anchor_item_id=NULL, activity=0, updated_at=0, options='{}',
-           backend=NULL, stage=NULL, links='{}', last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
+           backend=NULL, provider_options='{}', stage=NULL, links='{}', last_result=NULL, completed_at=0, read_at=0, anchor_window=NULL WHERE id=?1",
+        "DELETE FROM conversation_segments WHERE session_id=?1",
         "DELETE FROM conversations WHERE session_id=?1",
     ] {
         sqlx::query(statement)
@@ -334,21 +389,30 @@ async fn delete(connection: &mut SqliteConnection, id: i64) -> sqlx::Result<()> 
     Ok(())
 }
 
+async fn ensure_conversation(
+    connection: &mut SqliteConnection,
+    id: i64,
+    reference: &ConversationRef,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO conversations(session_id, provider, native_id) VALUES (?1,?2,?3)
+             ON CONFLICT(provider, native_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(&reference.provider)
+    .bind(&reference.native_id)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
 async fn set_conversation(
     connection: &mut SqliteConnection,
     id: i64,
     reference: Option<&ConversationRef>,
 ) -> sqlx::Result<()> {
     if let Some(reference) = reference {
-        sqlx::query(
-            "INSERT INTO conversations(session_id, provider, native_id) VALUES (?1,?2,?3)
-             ON CONFLICT(provider, native_id) DO NOTHING",
-        )
-        .bind(id)
-        .bind(&reference.provider)
-        .bind(&reference.native_id)
-        .execute(&mut *connection)
-        .await?;
+        ensure_conversation(connection, id, reference).await?;
     }
     // A missing reference clears the link. The composite FK rejects a link
     // owned by another session.

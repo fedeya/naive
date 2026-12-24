@@ -201,6 +201,7 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
 - `naive.sessions.revision(id)` returns a number that changes with those turns. A dialog renders in every frame, so compare it before reading and formatting a long conversation again.
 - `naive.sessions.prefetch(id)` schedules a preview after 150 ms in the current dialog. Pass nil to cancel a pending preview.
+- `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
 - `naive.ui.cursor()` returns the `list` key and item `id` under the cursor while a list has focus, so a shortcut can act on a row without opening it.
@@ -246,17 +247,19 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 
 | Group | What clearing it removes |
 |---|---|
+| `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption, option recall and resume labels. |
 | `sounds` | Input and completion sounds. Use `:sounds` to mute them temporarily instead. |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
 
-Each listener receives one table. Treat it as read-only because listeners share it. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
+Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
 
 | Event | Fields | When it runs |
 |---|---|---|
 | `session.create` | `session` | A local action creates a session. Restoring saved sessions and syncing other clients do not count. |
 | `session.enter` | `session` | Focus changes to a different session. For new sessions this follows creation. |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
+| `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
@@ -273,6 +276,18 @@ end, { once = true, desc = "Show the next review" })
 
 naive.emit("review.ready", { branch = "feature" })
 ```
+
+#### Ordered events
+
+Use `naive.dispatch(name, event)` when you need the result before continuing. It returns the same mutable table after calling listeners in registration order. A listener can set `event.cancelled = true` to skip remaining listeners. Errors propagate to the caller. Listeners can suspend when the caller is a suspendable action. Registrations added during dispatch take effect on the next call.
+
+| Event | Writable fields | When it runs |
+|---|---|---|
+| `session.before_backend_change` | `remember`, `cancelled` | Before changing from `event.from` to `event.to`. Set `remember` to save and restore options by provider. |
+| `session.agent_label` | `label` | While rendering a pending switch. Keep this callback synchronous and free of side effects. |
+| `session.before_submit` | `text`, `context`, `resume`, `cancelled` | Before sending a new turn, including background follow-ups. A cancelled or failed listener stops delivery and preserves an untouched draft. |
+
+Each event includes a snapshot in `event.session`. Use its ID across waits because focus can change. See [switching agents](backends.md#switching-agents) for an example.
 
 ### Build your own dialog
 

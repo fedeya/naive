@@ -890,6 +890,7 @@ fn turns(
         let spec = lua.create_table()?;
         spec.set("index", session.turns.len() - latest.len() + index + 1)?;
         spec.set("prompt", turn.prompt.as_str())?;
+        spec.set("accepted", turn.prompt_status == ItemStatus::Completed)?;
         transcript::status(&spec, turn)?;
         let items = lua.create_table()?;
         let skipped = skip.min(turn.items.len());
@@ -933,6 +934,14 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("root", s.project())?;
     item.set("cwd", s.directory.as_path())?;
     item.set("provider", app.backend(s.id))?;
+    item.set("send_failed", s.send_failed)?;
+    item.set("has_older", s.has_older())?;
+    item.set("older_failed", s.older_failed)?;
+    item.set("unseen_turns", s.unseen_turns())?;
+    item.set(
+        "conversation_provider",
+        s.conversation.as_ref().map(|r| r.provider.as_str()),
+    )?;
     item.set("status", Activity::of(s).name())?;
     item.set("ready", s.setup.is_none())?;
     item.set("queued", s.queued())?;

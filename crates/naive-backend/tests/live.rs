@@ -57,6 +57,8 @@ async fn two_projects_and_followup(backend: &str, options: &[(&str, &str)]) {
                 pending: false,
                 draft: old.draft.clone(),
                 conversation: old.conversation.clone(),
+                previous_conversations: old.previous_conversations.clone(),
+                provider_options: old.provider_options.clone(),
                 title: old.title.clone(),
                 activity: old.activity,
                 summary: old.summary,

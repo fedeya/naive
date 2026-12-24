@@ -56,6 +56,11 @@
 ---@field root string Path of the project. Sessions in different directories can share it.
 ---@field cwd string Where the agent runs.
 ---@field provider string
+---@field conversation_provider? string Agent that accepted the latest prompt.
+---@field send_failed boolean The last submission failed before acknowledgement.
+---@field has_older boolean Earlier history is available.
+---@field older_failed boolean Reading an earlier page failed.
+---@field unseen_turns? integer Turns missed by the selected thread, or nil for a fresh thread.
 ---@field status Naive.Status
 ---@field unread boolean
 ---@field finished boolean
@@ -72,6 +77,7 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field accepted boolean The provider acknowledged this prompt.
 ---@field index integer
 ---@field prompt string
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
@@ -121,7 +127,8 @@
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
----@field set_backend fun(name: string) Choose who answers the active session. Only before its first prompt.
+---@field set_backend fun(name: string) Choose who answers the next prompt between turns.
+---@field load_older fun(id: Naive.SessionId, limit: integer): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
 ---@field focus fun(id: Naive.SessionId)
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
@@ -303,7 +310,28 @@
 ---@field session Naive.Session
 ---@field urls string[] Pull requests that changed from open to merged.
 
+---@class Naive.SubmitEvent: Naive.SessionEvent
+---@field text string Outgoing user message.
+---@field context? string Extra text framed separately from the prompt.
+---@field resume? boolean Resume the selected agent's previous thread on a switch.
+---@field cancelled? boolean Stop the submission.
+
+---@class Naive.BackendEvent: Naive.SessionEvent
+---@field from string
+
+---@class Naive.BackendChange: Naive.BackendEvent
+---@field to string
+---@field remember? boolean Save and restore per-agent settings.
+---@field cancelled? boolean Keep the current agent.
+
+---@class Naive.AgentLabel: Naive.SessionEvent
+---@field label string
+
 ---@alias Naive.Listen
+---| (fun(name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.create"|"session.enter", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
@@ -335,6 +363,7 @@
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
 ---@field group fun(name: string, opts?: {clear?: boolean}): Naive.EventGroup
+---@field dispatch fun(name: string, event?: table): table Run listeners in order in the calling task and return the shared event.
 ---@field emit fun(name: string, event?: table) Schedule each listener as a separate action.
 ---@field on_restart fun(callback: fun(data: string)): function? Handle data passed across a restart.
 ---@field restart fun(opts?: {force?: boolean, data?: string}) Restart the workspace. Force ends active turns, programs and terminals.

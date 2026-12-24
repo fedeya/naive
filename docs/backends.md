@@ -39,6 +39,38 @@ The first argument is a stable ID containing ASCII letters, digits, underscores 
 
 Naive uses the configured default until a turn is acknowledged. SQLite then records the backend ID and its native conversation ID. An unavailable backend produces an error and leaves the draft intact. Changing the default never migrates a linked session.
 
+### Switching agents
+
+Call `naive.sessions.set_backend(name)` between turns. The picker changes the selected provider and restores its options. The last agent to accept a prompt remains `session.conversation_provider` until the next acceptance. A returning provider gets its own most recent native ID. Always verify that ID before sending, and start a fresh thread when it is nil even if the adapter has a cached thread for this session.
+
+The [handoff plugin](../runtime/lua/naive/handoff.lua) listens for [ordered events](ui.md#ordered-events). Choosing an agent sets the option policy and updates the label. Only `session.before_submit` selects a thread and requests earlier pages. A returning agent receives up to `session.unseen_turns` accepted turns. If the previous send failed before acknowledgement, `session.send_failed` lets the plugin start a fresh thread on the next explicit send.
+
+Configure the defaults in `init.lua`. The byte budget applies to chat before quoting. Tool output and reasoning are excluded.
+
+```lua
+local handoff = require("naive.handoff")
+handoff.max_turns = 32
+handoff.max_bytes = 48000
+handoff.resume = true
+```
+
+To replace the plugin, clear its group. This example keeps per-agent options and sends a fixed note to a fresh thread on every switch. The current agent continues its own thread when you send without switching.
+
+```lua
+local group = naive.group("handoff", { clear = true })
+group:on("session.before_backend_change", function(event)
+  event.remember = event.session.saved
+end)
+group:on("session.before_submit", function(event)
+  local session = event.session
+  if session.saved and session.conversation_provider ~= session.provider then
+    event.context = "Read the project notes in AGENTS.md before continuing."
+  end
+end)
+```
+
+Set `event.resume = true` to reuse this session's most recent thread for the selected agent when `session.unseen_turns` is present. To quote chat, read `naive.sessions.turns(session.id)` and filter by `turn.accepted` to skip failed sends and the pending prompt. Naive frames `event.context` separately from `event.text` in the user message and removes that frame when reading history. Preserve the complete prompt in `history`. The receiving provider can store both fields.
+
 ## Module contract
 
 Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed.

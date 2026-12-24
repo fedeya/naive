@@ -155,7 +155,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
 | `:images` | Browse [session images](docs/transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
 | `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
-| `<leader>ag` | Choose the agent for a new session. |
+| `<leader>ag` | Choose or switch agents between turns. |
 | `<leader>au` | Show [agent usage](#agent-usage). |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
 
@@ -286,7 +286,17 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 
 ### Choose an agent
 
-New sessions use Codex. Press `<leader>ag` or type `:agent` before the first prompt to choose Claude Code or [OpenCode](docs/backends.md#opencode). A conversation stays with its agent, so start another session with `<leader>n` to switch. To make OpenCode the default, add this line to `init.lua`. Use `"claude"` for Claude Code.
+New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](docs/backends.md#opencode) or another registered agent. The status line shows the pending change, for example `Codex → Claude`. When space is tight, the agent moves to the composer. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
+
+The draft, title, checkout and transcript stay in place. Each agent remembers the model, permissions and other options you chose for it in this session. Check the model and permissions before sending.
+
+- **First visit.** The agent starts a thread with recent chat as quoted context.
+- **Return visit.** The agent resumes its own thread and receives only the turns it missed. If you switch back before sending anything, the original thread continues without a handoff.
+- **Failed resume.** If the returning agent fails before accepting the prompt, Naive keeps your draft. Sending again in that session starts a fresh thread with recent context. Naive never retries the prompt automatically.
+
+The [default handoff](docs/backends.md#switching-agents) includes up to 32 accepted turns and 48,000 UTF-8 bytes of user messages and assistant replies, favoring recent messages. It skips reasoning and tool output. The receiving provider can store that context. Use `<leader>n` for a separate session without shared history.
+
+To make OpenCode the default, add this line to `init.lua`. Use `"claude"` for Claude Code.
 
 ```lua
 naive.g.backend = "opencode"

@@ -2,7 +2,7 @@
 //! tasks, command queues, pending approvals or copies of provider messages.
 use std::path::PathBuf;
 
-use naive_core::{Record, Uuid};
+use naive_core::{Record, Segment, Uuid};
 
 use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
 
@@ -27,6 +27,8 @@ pub struct SavedSession {
     pub title: Option<String>,
     pub draft: String,
     pub conversation: Option<ConversationRef>,
+    pub previous_conversations: Vec<Segment>,
+    pub provider_options: std::collections::BTreeMap<String, Settings>,
     pub anchor: Option<Anchor>,
     pub anchor_item_id: Option<String>,
     /// Finished turns across every client.
@@ -94,6 +96,8 @@ impl App {
                 pending: record.pending,
                 draft: record.draft,
                 conversation: record.conversation,
+                previous_conversations: record.previous_conversations,
+                provider_options: record.provider_options,
                 title: record.title,
                 activity: record.activity,
                 summary: record.summary,
@@ -149,6 +153,8 @@ impl App {
                         pending: record.pending,
                         draft: record.draft,
                         conversation: record.conversation,
+                        previous_conversations: record.previous_conversations,
+                        provider_options: record.provider_options,
                         title: record.title,
                         activity: record.activity,
                         summary: record.summary,
@@ -301,10 +307,12 @@ impl App {
                     title: s.title.clone(),
                     draft: s.draft_for_save(),
                     conversation: s.conversation.clone(),
+                    previous_conversations: s.previous_conversations.clone(),
+                    provider_options: s.provider_options.clone(),
                     activity: s.activity,
                     summary: s.summary,
                     anchor_window: self.anchor(s.id).and_then(|_| {
-                        if s.older.is_some() {
+                        if s.has_older() {
                             Some(s.turns.len())
                         } else {
                             s.restore_limit.filter(|&n| n > 0)
@@ -361,6 +369,8 @@ mod tests {
                     pending: false,
                     title: None,
                     draft: String::new(),
+                    previous_conversations: vec![],
+                    provider_options: Default::default(),
                     conversation: Some(conversation.clone()),
                     anchor: Some(old),
                     anchor_item_id: saved_id.map(String::from),

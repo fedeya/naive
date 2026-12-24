@@ -201,22 +201,19 @@ local function current()
   end
 end
 
----Choose who answers a new session.
+---Choose who answers the next prompt.
 function M.agent()
   local session = current()
   if not session then return naive.notify("Open a session first") end
-  if session.saved then
-    return naive.notify(("This conversation belongs to %s · start a new session to use another agent"):format(
-      conversation.agent(session.provider)))
-  end
+  if session.busy then return naive.notify("Wait for the current turn to finish before switching agents") end
   naive.ui.select(naive.backends.list(), {
-    header = "Agent", prompt = "Answers this session", action = "select",
+    header = "Agent", prompt = session.saved and "Share recent chat on next send" or "Answers this session", action = "select",
     start_on_marked = true,
     format_item = function(name)
       return conversation.agent(name), nil, name == session.provider
     end,
   }, function(name)
-    if name then naive.sessions.set_backend(name) end
+    if name and (current() or {}).id == session.id then naive.sessions.set_backend(name) end
   end)
 end
 

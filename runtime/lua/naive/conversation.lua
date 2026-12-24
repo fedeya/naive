@@ -38,6 +38,49 @@ function M.agent(backend)
   return backend ~= "" and (backend:gsub("^%l", string.upper)) or "Agent"
 end
 
+---@param session Naive.Session
+function M.agent_label(session)
+  local label = M.agent(session.provider)
+  if session.conversation_provider and session.conversation_provider ~= session.provider then
+    label = M.agent(session.conversation_provider) .. " → " .. label
+    return naive.dispatch("session.agent_label", { session = session, label = label }).label
+  end
+  return label
+end
+
+-- Quote only recent chat messages. Leave tool output and reasoning behind.
+---@param turns Naive.Turn[]
+---@param budget? integer Maximum bytes for a cross-agent handoff.
+function M.excerpt(turns, budget)
+  local messages = {}
+  for _, turn in ipairs(turns) do
+    messages[#messages + 1] = "User: " .. turn.prompt
+    for _, item in ipairs(turn.items) do
+      if item.text and (item.kind == "message" or (item.kind == "prompt" and item.status == "completed")) then
+        local role = item.kind == "message" and "Assistant: " or "User: "
+        messages[#messages + 1] = role .. item.text
+      end
+    end
+  end
+  local text = table.concat(messages, "\n")
+  if budget then
+    if #text <= budget then return text, false end
+    -- Keep the opening request even when one long answer fills the window.
+    local gap = "\n[… omitted …]\n"
+    if budget < #gap + 8 then
+      local first = utf8.offset(text, 0, #text - budget + 1)
+      if #text - first + 1 > budget then first = utf8.offset(text, 2, first) end
+      return text:sub(first), true
+    end
+    local cut = utf8.offset(text, 0, math.min(4097, budget // 4 + 1))
+    local start = utf8.offset(text, 0, #text - budget + cut + #gap)
+    return text:sub(1, cut - 1) .. gap .. text:sub(utf8.offset(text, 2, start)), true
+  end
+  local start = utf8.offset(text, -8000)
+  if start and start > 1 then text = text:sub(start) end
+  return text
+end
+
 ---@param item Naive.TurnItem
 ---@return Naive.Line
 local function summary(item)
