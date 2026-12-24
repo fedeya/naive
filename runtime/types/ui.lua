@@ -339,7 +339,15 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.TranscriptFooter fun(ctx: Naive.TranscriptFooterContext): Naive.Line[]?, integer?
 
+---@class Naive.TranscriptAction
+---@field first integer First source byte, one-based.
+---@field last integer Last source byte, inclusive.
+---@field value string
+---@field underline? boolean
+
 ---@class Naive.Transcript
+---@field actions? fun(kind: "message"|"prompt", text: string): Naive.TranscriptAction[]
+---@field on_click? fun(value: string)
 ---@field footer? Naive.TranscriptFooter Fixed rows and optional delay until the next redraw in milliseconds.
 ---@field render Naive.TranscriptProjection
 ---@field views { full: Naive.TranscriptProjection, compact: Naive.TranscriptProjection, minimal: Naive.TranscriptProjection }

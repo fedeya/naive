@@ -68,3 +68,40 @@ pending:lua([[
   local turns = naive.sessions.turns(1)
   assert(#turns == 1 and turns[1].status == "working" and turns[1].prompt == "First prompt")
 ]])
+
+-- Click the actual cells of a rendered reply, including the continuation of a
+-- long URL. Capture process arguments instead of launching desktop apps.
+local links = naive.headless.new({ width = 80, height = 20 })
+links:open("/work/links")
+links:lua([[
+  naive.system = function(argv)
+    if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    assert(argv[1] == "open" and #argv == 2)
+    opened = argv[2]
+    return { code = 0 }
+  end
+]])
+links:submit("Try these")
+local url = "https://example.org/" .. string.rep("abc", 22) .. "Z"
+links:notify("reply", { session = 1, text = "- 文 [Guide](docs/start.md#L4) and `src/File.rs:3`\n- " .. url .. ".\n- [Web](https://example.org/Q)" })
+local function click_glyph(symbol, expected, offset)
+  for x, y, glyph in links:cells() do
+    if glyph == symbol then
+      links:lua("opened = nil")
+      links:click(x + (offset or 0), y)
+      assert(links:lua("=opened") == expected, links:screen())
+      return
+    end
+  end
+  error(links:screen())
+end
+click_glyph("G", '"/work/links/docs/start.md"')
+click_glyph("G", "nil", -1)
+click_glyph("F", '"/work/links/src/File.rs"')
+click_glyph("Z", '"' .. url .. '"')
+click_glyph("Z", "nil", 1)
+click_glyph("W", '"https://example.org/Q"')
+click_glyph("Q", '"https://example.org/Q"')
+click_glyph("Q", "nil", 1)
+links:resize(110, 24)
+click_glyph("Z", '"' .. url .. '"')

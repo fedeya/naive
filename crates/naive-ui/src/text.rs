@@ -39,8 +39,17 @@ impl TextStyle {
 
 const MUTED: TextStyle = TextStyle::tone("muted");
 
+/// Source bytes before layout, terminal columns on a rendered row.
+#[derive(Debug, Clone)]
+pub struct TextAction {
+    pub range: Range<usize>,
+    pub value: std::sync::Arc<str>,
+    pub underline: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct TextRow {
+    pub actions: Vec<TextAction>,
     /// One-based byte in the source. It grows with every row.
     pub offset: usize,
     pub text: String,
@@ -64,7 +73,36 @@ impl TextRow {
             offset,
             text,
             marks,
-            background: None,
+            ..Default::default()
+        }
+    }
+
+    fn map_actions(&mut self, actions: &[TextAction], glyphs: &[Glyph], mut column: usize) {
+        if actions.is_empty() {
+            return;
+        }
+        for glyph in glyphs {
+            let start = column;
+            column += glyph.cells;
+            if glyph.synthetic || glyph.cells == 0 {
+                continue;
+            }
+            let index = actions.partition_point(|action| action.range.end <= glyph.source);
+            if let Some(action) = actions.get(index)
+                && action.range.contains(&glyph.source)
+            {
+                if let Some(last) = self.actions.last_mut()
+                    && last.range.end == start
+                    && std::sync::Arc::ptr_eq(&last.value, &action.value)
+                {
+                    last.range.end = column;
+                } else {
+                    self.actions.push(TextAction {
+                        range: start..column,
+                        ..action.clone()
+                    });
+                }
+            }
         }
     }
 
@@ -96,6 +134,18 @@ impl TextFormat {
     /// Prefer word boundaries in plain conversation text. Tool output
     /// keeps its fixed columns through the regular plain formatter.
     pub fn message_rows(self, text: &str, width: usize) -> Vec<TextRow> {
+        self.message_rows_with_actions(text, width, &[])
+    }
+
+    pub fn message_rows_with_actions(
+        self,
+        text: &str,
+        width: usize,
+        actions: &[TextAction],
+    ) -> Vec<TextRow> {
+        if self == Self::Markdown {
+            return markdown::rows(text, width.max(1), actions);
+        }
         if self != Self::Plain {
             return self.rows(text, width);
         }
@@ -109,7 +159,10 @@ impl TextFormat {
             .into_iter()
             .map(|range| {
                 let start = glyphs.get(range.start).map_or(text.len(), |g| g.source);
-                TextRow::plain(start + 1, glyphs[range].iter().map(|g| g.text).collect())
+                let line = &glyphs[range];
+                let mut row = TextRow::plain(start + 1, line.iter().map(|g| g.text).collect());
+                row.map_actions(actions, line, 0);
+                row
             })
             .collect()
     }
@@ -119,7 +172,7 @@ impl TextFormat {
         let width = width.max(1);
         let rows = match self {
             Self::Plain => return plain(text, width),
-            Self::Markdown => markdown::rows(text, width),
+            Self::Markdown => markdown::rows(text, width, &[]),
             Self::Diff => diff::rows(text, width),
         };
         if rows.is_empty() {
@@ -176,6 +229,7 @@ struct Glyph<'a> {
     text: &'a str,
     cells: usize,
     source: usize,
+    synthetic: bool,
     style: TextStyle,
 }
 
@@ -193,6 +247,7 @@ fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
                     text,
                     cells: if text == "\n" { 0 } else { text.width() },
                     source: run.source.start + if exact { at } else { 0 },
+                    synthetic: run.source.is_empty(),
                     style: run.style,
                 }
             })

@@ -103,6 +103,7 @@ pub enum Command {
     NewSession,
     Float(FloatId, FloatAction),
     Callback(usize),
+    TranscriptAction(SessionId, std::sync::Arc<str>),
     Focus(SessionId),
     Prefetch(SessionId),
     FillHistory {
@@ -169,6 +170,7 @@ pub struct TitleTarget {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>),
     Input(PanelId, InputAction),
     Projects,
@@ -1300,6 +1302,11 @@ impl App {
             Command::SetField(id, text) => self.panels.edit(id, text),
             Command::SelectItem(panel, key) => {
                 self.panels.select(panel, Some(key));
+            }
+            Command::TranscriptAction(session, value) => {
+                if self.current().is_some_and(|s| s.id == session) {
+                    return Effect::Ui(UiEvent::TranscriptAction(value));
+                }
             }
             Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),
             Command::Float(id, action) => {

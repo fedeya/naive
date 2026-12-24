@@ -15,6 +15,7 @@ add("shell", pickers.shell, "Open shell")
 add("edit", pickers.editor, "Open Neovim")
 add("diff", windows.diff_right, { desc = "Git diff on the right [base]", args = "optional" })
 add("requests", pickers.requests, "Pending requests")
+add("links", require("naive.links").pick, "Open agent link")
 add("options", pickers.options, "All options")
 add("agent", pickers.agent, "Choose agent")
 

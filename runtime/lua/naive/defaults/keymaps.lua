@@ -30,6 +30,7 @@ shared("an", naive.requests.decline, { desc = "Decline request" })
 map("n", "y", naive.requests.approve)
 map("n", "n", naive.requests.decline)
 shared("r", pickers.requests)
+shared("u", require("naive.links").pick)
 
 naive.g.which_key_groups = {
   ["<leader>w"] = "Windows", ["<leader>a"] = "Agent",

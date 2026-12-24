@@ -1,4 +1,5 @@
 local ui = require("naive.ui")
+local links = require("naive.links")
 ---@type table<string, Naive.TranscriptRenderer>
 local renderers = {}
 
@@ -145,7 +146,7 @@ local views = require("naive.defaults.verbosity")
 views.full = render
 
 return {
-  views = views,
+  views = views, actions = links.actions, on_click = links.open,
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   blocks = blocks, gutter = 2,

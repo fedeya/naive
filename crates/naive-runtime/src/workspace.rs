@@ -491,6 +491,35 @@ impl Workspace for Runtime {
             .filter(|spans| spans.iter().any(|s| !s.text.is_empty()))
     }
 
+    fn transcript_actions(&self, kind: &str, text: &str) -> Vec<naive_ui::TextAction> {
+        let actions = || -> Result<_> {
+            let api: Table = self.lua.globals().get("naive")?;
+            let transcript: Table = api.get("transcript")?;
+            let Some(render) = transcript.get::<Option<Function>>("actions")? else {
+                return Ok(vec![]);
+            };
+            let ranges: Table = render.call((kind, text))?;
+            let mut result = Vec::new();
+            let mut end = 0;
+            for range in ranges.sequence_values::<Table>() {
+                let range = range?;
+                let first: usize = range.get("first")?;
+                let last: usize = range.get("last")?;
+                if first <= end || last < first || text.get(first - 1..last).is_none() {
+                    continue;
+                }
+                result.push(naive_ui::TextAction {
+                    range: first - 1..last,
+                    value: range.get::<String>("value")?.into(),
+                    underline: range.get::<Option<bool>>("underline")?.unwrap_or_default(),
+                });
+                end = last;
+            }
+            Ok(result)
+        };
+        actions().unwrap_or_default()
+    }
+
     fn transcript_format(&self, kind: &str) -> TextFormat {
         let format = || -> Result<Option<String>> {
             let api: Table = self.lua.globals().get("naive")?;
