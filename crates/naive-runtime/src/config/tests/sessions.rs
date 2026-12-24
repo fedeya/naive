@@ -1087,3 +1087,53 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     ));
     assert!(app.sessions()[0].stage.is_none());
 }
+
+#[test]
+fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focus() {
+    let (mut runtime, mut app, _) = restored(3);
+    let first = app.sessions()[0].id;
+    app.dispatch(Command::SetDraft {
+        session: first,
+        text: "unsent".into(),
+    });
+    let ids = format!(
+        "update:{},{}",
+        app.sessions()[0].uuid,
+        app.sessions()[1].uuid
+    );
+    runtime.restarted(ids).unwrap();
+    runtime.update(&mut app, Msg::Timer);
+    assert_eq!(loading(runtime.update(&mut app, Msg::Timer).effect), 1);
+    assert_eq!(loading(runtime.update(&mut app, Msg::Timer).effect), 2);
+    assert_eq!(
+        history(&mut runtime, &mut app, 2, "finished", "done"),
+        Effect::None
+    );
+    let event = AgentEvent::History {
+        older: None,
+        session: first,
+        conversation: conversation(1),
+        result: Ok(vec![HistoricalTurn {
+            prompt: "original task".into(),
+            items: vec![],
+            outcome: Outcome::Interrupted,
+        }]),
+    };
+    let Effect::Agent(Action::Submit(submission)) =
+        runtime.update(&mut app, Msg::Agent(event)).effect
+    else {
+        panic!("expected follow-up: {:?}", app.notice());
+    };
+    assert_eq!(submission.conversation, Some(conversation(1)));
+    assert!(submission.text.contains("continue"));
+    assert_eq!(app.current().unwrap().id.index(), 2);
+    assert_eq!(app.sessions()[0].draft_for_save(), "unsent");
+    runtime.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: submission.run,
+            change: Change::Finished(Outcome::Failed("offline".into())),
+        }),
+    );
+    assert_eq!(app.sessions()[0].draft, "unsent");
+}

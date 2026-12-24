@@ -194,7 +194,7 @@ pub struct Turn {
     pub notice: Option<String>,
     /// A backend-defined key while the initial prompt or follow-up awaits confirmation.
     pub progress: Option<String>,
-    draft_revision: u64,
+    draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
     steering: Option<(u64, usize)>,
 }
@@ -205,7 +205,7 @@ impl Turn {
     }
 
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
-        let mut turn = Self::new(id, source.prompt, 0);
+        let mut turn = Self::new(id, source.prompt, None);
         turn.prompt_status = ItemStatus::Completed;
         for snapshot in source.items {
             turn.snapshot(snapshot);
@@ -214,7 +214,7 @@ impl Turn {
         turn
     }
 
-    fn new(id: RunId, prompt: String, draft_revision: u64) -> Self {
+    fn new(id: RunId, prompt: String, draft_revision: Option<u64>) -> Self {
         Self {
             id,
             prompt,
@@ -319,7 +319,7 @@ impl Session {
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> &str {
         if let Some(turn) = self.active_turn() {
-            if turn.status == Status::Sending && turn.draft_revision == self.draft_revision {
+            if turn.status == Status::Sending && turn.draft_revision == Some(self.draft_revision) {
                 return &turn.prompt;
             }
             if let Some((revision, index)) = turn.steering
@@ -331,10 +331,10 @@ impl Session {
         &self.draft
     }
 
-    pub(crate) fn submit(&mut self) -> Option<Submission> {
+    pub(crate) fn submit(&mut self, prompt: Option<String>) -> Option<Submission> {
         if self.setup.is_some()
             || self.history != History::Ready
-            || self.draft.trim().is_empty()
+            || prompt.as_deref().unwrap_or(&self.draft).trim().is_empty()
             || self.active_turn().is_some()
         {
             return None;
@@ -343,9 +343,10 @@ impl Session {
             session: self.id,
             index: self.turns.len(),
         };
-        let text = std::mem::take(&mut self.draft);
-        self.turns
-            .push(Turn::new(run, text.clone(), self.draft_revision));
+        // Only a submission from the composer can restore text there on failure.
+        let revision = prompt.is_none().then_some(self.draft_revision);
+        let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
+        self.turns.push(Turn::new(run, text.clone(), revision));
         self.revision += 1;
         Some(Submission {
             conversation: self.conversation.clone(),
@@ -453,7 +454,7 @@ impl Session {
                         self.draft.clone_from(&turn.items[index].text);
                     }
                 } else if (turn.status == Status::Sending || matches!(outcome, Outcome::Failed(_)))
-                    && self.draft_revision == turn.draft_revision
+                    && Some(self.draft_revision) == turn.draft_revision
                 {
                     self.draft.clone_from(&turn.prompt);
                 }

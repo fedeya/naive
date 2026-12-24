@@ -18,6 +18,11 @@ use tokio::sync::{oneshot, watch};
 
 pub type ClientId = u64;
 
+pub enum Farewell {
+    Bye(String),
+    Restart(PathBuf, Option<String>),
+}
+
 /// A terminal attached to this workspace.
 pub struct View {
     pub size: Size,
@@ -25,7 +30,7 @@ pub struct View {
     pub directory: PathBuf,
     pub notice: Option<String>,
     /// Ends the connection with a farewell. Dropping it means the workspace stopped.
-    pub close: oneshot::Sender<String>,
+    pub close: oneshot::Sender<Farewell>,
 }
 
 pub enum Input {
