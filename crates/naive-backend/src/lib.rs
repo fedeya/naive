@@ -5,6 +5,7 @@ mod protocol;
 mod title;
 mod transport;
 
+pub use protocol::InMemory;
 pub use transport::{Event, Host};
 
 use std::collections::HashMap;
@@ -190,7 +191,10 @@ impl Provider {
     }
 
     fn load(&self) -> Result<(Lua, Table)> {
-        let lua = Lua::new();
+        self.load_in(Lua::new())
+    }
+
+    fn load_in(&self, lua: Lua) -> Result<(Lua, Table)> {
         let package = lua.globals().get::<Table>("package")?;
         package.set("path", self.path.clone())?;
         let preload = package.get::<Table>("preload")?;
@@ -271,31 +275,7 @@ impl Provider {
             preload.set(name, lua.load(source).set_name(name).into_function()?)?;
         }
         let api = lua.create_table()?;
-        let json = lua.create_table()?;
-        json.set("null", lua.null())?;
-        json.set(
-            "encode",
-            lua.create_function(|lua, value: Value| {
-                let value: serde_json::Value = lua.from_value(value)?;
-                Ok(value.to_string())
-            })?,
-        )?;
-        json.set(
-            "decode",
-            lua.create_function(|lua, text: mlua::LuaString| {
-                match serde_json::from_slice::<serde_json::Value>(&text.as_bytes()) {
-                    Ok(value) => Ok((lua.to_value(&value)?, None)),
-                    Err(error) => Ok((Value::Nil, Some(error.to_string()))),
-                }
-            })?,
-        )?;
-        json.set(
-            "is_array",
-            lua.create_function(|lua, value: Value| {
-                Ok(value.as_table().and_then(|v| v.metatable()) == Some(lua.array_metatable()))
-            })?,
-        )?;
-        api.set("json", json)?;
+        api.set("json", json_api(&lua)?)?;
         api.set("version", env!("CARGO_PKG_VERSION"))?;
         lua.globals().set("naive", api)?;
         let module = lua
@@ -304,4 +284,33 @@ impl Provider {
             .call::<Table>(self.module.clone())?;
         Ok((lua, module))
     }
+}
+
+/// Shared JSON conversion for worker and controller scripts.
+pub fn json_api(lua: &Lua) -> Result<Table> {
+    let json = lua.create_table()?;
+    json.set("null", lua.null())?;
+    json.set(
+        "encode",
+        lua.create_function(|lua, value: Value| {
+            let value: serde_json::Value = lua.from_value(value)?;
+            Ok(value.to_string())
+        })?,
+    )?;
+    json.set(
+        "decode",
+        lua.create_function(|lua, text: mlua::LuaString| {
+            match serde_json::from_slice::<serde_json::Value>(&text.as_bytes()) {
+                Ok(value) => Ok((lua.to_value(&value)?, None)),
+                Err(error) => Ok((Value::Nil, Some(error.to_string()))),
+            }
+        })?,
+    )?;
+    json.set(
+        "is_array",
+        lua.create_function(|lua, value: Value| {
+            Ok(value.as_table().and_then(|v| v.metatable()) == Some(lua.array_metatable()))
+        })?,
+    )?;
+    Ok(json)
 }

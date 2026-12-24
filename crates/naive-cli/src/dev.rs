@@ -4,105 +4,65 @@ mod driver;
 mod output;
 
 use crate::config::Source;
-use clap::Subcommand;
 use crossterm::event::Event;
-use naive_tui::{Console, Painter};
-use serde::{Deserialize, Serialize};
+use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, Table};
+use naive_tui::{Console, Painter, Picture};
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
-#[derive(Subcommand)]
-pub enum Command {
-    /// Reset the preview to an empty workspace with synthetic projects.
-    Start {
-        #[arg(long, default_value = "100x30")]
-        size: String,
-    },
-    /// Replace the scenario with a JSON object. See examples/preview.json.
-    Fixture { json: String },
-    /// Load a saved scenario from disk.
-    Replay { file: PathBuf },
-    /// Print the current scenario as JSON for reuse.
-    Save,
-    /// Render the current frame. Use --svg for a styled image.
-    Screen {
-        #[arg(long)]
-        svg: bool,
-    },
-    /// Show focus, dialog, cursor, visible panels and resources as JSON.
-    Inspect,
-    /// Recreate the workspace and replay previous input.
-    Reload,
-    /// Follow the shared preview interactively. Ctrl-C leaves the viewer.
-    Watch,
-    #[command(flatten)]
-    Step(Step),
+#[derive(clap::Args)]
+pub struct Args {
+    /// Load a trusted Lua extension before replaying or running a script.
+    #[arg(long)]
+    plugin: Option<PathBuf>,
+    /// Use actions for the full list, run FILE for a Lua script or watch for interactive input.
+    command: String,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
 }
 
-#[derive(Clone, Subcommand, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Step {
-    /// Press keys such as '<leader>s' or '<Esc><C-a>p'.
-    Keys { keys: String },
-    /// Type literal text, including angle brackets.
-    Type { text: String },
-    /// Click a zero-based screen cell.
-    Click { x: u16, y: u16 },
-    /// Scroll up or down at a zero-based screen cell.
-    Scroll { x: u16, y: u16, direction: String },
-    /// Change the layout size, e.g. 80x24.
-    Resize { size: String },
-    /// Complete the active simulated turn with a message.
-    Reply { text: String },
-    /// Fail the active simulated turn.
-    Error { text: String },
-    /// Inject an approval request into the active turn.
-    Approval { text: String },
-    /// Allow delayed previews and timers to fire.
-    Wait { ms: u64 },
-    #[command(skip)]
-    Input(Event),
+struct Host {
+    source: Source,
+    plugin: Option<PathBuf>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Scenario {
-    size: String,
-    projects: Vec<PathBuf>,
-    sessions: Vec<Session>,
-    steps: Vec<Step>,
+fn modules(script: Option<&Path>) -> mlua::Result<Lua> {
+    let lua = naive_runtime::config::lua_for(script)?;
+    naive_runtime::install_modules(&lua)?;
+    Ok(lua)
 }
 
-impl Default for Scenario {
-    fn default() -> Self {
-        Self {
-            size: "100x30".into(),
-            projects: ["/work/alpha", "/work/beta", "/work/gamma"]
-                .map(Into::into)
-                .to_vec(),
-            sessions: vec![],
-            steps: vec![],
+impl Host {
+    fn controller(&self, script: Option<&Path>) -> mlua::Result<Lua> {
+        let script = self.plugin.as_deref().or(script).map(Path::to_owned);
+        let lua = modules(script.as_deref())?;
+        let source = self.source.clone();
+        let new = lua.create_async_function(move |_, opts: Table| {
+            let source = source.clone();
+            let script = script.clone();
+            async move { driver::Preview::new(source, opts, modules(script.as_deref())?).await }
+        })?;
+        let api = lua.create_table()?;
+        api.set("json", naive_backend::json_api(&lua)?)?;
+        lua.globals().set("naive", api.clone())?;
+        api.set(
+            "headless",
+            lua.load("return require('naive.headless')(...)")
+                .call::<Table>(new)?,
+        )?;
+        if let Some(path) = &self.plugin {
+            lua.load(path.as_path())
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .exec()?;
         }
+        Ok(lua)
     }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Session {
-    path: PathBuf,
-    #[serde(default)]
-    prompt: Option<String>,
-    #[serde(default)]
-    reply: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
-    #[serde(default)]
-    approval: Option<String>,
 }
 
 fn directory() -> io::Result<PathBuf> {
@@ -116,61 +76,85 @@ fn directory() -> io::Result<PathBuf> {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn run(source: Source, cmd: Command) -> io::Result<()> {
+pub async fn run(source: Source, args: Args) -> io::Result<()> {
     let source = match source {
         Source::Default(_) => Source::Bundled,
         explicit => explicit,
     };
+    let host = Host {
+        source,
+        plugin: args.plugin,
+    };
+    if args.command == "run" {
+        let [file] = args.args.as_slice() else {
+            return Err(io::Error::other("Expected run FILE"));
+        };
+        let file = Path::new(file);
+        let lua = host.controller(Some(file)).map_err(lua_error)?;
+        return lua
+            .load(file)
+            .set_mode(mlua::chunk::ChunkMode::Text)
+            .exec_async()
+            .await
+            .map_err(lua_error);
+    }
     let dir = directory()?;
-    if matches!(cmd, Command::Watch) {
-        return watch(&dir, &source).await;
+    if args.command == "watch" {
+        if !args.args.is_empty() {
+            return Err(io::Error::other("Expected watch without arguments"));
+        }
+        return watch(&dir, &host).await;
     }
-    let (preview, _) = apply(&dir, &source, &cmd).await?;
-    match cmd {
-        Command::Inspect => println!("{}", preview.inspect()),
-        Command::Screen { svg: true } => println!("{}", output::svg(&preview.picture())),
-        Command::Save => (),
-        _ => println!("{}", output::text(&preview.picture())),
-    }
+    let (_, text) = apply(&dir, &host, &args.command, args.args, None)
+        .await
+        .map_err(lua_error)?;
+    println!("{text}");
     Ok(())
 }
 
+fn lua_error(err: mlua::Error) -> io::Error {
+    io::Error::other(err.to_string())
+}
+
+struct Frame {
+    picture: Arc<Picture>,
+    modified: Option<std::time::SystemTime>,
+}
+
+// Serialize changes from viewers and tools. Lua owns the format of the saved
+// scenario and returns a replacement only after the entire replay succeeded.
 async fn apply(
     dir: &Path,
-    source: &Source,
-    cmd: &Command,
-) -> io::Result<(driver::Preview, Option<std::time::SystemTime>)> {
+    host: &Host,
+    command: &str,
+    args: Vec<String>,
+    input: Option<Event>,
+) -> mlua::Result<(Frame, String)> {
     let lock = naive_store::private_file(&dir.join("lock"))?;
     lock.lock()?;
     let path = dir.join("scenario.json");
-    let mut scenario = match cmd {
-        Command::Start { size } => Scenario {
-            size: size.clone(),
-            ..Default::default()
-        },
-        Command::Fixture { json } => serde_json::from_str(json)?,
-        Command::Replay { file } => serde_json::from_slice(&fs::read(file)?)?,
-        _ if path.try_exists()? => serde_json::from_slice(&fs::read(&path)?)?,
-        _ => Scenario::default(),
+    let saved = if path.try_exists()? {
+        Some(fs::read_to_string(&path)?)
+    } else {
+        None
     };
-    if let Command::Step(step) = cmd {
-        scenario.steps.push(step.clone());
+    let lua = host.controller(None)?;
+    let execute: Function = lua.load("return require('naive.preview').execute").eval()?;
+    let input = input.map(|event| lua.to_value(&event)).transpose()?;
+    let (app, text, state): (AnyUserData, String, Option<String>) =
+        execute.call_async((command, args, saved, input)).await?;
+    let picture = app.borrow::<driver::Preview>()?.picture();
+    if let Some(state) = state {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(state.as_bytes())?;
+        file.persist(&path).map_err(|e| e.error)?;
     }
-    let preview = driver::Preview::replay(source, &scenario).await?;
-    if matches!(cmd, Command::Save) {
-        println!("{}", serde_json::to_string_pretty(&scenario)?);
-    } else if !matches!(cmd, Command::Screen { .. } | Command::Inspect) {
-        let file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&file, &scenario)?;
-        file.persist(&path)?;
-    }
-    Ok((
-        preview,
-        path.metadata().ok().and_then(|m| m.modified().ok()),
-    ))
+    let modified = path.metadata().ok().and_then(|m| m.modified().ok());
+    Ok((Frame { picture, modified }, text))
 }
 
-async fn watch(dir: &Path, source: &Source) -> io::Result<()> {
+async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
     use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
     crate::require_terminal()?;
     #[cfg(unix)]
@@ -180,10 +164,12 @@ async fn watch(dir: &Path, source: &Source) -> io::Result<()> {
     let (mut console, mut events) = Console::open()?;
     let mut painter = Painter::default();
     let path = dir.join("scenario.json");
-    let mut cmd = Command::Reload;
+    let mut cmd = ("reload", None);
     loop {
-        let (preview, modified) = apply(dir, source, &cmd).await?;
-        console.write(&painter.paint(&preview.picture(), Console::size()?)?)?;
+        let (frame, _) = apply(dir, host, cmd.0, vec![], cmd.1)
+            .await
+            .map_err(lua_error)?;
+        console.write(&painter.paint(&frame.picture, Console::size()?)?)?;
         cmd = loop {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {
@@ -194,8 +180,8 @@ async fn watch(dir: &Path, source: &Source) -> io::Result<()> {
                         drop(console);
                         return Err(std::process::Command::new(executable).args(env::args_os().skip(1)).exec());
                     }
-                    if Some(path.metadata()?.modified()?) != modified {
-                        break Command::Screen { svg:false };
+                    if Some(path.metadata()?.modified()?) != frame.modified {
+                        break ("screen",None);
                     }
                 }
                 event = events.next() => match event? {
@@ -203,8 +189,8 @@ async fn watch(dir: &Path, source: &Source) -> io::Result<()> {
                     Some(Event::Key(k)) if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') => return Ok(()),
                     Some(Event::Key(k)) if k.kind == KeyEventKind::Release => (),
                     Some(Event::Mouse(m)) if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Up(_)) => (),
-                    Some(Event::Resize(..)) => break Command::Screen { svg:false },
-                    Some(event) => break Command::Step(Step::Input(event)),
+                    Some(Event::Resize(..)) => break ("screen",None),
+                    Some(event) => break ("input",Some(event)),
                 }
             }
         }

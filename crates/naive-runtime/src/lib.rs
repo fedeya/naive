@@ -6,4 +6,4 @@ mod runtime;
 mod workspace;
 
 pub use agent::ToolReply;
-pub use runtime::Runtime;
+pub use runtime::{Runtime, install_modules};

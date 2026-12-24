@@ -9,6 +9,7 @@ name = "naive"
 path = "src/main.rs"
 
 [dependencies]
+mlua = { workspace = true, features = ["async", "serde"] }
 clap.workspace = true
 clap_complete.workspace = true
 naive-runtime.workspace = true

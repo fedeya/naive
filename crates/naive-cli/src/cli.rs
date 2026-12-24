@@ -38,8 +38,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Drive an isolated, replayable workspace without a terminal or providers.
-    #[command(subcommand)]
-    Dev(crate::dev::Command),
+    Dev(crate::dev::Args),
     /// Open the workspace on another computer over SSH.
     ///
     /// Naive runs on the host, where --clean and --config select the

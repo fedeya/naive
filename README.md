@@ -363,7 +363,7 @@ scripts/preview reload
 scripts/preview screen --svg > /tmp/naive-preview.svg
 ```
 
-The [preview guide](docs/preview.md) covers simulated providers, recording a regression, the interactive viewer and the optional development tools for agents. Run `scripts/preview smoke` for a separate check with a real PTY in a private tmux server.
+Run `scripts/preview run examples/headless.lua` to drive a fresh client and assert what it renders in Lua. The [preview guide](docs/preview.md) covers custom actions, simulated providers, recording a regression, the interactive viewer and the optional development tools for agents. Run `scripts/preview smoke` for a separate check with a real PTY in a private tmux server.
 
 ### Try a worktree inside Naive
 

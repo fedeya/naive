@@ -96,6 +96,10 @@ fn invalid_input_cannot_replace_a_working_scenario() {
         ["resize", "65535x65535"],
         ["reply", "no turn"],
         ["keys", "<unknown>"],
+        ["fixture", r#"{"backend":"demo"}"#],
+        ["fixture", r#"{"sessions":{}}"#],
+        ["fixture", r#"{"steps":[{"run":{"file":"bad.lua"}}]}"#],
+        ["fixture", r#"{"steps":[{"type":{"text":false}}]}"#],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_naive"))
             .arg("dev")
@@ -107,4 +111,59 @@ fn invalid_input_cannot_replace_a_working_scenario() {
         assert!(!out.status.success());
         assert_eq!(dev(dir.path(), &["screen"]), original);
     }
+}
+
+#[test]
+fn scripts_drive_independent_clients_without_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["runtime/tests/headless.lua", "examples/headless.lua"] {
+        dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);
+    }
+    assert!(!dir.path().join("data/previews").exists());
+}
+
+#[test]
+fn plugins_can_replace_the_provider_and_extend_replay_without_rebuilding() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("plugin.lua"),
+        r#"
+        local preview = require("naive.preview")
+        preview.backend = "demo"
+        preview.register("review", {"text"}, "Review", function(app, args)
+          app:submit(args.text)
+        end)
+    "#,
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("lua")).unwrap();
+    let provider = |label| {
+        let code = r#"
+            return { connect = function()
+              return { submit = function(run, text)
+                run:started("demo")
+                run:final("reply", "LABEL " .. text)
+                run:finish("completed")
+              end }
+            end }
+        "#;
+        fs::write(
+            dir.path().join("lua/demo.lua"),
+            code.replace("LABEL", label),
+        )
+        .unwrap();
+    };
+    provider("first");
+    let run = |args: &[&str]| {
+        dev(
+            dir.path(),
+            &[&["--plugin", "plugin.lua"][..], args].concat(),
+        )
+    };
+    run(&["fixture", r#"{"sessions":[{"path":"/work/demo"}]}"#]);
+    assert!(run(&["actions"]).contains("review text"));
+    assert!(run(&["review", "change"]).contains("first change"));
+    provider("second");
+    assert!(run(&["reload"]).contains("second change"));
 }

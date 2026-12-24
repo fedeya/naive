@@ -32,3 +32,37 @@ t.it("opens the preview in a new split", function(app)
   end
   error("expected the preview split to take focus")
 end)
+
+t.it("replays session results and registered actions in order", function()
+  local preview = require("naive.preview")
+  local events = {}
+  local client = {
+    open = function(_, path) table.insert(events, path) end,
+    submit = function(_, text) table.insert(events, text) end,
+    inspect = function() return { session = 1 } end,
+    notify = function(_, name, params) table.insert(events, { name, params }) end,
+    feed = function(_, keys) table.insert(events, keys) end,
+  }
+  naive.headless = { new = function(opts)
+    t.eq(80, opts.width)
+    t.eq(20, opts.height)
+    return client
+  end }
+  preview.register("search", { "query" }, "Search", function(app, args)
+    app:feed("/" .. args.query)
+  end)
+  preview.replay({
+    size = "80x20",
+    sessions = { { path = "/work/test", prompt = "test", approval = "Proceed?" } },
+    steps = { { search = { query = "hello" } } },
+  })
+  t.eq({ "/work/test", "test", { "approval", { session = 1, text = "Proceed?" } }, "/hello" }, events)
+  assert(not pcall(preview.seed, client, { path = "a", prompt = "b", reply = "c", error = "d" }))
+end)
+
+t.it("keeps executable commands out of the preview action registry", function()
+  local preview = require("naive.preview")
+  for _, name in ipairs({ "run", "replay", "watch", "--plugin" }) do
+    assert(not pcall(preview.register, name, {}, "Reserved", function() end))
+  end
+end)

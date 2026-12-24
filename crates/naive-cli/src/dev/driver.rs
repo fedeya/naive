@@ -1,17 +1,20 @@
-use super::{Scenario, Session, Source, Step};
+//! Bridge isolated Lua clients to the same TUI, event router and runtime as
+//! an attached terminal. A client owns its UI state and its backend VM.
+use super::output;
+use crate::config::Source;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use mlua::{Error, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods};
+use naive_backend::InMemory;
 use naive_client::{
-    Action, AgentEvent, App, Capabilities, Change, Command, ConversationRef, Effect, InputBuffer,
-    Msg, Outcome, ProcessEvent, ProcessRequest, ProcessResult, Request, RequestAction, ResourceId,
-    RunId,
+    App, Command, Effect, InputBuffer, Msg, ProcessEvent, ProcessRequest, ProcessResult, ResourceId,
 };
 use naive_runtime::Runtime;
 use naive_tui::{Input, Picture, Tui, View};
 use ratatui::layout::Size;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) struct Preview {
@@ -20,20 +23,21 @@ pub(super) struct Preview {
     tui: Tui,
     input: mpsc::Sender<Input>,
     projects: Vec<PathBuf>,
+    backend: InMemory,
 }
 
-fn size(value: &str) -> io::Result<Size> {
-    let parsed = value
-        .split_once('x')
-        .and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?)));
-    parsed
-        .filter(|s| (1..=500).contains(&s.width) && (1..=200).contains(&s.height))
-        .ok_or_else(|| io::Error::other("Expected WIDTHxHEIGHT between 1x1 and 500x200"))
+fn size(width: u16, height: u16) -> Result<Size> {
+    if !(1..=500).contains(&width) || !(1..=200).contains(&height) {
+        return Err(Error::runtime(
+            "Expected dimensions between 1x1 and 500x200",
+        ));
+    }
+    Ok(Size::new(width, height))
 }
 
 impl Preview {
-    pub async fn replay(source: &Source, scenario: &Scenario) -> io::Result<Self> {
-        let size = size(&scenario.size)?;
+    pub async fn new(source: Source, opts: Table, worker: Lua) -> Result<Self> {
+        let size = size(opts.get("width")?, opts.get("height")?)?;
         let config = source.load()?;
         let (input, rx) = mpsc::channel(1);
         let mut tui = Tui::new(rx);
@@ -43,19 +47,21 @@ impl Preview {
         app.panels = config.panels;
         app.default_backend = config.backends.default;
         app.option_defaults = config.backends.options;
+        let backend = InMemory::new(worker, app.default_backend.clone(), opts.get("backend")?)?;
         let mut p = Self {
             app,
             runtime: config.runtime,
             tui,
             input,
-            projects: scenario.projects.clone(),
+            projects: opts.get("projects")?,
+            backend,
         };
         p.input
             .try_send(Input::Attach(
                 1,
                 View {
                     size,
-                    directory: "/work".into(),
+                    directory: opts.get("cwd")?,
                     notice: None,
                     close: oneshot::channel().0,
                 },
@@ -64,60 +70,20 @@ impl Preview {
         p.tui.next_command(&mut p.app).await;
         p.update(Msg::BackendCapabilities(
             p.app.default_backend.clone(),
-            Capabilities {
-                title_job: false,
-                history: false,
-                interrupt: true,
-                steer: false,
-                respond: true,
-            },
+            p.backend.capabilities(),
         ))?;
-        if scenario.sessions.is_empty() {
-            p.update(Msg::Command(Command::NewSession))?;
-        }
-        for session in &scenario.sessions {
-            p.seed(session)?;
-        }
         p.draw()?;
-        for step in &scenario.steps {
-            p.step(step).await?;
-        }
         Ok(p)
     }
 
-    fn seed(&mut self, s: &Session) -> io::Result<()> {
-        let results = [s.reply.is_some(), s.error.is_some(), s.approval.is_some()]
-            .into_iter()
-            .filter(|v| *v)
-            .count();
-        if results > 1 || (results > 0 && s.prompt.is_none()) {
-            return Err(io::Error::other("Use one result per prompt"));
-        }
-        self.app.open(s.path.clone());
-        let session = self.app.current().unwrap().id;
-        self.update(Msg::Command(Command::Focus(session)))?;
-        if let Some(text) = &s.prompt {
-            self.update(Msg::Command(Command::SetDraft {
-                session,
-                text: text.clone(),
-            }))?;
-            self.update(Msg::Command(Command::SubmitDraft(session)))?;
-            if let Some(text) = &s.reply {
-                self.reply(text)?;
-            }
-            if let Some(text) = &s.error {
-                self.change(Change::Finished(Outcome::Failed(text.clone())))?;
-            }
-            if let Some(text) = &s.approval {
-                self.approval(text)?;
-            }
-        }
-        Ok(())
+    fn command(&mut self, command: Command) -> Result<()> {
+        self.update(Msg::Command(command))?;
+        self.draw()
     }
 
     // Only state transitions run here. Never forward a simulated prompt, path
     // or process to the host's workers, storage, shell or terminal manager.
-    fn update(&mut self, msg: Msg) -> io::Result<()> {
+    fn update(&mut self, msg: Msg) -> Result<()> {
         let mut queue = VecDeque::from([msg]);
         for _ in 0..256 {
             let Some(msg) = queue.pop_front() else {
@@ -137,38 +103,20 @@ impl Preview {
             }
             match effect {
                 Effect::Discover(id) => queue.push_back(Msg::Discovered(id, self.projects.clone())),
-                Effect::Open(id, path) => {
-                    queue.push_back(Msg::Resolved(id, Ok(PathBuf::from("/work").join(path))))
-                }
+                Effect::Open(id, path) => queue.push_back(Msg::Resolved(
+                    id,
+                    Ok(self.tui.directory().unwrap().join(path)),
+                )),
                 Effect::Terminal(spec, placement) => {
                     self.app
                         .show_terminal(spec, placement)
-                        .map_err(io::Error::other)?;
+                        .map_err(Error::runtime)?;
                 }
-                Effect::Agent(action) => match action {
-                    Action::Submit(submit) => {
-                        let provider = self.app.backend(submit.run.session).to_owned();
-                        queue.push_back(turn(
-                            submit.run,
-                            Change::Started(ConversationRef {
-                                provider,
-                                native_id: format!("preview-{}", submit.run.session.index()),
-                            }),
-                        ));
-                    }
-                    Action::Interrupt(run) => {
-                        queue.push_back(turn(run, Change::Finished(Outcome::Interrupted)))
-                    }
-                    Action::Respond(r) => queue.push_back(turn(r.run, Change::Resolved(r.request))),
-                    Action::Steer { run, .. } => {
-                        queue.push_back(turn(run, Change::Steered(Ok(()))))
-                    }
-                    Action::LoadHistory { .. } => {
-                        return Err(io::Error::other("No provider history in previews"));
-                    }
-                },
+                Effect::Agent(action) => {
+                    queue.extend(self.backend.command(action)?.into_iter().map(Msg::Agent))
+                }
                 Effect::Quit => {
-                    return Err(io::Error::other(
+                    return Err(Error::runtime(
                         "Preview requested quit. Use dev start to reset",
                     ));
                 }
@@ -176,122 +124,57 @@ impl Preview {
                 Effect::Ui(_) => unreachable!("handled by runtime"),
             }
         }
-        Err(io::Error::other("Preview effect loop"))
+        Err(Error::runtime("Preview effect loop"))
     }
 
-    fn change(&mut self, change: Change) -> io::Result<()> {
-        let run = self
-            .app
-            .current()
-            .and_then(|s| s.active_turn())
-            .ok_or_else(|| io::Error::other("No active simulated turn"))?
-            .id;
-        self.update(turn(run, change))
-    }
-
-    fn reply(&mut self, text: &str) -> io::Result<()> {
-        self.change(Change::Final {
-            item: "answer".into(),
-            text: text.into(),
-        })?;
-        self.change(Change::Finished(Outcome::Completed))
-    }
-
-    fn approval(&mut self, text: &str) -> io::Result<()> {
-        self.change(Change::Requested(Request {
-            id: "approval".into(),
-            kind: "approval".into(),
-            title: text.into(),
-            description: String::new(),
-            actions: ["Approve", "Decline"]
-                .into_iter()
-                .map(|label| RequestAction {
-                    id: label.to_lowercase(),
-                    label: label.into(),
-                })
-                .collect(),
-            responding: false,
-        }))
-    }
-
-    fn draw(&mut self) -> io::Result<()> {
+    fn draw(&mut self) -> Result<()> {
         self.tui.draw(&mut self.app, &mut self.runtime);
         if let Some(err) = self.app.notice().filter(|s| s.starts_with("Lua · ")) {
-            return Err(io::Error::other(err.to_owned()));
+            return Err(Error::runtime(err.to_owned()));
         }
         Ok(())
     }
 
-    async fn step(&mut self, step: &Step) -> io::Result<()> {
-        match step {
-            Step::Keys { keys } => {
-                let keys = keys.replace("<leader>", &self.app.keymap.leader().to_string());
-                for name in naive_client::parse_keys(&keys).map_err(io::Error::other)? {
-                    self.event(Event::Key(key(&name)?)).await?;
-                }
+    async fn wait(&mut self, ms: u64) -> Result<()> {
+        if ms > 5000 {
+            return Err(Error::runtime("Wait limit is 5000 ms"));
+        }
+        let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            let timer = self
+                .runtime
+                .next_timer()
+                .map(tokio::time::Instant::from_std);
+            tokio::select! {
+                _ = tokio::time::sleep_until(end) => break,
+                _ = tokio::time::sleep_until(timer.unwrap_or(end)), if timer.is_some() => self.update(Msg::Timer)?,
+                cmd = self.tui.next_command(&mut self.app) => if let Some(cmd) = cmd {self.update(Msg::Command(cmd))?},
             }
-            Step::Type { text } => {
-                for ch in text.chars() {
-                    self.event(Event::Key(KeyCode::Char(ch).into())).await?;
-                }
-            }
-            Step::Resize { size: value } => {
-                let size = size(value)?;
-                self.event(Event::Resize(size.width, size.height)).await?;
-            }
-            Step::Scroll { x, y, .. } | Step::Click { x, y } => {
-                let kind = match step {
-                    Step::Scroll { direction, .. } => match direction.as_str() {
-                        "up" => MouseEventKind::ScrollUp,
-                        "down" => MouseEventKind::ScrollDown,
-                        _ => return Err(io::Error::other("Expected up or down")),
-                    },
-                    _ => MouseEventKind::Down(MouseButton::Left),
-                };
-                if !self.picture().buffer().area.contains((*x, *y).into()) {
-                    return Err(io::Error::other("Outside the preview"));
-                }
-                self.event(Event::Mouse(MouseEvent {
-                    column: *x,
-                    row: *y,
-                    kind,
-                    modifiers: KeyModifiers::NONE,
-                }))
-                .await?;
-            }
-            Step::Input(Event::Resize(..)) => {
-                return Err(io::Error::other("Use resize to change dimensions"));
-            }
-            Step::Input(event) => self.event(event.clone()).await?,
-            Step::Reply { text } => self.reply(text)?,
-            Step::Error { text } => self.change(Change::Finished(Outcome::Failed(text.clone())))?,
-            Step::Approval { text } => self.approval(text)?,
-            Step::Wait { ms } => {
-                if *ms > 5000 {
-                    return Err(io::Error::other("Wait limit is 5000 ms"));
-                }
-                let end = tokio::time::Instant::now() + Duration::from_millis(*ms);
-                loop {
-                    let timer = self
-                        .runtime
-                        .next_timer()
-                        .map(tokio::time::Instant::from_std);
-                    tokio::select! {
-                        _ = tokio::time::sleep_until(end) => break,
-                        _ = tokio::time::sleep_until(timer.unwrap_or(end)), if timer.is_some() => self.update(Msg::Timer)?,
-                        cmd = self.tui.next_command(&mut self.app) => if let Some(cmd) = cmd {self.update(Msg::Command(cmd))?},
-                    }
-                    self.draw()?;
-                }
-            }
+            self.draw()?;
         }
         self.draw()
     }
 
-    async fn event(&mut self, event: Event) -> io::Result<()> {
+    async fn pointer(&mut self, x: u16, y: u16, kind: MouseEventKind) -> Result<()> {
+        if !self.picture().buffer().area.contains((x, y).into()) {
+            return Err(Error::runtime("Outside the preview"));
+        }
+        self.event(Event::Mouse(MouseEvent {
+            column: x,
+            row: y,
+            kind,
+            modifiers: KeyModifiers::NONE,
+        }))
+        .await
+    }
+
+    async fn event(&mut self, event: Event) -> Result<()> {
+        if let Event::Resize(w, h) = event {
+            size(w, h)?;
+        }
         self.input
             .try_send(Input::Event(1, event))
-            .map_err(io::Error::other)?;
+            .map_err(Error::external)?;
         // Unbound keys are consumed without yielding a command. Stop exactly
         // when the TUI would wait for more input, without a sleep per key.
         for _ in 0..64 {
@@ -304,7 +187,7 @@ impl Preview {
                 _ = std::future::ready(()) => return Ok(()),
             }
         }
-        Err(io::Error::other("Preview input loop"))
+        Err(Error::runtime("Preview input loop"))
     }
 
     pub fn picture(&self) -> Arc<Picture> {
@@ -349,11 +232,86 @@ impl Preview {
     }
 }
 
-fn turn(run: RunId, change: Change) -> Msg {
-    Msg::Agent(AgentEvent::Turn { run, change })
+impl UserData for Preview {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method_mut("open", |_, p, path: PathBuf| {
+            p.app.open(path);
+            p.command(Command::Focus(p.app.current().unwrap().id))
+        });
+        m.add_method_mut("picker", |_, p, ()| p.command(Command::NewSession));
+        m.add_method_mut("submit", |_, p, text: String| {
+            let session = p
+                .app
+                .current()
+                .ok_or_else(|| Error::runtime("No active session"))?
+                .id;
+            p.update(Msg::Command(Command::SetDraft { session, text }))?;
+            p.command(Command::SubmitDraft(session))
+        });
+        m.add_method_mut(
+            "notify",
+            |lua, p, (method, params): (String, mlua::Value)| {
+                let params: Value = lua.from_value(params)?;
+                for event in p
+                    .backend
+                    .receive(json!({"method":method,"params":params}))?
+                {
+                    p.update(Msg::Agent(event))?;
+                }
+                p.draw()
+            },
+        );
+        m.add_async_method_mut("feed", |_, mut p, keys: String| async move {
+            let keys = keys.replace("<leader>", &p.app.keymap.leader().to_string());
+            for name in naive_client::parse_keys(&keys).map_err(Error::runtime)? {
+                p.event(Event::Key(key(&name)?)).await?;
+            }
+            Ok(())
+        });
+        m.add_async_method_mut("type", |_, mut p, text: String| async move {
+            for ch in text.chars() {
+                p.event(Event::Key(KeyCode::Char(ch).into())).await?;
+            }
+            Ok(())
+        });
+        m.add_async_method_mut("input", |lua, mut p, value: mlua::Value| async move {
+            p.event(lua.from_value(value)?).await
+        });
+        m.add_async_method_mut("resize", |_, mut p, (w, h): (u16, u16)| async move {
+            p.event(Event::Resize(w, h)).await
+        });
+        m.add_async_method_mut("click", |_, mut p, (x, y): (u16, u16)| async move {
+            p.pointer(x, y, MouseEventKind::Down(MouseButton::Left))
+                .await
+        });
+        m.add_async_method_mut(
+            "scroll",
+            |_, mut p, (x, y, direction): (u16, u16, String)| async move {
+                let kind = match direction.as_str() {
+                    "up" => MouseEventKind::ScrollUp,
+                    "down" => MouseEventKind::ScrollDown,
+                    _ => return Err(Error::runtime("Expected up or down")),
+                };
+                p.pointer(x, y, kind).await
+            },
+        );
+        m.add_async_method_mut("wait", |_, mut p, ms: u64| async move { p.wait(ms).await });
+        m.add_method_mut("screen", |_, p, ()| {
+            p.draw()?;
+            Ok(output::text(&p.picture()))
+        });
+        m.add_method_mut("cells", |lua, p, ()| {
+            p.draw()?;
+            output::iter(lua, p.picture())
+        });
+        m.add_method_mut("inspect", |lua, p, ()| {
+            p.draw()?;
+            lua.to_value(&p.inspect())
+        });
+    }
 }
 
-fn key(name: &str) -> io::Result<KeyEvent> {
+fn key(name: &str) -> Result<KeyEvent> {
     let mut mods = KeyModifiers::NONE;
     let Some(mut token) = name.strip_prefix('<').and_then(|s| s.strip_suffix('>')) else {
         return Ok(KeyCode::Char(name.chars().next().unwrap()).into());
@@ -384,7 +342,7 @@ fn key(name: &str) -> io::Result<KeyEvent> {
         "Tab" if mods.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
         "Tab" => KeyCode::Tab,
         s if s.chars().count() == 1 => KeyCode::Char(s.chars().next().unwrap()),
-        _ => return Err(io::Error::other(format!("Unknown key {name}"))),
+        _ => return Err(Error::runtime(format!("Unknown key {name}"))),
     };
     Ok(KeyEvent::new(code, mods))
 }
