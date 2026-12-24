@@ -343,8 +343,19 @@
 ---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 
+---@class Naive.Thumbnail
+---@field graphic? string Opaque handle to the full preview in the workspace cache.
+---@field width integer Original width.
+---@field height integer Original height.
+---@field columns integer Sample width.
+---@field rows integer Sample height.
+---@field rgba string Base64-encoded RGBA8 samples in row order.
+
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
+---@field thumbnail fun(source: {path: string, root?: string}|{base64: string}): Naive.Thumbnail?
+---@field markdown_links fun(text: string): {url: string, image: boolean, offset: integer}[]
+---@field message_data? fun(text: string, cwd?: string): table? Metadata for final and restored assistant messages.
 ---@field version string
 ---@field json Naive.Json
 ---@field spawn fun(command: string[], opts: Naive.WorkerProcessOptions): Naive.WorkerProcess Start a program that speaks one JSON object per line.

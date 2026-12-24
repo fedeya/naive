@@ -7,10 +7,50 @@ pub enum ToolBody {
     Shell,
     Code(String),
     Search,
+    Image(super::Thumbnail),
+    Illustrated(Vec<(usize, super::Thumbnail)>),
 }
 
 impl ToolBody {
+    pub fn message_rows(
+        &self,
+        text: &str,
+        width: usize,
+        actions: &[super::TextAction],
+    ) -> Vec<TextRow> {
+        if let Self::Text(format) = self {
+            return format.message_rows_with_actions(text, width, actions);
+        }
+        if let Self::Illustrated(images) = self {
+            let mut rows = TextFormat::Markdown.message_rows_with_actions(text, width, actions);
+            // Search only the original Markdown rows. Inserted images have
+            // their own offsets and can share a line with an earlier link.
+            let mut end = rows.len();
+            for (offset, image) in images.iter().rev() {
+                let mut at = rows[..end].partition_point(|r| r.offset <= *offset);
+                while at > 0 && rows[at - 1].text.is_empty() {
+                    at -= 1;
+                }
+                end = at;
+                rows.splice(at..at, image.lines("", width));
+            }
+            let mut previous = 0;
+            for row in &mut rows {
+                row.offset = row.offset.max(previous + 1);
+                previous = row.offset;
+            }
+            return rows;
+        }
+        self.rows(text, width)
+    }
+
     pub fn rows(&self, text: &str, width: usize) -> Vec<TextRow> {
+        if matches!(self, Self::Illustrated(_)) {
+            return self.message_rows(text, width, &[]);
+        }
+        if let Self::Image(image) = self {
+            return image.lines(text, width);
+        }
         if let Self::Text(format) = self {
             return format.rows(text, width);
         }

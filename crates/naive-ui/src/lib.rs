@@ -7,7 +7,9 @@ mod text;
 mod theme;
 pub use activity::Activity;
 pub use layout::{Bounds, Node, View};
-pub use text::{TextAction, TextFormat, TextRow, TextStyle, ToolBody};
+pub use text::{
+    Graphic, PixelRow, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
+};
 pub use theme::{MessageStyle, Paint, Theme};
 
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +121,10 @@ pub struct FloatView {
 }
 
 pub enum FloatNode {
+    Image {
+        thumbnail: Thumbnail,
+        clickable: bool,
+    },
     Frame {
         title: Vec<Span>,
         /// Aligned to the right end of the title row.

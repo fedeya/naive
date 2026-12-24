@@ -185,6 +185,18 @@ fn parse(
             };
             View::Frame((frame, None), Box::new(child))
         }
+        "image" => {
+            let target = Target {
+                click: node.get("on_click")?,
+                scroll: None,
+            };
+            let image = FloatNode::Image {
+                thumbnail: crate::workspace::parse_thumbnail(&node, 128, 40)?,
+                clickable: target.click.is_some(),
+            };
+            targets.push(target);
+            View::Leaf((image, Some(targets.len() - 1)))
+        }
         "rule" => View::Leaf((FloatNode::Rule, None)),
         "field" => {
             *fields += 1;

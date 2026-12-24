@@ -1,5 +1,13 @@
 local ui = require("naive.ui")
 local links = require("naive.links")
+local images = require("naive.images")
+
+local function on_click(value)
+  local key = value:match("^image:(%x+)$")
+  if key then return images.open(key) end
+  return links.open(value)
+end
+
 ---@type table<string, Naive.TranscriptRenderer>
 local renderers = {}
 
@@ -34,17 +42,21 @@ local function tool(item, view)
   if type(data.exit_code) == "number" and data.exit_code ~= 0 then
     status = "exit " .. data.exit_code
   end
-  local duration = ""
+  local detail = ""
   if type(data.duration_ms) == "number" and data.duration_ms >= 0 then
     local ms = data.duration_ms
-    duration = ms < 1000 and ("%dms"):format(ms) or ("%.1fs"):format(ms / 1000)
+    detail = ms < 1000 and ("%dms"):format(ms) or ("%.1fs"):format(ms / 1000)
+  end
+  local thumbnail = data.thumbnail
+  if type(thumbnail) == "table" and type(thumbnail.width) == "number" and type(thumbnail.height) == "number" then
+    detail = ("%d×%d"):format(thumbnail.width, thumbnail.height)
   end
   local width = naive.str.width
   local room = view.width - 2
   if room < width(label) + width(status) + 6 then label = "" end
   room = room - width(label)
-  if room < width(duration) + width(status) + 12 then duration = "" end
-  local suffix = duration
+  if room < width(detail) + width(status) + 12 then detail = "" end
+  local suffix = detail
   if status ~= "" then suffix = suffix == "" and status or suffix .. " · " .. status end
   local available = room - (suffix == "" and 0 or width(suffix) + 2)
   title = naive.str.truncate(title, math.max(0, available), label:match("^Read ") and not command and "start" or nil)
@@ -84,9 +96,29 @@ local function code(path)
   return { format = "code", language = type(path) == "string" and path:match("%.([%w]+)$") or "" }
 end
 
-function bodies.command(item)
+local function image(thumbnail, view)
+  return {
+    format = "image", thumbnail = thumbnail, value = images.action(thumbnail),
+    columns = view.expanded and 128 or 48, rows = view.expanded and 40 or 10,
+  }
+end
+
+function bodies.message(item)
+  if formats.message == "markdown" and type(item.data) == "table" and item.data.images then
+    local previews = {}
+    for _, entry in ipairs(item.data.images) do
+      previews[#previews + 1] = {
+        offset = entry.offset, thumbnail = entry.thumbnail, value = images.action(entry.thumbnail),
+      }
+    end
+    return { format = "markdown", images = previews, columns = 88, rows = 22 }
+  end
+end
+
+function bodies.command(item, view)
   if formats.command then return nil end
   local data = type(item.data) == "table" and item.data or {}
+  if type(data.thumbnail) == "table" and item.status == "completed" then return image(data.thumbnail, view) end
   local actions = data.actions
   local action = type(actions) == "table" and #actions == 1 and actions[1]
   if type(action) == "table" then
@@ -96,9 +128,12 @@ function bodies.command(item)
   return { format = "shell" }
 end
 
-function bodies.tool(item)
+function bodies.tool(item, view)
   if formats.tool then return nil end
   local data = type(item.data) == "table" and item.data or {}
+  if type(data.thumbnail) == "table" and item.status == "completed" then
+    return image(data.thumbnail, view)
+  end
   if data.tool == "Read" then return code((data.input or {}).file_path) end
   if data.tool == "Grep" then return { format = "search" } end
 end
@@ -146,7 +181,7 @@ local views = require("naive.defaults.verbosity")
 views.full = render
 
 return {
-  views = views, actions = links.actions, on_click = links.open,
+  views = views, actions = links.actions, on_click = on_click,
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
   blocks = blocks, gutter = 2,
