@@ -1,7 +1,7 @@
 //! Client side of a connection. It owns the user's terminal and nothing else.
 use std::{env, io};
 
-use naive_tui::Console;
+use naive_tui::{Console, Farewell};
 use tokio::io::{AsyncRead, AsyncWrite, split};
 
 use crate::protocol::{self, Control, Hello, Reply, Request};
@@ -18,7 +18,7 @@ fn hello() -> io::Result<Hello> {
 
 /// Show the workspace until either side ends the connection and return its
 /// farewell. None means that it was already closing, so nothing was shown.
-pub async fn attach(stream: impl AsyncRead + AsyncWrite) -> io::Result<Option<String>> {
+pub async fn attach(stream: impl AsyncRead + AsyncWrite) -> io::Result<Option<Farewell>> {
     let (mut input, mut out) = split(stream);
     if protocol::send(&mut out, &Request::Attach(hello()?))
         .await
@@ -39,10 +39,13 @@ pub async fn attach(stream: impl AsyncRead + AsyncWrite) -> io::Result<Option<St
         let mut reply = first;
         loop {
             match reply {
+                Reply::Control(Control::Restart(path, data)) => {
+                    return Ok(Some(Farewell::Restart(path, data)));
+                }
                 Reply::Paint(bytes) => console.write(&bytes)?,
                 Reply::Control(Control::TerminalKeys(active)) => console.terminal_keys(active)?,
                 Reply::Control(Control::Bye(text) | Control::Refused(text)) => {
-                    return Ok(Some(text));
+                    return Ok(Some(Farewell::Bye(text)));
                 }
             }
             reply = protocol::reply(&mut input)
@@ -60,7 +63,7 @@ pub async fn attach(stream: impl AsyncRead + AsyncWrite) -> io::Result<Option<St
                 std::future::pending::<()>().await;
             }
         }
-        Ok(Some(String::new()))
+        Ok(Some(Farewell::Bye(String::new())))
     };
     tokio::select! {
         biased;

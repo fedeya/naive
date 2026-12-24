@@ -256,6 +256,70 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn restart_reopens_the_workspace_in_the_same_terminal() {
+        for args in [&["--clean"][..], &["--clean", "--standalone"]] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let _workspace = Workspace(dir);
+            fs::create_dir_all(dir.join("projects/before")).unwrap();
+            fs::create_dir(dir.join("bin")).unwrap();
+            let zoxide = dir.join("bin/zoxide");
+            fs::write(&zoxide, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&zoxide, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut terminal = Terminal::with_args(dir, 100, args);
+            terminal.wait("before");
+            fs::create_dir(dir.join("projects/after")).unwrap();
+            for _ in 0..2 {
+                terminal.send("\x1b");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            terminal.send(":restart\r");
+            terminal.wait("after");
+            terminal.send("\x03");
+            terminal.wait("NORMAL");
+            terminal.send("\x03");
+            assert!(terminal.child.wait().unwrap().success());
+        }
+    }
+
+    #[test]
+    fn forced_update_closes_a_shell_and_restarts_with_the_same_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir_all(dir.join("projects/before")).unwrap();
+        fs::write(
+            dir.join("config.lua"),
+            r#"
+            naive.executable = "/test/target/debug/naive"
+            naive.system = function(argv, opts, done)
+              naive.defer(0, function() done({code = 0, stdout = '## main\n'}) end)
+            end
+            require("naive.projects").sources = {}
+        "#,
+        )
+        .unwrap();
+        let mut terminal =
+            Terminal::with_args(dir, 100, &["--config", "config.lua", "--standalone"]);
+        terminal.wait("INSERT");
+        for _ in 0..2 {
+            terminal.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        terminal.send(" t");
+        terminal.wait("F12");
+        terminal.send("\x1b[24~");
+        terminal.wait("NORMAL");
+        terminal.send(":update\r");
+        terminal.wait("force");
+        terminal.send(":update!\r");
+        terminal.wait("INSERT");
+        terminal.send("\x03");
+        terminal.wait("NORMAL");
+        terminal.send("\x03");
+        assert!(terminal.child.wait().unwrap().success());
+    }
+
+    #[test]
     fn terminals_share_one_workspace_that_outlives_each_of_them() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -291,6 +355,8 @@ exec /bin/sh -c "$4"
         // Leave with nobody watching. The shell survives and holds back `stop`.
         second.send("\x1b[24~");
         second.wait("NORMAL");
+        second.send(":restart\r");
+        second.wait("Cannot");
         second.send("q");
         second.wait("1 terminal still running");
         assert!(second.child.wait().unwrap().success());

@@ -158,6 +158,58 @@ fn panel_bindings_accept_control_chords_and_normal_sequences() {
 }
 
 #[test]
+fn evaluated_lua_can_install_and_remove_insert_callbacks() {
+    use naive_client::InsertAction;
+    let config = parse("").unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    for code in [
+        r#"naive.keymap.set("i", "jk", function() naive.keymap.del("i", "jk") end)"#,
+        r#"naive.keymap.set("n", "P", "quit")"#,
+    ] {
+        runtime
+            .run_action(&mut app, "naive.eval", "run", code)
+            .unwrap();
+    }
+    let Some(("", InsertAction::Run(Binding::Callback(id)))) = app.keymap.insert_mapping("jk")
+    else {
+        panic!("missing insert callback")
+    };
+    run(&mut runtime, &mut app, Command::Callback(id));
+    assert_eq!(app.keymap.insert_mapping("jk"), None);
+}
+
+#[test]
+fn failed_actions_and_invalid_batches_preserve_live_bindings() {
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.keymap.del("n", "q")
+          naive.keymap.set("n", "P", function() end)
+          naive.keymap.set("n", "<C-c>", "quit")
+        end)
+        naive.keymap.set("n", "Y", function()
+          naive.keymap.del("n", "q")
+          error("load failed")
+        end)
+        "#,
+    )
+    .unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    let original = window_key(&app.keymap, "P");
+    for (key, message) in [("P", "reserved"), ("Y", "load failed")] {
+        let command = window_key(&app.keymap, key);
+        run(&mut runtime, &mut app, command);
+        assert!(app.notice().unwrap().contains(message));
+        assert_eq!(app.keymap.hint(Binding::Quit), Some("q"));
+        assert_eq!(window_key(&app.keymap, "P"), original);
+    }
+}
+
+#[test]
 fn lua_panels_get_distinct_ids_even_when_their_content_matches() {
     let config = parse(
         r#"

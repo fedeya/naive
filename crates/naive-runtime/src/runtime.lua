@@ -1,5 +1,8 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
+---@field pending fun(): Naive.Pending?
+---@field hints table<Naive.Mapping, string>
+---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field sessions? fun(writable: boolean): Naive.Session[]
@@ -9,10 +12,11 @@
 local lent = ...
 
 -- Stage a callback's requests until it returns successfully.
----@class Naive.Pending
+---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
 ---@field close? boolean
 ---@field quit? boolean
+---@field restart? {force?: boolean, data?: string}
 ---@field processes? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun()}
@@ -28,7 +32,7 @@ local lent = ...
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
 ---@field backend? string
----@field draft? {id: integer, text?: string, submit?: boolean}
+---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
 ---@field focus? integer
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
@@ -37,7 +41,8 @@ local lent = ...
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
----@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
+function lent.pending() return pending end
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -47,6 +52,14 @@ end
 
 function naive.quit()
   request("quit", true)
+end
+
+---@param opts? {force?: boolean, data?: string}
+function naive.restart(opts)
+  opts = opts or {}
+  assert(opts.data == nil or (type(opts.data) == "string" and #opts.data <= 65536
+    and not opts.data:find("%z")), "invalid restart data")
+  request("restart", opts)
 end
 
 naive.instructions = require("naive.instructions")
@@ -161,6 +174,7 @@ local function hook(name)
   end
 end
 
+naive.on_restart = hook("restart")
 naive.windows.on_open = hook("open")
 naive.windows.on_close = hook("close")
 naive.sessions.on_enter = hook("enter")
@@ -256,6 +270,13 @@ end
 ---@param id Naive.SessionId
 function naive.sessions.submit(id)
   request("draft", { id = session_id(id), submit = true })
+end
+
+---@param id Naive.SessionId
+---@param text string
+function naive.sessions.follow_up(id, text)
+  assert(type(text) == "string" and text:find("%S"), "expected a follow-up prompt")
+  request("draft", { id = session_id(id), follow_up = text })
 end
 
 ---@param id Naive.SessionId
@@ -397,6 +418,7 @@ local function invoke(callback, requests, float, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then error(value, 0) end
+  if result.edits then lent.resolve_keys(result.edits) end
   if result.commit then result.commit() end
   result.value = value
   return result

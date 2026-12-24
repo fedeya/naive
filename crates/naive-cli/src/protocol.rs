@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Increase this after any change to the messages below.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 // Large enough for any paste or frame, small enough to reject garbage.
 const LIMIT: u32 = 64 << 20;
 const JSON: u8 = 0;
@@ -44,6 +44,8 @@ pub enum Control {
     Refused(String),
     /// The connection ends normally.
     Bye(String),
+    /// Only clients launched from this same path should reattach.
+    Restart(PathBuf, Option<String>),
 }
 
 async fn write(out: &mut (impl AsyncWrite + Unpin), kind: u8, payload: &[u8]) -> io::Result<()> {

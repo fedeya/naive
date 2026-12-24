@@ -76,7 +76,7 @@ Use the command line in normal mode to try trusted Lua in the current UI. These 
 :luascratch
 ```
 
-Start an expression with `=` or use `return`. Globals survive until the UI runtime restarts. Configuration settings read only at startup, including keymaps, still require a restart. `:luafile` treats the whole argument as an unquoted path. Relative paths use the workspace process's working directory.
+Start an expression with `=` or use `return`. Globals survive until the UI runtime restarts. You can [change shortcuts at runtime](#changing-shortcuts-at-runtime). Changing the leader or global prefix still requires a restart. `:luafile` treats the whole argument as an unquoted path. Relative paths use the workspace process's working directory.
 
 Use `j` and `k` to scroll through prints, results and runtime tracebacks. Press `Esc` to close. When the code also needs the UI for navigation or editing, output goes to the status line. Failed code discards staged UI requests. Changes to globals and files can survive an error.
 
@@ -86,7 +86,7 @@ To experiment on synthetic data, use [preview lua](preview.md#run-lua-in-the-pre
 
 ### Lua commands
 
-Register a function in `init.lua` to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d")` keeps `:settle` working.
+Register a function in `init.lua` or from an action callback to add a command. The [bundled commands](../runtime/lua/naive/defaults/commands.lua) and [default shortcuts](../runtime/lua/naive/defaults/keymaps.lua) register the same Lua functions independently. Removing a shortcut leaves its command available. For example, `naive.keymap.del("n", "<leader>d")` keeps `:settle` working.
 
 ```lua
 local function edit_config()
@@ -106,6 +106,12 @@ naive.commands.add("echo", function(text) naive.notify(text) end,
 ```
 
 For plugins that run other actions, `naive.try_action(callback)` returns success, the first result or error, and whether the callback requested a view or operation that conflicts with another float. Call it before staging any requests except closing the current dialog. It refreshes the layout and discards requests on callback failure. Host validation still runs after the outer action returns. Use `naive.traceback(message)` inside an `xpcall` error handler to capture the Lua stack.
+
+Plugins can call `naive.restart()` from an action or process exit callback to [restart an idle workspace](server.md#update-and-restart), for example after changing configuration or installing a new build. `naive.executable` is the absolute path of the workspace executable at startup, or nil when unavailable. Use it for diagnostics or to locate a development checkout as the [update command](../runtime/lua/naive/update.lua) does.
+
+A command name can end in `!` to offer a separate action such as `:update!`. Passing `force = true` to `naive.restart({ force = true, data = "example" })` ends agent turns, terminals and programs, losing unsaved edits. The optional `data` string travels in process arguments, so keep it short (at most 64 KiB) and free of secrets. Register `naive.on_restart(function(data) ... end)` to receive it in the new workspace after startup. The hook returns the previous handler, which you can call for data your plugin does not recognize. Plugins can use this for restoring views or continuing a workflow.
+
+After `naive.sessions.load(id, done)`, check the history in `done` before calling `naive.sessions.follow_up(id, text)`. This starts a new turn in a loaded, writable, idle conversation without focusing it or changing its draft. It can continue interrupted work or send a review request to another session.
 
 To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives `naive.commands.complete`, a function that takes the text after the colon and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
@@ -262,7 +268,22 @@ end
 
 `keys.i` and `keys.n` map sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>` in each mode. They take priority over Vim, except while it waits for a motion. `on_change(text)` runs after an edit. A dialog stays open until a callback calls `naive.ui.close()`, opens another one or moves to a session. `Esc` closes it if you leave that key unmapped, and `on_close` reports it. An error in `render` also closes it. While it is open, clicks and scrolling cannot reach a covered panel.
 
-Register normal-mode mappings during startup. Callbacks run on the UI thread, so keep them short. The runtime retains closures until shutdown and releases the active dialog when it closes. A callback error appears in the status line. To load a changed config, [restart the workspace](server.md#attach-detach-and-stop).
+## Changing shortcuts at runtime
+
+Call `naive.keymap.set` and `naive.keymap.del` in `init.lua` or from an action callback. A plugin loaded by a command or a process completion callback can add shortcuts immediately. For example, this command installs a shortcut that removes itself after one use.
+
+```lua
+naive.commands.add("arm", function()
+  naive.keymap.set("n", "<leader>y", function()
+    naive.keymap.del("n", "<leader>y")
+    naive.notify("Done")
+  end, { desc = "Run once" })
+end)
+```
+
+Changes take effect together when the callback returns. Until then, `naive.keymap.hint` shows the previous bindings. A Lua error or an invalid mapping discards that callback's key changes. The [same mapping rules](projects.md#lua-configuration) apply throughout the workspace, using the leader and global prefix chosen at startup.
+
+Callbacks run on the UI thread, so keep them short. A callback error appears in the status line. To load a changed config, [restart the workspace](server.md#attach-detach-and-stop).
 
 ## Run programs
 
@@ -558,7 +579,7 @@ require("naive.defaults").setup {
 - `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
 - A modal input can supply a read-only `complete(text)` callback. Return a list of suggestions with replacement `text`, an optional `label` and optional `detail`. Suggestions appear in insert mode at the end of the draft. Accepting one replaces the entire draft in a single undo step. Return `nil` or an empty list to hide the menu.
 - A draft's `on_submit` can return `"consume"` after handling a local command. This clears the originating draft before applying the command's requests, even when the command opens a picker or switches sessions. A callback error leaves the draft in place.
-- In `init.lua`, use `naive.keymap.set("i", "jk", "<Esc>")` to leave insert mode in any modal draft. The action can also be a Lua function, for example `naive.keymap.set("i", ";;", require("naive.pickers").projects)`. Only printable sequences are supported. A partial match waits up to `naive.g.insert_timeout` milliseconds (default 300) for each next key. Unmatched characters become draft text. Pasting bypasses mappings. Remove a mapping with `naive.keymap.del("i", "jk")`. Normal mappings, dialogs, plain fields and terminals are independent.
+- In `init.lua` or an action callback, use `naive.keymap.set("i", "jk", "<Esc>")` to leave insert mode in any modal draft. The action can also be a Lua function, for example `naive.keymap.set("i", ";;", require("naive.pickers").projects)`. Only printable sequences are supported. A partial match waits up to `naive.g.insert_timeout` milliseconds (default 300) for each next key. Unmatched characters become draft text. Pasting bypasses mappings. Remove a mapping with `naive.keymap.del("i", "jk")`. Normal mappings, dialogs, plain fields and terminals are independent.
 - `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
 - `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. The border adds two rows and four columns. Leave at least one cell for editing after all decorations.
 

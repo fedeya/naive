@@ -2,7 +2,7 @@
 //! each connection follows the latest frame at its own pace.
 use std::{env, fs, future::pending, io, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 
-use naive_tui::{ClientId, Input, Painter, Picture, Tui, View};
+use naive_tui::{ClientId, Farewell, Input, Painter, Picture, Tui, View};
 use ratatui::layout::Size;
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, split},
@@ -252,7 +252,7 @@ async fn write(
     out: &mut (impl AsyncWrite + Unpin),
     mut pictures: watch::Receiver<Arc<Picture>>,
     mut size: watch::Receiver<Size>,
-    mut closed: oneshot::Receiver<String>,
+    mut closed: oneshot::Receiver<Farewell>,
 ) -> io::Result<()> {
     let mut painter = Painter::default();
     let mut keys = false;
@@ -261,8 +261,12 @@ async fn write(
         tokio::select! {
             biased;
             farewell = &mut closed => {
-                let farewell = farewell.unwrap_or_else(|_| "Naive stopped".into());
-                return protocol::control(out, &Control::Bye(farewell)).await;
+                let message = match farewell {
+                    Ok(Farewell::Restart(path, data)) => Control::Restart(path, data),
+                    Ok(Farewell::Bye(text)) => Control::Bye(text),
+                    Err(_) => Control::Bye("Naive stopped".into()),
+                };
+                return protocol::control(out, &message).await;
             }
             Ok(()) = pictures.changed() => started = true,
             Ok(()) = size.changed(), if started => {}

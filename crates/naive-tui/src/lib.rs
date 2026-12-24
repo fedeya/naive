@@ -11,7 +11,7 @@ mod screen;
 mod terminal;
 mod transcript;
 pub use console::{Console, Events};
-pub use screen::{ClientId, Input, Painter, Picture, View};
+pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
 pub use terminal::TerminalOutput;
 mod view;
 
@@ -121,7 +121,15 @@ impl Tui {
     /// Disconnect the terminal that sent the latest input. The others stay.
     pub fn detach(&mut self, farewell: String) {
         if let Some(view) = self.screen.detach_latest() {
-            let _ = view.close.send(farewell);
+            let _ = view.close.send(Farewell::Bye(farewell));
+        }
+    }
+
+    pub fn restart(&mut self, executable: &Path, data: Option<String>) {
+        while let Some(view) = self.screen.detach_latest() {
+            let _ = view
+                .close
+                .send(Farewell::Restart(executable.to_owned(), data.clone()));
         }
     }
 

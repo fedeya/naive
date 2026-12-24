@@ -1,0 +1,97 @@
+local t = require("test")
+
+local function update(app, command)
+  app:feed(":")
+  app:filter(command or "update")
+  app:feed("<CR>")
+end
+
+t.it("updates the executable checkout once and restarts only after building", function(app)
+  app:open("/work/other")
+  naive.executable = "/work/naive app/target/release/naive"
+  local calls, finish, restarted = {}, nil, false
+  naive.restart = function(opts) t.eq(false, opts.force) restarted = true end
+  naive.notify = function() end
+  naive.system = function(argv, opts, done)
+    t.eq("/work/naive app", opts.cwd)
+    calls[#calls + 1] = argv
+    finish = done
+  end
+  update(app)
+  update(app)
+  t.eq(1, #calls)
+  finish({ code = 0, stdout = "## main...origin/main [behind 1]\n" })
+  t.eq({ "git", "pull", "--ff-only", "--no-rebase", "--no-autostash", "origin", "main" }, calls[2])
+  finish({ code = 0, stdout = "" })
+  t.eq({ "cargo", "build", "--locked", "--bin", "naive", "--target-dir", "target", "--release" }, calls[3])
+  t.eq(false, restarted)
+  finish({ code = 0 })
+  t.eq(true, restarted)
+end)
+
+t.it("leaves other branches and local changes alone", function(app)
+  naive.executable = "/src/target/debug/naive"
+  local status, notice
+  naive.notify = function(message) notice = message end
+  naive.system = function(argv, _, done)
+    t.eq("status", argv[2])
+    done({ code = 0, stdout = status })
+  end
+  status = "## feature...origin/feature\n"
+  update(app)
+  assert(notice:find("main branch"))
+  status = "## main\n M Cargo.lock\n"
+  update(app)
+  assert(notice:find("clean"))
+end)
+
+t.it("keeps the workspace open on Git and Cargo failures and permits retry", function(app)
+  naive.executable = "/src/target/debug/naive"
+  local fail, notice
+  naive.restart = function() error("unexpected restart") end
+  naive.notify = function(message) notice = message end
+  naive.system = function(argv, _, done)
+    if argv[2] == fail then return done({ code = 1, stderr = "error: " .. fail }) end
+    done({ code = 0, stdout = "## main\n" })
+  end
+  for _, step in ipairs({ "pull", "build" }) do
+    fail = step
+    update(app)
+    assert(notice:find("error: " .. step), notice)
+  end
+end)
+
+t.it("refuses a normal update before touching Git if terminals are open", function(app)
+  app:terminal_tab()
+  naive.system = function() error("unexpected Git operation") end
+  update(app)
+  t.eq("Open terminals · use :update! to force", app:notice())
+end)
+
+t.it("forces only after a successful build and carries only running threads", function(app)
+  naive.executable = "/src/target/debug/naive"
+  local restart, notice, fail
+  naive.sessions.list = function()
+    return {
+      { busy = true, uuid = "running", saved = true, status = "working" },
+      { busy = true, uuid = "approval", saved = true, status = "needs_input" },
+      { busy = true, uuid = "sending", saved = true, status = "sending" },
+      { uuid = "finished", saved = true, status = "done" },
+    }
+  end
+  naive.restart = function(opts) restart = opts end
+  naive.notify = function(text) notice = text end
+  naive.system = function(argv, _, done)
+    if fail and argv[1] == "cargo" then return done({ code = 1, stderr = "error: build" }) end
+    done({ code = 0, stdout = "## main\n" })
+  end
+  update(app)
+  t.eq("Active sessions · use :update! to force", notice)
+  t.eq(nil, restart)
+  fail = true
+  update(app, "update!")
+  t.eq(nil, restart)
+  fail = false
+  update(app, "update!")
+  t.eq({ force = true, data = "update:running" }, restart)
+end)

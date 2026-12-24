@@ -1,16 +1,19 @@
--- Record edits in order. Rust resolves <leader> and <prefix> once init.lua returns.
+-- Record edits in order. Rust resolves <leader> and <prefix> using the final startup settings.
 ---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i" }
+---@class Naive.KeyBatch
+---@field edits? Naive.KeyEdit[]
 local leader, timeout = ...
----@type {mapleader: string, default_tab: string, prefix?: string, insert_timeout: integer}, Naive.KeyEdit[]?
-local settings, edits = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", insert_timeout = timeout }, {}
----@type table<function, string>?
-local labels = {}
+local settings = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", insert_timeout = timeout }
+---@type Naive.KeyBatch?
+local startup = {}
+---@type Naive.Lent
+local host
 ---@param mode "n"|"i"
 ---@param keys string
 ---@param command? Naive.Mapping|"<Esc>"
 ---@param opts? {desc?: string}
 local function map(mode, keys, command, opts)
-    assert(edits and labels, "set keymaps in init.lua")
+    local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
     assert(mode == "n" or mode == "i", "expected normal ('n') or insert ('i') mode")
     if mode == "i" then
         assert(command == nil or command == "<Esc>" or type(command) == "function",
@@ -19,11 +22,8 @@ local function map(mode, keys, command, opts)
     assert(type(keys) == "string", "expected a key sequence")
     if command == "request.decline" then command = naive.requests.decline end
     local desc = opts and opts.desc
-    if type(command) == "function" then
-        if desc then labels[command] = desc end
-        desc = desc or labels[command]
-    end
-    table.insert(edits, { keys, command, desc, mode = mode })
+    batch.edits = batch.edits or {}
+    table.insert(batch.edits, { keys, command, desc, mode = mode })
 end
 naive = { g = settings, keymap = {
     ---@param mode "n"|"i"
@@ -38,18 +38,30 @@ naive = { g = settings, keymap = {
     ---@param mode "n"|"i"
     ---@param keys string
     del = function(mode, keys) map(mode, keys, nil) end,
+    hint = function(action) return host and host.hints[action] end,
 } }
-return settings, function()
-    assert(settings.default_tab == "agent" or settings.default_tab == "shell",
-        "naive.g.default_tab must be 'agent' or 'shell'")
-    local result = assert(edits)
-    -- Commands and mappings can be registered in either order.
-    for _, edit in ipairs(result) do
+
+-- Commands and mappings can be registered in either order.
+---@param edits Naive.KeyEdit[]
+local function resolve(edits)
+    local labels = {}
+    for _, edit in ipairs(edits) do
         local action = edit[2]
-        if not edit[3] and type(action) == "function" then
-            edit[3] = naive.commands.description(action)
+        if type(action) == "function" then
+            if edit[3] then labels[action] = edit[3] end
+            edit[3] = labels[action] or naive.commands.description(action)
         end
     end
-    edits, labels = nil, nil
-    return result
+end
+
+return settings, function(lent)
+    assert(settings.default_tab == "agent" or settings.default_tab == "shell",
+        "naive.g.default_tab must be 'agent' or 'shell'")
+    host = lent
+    host.hints = {}
+    host.resolve_keys = resolve
+    local edits = assert(startup).edits or {}
+    startup = nil
+    resolve(edits)
+    return edits
 end

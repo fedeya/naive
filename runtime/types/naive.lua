@@ -119,6 +119,7 @@
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
+---@field follow_up fun(id: Naive.SessionId, text: string) Send without changing focus or draft. Requires a loaded, idle conversation.
 ---@field submit fun(id: Naive.SessionId)
 ---@field set_draft fun(id: Naive.SessionId, text: string)
 ---@field options fun(): Naive.SessionOption[] Options of the active session.
@@ -282,6 +283,9 @@
 ---@field str Naive.Strings
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript
+---@field executable? string Absolute path of the running workspace executable at startup.
+---@field on_restart fun(callback: fun(data: string)): function? Handle data passed across a restart.
+---@field restart fun(opts?: {force?: boolean, data?: string}) Restart the workspace. Force ends active turns, programs and terminals.
 ---@field quit fun() Leave the workspace as with the normal quit key.
 ---@field notify fun(message: string)
 ---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
