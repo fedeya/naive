@@ -54,6 +54,17 @@ function naive.quit()
   request("quit", true)
 end
 
+local tasks = require("naive.task")
+naive.task = tasks
+
+function naive.sleep(ms)
+  tasks.wait(function(done)
+    naive.defer(ms, done, true)
+    -- Reset the same timer so cancellation also releases its keep-alive.
+    return function() naive.defer(0, done) end
+  end)
+end
+
 ---@param opts? {force?: boolean, data?: string}
 function naive.restart(opts)
   opts = opts or {}
@@ -74,6 +85,7 @@ function naive.ui.float(spec)
 end
 function naive.ui.close()
   assert(pending, "call this function from an action callback")
+  pending.float = nil
   pending.close = true
 end
 ---@param spec Naive.Float
@@ -99,9 +111,9 @@ function Process.kill(self) process({ id = self.id, kill = true }) end
 local processes = 0
 ---@param command string[]
 ---@param opts? Naive.ProcessOptions
----@param on_exit? fun(result: Naive.ProcessResult)
+---@param on_exit fun(result: Naive.ProcessResult)
 ---@return Naive.Process
-function naive.system(command, opts, on_exit)
+local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
@@ -110,18 +122,37 @@ function naive.system(command, opts, on_exit)
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
     on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
-    on_exit = on_exit or function(result)
-      if result.error then naive.notify(result.error) end
-    end,
+    on_exit = on_exit,
   })
   return setmetatable({ id = processes }, Process)
 end
 
-naive.projects.list = require("naive.projects").list
----@param done fun(paths: string[])
+---@overload fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult
+---@param command string[]
+---@param opts Naive.ProcessOptions?
+---@param on_exit fun(result: Naive.ProcessResult)
+---@return Naive.Process
+function naive.system(command, opts, on_exit)
+  if on_exit then return start(command, opts, on_exit) end
+  return tasks.wait(function(done)
+    local child = start(command, opts, done)
+    return function() process({ id = child.id, kill = true, cancelled = true }) end
+  end)
+end
+
+local list = require("naive.projects").list
+---@param done? fun(projects: Naive.Project[])
+---@return Naive.Project[]?
+function naive.projects.list(done)
+  if done then return list(done) end
+  return tasks.wait(list)
+end
+
+---@param done? fun(paths: string[])
+---@return string[]?
 function naive.projects.scan(done)
-  assert(type(done) == "function", "expected a callback")
-  request("discover", done)
+  if done then return request("discover", done) end
+  return tasks.wait(function(resume) request("discover", resume) end)
 end
 ---@param path string
 function naive.projects.open(path)
@@ -259,7 +290,9 @@ end
 ---@param id Naive.SessionId
 ---@param done? fun()
 function naive.sessions.load(id, done)
-  request("load", { id = session_id(id), done = done or function() end })
+  local function load(resume) request("load", { id = session_id(id), done = resume }) end
+  if done then return load(done) end
+  tasks.wait(load)
 end
 
 ---@param id Naive.SessionId?
@@ -414,10 +447,23 @@ end
 ---@return Naive.Pending
 local function invoke(callback, requests, float, ...)
   pending, displayed, shown = {}, requests, float
-  local ok, value = pcall(callback, ...)
+  -- Tools must produce their reply synchronously for the calling session.
+  local ok, value
+  if callback == naive.tools.call then
+    ok, value = pcall(callback, ...)
+  else
+    ok, value = pcall(tasks._invoke, callback, ...)
+  end
   local result = pending
   pending, displayed, shown = nil, nil, nil
-  if not ok then error(value, 0) end
+  if not ok then
+    -- Discard staged work, but a failed group may have cancelled programs
+    -- that are already running from an earlier action.
+    for _, spec in ipairs(result.processes or {}) do
+      if spec.cancelled then naive.defer(0, function() process(spec) end, true) end
+    end
+    error(value, 0)
+  end
   if result.edits then lent.resolve_keys(result.edits) end
   if result.commit then result.commit() end
   result.value = value

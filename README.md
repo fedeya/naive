@@ -198,15 +198,14 @@ You can also bind a Lua closure. This example gives `<leader>p` a short list of 
 
 ```lua
 naive.keymap.set("n", "<leader>p", function()
-  naive.ui.select({ "~/pro/naive", "~/pro/drafo" }, {
+  local path = naive.ui.select({ "~/pro/naive", "~/pro/drafo" }, {
     prompt = "Favorites",
-  }, function(path)
-    if path then naive.projects.open(path) end
-  end)
+  })
+  if path then naive.projects.open(path) end
 end, { desc = "Favorites" })
 ```
 
-The [bundled pickers](runtime/lua/naive/pickers.lua) use the same [Lua selection API](docs/ui.md#lua-pickers). See [the mapping rules](docs/projects.md#modal-navigation) for more options.
+Actions can [wait for dialogs and programs](docs/ui.md#async-actions) while the interface stays responsive. The [bundled pickers](runtime/lua/naive/pickers.lua) use the same [Lua selection API](docs/ui.md#lua-pickers). See [the mapping rules](docs/projects.md#modal-navigation) for more options.
 
 ### A worktree for each session
 

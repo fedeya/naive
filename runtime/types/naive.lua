@@ -37,8 +37,8 @@
 
 ---@class Naive.Projects
 ---@field current fun(): string? Where the active session runs.
----@field list fun(done: fun(projects: Naive.Project[])) Open projects first, then every source in `require("naive.projects")`.
----@field scan fun(done: fun(paths: string[])) Directories directly under the search roots.
+---@field list (fun(): Naive.Project[])|(fun(done: fun(projects: Naive.Project[]))) Open projects first, then every source in `require("naive.projects")`.
+---@field scan (fun(): string[])|(fun(done: fun(paths: string[]))) Directories directly under the search roots.
 ---@field open fun(path: string)
 
 ---@class Naive.Session
@@ -264,8 +264,20 @@
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
+---@class Naive.Task
+---@field join fun(self: Naive.Task): any ... Wait for the result or raise the task error.
+---@field cancel fun(self: Naive.Task) Stop a suspended task.
+
+---@class Naive.Tasks
+---@field spawn fun(fn: function): Naive.Task Start immediately and return a handle.
+---@field all fun(tasks: function[]): any ... Return each first result in input order.
+---@field race fun(tasks: function[]): any ... Return the first completion and cancel the rest.
+---@field wait fun(start: fun(done: function): function?): any ... Adapt a callback with optional cancellation.
+
 ---@class Naive.Host
 ---@field traceback fun(message: string): string
+---@field task Naive.Tasks
+---@field sleep fun(ms: integer) Suspend this action for a delay.
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap
 ---@field commands Naive.Commands
@@ -289,7 +301,7 @@
 ---@field quit fun() Leave the workspace as with the normal quit key.
 ---@field notify fun(message: string)
 ---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
----@field system fun(command: string[], opts?: Naive.ProcessOptions, on_exit?: fun(result: Naive.ProcessResult)): Naive.Process Run a program without a shell or a terminal.
+---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker

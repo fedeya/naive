@@ -25,16 +25,15 @@ end
 ---Give a standalone conversation a persistent directory of its own.
 function M.scratch()
   local data = require("naive.paths").data()
-  naive.system({ "mktemp", "-d", data .. "/" .. template }, {
+  local result = naive.system({ "mktemp", "-d", data .. "/" .. template }, {
     cwd = "/", timeout = 5000,
-  }, function(result)
-    local path = result.stdout:gsub("\n$", "")
-    if result.error or result.code ~= 0 or not scratch(path) then
-      local reason = result.error or result.stderr:match("[^\r\n]+") or data
-      return naive.notify("Cannot create scratch directory · " .. reason)
-    end
-    naive.sessions.create({ cwd = path })
-  end)
+  })
+  local path = result.stdout:gsub("\n$", "")
+  if result.error or result.code ~= 0 or not scratch(path) then
+    local reason = result.error or result.stderr:match("[^\r\n]+") or data
+    return naive.notify("Cannot create scratch directory · " .. reason)
+  end
+  naive.sessions.create({ cwd = path })
 end
 
 ---Use a program that prints one path per line. Its absence is not an error.
