@@ -42,6 +42,7 @@ Run `naive` to open the workspace or attach to the one already running. When wor
 
 | Command | Behavior |
 |---|---|
+| `naive connect [user@]host` | [Open the host's workspace over SSH](docs/server.md#connect-over-ssh). Use `--remote-bin /path/to/naive` if needed. |
 | `naive stop` | Stop the [background workspace](docs/server.md). Add `--force` to end running agents and terminals too. |
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |

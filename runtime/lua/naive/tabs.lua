@@ -1,7 +1,7 @@
 local ui = require("naive.ui")
 local M = {}
 
-function M.new() naive.terminals.open({ tab = true }) end
+function M.new() naive.terminals.open({ window = true }) end
 function M.right() naive.terminals.open({ split = "right", fresh = true }) end
 function M.down() naive.terminals.open({ split = "down", fresh = true }) end
 

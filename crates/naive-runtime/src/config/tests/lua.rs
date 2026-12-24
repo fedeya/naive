@@ -22,9 +22,7 @@ impl TestApp {
             Effect::None | Effect::Connect(_) => Ok(None),
             Effect::Terminal(
                 spec,
-                placement @ (TerminalPlacement::FirstTab
-                | TerminalPlacement::Tab
-                | TerminalPlacement::NewSplit(_)),
+                placement @ (TerminalPlacement::Window | TerminalPlacement::NewSplit(_)),
             ) => {
                 self.app
                     .show_terminal(spec, placement)
@@ -110,20 +108,21 @@ impl UserData for TestApp {
                 .current()
                 .map_or_else(|| "/work".into(), |s| s.directory.clone());
             this.app
-                .show_terminal(TerminalSpec { cwd, argv: vec![] }, TerminalPlacement::Tab)
+                .show_terminal(
+                    TerminalSpec { cwd, argv: vec![] },
+                    TerminalPlacement::Window,
+                )
                 .map_err(Error::runtime)?;
             Ok(())
         });
-        methods.add_method("tab", |lua, this, ()| {
-            let number = this.app.tab_number();
-            let (name, resource) = this.app.tab_label(number).unwrap_or_default();
-            let tab = lua.create_table()?;
-            tab.set("number", number)?;
-            tab.set("name", name)?;
-            if let Some(ResourceId::Terminal(id)) = resource {
-                tab.set("terminal", id)?;
-            }
-            Ok(tab)
+        methods.add_method("window_terminal", |_, this, key: String| {
+            Ok(this
+                .app
+                .terminal_windows()
+                .find_map(|(k, resource)| match resource {
+                    ResourceId::Terminal(id) if k == key => Some(id),
+                    _ => None,
+                }))
         });
         methods.add_method_mut("restore", |_, this, rows: Vec<Table>| {
             if !this.app.sessions().is_empty() {
@@ -145,7 +144,7 @@ impl UserData for TestApp {
                 state.sessions[i].title = row.get("title")?;
             }
             let (mut app, first) = App::restore(state);
-            app.shell_first = this.app.shell_first;
+            this.runtime.bind_hooks(&mut app);
             app.keymap = std::mem::take(&mut this.app.keymap);
             app.panels = std::mem::take(&mut this.app.panels);
             this.app = app;
@@ -284,6 +283,22 @@ impl UserData for TestApp {
                 bounds.set("width", pane.bounds.width)?;
                 bounds.set("height", pane.bounds.height)?;
                 row.set("bounds", bounds)?;
+                if let Some(text) = &pane.text {
+                    let spans = lua.create_table()?;
+                    for (span, clickable) in text
+                        .lines
+                        .iter()
+                        .flat_map(|line| &line.spans)
+                        .zip(&text.clickable)
+                    {
+                        let part = lua.create_table()?;
+                        part.set("text", span.text.as_str())?;
+                        part.set("style", span.style.as_str())?;
+                        part.set("clickable", *clickable)?;
+                        spans.raw_push(part)?;
+                    }
+                    row.set("spans", spans)?;
+                }
                 row.set("focused", this.app.panel() == pane.id)?;
                 row.set("prompt", this.app.panels.prompt() == pane.id)?;
                 row.set("transcript", this.app.panels.transcript() == pane.id)?;
@@ -304,6 +319,20 @@ impl UserData for TestApp {
             }
             this.check_error()?;
             Ok(rows)
+        });
+        methods.add_method_mut("exit_terminal", |_, this, id: u64| {
+            this.app.terminal_exited(ResourceId::Terminal(id));
+            this.check_error()
+        });
+        methods.add_method_mut("click_span", |_, this, (key, index): (String, i64)| {
+            let panel = this
+                .app
+                .panels
+                .iter()
+                .find(|(_, p)| p.passive && p.key.as_deref() == Some(&key))
+                .map(|(id, _)| id)
+                .ok_or_else(|| Error::runtime(format!("missing text: {key}")))?;
+            this.dispatch(Command::Activate(panel, Some(ItemId::Integer(index - 1))))
         });
         methods.add_method_mut("select", |_, this, (key, id): (String, i64)| {
             this.runtime.compose(&mut this.app, 100, 24);
@@ -359,7 +388,7 @@ fn load_spec(path: &Path) -> Result<(TestApp, Table)> {
     let lua = &config.runtime.lua;
     let suite: Table = lua.globals().get::<Function>("require")?.call("test")?;
     let mut app = App::default();
-    app.shell_first = config.shell_first;
+    config.runtime.bind_hooks(&mut app);
     app.keymap = config.keymap;
     app.panels = config.panels;
     Ok((

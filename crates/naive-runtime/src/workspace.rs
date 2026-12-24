@@ -16,6 +16,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::Runtime;
 
+mod text;
+use text::TextSpec;
 mod input;
 mod list;
 mod transcript;
@@ -88,6 +90,7 @@ pub(crate) struct Scene {
 }
 
 struct Source {
+    text: Option<TextSpec>,
     render: Option<Function>,
     id: PanelId,
     bounds: Bounds,
@@ -148,7 +151,14 @@ impl Scene {
         panel: PanelId,
         key: Option<&ItemId>,
     ) -> Option<(Function, Option<Table>)> {
-        let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
+        let source = self.sources.iter().find(|s| s.id == panel)?;
+        if let Some(text) = &source.text {
+            let ItemId::Integer(index) = key? else {
+                return None;
+            };
+            return Some((text.actions.get(*index as usize)?.clone()?, None));
+        }
+        let list = source.list.as_ref()?;
         match key {
             Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.clone()))),
             None => Some((list.on_button.clone()?, None)),
@@ -174,12 +184,7 @@ impl Scene {
             .map(|session| session.get("requests"))
             .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
-        let render: Function = ui.get::<Function>("root")?.call(())?;
-        let root: Table = if app.in_terminal_tab() {
-            ui.get::<Function>("terminal_tab")?.call(ctx)?
-        } else {
-            render.call(ctx)?
-        };
+        let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(root, &mut seen, 0)?;
         let layout = tree
@@ -216,39 +221,31 @@ impl Scene {
             {
                 return Err(Error::runtime("Workspace pane does not fit the viewport"));
             }
+            let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
-                Leaf::Tab | Leaf::Window { .. } => {
-                    let (windows, render) = if let Leaf::Window {
-                        resource,
-                        key,
-                        title,
-                        follow,
-                        render,
-                    } = leaf
-                    {
-                        let windows = match resource {
-                            ResourceId::Conversation(session) => {
-                                if app.current().map(|s| s.id) != Some(session) {
-                                    return Err(Error::runtime(
-                                        "Conversation belongs to another session",
-                                    ));
-                                }
-                                app.mount_conversation(session, key, title, follow, bounds)
+                Leaf::Window {
+                    resource,
+                    key,
+                    title,
+                    follow,
+                    render,
+                } => {
+                    let windows = match resource {
+                        ResourceId::Conversation(session) => {
+                            if app.current().map(|s| s.id) != Some(session) {
+                                return Err(Error::runtime(
+                                    "Conversation belongs to another session",
+                                ));
                             }
-                            ResourceId::Terminal(_) => {
-                                let id = app
-                                    .mount_terminal(resource, key, title)
-                                    .map_err(Error::runtime)?;
-                                vec![(id, bounds)]
-                            }
-                            ResourceId::Draft(_) => {
-                                return Err(Error::runtime("Use ui.input for a draft"));
-                            }
-                        };
-                        (windows, render)
-                    } else {
-                        (app.mount_tab(bounds), None)
+                            app.mount_conversation(session, key, title, follow, bounds)
+                        }
+                        ResourceId::Terminal(_) => app
+                            .mount_terminal(resource, key, title, bounds)
+                            .map_err(Error::runtime)?,
+                        ResourceId::Draft(_) => {
+                            return Err(Error::runtime("Use ui.input for a draft"));
+                        }
                     };
                     for (id, bounds) in windows {
                         if let Some(ResourceId::Terminal(key)) =
@@ -258,6 +255,7 @@ impl Scene {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
                         sources.push(Source {
+                            text: None,
                             render: render.clone(),
                             id,
                             bounds,
@@ -293,7 +291,25 @@ impl Scene {
                     title,
                     text,
                     scroll,
-                } => (app.panels.text(&key, title, &text, scroll), None, None),
+                } => {
+                    let plain = match &text {
+                        Value::String(s) => Some(s.to_str()?),
+                        Value::Table(_) | Value::Function(_) if !scroll => {
+                            styled = Some(TextSpec::new(text));
+                            None
+                        }
+                        _ => {
+                            return Err(Error::runtime(
+                                "Expected text or styled lines. Scrolling requires a string.",
+                            ));
+                        }
+                    };
+                    (
+                        app.panels.text(&key, title, plain.as_deref(), scroll),
+                        None,
+                        None,
+                    )
+                }
                 Leaf::Input(mut spec) => {
                     spec.layout(bounds)?;
                     let id = if let Some(session) = spec.draft {
@@ -315,6 +331,7 @@ impl Scene {
                 }
             };
             sources.push(Source {
+                text: styled,
                 render: None,
                 id,
                 bounds,
@@ -344,6 +361,7 @@ impl Scene {
                 .map(|spec| spec.visible(lua, app, id, bounds))
                 .transpose()?;
             self.panes.push(Pane {
+                text: None,
                 id,
                 bounds,
                 list,
@@ -510,7 +528,14 @@ impl Workspace for Runtime {
         })
     }
 
-    fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
+    fn compose_with_titles(
+        &mut self,
+        app: &mut App,
+        width: u16,
+        height: u16,
+        title: &mut dyn FnMut(ResourceId) -> Option<String>,
+    ) -> &[Pane] {
+        self.bind_hooks(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
         // PTY exits can arrive between commands, even with an unchanged viewport.
@@ -534,6 +559,7 @@ impl Workspace for Runtime {
                 scene.sources.clear();
                 scene.requests = None;
                 let pane = |id, y, height| Pane {
+                    text: None,
                     id,
                     bounds: Bounds {
                         x: 0,
@@ -560,6 +586,17 @@ impl Workspace for Runtime {
                     .panes
                     .push(pane(app.panels.statusline(), status, height - status));
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
+            }
+        }
+        for (source, pane) in scene.sources.iter_mut().zip(&mut scene.panes) {
+            if let Some(spec) = &mut source.text {
+                pane.text = Some(
+                    spec.draw(&self.lua, &self.lent, source.bounds, title)
+                        .unwrap_or_else(|error| {
+                            app.notify(format!("Lua · {error}"));
+                            Default::default()
+                        }),
+                );
             }
         }
         &scene.panes
@@ -698,9 +735,7 @@ pub(super) fn lend<R>(
                 .collect::<Result<Vec<_>>>()
         })?;
         lent.set("sessions", sessions)?;
-        lent.set("tab", app.tab_number())?;
-        lent.set("terminal_tab", app.in_terminal_tab())?;
-        lent.set("count", app.tab_count())?;
+        lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
             "turns",
             scope.create_function(
@@ -715,9 +750,7 @@ pub(super) fn lend<R>(
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
-        lent.set("tab", Value::Nil)?;
-        lent.set("terminal_tab", Value::Nil)?;
-        lent.set("count", Value::Nil)?;
+        lent.set("session", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
         result
@@ -777,7 +810,6 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("uuid", s.uuid.to_string())?;
     item.set("parent", s.parent.map(|id| id.index() + 1))?;
     item.set("active", active)?;
-    item.set("shell_only", app.shell_only(s.id))?;
     item.set("visited", app.visited(s.id))?;
     item.set("updated_at", s.updated_at)?;
     if active {
@@ -826,6 +858,11 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let ctx = lua.create_table()?;
     ctx.set("width", width)?;
     ctx.set("terminals", terminal_list(lua, app.terminals())?)?;
+    let windows = lua.create_table()?;
+    for (key, resource) in app.terminal_windows() {
+        windows.set(key, Resource(resource))?;
+    }
+    ctx.set("windows", windows)?;
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
@@ -866,7 +903,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
-    Tab,
     Surface(u64),
     Window {
         resource: ResourceId,
@@ -879,7 +915,7 @@ enum Leaf {
     Text {
         key: String,
         title: String,
-        text: String,
+        text: Value,
         scroll: bool,
     },
     Input(Box<InputSpec>),
@@ -903,7 +939,6 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 View::Column(children)
             }
         }
-        "tab" if seen.insert("@tab".into()) => View::Leaf(Leaf::Tab),
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
         "list" | "text" | "input" | "window" => {
             let key = match node.get::<Option<String>>("key")? {

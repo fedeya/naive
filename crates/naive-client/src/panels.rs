@@ -32,6 +32,7 @@ pub struct Panel {
     pub key: Option<String>,
     pub input: Option<InputBuffer>,
     pub view: Option<ViewState>,
+    pub passive: bool,
     pub scrollable: bool,
     pub lines: Option<Vec<String>>,
     pub offset: usize,
@@ -64,6 +65,7 @@ impl Registry {
                 key: None,
                 input: None,
                 view: None,
+                passive: false,
                 scrollable: lines.is_some(),
                 lines,
                 offset: 0,
@@ -115,7 +117,7 @@ impl Panels {
     }
 
     pub fn focusable(&self, id: PanelId) -> bool {
-        id != self.header && id != self.statusline && self.get(id).is_some()
+        id != self.header && id != self.statusline && self.get(id).is_some_and(|p| !p.passive)
     }
 
     pub fn transcript(&self) -> PanelId {
@@ -200,9 +202,16 @@ impl Panels {
         (id, panel)
     }
 
-    pub fn text(&mut self, key: &str, title: String, text: &str, scrollable: bool) -> PanelId {
+    pub fn text(
+        &mut self,
+        key: &str,
+        title: String,
+        text: Option<&str>,
+        scrollable: bool,
+    ) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.lines.is_some());
-        let lines = text_lines(text);
+        panel.passive = text.is_none();
+        let lines = text.map(text_lines).unwrap_or_default();
         panel.offset = if scrollable {
             panel.offset.min(lines.len().saturating_sub(1))
         } else {

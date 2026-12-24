@@ -40,7 +40,6 @@
 ---@field open fun(path: string)
 
 ---@class Naive.Session
----@field shell_only boolean
 ---@field id Naive.SessionId
 ---@field uuid string Stable UUIDv7 across clients and restarts.
 ---@field parent? Naive.SessionId Direct parent in this client.
@@ -98,6 +97,9 @@
 ---@field consume? string Clear this exact active parent draft on creation.
 
 ---@class Naive.Sessions
+---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
+---@field on_delete fun(callback: fun(id: integer)): function?
+---@field edit fun()
 ---@field list fun(opts?: {writable?: boolean}): Naive.Session[] In creation order.
 ---@field on_finish fun(callback: fun(id: Naive.SessionId)) After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
@@ -138,7 +140,16 @@
 ---@field approve fun() Approve the first pending request once.
 ---@field decline fun()
 
+---@class Naive.Tab
+---@field key? string
+---@field name string
+---@field active boolean
+
 ---@class Naive.Tabs
+---@field key fun(id: integer): string?
+---@field list fun(id: integer): Naive.Tab[]
+---@field visible fun(id: integer): boolean
+---@field shell_only fun(id: integer): boolean
 ---@field agent fun()
 ---@field is_terminal fun(): boolean
 ---@field current fun(): integer
@@ -153,7 +164,8 @@
 
 ---@class Naive.TerminalOptions
 ---@field resource? Naive.TerminalResource
----@field tab? boolean Create a new terminal tab.
+---@field window? boolean Launch a terminal in an independent window.
+---@field tab? boolean Alias for window.
 ---@field fresh? boolean Launch an independent process for a split.
 ---@field cwd? string
 ---@field command? string[] Program followed by arguments. Empty starts the shell.
@@ -166,6 +178,8 @@
 ---@field resource Naive.TerminalResource
 
 ---@class Naive.Terminals
+---@field on_toggle fun(callback: fun(id: integer)): function?
+---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
 ---@field open fun(opts?: Naive.TerminalOptions)
 
@@ -177,7 +191,19 @@
 ---@field cursor? integer
 ---@field selection_start? integer
 
+---@class Naive.SessionEntry
+---@field id integer
+---@field parent? integer
+---@field saved boolean
+---@field turns integer
+---@field has_draft boolean
+---@field backend? string
+
 ---@class Naive.Windows
+---@field on_open fun(callback: fun(session: integer, key: string)): function?
+---@field on_close fun(callback: fun(session: integer, key: string)): function?
+---@field session fun(): integer
+---@field release fun(key: string)
 ---@field current fun(): Naive.Window?
 ---@field split fun(direction: Naive.Split)
 ---@field resize fun(amount: integer)
@@ -243,6 +269,7 @@
 ---@field sessions Naive.Sessions
 ---@field windows Naive.Windows
 ---@field terminals Naive.Terminals
+---@field after_action fun(callback: fun())
 ---@field tabs Naive.Tabs
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends

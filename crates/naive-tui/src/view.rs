@@ -1,4 +1,3 @@
-mod tabs;
 use crate::palette::Palette;
 use naive_ui::{InputView, Workspace};
 use ratatui::{
@@ -59,15 +58,16 @@ pub fn render(
         return hits;
     }
 
-    let body = if app.show_tab_bar() && area.height >= 8 {
-        let [bar, body] = Layout::vertical([Length(1), Fill(1)]).areas(area);
-        tabs::draw(frame, bar, app, children, &mut hits, palette);
-        body
-    } else {
-        area
-    };
-    workspace(frame, app, layout, editors, body, &mut hits, transcripts);
-    let single_terminal = app.in_terminal_tab()
+    workspace(
+        frame,
+        app,
+        layout,
+        editors,
+        children,
+        &mut hits,
+        transcripts,
+    );
+    let single_terminal = app.terminal_layout()
         && hits
             .panels
             .iter()
@@ -81,7 +81,7 @@ pub fn render(
             let captured =
                 app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
             let presentation = if single_terminal {
-                crate::terminal::Presentation::Tab { captured }
+                crate::terminal::Presentation::Borderless { captured }
             } else if captured {
                 crate::terminal::Presentation::Captured
             } else {
@@ -322,12 +322,15 @@ fn workspace(
     app: &mut App,
     layout: &mut impl Workspace,
     editors: &mut Editors,
-    body: Rect,
+    children: &mut std::collections::HashMap<naive_client::ResourceId, crate::terminal::Terminal>,
     hits: &mut Hits,
     transcripts: &mut Transcripts,
 ) {
     let palette = &Palette(layout.theme());
-    let panes = layout.compose(app, body.width, body.height);
+    let body = frame.area();
+    let panes = layout.compose_with_titles(app, body.width, body.height, &mut |id| {
+        children.get_mut(&id).map(|term| term.title().to_owned())
+    });
     editors.prune(app);
     let mut status = None;
     let mut has_header = false;
@@ -346,6 +349,42 @@ fn workspace(
             has_header = true;
             header_line(palette, frame, app, area);
             hits.targets.push((area, Command::Pick));
+            continue;
+        }
+        if let Some(text) = &pane.text {
+            if text.uses_titles {
+                // Quiet foreground jobs may change titles without producing output.
+                hits.redraw_at =
+                    Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
+            }
+            let mut index = 0;
+            for (line, row) in text.lines.iter().zip(area.rows()) {
+                if let Some(bg) = &line.background {
+                    frame.render_widget(Block::new().bg(palette.bg(bg)), row);
+                }
+                let mut x = row.x;
+                for span in &line.spans {
+                    let action = index;
+                    index += 1;
+                    if x >= row.right() {
+                        continue;
+                    }
+                    let span = palette.span(span);
+                    let width = span.width().min(usize::from(row.right() - x)) as u16;
+                    let target = Rect::new(x, row.y, width, 1);
+                    frame.render_widget(span, target);
+                    if text.clickable[action] {
+                        hits.targets.push((
+                            target,
+                            Command::Activate(
+                                id,
+                                Some(naive_client::ItemId::Integer(action as i64)),
+                            ),
+                        ));
+                    }
+                    x += width;
+                }
+            }
             continue;
         }
         if id == app.panels.statusline() {
@@ -805,7 +844,7 @@ fn status_details(
     {
         detail(&panel.title, palette.fg("muted"));
     }
-    if app.in_terminal_tab()
+    if app.terminal_layout()
         && let Some(session) = app.current()
     {
         if session
