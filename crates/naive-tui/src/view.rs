@@ -20,8 +20,7 @@ use crate::{
     transcript::Transcripts,
 };
 use naive_client::{
-    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Session, Setup, Status,
-    ViewState,
+    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status, ViewState,
 };
 
 pub fn render(
@@ -606,7 +605,7 @@ fn transcript(
             hits.enter.push((id, Command::SubmitDraft(current.id)));
         }
         frame.render_widget(
-            Paragraph::new(setup_lines(palette, current, setup))
+            Paragraph::new(setup_lines(palette, setup))
                 .wrap(ratatui::widgets::Wrap { trim: false }),
             content.inner(Margin::new(2, 0)),
         );
@@ -698,15 +697,10 @@ fn input_area(
 }
 
 /// Takes the place of the conversation until the session has a directory.
-fn setup_lines<'a>(palette: &Palette, session: &Session, setup: &'a Setup) -> Vec<Line<'a>> {
+fn setup_lines<'a>(palette: &Palette, setup: &'a Setup) -> Vec<Line<'a>> {
     let (title, color, detail, hint) = match setup {
         Setup::Deferred => (
-            if session.queued() {
-                "Your message is queued until the working directory is ready."
-            } else {
-                "This session has no working directory yet."
-            }
-            .into(),
+            "This session has no working directory yet.".into(),
             palette.fg("muted"),
             None,
             "Run :here to work in the project directory instead.",
@@ -715,11 +709,7 @@ fn setup_lines<'a>(palette: &Palette, session: &Session, setup: &'a Setup) -> Ve
             format!("◌ Preparing this session · {}s", since.elapsed().as_secs()),
             palette.fg("info"),
             step.as_deref(),
-            if session.queued() {
-                "Your message goes out as soon as it is ready."
-            } else {
-                "You can write your message meanwhile."
-            },
+            "You can write your message meanwhile.",
         ),
         Setup::Failed(reason) => (
             "! Could not prepare this session".into(),

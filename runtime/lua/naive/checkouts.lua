@@ -116,6 +116,7 @@ function M.worktree(command, opts)
   return function(path, done, report)
     -- HEAD:./ exists only if Git tracks this directory. An untracked one can
     -- sit inside an unrelated repository.
+    report("Checking repository")
     local repository = naive.system({
       "git", "rev-parse", "--path-format=absolute",
       "--show-prefix", "--show-toplevel", "--git-common-dir", "HEAD:./",
@@ -130,7 +131,7 @@ function M.worktree(command, opts)
 
     local base, reason = resolve_base(root, opts, report)
     if reason then return done(nil, reason) end
-    report("Creating " .. branch)
+    report("Creating worktree " .. branch)
     ---@type string[]
     local stderr = {}
     local created = naive.system(command(root, branch, base), {

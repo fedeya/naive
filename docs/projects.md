@@ -121,11 +121,11 @@ checkouts.on_create = naive.sessions.prepare
 
 The [Lua checkout plugin](../runtime/lua/naive/checkouts.lua) prepares the checkout immediately when a program needs the directory. This includes `naive.g.default_tab = "shell"` and custom commands returned by [the session entry hook](ui.md#choosing-windows-in-lua).
 
-To choose when setup starts, set `checkouts.on_create = function(id, terminal) ... end`. The second argument is true when a program is waiting for the checkout. Call `naive.sessions.prepare(id)` to start it. The default `checkouts.on_submit` calls `naive.sessions.prepare` with the session ID for new prompts, retries and restored drafts. Once setup starts, further submissions update the queued draft without starting another checkout.
+To choose when setup starts, set `checkouts.on_create = function(id, terminal) ... end`. The second argument is true when a program is waiting for the checkout. Call `naive.sessions.prepare(id)` to start it. The default `checkouts.on_submit` calls `naive.sessions.prepare` with the session ID for new prompts, retries and restored drafts.
 
-While the worktree is being prepared, the conversation shows the current step and elapsed time. You can switch sessions. Naive sends the prompt as soon as the directory is ready. Editing the draft cancels the queued message and leaves the setup running. Press `Enter` to send the revised draft.
+Pressing `Enter` moves the first prompt into the conversation immediately. A line above the composer shows the current setup step and elapsed time. Naive sends that prompt to the agent as soon as the directory is ready, even if you switch sessions. You can write your next message meanwhile. Pressing `Enter` during setup leaves that new draft in the composer.
 
-If the worktree cannot be created, the conversation shows the reason and keeps your draft. Press `Enter` to try again, or run `:here` to work in the project directory. `:here` also stops waiting for a slow worktree, which is still created. If a hook fails after creating the worktree, the message includes the path that was kept. If Naive closes during setup, it restores the draft and waits for you to send it again.
+If the worktree cannot be created, the conversation shows the reason and returns the prompt to the composer. Press `Enter` to try again, or run `:here` to work in the project directory. `:here` also stops waiting for a slow worktree, which is still created. If a hook fails after creating the worktree, the message includes the path that was kept. If Naive closes during setup, it restores the prompt and waits for you to send it again. In both cases, any newer draft follows the original prompt after a blank line.
 
 Files that a hook copies can take most of that time. Worktrunk's `copy-ignored` slows down with the number of files, so an old Rust `target` can take longer to copy than to rebuild. Exclude it for one project in `~/.config/worktrunk/config.toml`.
 
