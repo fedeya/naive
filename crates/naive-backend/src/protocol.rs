@@ -68,6 +68,37 @@ impl UserData for Process {
     }
 }
 
+fn system(lua: &Lua, (argv, opts): (Vec<String>, Option<Table>)) -> Result<Table> {
+    let opts = match opts {
+        Some(opts) => opts,
+        None => lua.create_table()?,
+    };
+    let timeout = opts.get::<Option<u64>>("timeout")?.unwrap_or(1000);
+    let result = lua.create_table()?;
+    match process::capture(
+        argv,
+        opts.get("stdin_path")?,
+        std::time::Duration::from_millis(timeout),
+    ) {
+        Ok(output) => {
+            result.set("code", output.status.code())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                result.set("signal", output.status.signal())?;
+            }
+            result.set("stdout", lua.create_string(output.stdout)?)?;
+            result.set("stderr", lua.create_string(output.stderr)?)?;
+        }
+        Err(error) => {
+            result.set("error", error.to_string())?;
+            result.set("stdout", "")?;
+            result.set("stderr", "")?;
+        }
+    }
+    Ok(result)
+}
+
 fn spawn(lua: &Lua, (argv, options): (Vec<String>, Table)) -> Result<Process> {
     if argv.first().is_none_or(|program| program.is_empty()) {
         return Err(mlua::Error::runtime("Expected a program and its arguments"));
@@ -478,7 +509,10 @@ pub(crate) struct Protocol {
 
 impl Protocol {
     pub fn new(provider: &Provider) -> Result<Self> {
-        Self::connect(provider, provider.load()?)
+        let (lua, module) = provider.load()?;
+        let api = lua.globals().get::<Table>("naive")?;
+        api.set("system", lua.create_function(system)?)?;
+        Self::connect(provider, (lua, module))
     }
 
     fn connect(provider: &Provider, (lua, module): (Lua, Table)) -> Result<Self> {

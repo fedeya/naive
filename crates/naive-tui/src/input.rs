@@ -254,6 +254,10 @@ fn key_command(
 
 pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
     match action {
+        // At an edge the program still owns the chord (e.g. Ctrl-L clears a shell).
+        Binding::Panel(direction) if app.mode() == Mode::Terminal || app.terminal().is_some() => {
+            hits.navigate(app, direction)
+        }
         Binding::Panel(direction) => {
             // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
             // otherwise reach the line editor and delete draft text.

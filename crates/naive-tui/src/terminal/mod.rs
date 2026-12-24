@@ -31,9 +31,7 @@ pub struct TerminalOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Presentation {
     Fullscreen,
-    Borderless { captured: bool },
-    Captured,
-    Normal,
+    Window { captured: bool },
 }
 
 pub(super) struct Terminal {
@@ -51,7 +49,7 @@ pub(super) struct Terminal {
 }
 
 fn size(area: Size) -> PtySize {
-    content_size(area, true)
+    content_size(area, false)
 }
 
 fn content_size(area: Size, bar: bool) -> PtySize {
@@ -229,30 +227,18 @@ impl Terminal {
         presentation: Presentation,
         palette: &crate::palette::Palette,
     ) {
-        let bar =
-            !matches!(presentation, Presentation::Borderless { .. }) || self.warning.is_some();
-        let cursor = match presentation {
-            Presentation::Borderless { captured } => captured,
-            Presentation::Normal => false,
-            _ => true,
-        };
+        let bar = presentation == Presentation::Fullscreen || self.warning.is_some();
+        let cursor = !matches!(presentation, Presentation::Window { captured: false });
         if let Err(e) = self.resize(content_size(area.as_size(), bar)) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
         if let Err(e) = self.renderer.draw(frame, area, &self.emulator, cursor) {
             self.warning = Some(format!("Render failed · {e}"));
         }
-        if !bar {
+        if presentation != Presentation::Fullscreen && self.warning.is_none() {
             return;
         }
-        render::bar(
-            frame,
-            area,
-            spec,
-            self.warning.as_deref(),
-            presentation,
-            palette,
-        );
+        render::bar(frame, area, spec, self.warning.as_deref(), palette);
     }
 
     pub fn reset_prefix(&mut self) {
@@ -376,8 +362,8 @@ mod tests {
         .await
         .unwrap();
         let output = String::from_utf8(output).unwrap();
-        assert!(output.starts_with("12 48"));
-        assert!(output.contains("24 96"));
+        assert!(output.starts_with("13 48"));
+        assert!(output.contains("25 96"));
         assert!(output.ends_with("same shell"));
     }
 

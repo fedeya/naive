@@ -1156,3 +1156,108 @@ fn image_previews_match_in_live_and_saved_turns() {
         assert_eq!(a.text, b.text);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo clip.MP4");
+    // Stand in for the converter with a pre-rendered frame on stdin.
+    image::RgbImage::new(64, 36)
+        .save_with_format(&path, image::ImageFormat::Png)
+        .unwrap();
+    let p = Protocol::default();
+    let lua = &p.0.lua;
+    lua.load(
+        r#"
+        local system = naive.system
+        calls = 0
+        naive.system = function(argv, opts)
+            assert(argv[1] == "ffmpeg")
+            assert(opts.stdin_path:match("/demo clip.MP4$"))
+            calls = calls + 1
+            return system({"cat"}, opts)
+        end
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let link = "[demo](demo%20clip.MP4)";
+    let text = format!(
+        "{link} {link} [bad](missing.webm) ![web](https://example.org/a.mov) `[code](clip.mkv)`"
+    );
+    let data = super::message_data(lua, &text, dir.path().to_str()).unwrap();
+    assert_eq!(data["images"].as_array().unwrap().len(), 1);
+    let entry = &data["images"][0];
+    assert_eq!(entry["offset"], link.len());
+    assert_eq!(entry["video"], json!(path));
+    assert_eq!(entry["thumbnail"]["width"], 64);
+    assert!(super::message_data(lua, link, None).is_none());
+    assert_eq!(
+        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        data
+    );
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
+    // A timestamp change alone should invalidate a cached frame.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+        .unwrap();
+    assert_eq!(
+        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        data
+    );
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
+    std::fs::write(path, b"invalid frame").unwrap();
+    assert!(super::message_data(lua, link, dir.path().to_str()).is_none());
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn worker_system_captures_binary_output_and_reports_missing_programs() {
+    let p = Protocol::default();
+    p.0.lua
+        .load(
+            r#"
+        local result = naive.system({"printf", [[\000\377]]})
+        assert(result.stdout == string.char(0, 255))
+        assert(result.code == 0 and result.stderr == "" and not result.error)
+        local missing = naive.system({"naive-no-such-command"})
+        assert(missing.error and not missing.code and missing.stdout == "")
+    "#,
+        )
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn worker_stat_reports_file_and_directory_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample");
+    std::fs::write(&path, b"abc").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+        .unwrap();
+    let p = Protocol::default();
+    let lua = &p.0.lua;
+    lua.globals()
+        .set("root", dir.path().to_str().unwrap())
+        .unwrap();
+    lua.load(
+        r#"
+        assert(naive.fs.stat(root).type == "directory")
+        local stat = naive.fs.stat(root .. "/sample")
+        assert(stat.type == "file" and stat.size == 3)
+        assert(math.type(stat.mtime) == "integer" and stat.mtime == 100000000000)
+        assert(naive.fs.stat(root .. "/missing") == nil)
+    "#,
+    )
+    .exec()
+    .unwrap();
+}

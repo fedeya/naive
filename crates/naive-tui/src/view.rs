@@ -66,26 +66,13 @@ pub fn render(
         &mut hits,
         transcripts,
     );
-    let single_terminal = app.terminal_layout()
-        && hits
-            .panels
-            .iter()
-            .filter(|(id, _)| app.window_terminal(*id).is_some())
-            .count()
-            == 1;
     for &(id, area) in &hits.panels {
         if let Some(live) = app.window_terminal(id)
             && let Some(child) = children.get_mut(&live.resource)
         {
             let captured =
                 app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
-            let presentation = if single_terminal {
-                crate::terminal::Presentation::Borderless { captured }
-            } else if captured {
-                crate::terminal::Presentation::Captured
-            } else {
-                crate::terminal::Presentation::Normal
-            };
+            let presentation = crate::terminal::Presentation::Window { captured };
             child.draw(frame, area, &live.spec, presentation, palette);
         }
     }

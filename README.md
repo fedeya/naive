@@ -79,11 +79,11 @@ For a shell outside any session, press `Ctrl-a c` at the initial project picker 
 | `Space e` | Open or resume `nvim .` in the current project. |
 | `Space o` | Switch to a running terminal or choose a directory to open in Neovim. Try typing `~/.config`. |
 | `F12` | Toggle between Naive and the most recent terminal. |
-| `Ctrl-\` then `Ctrl-n` | Return to Naive from a terminal. Clicking its bottom bar also works. |
+| `Ctrl-\` then `Ctrl-n` | Return to Naive from a terminal. In a full-screen overlay you can also click the bottom bar. |
 
 The [Lua shortcuts](runtime/lua/naive/defaults/keymaps.lua) use your configured leader. The [commands](runtime/lua/naive/defaults/commands.lua) stay available through `:` when you change or remove their shortcuts. Without a session, the shell and editor start in the directory where you launched Naive. The editor shortcuts require `nvim` on your `PATH`.
 
-To navigate from Neovim straight to the agent, enable the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
+To navigate through internal Neovim splits before moving to the agent, configure the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
 
 Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
 
@@ -169,7 +169,7 @@ Try [interactive requests](docs/backends.md#interactive-requests) locally with `
 
 Scroll back to a plan and press `Space w v` in normal mode. The left window stays where you were reading. The new window on the right follows the same agent. Use `Ctrl-h/j/k/l` or click to focus a window. The mouse wheel scrolls the window under the pointer without moving focus.
 
-To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-\` then `Ctrl-n` to leave the editor visible and navigate with `Ctrl-h/j/k/l`. Press `i`, `Enter` or click inside the terminal to type again. Closing its split keeps the program running. Repeating the shortcut brings it back.
+To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-h` to focus the agent and `Ctrl-l` to resume typing in the editor. To stay on the terminal in normal mode, press `Ctrl-\` then `Ctrl-n`. Closing its split keeps the program running. Repeating the shortcut brings it back.
 
 | Default keys | Action in a window group |
 |---|---|
@@ -208,6 +208,13 @@ naive.keymap.set("n", "<prefix>f", require("naive.pickers").projects)
 ```
 
 Set `naive.g.prefix = "<C-g>"` to change the prefix or `naive.g.prefix = nil` to disable it. The shortcut for switching back is `<prefix><leader>`, which uses both settings.
+
+Use [terminal mode](docs/terminal.md#terminal-keybindings) to remap a Ctrl chord only while typing in a terminal.
+
+```lua
+naive.keymap.del("t", "<C-h>")
+naive.keymap.set("t", "<C-b>", "panels.left")
+```
 
 To leave insert mode in the [Vim draft editor](docs/ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
 

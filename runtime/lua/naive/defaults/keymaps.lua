@@ -74,6 +74,11 @@ for i = 1, 9 do
   shared(tostring(i), function() naive.tabs.select(i) end, { desc = "Tab " .. i })
 end
 shared("<leader>", "sessions.alternate", { desc = "Last session" })
+map("t", "<C-h>", "panels.left")
+map("t", "<C-j>", "panels.down")
+map("t", "<C-k>", "panels.up")
+map("t", "<C-l>", "panels.right")
+
 shared("wh", "panels.left", { desc = "Focus left" })
 shared("wj", "panels.down", { desc = "Focus down" })
 shared("wk", "panels.up", { desc = "Focus up" })

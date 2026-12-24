@@ -27,7 +27,7 @@
 ---@field which_key_groups table<string, string>
 
 ---Use <prefix> at the start for a global shortcut. Normal-mode <leader> mappings are independent.
----@alias Naive.MapMode "n"|"i"|"v"|"x"|"o"
+---@alias Naive.MapMode "n"|"i"|"t"|"v"|"x"|"o"
 ---@alias Naive.RangeReader fun(ctx: Naive.RangeContext): integer?, integer?
 ---@class Naive.RangeContext
 ---@field scope string
@@ -70,7 +70,7 @@
 ---@field operator fun(key: string, run: fun(value: Naive.Object, name?: string), opts?: {default?: string})
 
 ---@class Naive.Keymap
----@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "n", keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
 ---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: "draft"|"conversation"})
 ---@field hint fun(action: Naive.Mapping): string?
 
@@ -426,9 +426,16 @@
 ---@field rows integer Sample height.
 ---@field rgba string Base64-encoded RGBA8 samples in row order.
 
+---@class Naive.FileStat
+---@field type "file"|"directory"|"other"
+---@field size integer Size in bytes.
+---@field mtime? integer Modification time in nanoseconds since the Unix epoch.
+
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
----@field thumbnail fun(source: {path: string, root?: string}|{base64: string}): Naive.Thumbnail?
+---@field thumbnail fun(source: {path: string, root?: string}|{base64: string}|{bytes: string}): Naive.Thumbnail?
+---@field system? fun(command: string[], opts?: {stdin_path?: string, timeout?: integer}): Naive.ProcessResult Wait for a short command and capture binary stdout and stderr.
+---@field fs {stat: fun(path: string): Naive.FileStat?} Follow symlinks and return file metadata.
 ---@field markdown_links fun(text: string): {url: string, image: boolean, offset: integer}[]
 ---@field message_data? fun(text: string, cwd?: string): table? Metadata for final and restored assistant messages.
 ---@field version string

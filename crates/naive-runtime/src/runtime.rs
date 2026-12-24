@@ -376,8 +376,7 @@ impl Runtime {
             if matches!(mode.as_str(), "x" | "o") {
                 continue;
             }
-            let insert = mode == "i";
-            match edit.get::<Value>(2)? {
+            let action = match edit.get::<Value>(2)? {
                 Value::Function(callback) => {
                     // Stock pickers share their actions with mouse and startup events.
                     let binding = if callback == projects {
@@ -389,19 +388,28 @@ impl Runtime {
                         added.insert(id, callback);
                         Binding::Callback(id)
                     };
-                    if insert {
-                        updated.set_insert(&keys, Some(InsertAction::Run(binding)))
-                    } else {
-                        updated.set_binding(&keys, Some(binding))
-                    }
+                    Some(binding)
                 }
-                Value::String(_) if insert => updated.set_insert(&keys, Some(InsertAction::Escape)),
-                Value::Nil if insert => updated.set_insert(&keys, None),
-                Value::String(command) => updated.set(&keys, Some(&command.to_str()?)),
-                _ => updated.set(&keys, None),
+                Value::String(_) if mode == "i" => {
+                    updated
+                        .set_insert(&keys, Some(InsertAction::Escape))
+                        .map_err(mlua::Error::runtime)?;
+                    continue;
+                }
+                Value::String(command) => {
+                    Some(Binding::named(&command.to_str()?).map_err(mlua::Error::runtime)?)
+                }
+                _ => None,
+            };
+            match mode.as_str() {
+                "i" => updated.set_insert(&keys, action.map(InsertAction::Run)),
+                "t" => updated.set_terminal(&keys, action),
+                _ => updated.set_binding(&keys, action),
             }
             .map_err(mlua::Error::runtime)?;
-            if !insert && let Some(desc) = edit.get::<Option<String>>(3)? {
+            if mode == "n"
+                && let Some(desc) = edit.get::<Option<String>>(3)?
+            {
                 updated.describe(&keys, desc);
             }
         }

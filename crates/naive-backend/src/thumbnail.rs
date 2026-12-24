@@ -59,6 +59,9 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         } else {
             read(Path::new(&path))
         }
+    } else if let Some(data) = source.get::<Option<mlua::LuaString>>("bytes")? {
+        let bytes = data.as_bytes();
+        (bytes.len() <= MAX_BYTES as usize).then(|| bytes.to_vec())
     } else if let Some(data) = source.get::<Option<mlua::LuaString>>("base64")?
         && data.as_bytes().len() <= (MAX_BYTES as usize).div_ceil(3) * 4
     {

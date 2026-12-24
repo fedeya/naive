@@ -145,6 +145,69 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn captured_split_uses_the_last_row_and_only_routes_chords_with_neighbors() {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    let (output, mut rx) = mpsc::channel(8);
+    let chat = app.panel();
+    let spec = TerminalSpec {
+        cwd: std::env::temp_dir(),
+        argv: ["/bin/sh", "-c", "stty raw -echo; printf R; exec cat"]
+            .map(Into::into)
+            .into(),
+    };
+    let split = TerminalSplit {
+        target: chat,
+        side_by_side: true,
+    };
+    tui.open_terminal(
+        &mut app,
+        spec,
+        TerminalPlacement::Split(split),
+        None,
+        output,
+    );
+    tui.draw(&mut app, &mut runtime);
+    let terminal = app.panel();
+    let area = tui
+        .hits
+        .panels
+        .iter()
+        .find(|(id, _)| *id == terminal)
+        .unwrap()
+        .1;
+    let mut ready = timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ready.bytes, b"R");
+    ready.bytes = b"\x1b[999;1HX".to_vec();
+    tui.terminal_output(&mut app, ready);
+    tui.draw(&mut app, &mut runtime);
+    let last = (area.x, area.bottom() - 1);
+    assert_eq!(tui.pictures().borrow().buffer()[last].symbol(), "X");
+
+    press(&tx, KeyCode::Char('l'), KeyModifiers::CONTROL);
+    press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
+    let cmd = next(&mut tui, &mut app).await.unwrap();
+    assert_eq!(cmd, Command::FocusPanel(chat));
+    runtime.update(&mut app, Msg::Command(cmd));
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(tui.pictures().borrow().buffer()[last].symbol(), "X");
+    let echo = timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(echo.bytes, b"\x0c");
+
+    press(&tx, KeyCode::Char('l'), KeyModifiers::CONTROL);
+    assert_eq!(
+        next(&mut tui, &mut app).await,
+        Some(Command::EnterTerminal(terminal))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn zoom_from_a_captured_split_keeps_typing_in_the_terminal() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     let (output, _rx) = mpsc::channel(8);

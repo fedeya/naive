@@ -18,7 +18,9 @@ local function collect(turns)
       local data = type(item.data) == "table" and item.data or {}
       add(data.thumbnail)
       if item.kind == "message" and type(data.images) == "table" then
-        for _, image in ipairs(data.images) do add(image.thumbnail) end
+        for _, image in ipairs(data.images) do
+          if not image.video then add(image.thumbnail) end
+        end
       end
     end
   end

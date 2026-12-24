@@ -1,5 +1,5 @@
 -- Record edits in order. Rust resolves <leader> and <prefix> using the final startup settings.
----@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"x"|"o", object?: boolean, scope?: "draft"|"conversation" }
+---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", object?: boolean, scope?: "draft"|"conversation" }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
 local leader, timeout = ...
@@ -23,7 +23,7 @@ local function map(mode, keys, command, opts)
     local seen = {}
     for _, name in ipairs(modes) do
         if name == "v" then name = "x" end
-        assert(name == "n" or name == "i" or name == "x" or name == "o", "expected n, i, v, x or o mode")
+        assert(name == "n" or name == "i" or name == "t" or name == "x" or name == "o", "expected n, i, t, v, x or o mode")
         if name == "x" or name == "o" then
             assert(command == nil or type(command) == "function", "visual and operator mappings require a function")
             assert(not (keys:find("%c") or keys:find("<prefix>") or keys:match("^<[Cc]%-[a-zA-Z]>$")),
