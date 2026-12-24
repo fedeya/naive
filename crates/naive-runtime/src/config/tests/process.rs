@@ -170,3 +170,27 @@ fn project_sources_can_be_replaced_from_lua() {
     assert!(rows[1].contains("No project"));
     assert!(rows[2].ends_with("/fixed"));
 }
+
+#[test]
+fn process_completion_can_install_a_shortcut() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.system({ "git", "status" }, {}, function(result)
+            if result.code == 0 then
+              naive.keymap.set("n", "<C-e>", function() naive.notify("Loaded") end)
+            end
+          end)
+        end)
+        "#,
+    );
+    run(&mut runtime, &mut app, key);
+    let id = start(&mut runtime)[0].0;
+    assert_eq!(app.keymap.control('e'), None);
+    runtime.update(&mut app, exit(id, "", None));
+    let Some(Binding::Callback(id)) = app.keymap.control('e') else {
+        panic!("missing shortcut")
+    };
+    run(&mut runtime, &mut app, Command::Callback(id));
+    assert_eq!(app.notice(), Some("Loaded"));
+}

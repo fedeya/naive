@@ -1,5 +1,8 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
+---@field pending fun(): Naive.Pending?
+---@field hints table<Naive.Mapping, string>
+---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field sessions? fun(writable: boolean): Naive.Session[]
@@ -9,7 +12,7 @@
 local lent = ...
 
 -- Stage a callback's requests until it returns successfully.
----@class Naive.Pending
+---@class Naive.Pending: Naive.KeyBatch
 ---@field float? Naive.Float
 ---@field close? boolean
 ---@field quit? boolean
@@ -37,6 +40,7 @@ local lent = ...
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
+function lent.pending() return pending end
 ---@param key "float"|"close"|"quit"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
@@ -397,6 +401,7 @@ local function invoke(callback, requests, float, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then error(value, 0) end
+  if result.edits then lent.resolve_keys(result.edits) end
   if result.commit then result.commit() end
   result.value = value
   return result
