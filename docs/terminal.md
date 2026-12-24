@@ -45,6 +45,10 @@ Opening a tab or a fresh split from a full-screen program gives the existing pro
 
 Each split uses its own rectangle and reserves the last row for a control bar. An interactive program can have one visible size at a time. Repeating the shortcut focuses an existing visible window for that program. Session changes keep the layout and release keyboard capture. The agent can continue streaming throughout.
 
+## Review a Git diff
+
+Press `<leader>gd` or run `:diff` to open a colorized `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files. Use `j` and `k` to scroll in `less`, `/` to search and `q` to close. To see newer changes, quit with `q` and open the diff again.
+
 ## Navigate between Neovim and Naive
 
 The optional [Naive backend](../integrations/smart-splits-backend-naive/lua/smart-splits-backend-naive.lua) implements the [smart-splits.nvim v3 protocol](https://github.com/smart-splits-nvim/smart-splits.nvim/blob/v3.0.0/PROTOCOL.md) on Unix. It works when Neovim starts directly in a split or from an embedded shell.
@@ -126,7 +130,7 @@ naive.keymap.set("n", "<leader>f", function()
   naive.terminals.open({ cwd = "~/.config", command = { "nvim", "." } })
 end, { desc = "config" })
 
-naive.keymap.set("n", "<leader>g", function()
+naive.keymap.set("n", "<leader>gl", function()
   naive.terminals.open({ command = { "lazygit" }, split = "right" })
 end, { desc = "git" })
 ```
