@@ -28,6 +28,8 @@ cargo run --locked
 
 Embedded terminals use libghostty-vt. On macOS the build downloads a verified prebuilt library. On Linux install Zig 0.17 for the default source build. You can run Naive in your existing terminal emulator. See [how the terminal works](docs/terminal.md#how-the-terminal-works-today).
 
+To start [without a project](docs/projects.md#sessions-without-a-project), choose **No project** in **New session** or run `:scratch`. Each session gets its own empty directory.
+
 The project picker lists your open projects, the directories you visit most according to [zoxide](https://github.com/ajeetdsouza/zoxide) if you have it, and the visible directories directly under `~/pro`. You can also enter an absolute path or a path starting with `~/` or `./` to open a directory outside that list. Projects can live outside Git repositories. [Change the sources](docs/projects.md#project-sources) in Lua.
 
 On macOS and Linux, set `NAIVE_PROJECTS` to a colon-separated list of search roots.
@@ -110,7 +112,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
-| `<leader>n` | Choose a project and start a new session in insert mode. You can also click **+ New session**. |
+| `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+ New session**. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |

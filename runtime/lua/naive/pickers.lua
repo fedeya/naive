@@ -1,4 +1,5 @@
 local checkouts = require("naive.checkouts")
+local projects = require("naive.projects")
 local conversation = require("naive.conversation")
 
 ---@class Naive.Pickers
@@ -24,13 +25,18 @@ local function short(path)
   return path
 end
 
+local standalone = { name = "No project", path = "" }
+
 ---@param source fun(done: fun(items: Naive.Project[]))
 ---@param opts Naive.SelectOptions<Naive.Project>
 ---@param choose fun(item: Naive.Project)
 local function directories(source, opts, choose)
   opts.placeholder = "Name or path…"
   opts.empty = "No matches. Try ~/ or an absolute path."
-  opts.format_item = function(item) return item.name, short(item.path), item.open end
+  opts.format_item = function(item)
+    if item == standalone then return item.name, "New empty directory" end
+    return item.name, short(item.path), item.open
+  end
   opts.filter = typed_path
   opts.keep_open = true
   naive.ui.select(source, opts, function(item)
@@ -47,9 +53,19 @@ function M.projects()
 end
 
 function M.new_session()
-  directories(naive.projects.list, {
+  directories(function(done)
+    naive.projects.list(function(items)
+      -- Keep Enter on the first project when one is available.
+      table.insert(items, math.min(2, #items + 1), standalone)
+      done(items)
+    end)
+  end, {
     header = "New session", prompt = "Choose project", action = "create",
   }, function(project)
+    if project == standalone then
+      naive.ui.close()
+      return projects.scratch()
+    end
     -- Custom checkouts decide when to prepare the directory.
     naive.sessions.create({
       cwd = project.path, prepare = checkouts.create ~= checkouts.directory,
@@ -90,7 +106,7 @@ function M.choose_session(sessions, header)
     search_detail = true,
     format_item = function(session)
       return conversation.title(session),
-        session.project .. (session.stage == "settled" and " · settled" or "")
+        projects.label(session) .. (session.stage == "settled" and " · settled" or "")
           .. (session.active and " · current" or ""),
         conversation.icon(session)
     end,

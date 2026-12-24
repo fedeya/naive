@@ -164,5 +164,9 @@ fn project_sources_can_be_replaced_from_lua() {
     let new = start(&mut runtime);
     assert_eq!(new[0].1.argv[0], "ghq");
     runtime.update(&mut app, exit(new[0].0, "/ghq\n", None));
-    assert_eq!(shown(&mut runtime, &mut app).rows.len(), 2);
+    let rows = shown(&mut runtime, &mut app).rows;
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].ends_with("/ghq"));
+    assert!(rows[1].contains("No project"));
+    assert!(rows[2].ends_with("/fixed"));
 }

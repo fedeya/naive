@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
+local projects = require("naive.projects")
 local pickers = require("naive.pickers")
 local github = require("naive.github")
 local organize = require("naive.sessions")
@@ -33,7 +34,7 @@ local function render(session, state)
       ui.span(conversation.title(session),
         session.active and "accent" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. session.project, "muted") },
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session), "muted") },
   }
 end
 

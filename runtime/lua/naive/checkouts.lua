@@ -163,17 +163,6 @@ function M.worktree(command, opts)
   end
 end
 
----@return string
-local function default_directory()
-  local function absolute(name)
-    local path = os.getenv(name)
-    return path and path:sub(1, 1) == "/" and path or nil
-  end
-  local data = absolute("NAIVE_DATA_DIR")
-    or (absolute("XDG_DATA_HOME") or os.getenv("HOME") .. "/.local/share") .. "/naive"
-  return data .. "/worktrees"
-end
-
 ---Use Git alone. Worktrees start at the commit checked out in the project,
 ---unless opts say otherwise.
 ---@param opts? Naive.WorktreeOptions|{directory?: string} An absolute directory for the worktrees.
@@ -181,8 +170,8 @@ end
 function M.git(opts)
   opts = opts or {}
   return M.worktree(function(root, branch, base)
-    local path = ("%s/%s/%s"):format(
-      opts.directory or default_directory(), root:match("([^/]+)$"), (branch:gsub("/", "-")))
+    local directory = opts.directory or require("naive.paths").data() .. "/worktrees"
+    local path = ("%s/%s/%s"):format(directory, root:match("([^/]+)$"), (branch:gsub("/", "-")))
     return { "git", "worktree", "add", "--no-track", "-b", branch, "--", path, base or "HEAD" }
   end, opts)
 end
