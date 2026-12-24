@@ -59,6 +59,9 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         } else {
             read(Path::new(&path))
         }
+    } else if let Some(data) = source.get::<Option<mlua::LuaString>>("bytes")? {
+        let bytes = data.as_bytes();
+        (bytes.len() <= MAX_BYTES as usize).then(|| bytes.to_vec())
     } else if let Some(data) = source.get::<Option<mlua::LuaString>>("base64")?
         && data.as_bytes().len() <= (MAX_BYTES as usize).div_ceil(3) * 4
     {
@@ -68,35 +71,6 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     };
     let Some(bytes) = bytes else { return Ok(None) };
     let key = format!("{:016x}", HASH.hash_one(&bytes));
-    cached_thumbnail(lua, key, || Some(bytes))
-}
-
-pub(super) fn filter_thumbnail(
-    lua: &Lua,
-    (path, argv): (String, Vec<String>),
-) -> Result<Option<Table>> {
-    let path = Path::new(&path);
-    let Ok(meta) = path.metadata() else {
-        return Ok(None);
-    };
-    if !meta.is_file() {
-        return Ok(None);
-    }
-    // Reopening history should not launch converters again for unchanged files.
-    let key = format!(
-        "{:016x}",
-        HASH.hash_one((path, meta.len(), meta.modified().ok(), &argv))
-    );
-    cached_thumbnail(lua, key, || {
-        crate::process::filter(File::open(path).ok()?, argv, MAX_BYTES)
-    })
-}
-
-fn cached_thumbnail(
-    lua: &Lua,
-    key: String,
-    load: impl FnOnce() -> Option<Vec<u8>>,
-) -> Result<Option<Table>> {
     let cached = CACHE.lock().ok().and_then(|mut cache| {
         let index = cache.iter().position(|entry| entry.key == key)?;
         let entry = cache.remove(index)?;
@@ -106,7 +80,7 @@ fn cached_thumbnail(
     let entry = match cached {
         Some(entry) => entry,
         None => {
-            let Some(image) = load().and_then(|bytes| decode(&bytes)) else {
+            let Some(image) = decode(&bytes) else {
                 return Ok(None);
             };
             let small = image

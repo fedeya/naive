@@ -1,5 +1,5 @@
-//! Programs started by a backend. They stream JSON or plain text lines, and
-//! the worker never waits for their pipes.
+//! Backend processes support streaming line-based protocols and bounded
+//! one-shot commands with binary output.
 use std::{collections::HashMap, io, pin::pin, process::Stdio};
 
 use serde_json::Value;
@@ -188,51 +188,82 @@ impl Drop for Group {
     }
 }
 
-/// Run a one-shot file converter with a bounded binary response. Worker Lua
-/// runs on the provider's current-thread runtime, so drive the timer separately.
-pub(super) fn filter(file: std::fs::File, argv: Vec<String>, limit: u64) -> Option<Vec<u8>> {
+/// The provider runs on a current-thread runtime. Drive the command and its
+/// deadline separately while the synchronous Lua caller waits.
+pub(super) fn capture(
+    argv: Vec<String>,
+    input: Option<String>,
+    deadline: Duration,
+) -> io::Result<std::process::Output> {
     std::thread::Builder::new()
         .spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .build()
-                .ok()?
-                .block_on(convert(file, argv, limit))
-        })
-        .ok()?
+                .build()?
+                .block_on(run_once(argv, input, deadline))
+        })?
         .join()
-        .ok()?
+        .map_err(|_| io::Error::other("Command thread panicked"))?
 }
 
-async fn convert(file: std::fs::File, argv: Vec<String>, limit: u64) -> Option<Vec<u8>> {
-    let (program, args) = argv.split_first()?;
+async fn read_bytes(pipe: impl tokio::io::AsyncRead + Unpin) -> io::Result<Vec<u8>> {
+    const LIMIT: u64 = 16 << 20;
+    let mut bytes = Vec::new();
+    pipe.take(LIMIT + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::Error::other("Process output exceeded 16 MiB"));
+    }
+    Ok(bytes)
+}
+
+async fn run_once(
+    argv: Vec<String>,
+    input: Option<String>,
+    deadline: Duration,
+) -> io::Result<std::process::Output> {
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| io::Error::other("Empty command"))?;
+    let stdin = match input {
+        Some(path) => {
+            if !std::fs::metadata(&path)?.is_file() {
+                return Err(io::Error::other("Expected a regular file for stdin"));
+            }
+            Stdio::from(std::fs::File::open(path)?)
+        }
+        None => Stdio::null(),
+    };
     let mut command = Command::new(program);
     command
         .args(args)
-        .stdin(file)
+        .stdin(stdin)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().ok()?;
+    let mut child = command.spawn()?;
     let mut group = Group(child.id());
-    let mut stdout = child.stdout.take()?.take(limit + 1);
-    let mut bytes = Vec::new();
+    let stdout = read_bytes(child.stdout.take().expect("piped stdout"));
+    let stderr = read_bytes(child.stderr.take().expect("piped stderr"));
     let read = async {
-        stdout.read_to_end(&mut bytes).await.ok()?;
-        if bytes.len() as u64 > limit {
-            return None;
-        }
-        child.wait().await.ok()
-    };
-    if let Ok(Some(status)) = timeout(Duration::from_secs(1), read).await {
+        let (stdout, stderr) = tokio::try_join!(stdout, stderr)?;
+        let status = child.wait().await?;
         group.0 = None;
-        return status.success().then_some(bytes);
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
+    };
+    let result = timeout(deadline, read)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+    if result.is_err() {
+        drop(group);
+        let _ = child.kill().await;
     }
-    drop(group);
-    let _ = child.kill().await;
-    None
+    result
 }
 
 async fn execute(
@@ -355,24 +386,33 @@ async fn delayed_close_ends_input_even_without_more_output() {
 }
 
 #[cfg(all(test, unix))]
-#[test]
-fn file_filter_bounds_output_and_checks_exit_status() {
-    use std::io::{Seek, Write};
-    let run = |program: &str, limit| {
-        let mut input = tempfile::tempfile().unwrap();
-        input.write_all(b"\0\xffdata").unwrap();
-        input.rewind().unwrap();
-        filter(input, vec![program.into()], limit)
-    };
-    assert_eq!(run("cat", 6).unwrap(), b"\0\xffdata");
-    assert_eq!(run("cat", 5), None);
-    assert_eq!(run("false", 6), None);
-    assert_eq!(run("naive-missing-converter", 6), None);
+#[tokio::test]
+async fn capture_preserves_binary_streams_and_exit_status() {
+    let output = capture(
+        vec![
+            "sh".into(),
+            "-c".into(),
+            r"printf '\000\377'; printf 'oops' >&2; exit 7".into(),
+        ],
+        None,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"\0\xff");
+    assert_eq!(output.stderr, b"oops");
 }
 
 #[cfg(all(test, unix))]
 #[test]
-fn file_filter_stops_a_stalled_converter() {
-    let input = tempfile::tempfile().unwrap();
-    assert_eq!(filter(input, vec!["sleep".into(), "5".into()], 32), None);
+fn capture_stops_stalled_or_oversized_commands() {
+    let error = capture(
+        vec!["sleep".into(), "5".into()],
+        None,
+        Duration::from_millis(50),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    let error = capture(vec!["yes".into()], None, Duration::from_secs(5)).unwrap_err();
+    assert!(error.to_string().contains("16 MiB"));
 }

@@ -208,6 +208,19 @@ process:send({ type = "prompt", text = text })
 
 `send` never waits for the program. `close` ends its input and lets it exit. `close_after(ms)` schedules the end of input while allowing the program to send late events. Calling `close` ends the wait early. `kill` asks it to stop, along with its descendants, and forces it after two seconds. `on_exit` runs once in every case, including when the program could not start, which sets `error`. `stderr` holds the last 4 KB. By default, lines that are not JSON objects are ignored. For plain text output, supply `on_line = function(line) end` in place of `on_message`. Naive stops every process when the workspace ends.
 
+For a short command in a live backend handler, `naive.system(argv, opts)` returns `code`, `signal`, `stdout`, `stderr` and `error` like the UI process result. Both output strings preserve arbitrary bytes. The worker accepts two options. `stdin_path` opens a regular file as standard input, which defaults to EOF. `timeout` sets the deadline in milliseconds and defaults to 1000. The worker waits for the command, so prefer `naive.spawn` for long-running work. A timeout or more than 16 MiB on either output stream stops the command and returns an error with empty output.
+
+For example, a plugin can read a PNG from Git without writing a temporary file.
+
+```lua
+local result = naive.system({ "git", "-C", cwd, "show", "HEAD:logo.png" })
+if result.code == 0 then
+  return naive.thumbnail { bytes = result.stdout }
+end
+```
+
+Use `naive.file_version(path)` to check for changes before repeating work such as parsing a project config or extracting a video frame. It returns an opaque token based on size and modification time, or `nil` for a missing or unreadable timestamp or a nonregular file. Compare tokens for the same path only. The process-free preview omits both functions.
+
 ### RPC and lifetime
 
 The [dispatcher](../runtime/lua/naive/rpc.lua) pairs request IDs with callbacks. Set `rpc.jsonrpc = "2.0"` to include the version field on outgoing messages. `rpc:request(method, params, function(result, err) ... end)` schedules a request. `rpc:notify(method, params)` sends a notification. `rpc:on(method, function(params, id, method) ... end)` handles incoming traffic. The wildcard `"*"` handles unmatched methods. Use `rpc:reply(id, result)` or `rpc:reject(id, code, message)` to answer a request.

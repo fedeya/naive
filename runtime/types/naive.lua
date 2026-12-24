@@ -382,8 +382,9 @@
 
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
----@field thumbnail fun(source: {path: string, root?: string}|{base64: string}): Naive.Thumbnail?
----@field filter_thumbnail? fun(path: string, argv: string[]): Naive.Thumbnail? Convert a file on stdin to an image on stdout in a live worker.
+---@field thumbnail fun(source: {path: string, root?: string}|{base64: string}|{bytes: string}): Naive.Thumbnail?
+---@field system? fun(command: string[], opts?: {stdin_path?: string, timeout?: integer}): Naive.ProcessResult Wait for a short command and capture binary stdout and stderr.
+---@field file_version? fun(path: string): string? Opaque size and modification time token for a regular file.
 ---@field markdown_links fun(text: string): {url: string, image: boolean, offset: integer}[]
 ---@field message_data? fun(text: string, cwd?: string): table? Metadata for final and restored assistant messages.
 ---@field version string

@@ -14,14 +14,37 @@ local poster = table.concat({
   "[frame][play]overlay=(W-w)/2:(H-h)/2:shortest=1",
 }, ";")
 
+-- Keep a few encoded frames for history reloads. Passing the bytes through
+-- thumbnail again also restores the graphic if the shared cache evicted it.
+local frames = {}
 local function video(path, container)
-  if not worker.filter_thumbnail then return end
+  if not worker.system or not worker.file_version then return end
+  local version = worker.file_version(path)
+  if not version then return end
+  for i, frame in ipairs(frames) do
+    if frame.path == path then
+      table.remove(frames, i)
+      if frame.version == version then
+        table.insert(frames, 1, frame)
+        return worker.thumbnail { bytes = frame.bytes }
+      end
+      break
+    end
+  end
+
   -- Only read the open file descriptor, even for media with external references.
-  return worker.filter_thumbnail(path, {
+  local result = worker.system({
     "ffmpeg", "-nostdin", "-v", "error", "-threads", "2",
     "-protocol_whitelist", "fd", "-f", container, "-i", "fd:",
     "-filter_complex", poster, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1",
-  })
+  }, { stdin_path = path, timeout = 1000 })
+  if result.code ~= 0 then return end
+  local thumbnail = worker.thumbnail { bytes = result.stdout }
+  if thumbnail and #result.stdout <= 1024 * 1024 then
+    table.insert(frames, 1, { path = path, version = version, bytes = result.stdout })
+    if #frames > 8 then table.remove(frames) end
+  end
+  return thumbnail
 end
 
 return function(text, cwd)

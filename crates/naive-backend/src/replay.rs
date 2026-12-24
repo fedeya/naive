@@ -1170,11 +1170,13 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     let lua = &p.0.lua;
     lua.load(
         r#"
-        local filter = naive.filter_thumbnail
-        naive.filter_thumbnail = function(path, argv)
+        local system = naive.system
+        calls = 0
+        naive.system = function(argv, opts)
             assert(argv[1] == "ffmpeg")
-            assert(path:match("/demo clip.MP4$") or path:match("/missing.webm$"))
-            return filter(path, {"cat"})
+            assert(opts.stdin_path:match("/demo clip.MP4$"))
+            calls = calls + 1
+            return system({"cat"}, opts)
         end
     "#,
     )
@@ -1191,4 +1193,30 @@ fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
     assert_eq!(entry["video"], json!(path));
     assert_eq!(entry["thumbnail"]["width"], 64);
     assert!(super::message_data(lua, link, None).is_none());
+    assert_eq!(
+        super::message_data(lua, link, dir.path().to_str()).unwrap(),
+        data
+    );
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 1);
+    std::fs::write(path, b"invalid frame").unwrap();
+    assert!(super::message_data(lua, link, dir.path().to_str()).is_none());
+    assert_eq!(lua.globals().get::<u32>("calls").unwrap(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn worker_system_captures_binary_output_and_reports_missing_programs() {
+    let p = Protocol::default();
+    p.0.lua
+        .load(
+            r#"
+        local result = naive.system({"printf", [[\000\377]]})
+        assert(result.stdout == string.char(0, 255))
+        assert(result.code == 0 and result.stderr == "" and not result.error)
+        local missing = naive.system({"naive-no-such-command"})
+        assert(missing.error and not missing.code and missing.stdout == "")
+    "#,
+        )
+        .exec()
+        .unwrap();
 }
