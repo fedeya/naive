@@ -509,7 +509,7 @@ Try `naive --config examples/theme.lua` to see a [compact layout](../examples/th
 
 The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separate `ui.input` bound to the active session. Press `Esc` to edit the draft in normal mode. Use `Ctrl-k` to move up toward the conversation and `Ctrl-j` to move down toward the draft. Both work while typing. A pending request can occupy a panel in between. Returning to the draft enters normal mode with the cursor preserved.
 
-Type `/` at the start of a draft to see the [registered commands](#command-line), including those added with `naive.commands.add` unless they set `prompt = false`. Type more letters to narrow the list. Use `↑` and `↓` or the mouse wheel to move. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match or runs a fully typed command. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
+Type `/` at the start of a draft to see the [registered commands](#command-line), including those added with `naive.commands.add` unless they set `prompt = false`. Type more letters to narrow the list. Move down with `Ctrl-n` or `↓` and up with `Ctrl-p` or `↑`. The mouse wheel also works. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match or runs a fully typed command. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
 
 Try `/si` followed by `Tab` to start a side question, or `/set model=` to browse the active agent's models.
 
@@ -517,7 +517,7 @@ Try `/si` followed by `Tab` to start a side question, or `/set model=` to browse
 |---|---|
 | `i` / `a`, `I` / `A` | Insert before or after the cursor, at the first nonblank character or at the end of the line. |
 | `Enter` in insert mode | Submit through the input callback. |
-| `Ctrl-n` in insert mode | Insert a newline. Alt-Enter and Shift-Enter work when the terminal reports the modifier. Pasted newlines never submit. |
+| `Ctrl-n` in insert mode | Insert a newline when the completion menu is closed. Alt-Enter and Shift-Enter work when the terminal reports the modifier. Pasted newlines never submit. |
 | `o` / `O` | Open a line below or above and start typing. |
 | `h j k l`, `w b e` | Move by character, logical line or word. Try `2w`. |
 | `0 ^ $`, `gg` / `G` | Move to line start, first nonblank or line end, or jump to the first or last line. |

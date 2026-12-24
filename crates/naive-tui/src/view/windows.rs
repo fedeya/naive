@@ -1529,10 +1529,14 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
         tui.hits.completion.is_some()
     };
     let key = |code| Event::Key(KeyEvent::from(code));
+    let ctrl = |ch| Event::Key(KeyEvent::new(Char(ch), KeyModifiers::CONTROL));
+    assert!(!press(&mut app, ctrl('n')));
+    assert_eq!(app.current().unwrap().draft, "\n");
+    press(&mut app, key(Backspace));
     assert!(press(&mut app, key(Char('/'))));
     assert!(press(&mut app, key(Down)));
     assert_eq!(app.current().unwrap().draft, "/");
-    assert!(press(&mut app, key(Up)));
+    assert!(press(&mut app, ctrl('p')));
     assert!(!press(&mut app, key(Tab)));
     assert_eq!(app.current().unwrap().draft, "/side ");
     assert!(!press(&mut app, key(Esc)));
@@ -1542,7 +1546,9 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
     assert!(press(&mut app, key(Char('A'))));
     assert!(press(&mut app, key(Char('s'))));
     assert!(press(&mut app, key(Char('e'))));
-    press(&mut app, key(Down));
+    assert!(press(&mut app, key(Down)));
+    assert!(press(&mut app, key(Up)));
+    assert!(press(&mut app, ctrl('n')));
     press(&mut app, key(Enter));
     assert_eq!(app.current().unwrap().draft, "/sessions");
     assert!(app.float().is_none());

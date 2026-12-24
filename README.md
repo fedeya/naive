@@ -105,7 +105,7 @@ Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and
 
 Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. In splits, each conversation shows its own position at the top. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
-In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `↑` or `↓`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
+In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `Ctrl-n` / `Ctrl-p` or `↓` / `↑`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
 
 | Normal mode | Action |
 |---|---|
@@ -119,7 +119,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
 | `<leader>D` | Delete the session after confirming. |
 | `[s` / `]s` | Move to the previous or next session in sidebar order, skipping settled ones. |
-| `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline and `Esc` keeps focus in the prompt in normal mode. |
+| `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
 | `Ctrl-u` / `Ctrl-d` | Scroll the focused transcript up or down three rows at a time. |
 | `Ctrl-b` / `Ctrl-f` | Scroll up or down a full page. |

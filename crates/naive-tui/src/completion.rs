@@ -1,6 +1,6 @@
 //! Draft suggestions stay attached to the editor, without taking focus.
 use crate::palette::Palette;
-use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use naive_ui::{Completion, InputView};
 use ratatui::{
     Frame,
@@ -93,12 +93,16 @@ impl Menu {
         let next = (self.selected + 1).min(self.items.len() - 1);
         let item = &self.items[self.selected];
         match event {
-            Event::Key(key) if key.kind != KeyEventKind::Release && key.modifiers.is_empty() => {
-                match key.code {
-                    KeyCode::Up => Some(Action::Select(prev)),
-                    KeyCode::Down => Some(Action::Select(next)),
-                    KeyCode::Tab => Some(Action::Accept(&item.text)),
-                    KeyCode::Enter if item.text != draft && item.text.trim_end() != draft => {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                match (key.code, key.modifiers) {
+                    (KeyCode::Up, KeyModifiers::NONE)
+                    | (KeyCode::Char('p'), KeyModifiers::CONTROL) => Some(Action::Select(prev)),
+                    (KeyCode::Down, KeyModifiers::NONE)
+                    | (KeyCode::Char('n'), KeyModifiers::CONTROL) => Some(Action::Select(next)),
+                    (KeyCode::Tab, KeyModifiers::NONE) => Some(Action::Accept(&item.text)),
+                    (KeyCode::Enter, KeyModifiers::NONE)
+                        if item.text != draft && item.text.trim_end() != draft =>
+                    {
                         Some(Action::Accept(&item.text))
                     }
                     _ => None,
