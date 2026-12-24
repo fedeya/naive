@@ -27,11 +27,26 @@ impl Editors {
     pub fn vim(&mut self, app: &App) -> Option<&mut Vim> {
         let session = app.current()?;
         let editor = self.modal.entry(session.id).or_default();
-        editor.sync(&session.draft);
+        let edits = app.take_draft_edits(session);
+        if let Some((initial, rest)) = edits.split_first() {
+            editor.sync(initial);
+            for text in rest {
+                editor.replace_draft(text);
+            }
+            editor.replace_draft(&session.draft);
+        } else {
+            editor.sync(&session.draft);
+        }
         Some(editor)
     }
 
     /// The text field of a dialog. Each dialog starts with a new undo history.
+    pub fn float_keys(&mut self, float: &Float, map: &naive_client::Keymap) -> &mut Vim {
+        let editor = self.float(float);
+        editor.set_grammar(map);
+        editor
+    }
+
     pub fn float(&mut self, float: &Float) -> &mut Vim {
         if self.float.as_ref().is_none_or(|(id, _)| *id != float.id()) {
             self.float = Some((float.id(), Vim::default()));

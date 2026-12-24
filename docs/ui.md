@@ -198,7 +198,7 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 - `naive.sessions.create({ parent = id })` opens a child in its parent's prepared directory with the same agent and options. Add `prompt` to send a first message immediately. Add `consume` to require and clear that exact draft in the active parent on creation. With an explicit `cwd`, `parent` only links the sessions and the usual directory and agent options apply.
 - `naive.sessions.promote(id)` detaches a child from its parent.
 - `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
-- `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
+- `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
 - `naive.sessions.revision(id)` returns a number that changes with those turns. A dialog renders in every frame, so compare it before reading and formatting a long conversation again.
 - `naive.sessions.prefetch(id)` schedules a preview after 150 ms in the current dialog. Pass nil to cancel a pending preview.
 - `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
@@ -514,13 +514,14 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 
 | Function | Result |
 |---|---|
-| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor` and `selection_start`. |
+| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). |
 | `naive.windows.split("right")` or `split("down")` | Focus a new live view of the group’s conversation. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
 | `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
 | `naive.windows.close()` | Retire the selected split's ID and expand its sibling. Lua owns the last window of a group. |
+| `naive.windows.set_turn(cursor, selection_start)` | Move to a loaded turn and optionally anchor a selection. Omit the second argument to clear the selection. |
 | `naive.windows.previous_turn()`, `next_turn()`, `select_turn()` | Move the window's turn cursor or toggle its selection origin. Scrolling clears the highlight. |
 
 Request one window operation per callback. A failed callback discards the staged operation. Opening another session, editing a draft and changing window layout are separate actions.
@@ -666,6 +667,85 @@ Return an array of lines with optional clickable spans, or `nil` for no footer. 
 
 Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that moves the agent and its options to the left side of the composer.
 
+### Conversation objects
+
+Try `"ayia` in a conversation, switch sessions with `<leader><leader>` and press `"ap`. The answer goes after the existing draft as editable text. Sending still takes a separate action. Use `P` to prepend. Drafts and conversations share the unnamed register and named registers `"a` through `"z`. In a draft, `p` and `P` put text selections at the cursor. A structured copy such as a turn keeps its append or prepend behavior. Use `<leader>yp` and `<leader>yP` to append or prepend the unnamed register regardless of its contents. To copy a conversation while editing a draft, move focus to it with `Ctrl-k` first.
+
+`yit` or `yy` copies a turn. `yip` copies its prompts, `yia` its assistant messages and `yid` the edit bodies supplied by the backend. `yis` copies all **loaded** turns. Turn and session copies include speaker labels and omit tool output and thinking. A missing object leaves the previous register intact. Registers live in the client until restart. `y` starts a yank, so approvals now use `<leader>ay`.
+
+With `v` or `V`, the window selects whole turns. Use `j` and `k` to extend, `gg` and `G` for the first and last loaded turns, `o` to exchange ends and `y` to copy in conversation order. `Esc` cancels. A printable mapping registered with `naive.keymap.set("x", keys, fn, { scope = "conversation" })` takes priority while the focused conversation has a selection. Other prefixes keep their normal mappings. Use `naive.keymap.del("x", keys, { scope = "conversation" })` to remove it.
+
+### Extending the modal editor
+
+The [Rust parser](../crates/naive-runtime/src/modal/parse.rs) resolves counts, registers, operators, motions and objects using the [default bindings in Lua](../runtime/lua/naive/modal.lua). Each input stream owns its pending keys. The [client](../crates/naive-client/src/modal.rs) defines the modes and selection shapes, and each surface stores its own cursor and anchor. The shared register bank preserves the snapshot supplied by the plugin. A surface defines what its units mean and how to edit them. The [conversation adapter](../runtime/lua/naive/objects.lua) works with loaded turns. Drafts and filters use native text operations for grapheme boundaries, display columns and undo. Filter registers stay private and filters ignore plugin operators.
+
+Add this to `init.lua` to inspect byte counts with `mia` on an answer, `miw` on a word, or `m` on a visual selection. The new conversation object also works with `yif` and `mif`.
+
+```lua
+local modal = require("naive.modal")
+local objects = require("naive.objects")
+objects.object("if", function(turns)
+  local failures = {}
+  for _, turn in ipairs(turns) do
+    if turn.error then failures[#failures + 1] = turn.error end
+  end
+  return table.concat(failures, "\n")
+end, { desc = "Failures" })
+
+modal.operator("m", function(value, name)
+  naive.notify(("%d bytes from %s"):format(#value.text, value.kind))
+end, { default = "it" })
+```
+
+Changing a binding in Lua changes what the engine resolves on the next keystroke. For example, set `modal.text.normal.Z = "line"` and `modal.text.visual.Z = "line"` to toggle line selection with `Z` in a draft. Operators and visual action callbacks can open dialogs and resume with the same snapshot. Range readers and motion functions return synchronously.
+
+The conversation reader receives turns and the session. Return text or nil. Set `all = true` for all loaded turns or `output = true` for tool bodies. Use `objects.resolve("ia")` inside an action to read an object directly.
+
+An operator takes a snapshot and the optional register name. Snapshots carry `kind` and `text`. Conversation copies also include `session`, `uuid`, `root` and inclusive indices `first` and `last`. Draft selections use `character`, `line` or `block` as their kind. A doubled operator uses its `default` object when available, otherwise the current unit. Counts multiply in `2m3w`. Choose a free operator key, since explicit conversation mappings take priority in normal mode. Use `modal.yank(value, name)` to update the unnamed and optional named register and `modal.get(name)` to read one.
+
+#### Visual and operator-pending mappings
+
+Use `naive.keymap.set({"x", "o"}, keys, reader)` to define a range once. In Visual mode (`x`), the range becomes the selection. In operator-pending mode (`o`), the pending operator consumes it directly. For example, add this to `init.lua` to select the next issue number in the draft or all loaded turns in a conversation.
+
+```lua
+naive.keymap.set({ "x", "o" }, "iz", function(ctx)
+  if ctx.scope == "draft" then
+    return ctx.text:find("#%d+", ctx.cursor)
+  end
+  if ctx.scope == "conversation" then return 1, ctx.size end
+end, { desc = "Issue number or loaded conversation" })
+```
+
+Try `viz`, `yiz`, or `miz` with the operator above. Drafts also support `diz` and `ciz`. Return two inclusive one-based indices or nil to leave the selection, text and registers alone. In a draft, indices are byte offsets and the range must contain whole graphemes. In a conversation or plugin list they are turn or row numbers. Keep readers free of side effects because `.` can recompute a range.
+
+The reader receives `scope` (`draft`, `conversation` or `list`), `mode` (`x` or `o`), `cursor`, optional visual `anchor`, `size`, `count`, optional `operator` and `register`, and draft `text` when available. For example, `"a2y3iz` supplies register `a`, operator `y` and count 6. Use `{ scope = "draft" }` or `{ scope = "conversation" }` to restrict a mapping. Unscoped ranges also work on plugin lists.
+
+Use `"o"` alone to register a range only for operators. A standalone `"x"` mapping still runs a [selection callback](#draft-inputs). `"v"` aliases `"x"`. Mappings can be removed independently with `naive.keymap.del("o", "iz")` or together with `naive.keymap.del({"x", "o"}, "iz")`. Removing an override reveals the built-in behavior again.
+
+For a direct draft reader, `modal.text.objects.ix = function(text, cursor, count) return text:find("#%d+", cursor) end` also works. Assign `modal.text.motions.z = modal.text.motions.w` to alias a motion.
+
+#### Indexed plugin views
+
+A plugin can also supply an indexed view entirely in Lua. This example adds `ih` for hunks. The same operator now accepts `mih`, and `vjy` copies two rows to the shared register.
+
+```lua
+local rows = { "first hunk", "second hunk", "third hunk" }
+local cursor, anchor = 1, nil
+local function read(a, b)
+  return { kind = "hunk", text = table.concat(rows, "\n", a, b) }
+end
+local view = modal.new {
+  position = function() return cursor, anchor, #rows end,
+  select = function(i, from) cursor, anchor = i, from end,
+  read = read,
+  objects = { ih = read },
+}
+```
+
+Use `keys = { n = view:keys(naive.ui.close) }` in a [dialog](#build-your-own-dialog) and render the selection from `cursor` and `anchor`. The helper routes printable ASCII keys and Escape. You can also call `view:feed(key)` one character at a time. Each instance keeps its own pending prefix. Use `view:mode()` to inspect `n`, `x` or `o` while rendering. Escape cancels a prefix, then a selection, then calls the close callback.
+
+Positions are one-based. A nil anchor means normal mode. If a single adapter serves multiple windows, return the window ID as a fourth result from `position`. Selecting a named object in Visual mode keeps its reader for the next operator, including after moving either endpoint. Readers receive inclusive indices in source order. Use `motions[key] = function(cursor, count, size) ... end` to add destinations alongside `j`, `k`, `gg` and `G`. Define `put(value, before, count)` for `p`, `P` and `.` to repeat a put. The [Lua tests](../runtime/tests/modal_spec.lua) exercise these callbacks.
+
 ### Draft inputs
 
 The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separate `ui.input` bound to the active session. Press `Esc` to edit the draft in normal mode. Use `Ctrl-k` to move up toward the conversation and `Ctrl-j` to move down toward the draft. Both work while typing. A pending request can occupy a panel in between. Returning to the draft enters normal mode with the cursor preserved.
@@ -680,14 +760,30 @@ Try `/si` followed by `Tab` to start a side question, or `/set model=` to browse
 | `Enter` in insert mode | Submit through the input callback. |
 | `Ctrl-n` in insert mode | Insert a newline when the completion menu is closed. Alt-Enter and Shift-Enter work when the terminal reports the modifier. Pasted newlines never submit. |
 | `o` / `O` | Open a line below or above and start typing. |
-| `h j k l`, `w b e` | Move by character, logical line or word. Try `2w`. |
+| `h j k l`, `w b e` | Move by character, logical line or word. Try `2w`. Use `W B E` to treat punctuation as part of the word. |
 | `0 ^ $`, `gg` / `G` | Move to line start, first nonblank or line end, or jump to the first or last line. |
-| `d c y` | Delete, change or yank. Try `dw`, `ciw`, `d$`, `yy` or `2dd`. |
+| `f F t T`, `;` / `,` | Find a character on the current line, land just before it, or repeat the search forward or backward relative to the previous search. Try `dt,`. |
+| `d c y` | Delete, change or yank. Try `dw`, `ciw`, `d$`, `yy` or `2dd`. Counts multiply in `2d3w`. |
+| `r` / `R` | Replace one character or overwrite as you type until `Esc`. |
+| `X`, `~`, `J` | Delete backwards, toggle case or join the next line. |
 | `x s D C` | Delete or change one character or the rest of the line. |
-| `v` | Start a character selection. Move and use `d`, `c` or `y`. Press `Esc` to cancel. |
+| `v` / `V` | Select characters or whole lines. Swap ends with `o`, use `x`, `d`, `c`, `y`, `r` or `p`, or cancel with `Esc`. |
+| `Ctrl-v` | Select a rectangle by display column across logical lines. Try `Ctrl-v`, `jj`, `I`, type a prefix and press `Esc`. `A` appends on the right edge and `c` replaces the block. A motion leaves multi-line typing. |
+| `.` | Repeat the last local draft edit. Replay stays in the editor and cannot submit a prompt or dispatch a workspace operator. |
+| `iw` / `aw`, `i(` / `a(`, `i"` / `a"` | Select inside or around a word, balanced pair or quote. Try `viw`, `da[`, `ci{` or `yi"`. |
 | `p` / `P`, `u` / `Ctrl-r` | Put after or before the cursor, undo or redo. |
 
-This is a subset of Vim. The cursor, yank register and undo history are local to a session in this client. Replacing or clearing the draft externally resets editing history. Local motions take priority over global character mappings. The configured leader still opens workspace mappings.
+This is a subset of Vim. The cursor, undo history and last local edit belong to each draft. Replacing or clearing the draft externally resets editing history. Local motions take priority over global character mappings. The configured leader still opens workspace mappings.
+
+Visual mappings use `"x"` or `"v"`. Both spellings work because Naive has no separate Select mode. A plain `x` keystroke deletes a character or the current selection. Bind printable sequences in `init.lua` to act on the selected text, including the original line breaks. A block passes its rows joined by newlines. The callback runs after leaving Visual mode.
+
+```lua
+naive.keymap.set("x", "gx", function(text, kind)
+  naive.notify(("%s selection, %d bytes"):format(kind, #text))
+end, { scope = "draft" })
+```
+
+The draft passes `"character"`, `"line"` or `"block"` as the second argument. Set `scope = "conversation"` to work with selected turns through `naive.windows.current()` instead. Omit the scope to include all three surfaces. Conversations and plugin lists call the function without arguments. Remove a draft mapping with `naive.keymap.del("x", "gx", { scope = "draft" })`. A dialog can opt into the same mappings through `view:keys()`. Filter fields and terminals keep their own input handling.
 
 For a minimal modal composer, put the following in `init.lua`.
 
@@ -716,7 +812,7 @@ require("naive.defaults").setup {
 - A `footer(width)` function reserves one row below the draft. It receives the available width in cells after borders and padding. Return a table with optional `left` and `right` fields, each a string or array of spans. The left side takes priority when the two overlap. The bundled composer shows options on the right and skips agent details already visible in the status line. When space is tight, it drops fields from the left to keep permissions visible.
 - `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
-- `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
+- `naive.sessions.set_draft(id, text, opts?)` replaces the active session's draft and schedules persistence. Pass `{ undo = true }` for a single undoable edit in a modal input, such as a structured put or a command completion. By default, replacing the text resets undo history. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
 - A modal input can supply a read-only `complete(text)` callback. Return a list of suggestions with replacement `text`, an optional `label` and optional `detail`. Suggestions appear in insert mode at the end of the draft. Accepting one replaces the entire draft in a single undo step. Return `nil` or an empty list to hide the menu.
 - A draft's `on_submit` can return `"consume"` after handling a local command. This clears the originating draft before applying the command's requests, even when the command opens a picker or switches sessions. A callback error leaves the draft in place.
 - In `init.lua` or an action callback, use `naive.keymap.set("i", "jk", "<Esc>")` to leave insert mode in any modal draft. The action can also be a Lua function, for example `naive.keymap.set("i", ";;", require("naive.pickers").projects)`. Only printable sequences are supported. A partial match waits up to `naive.g.insert_timeout` milliseconds (default 300) for each next key. Unmatched characters become draft text. Pasting bypasses mappings. Remove a mapping with `naive.keymap.del("i", "jk")`. Normal mappings, dialogs, plain fields and terminals are independent.

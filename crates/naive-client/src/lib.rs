@@ -1,6 +1,7 @@
 //! Modal client state shared by frontends. Commands are independent of input devices.
 mod float;
 mod keymap;
+pub mod modal;
 mod panels;
 mod process;
 mod state;
@@ -8,6 +9,7 @@ mod terminals;
 mod windows;
 pub use float::{Float, FloatAction, FloatId, KeyMatch, key_name, parse_keys, project_name};
 pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
+pub use modal::{Modal, ModalAction, TextSelection};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
@@ -22,7 +24,7 @@ pub use naive_core::{
     Status, Submission, Summary, Turn, Uuid,
 };
 use naive_core::{Record, Workspace};
-use std::{collections::HashMap, path::PathBuf};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
 pub enum SessionStart {
     Connect,
@@ -95,6 +97,7 @@ pub enum InputAction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    ModalError(String),
     ToggleTerminal,
     EnterTerminal(WindowId),
     Quit,
@@ -104,6 +107,7 @@ pub enum Command {
     Float(FloatId, FloatAction),
     Callback(usize),
     TranscriptAction(SessionId, std::sync::Arc<str>),
+    Modal(ModalAction, Option<TextSelection>),
     Focus(SessionId),
     Prefetch(SessionId),
     FillHistory {
@@ -177,6 +181,7 @@ pub enum UiEvent {
     Projects,
     NewSession,
     Callback(usize),
+    Modal(ModalAction, Option<TextSelection>),
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
     Process(u64, ProcessEvent),
@@ -250,8 +255,24 @@ pub struct Update {
     pub persist: bool,
 }
 
+pub const UNDO_LIMIT: usize = 100;
+
+// Plugin actions can run before the editor sees the next frame.
+struct DraftEdits {
+    revision: u64,
+    before: Vec<String>,
+    after: String,
+}
+
+impl DraftEdits {
+    fn matches(&self, session: &Session) -> bool {
+        self.revision == session.draft_revision() && self.after == session.draft
+    }
+}
+
 #[derive(Default)]
 pub struct App {
+    draft_edits: RefCell<HashMap<SessionId, DraftEdits>>,
     pub keymap: Keymap,
     pub title_model: Option<String>,
     mode: Mode,
@@ -301,6 +322,12 @@ pub struct App {
 impl App {
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    pub fn visual_selection(&self) -> bool {
+        self.panels
+            .window(self.panel())
+            .is_some_and(|view| view.selection.is_some())
     }
 
     pub fn panel(&self) -> PanelId {
@@ -1277,6 +1304,44 @@ impl App {
         Effect::None
     }
 
+    /// Keep undo boundaries for plugin edits without treating external replacements as typing.
+    pub fn edit_draft(&mut self, session: SessionId, text: String) -> Effect {
+        let Some(current) = self.workspace.get(session) else {
+            return self.dispatch(Command::SetDraft { session, text });
+        };
+        let mut before = self.take_draft_edits(current);
+        let previous = current.draft.clone();
+        let effect = self.dispatch(Command::SetDraft { session, text });
+        let current = self.workspace.get(session).unwrap();
+        if current.draft != previous {
+            if before.len() == UNDO_LIMIT {
+                before.remove(0);
+            }
+            before.push(previous);
+        }
+        if !before.is_empty() {
+            self.draft_edits.get_mut().insert(
+                session,
+                DraftEdits {
+                    revision: current.draft_revision(),
+                    before,
+                    after: current.draft.clone(),
+                },
+            );
+        }
+        effect
+    }
+
+    /// Only the editor for this exact revision may consume the pending undo history.
+    pub fn take_draft_edits(&self, session: &Session) -> Vec<String> {
+        self.draft_edits
+            .borrow_mut()
+            .remove(&session.id)
+            .filter(|edits| edits.matches(session))
+            .map(|edits| edits.before)
+            .unwrap_or_default()
+    }
+
     pub fn dispatch(&mut self, command: Command) -> Effect {
         if !matches!(command, Command::Prefetch(_) | Command::FillHistory { .. }) {
             self.notice = None;
@@ -1358,6 +1423,8 @@ impl App {
             Command::Pick => return Effect::Ui(UiEvent::Projects),
             Command::NewSession => return Effect::Ui(UiEvent::NewSession),
             Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
+            Command::ModalError(error) => self.notice = Some(error),
+            Command::Modal(cmd, text) => return Effect::Ui(UiEvent::Modal(cmd, text)),
             Command::Focus(id) => return self.focus(id),
             Command::FillHistory {
                 session,
@@ -1601,6 +1668,37 @@ fn dismiss(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_draft_edits_survive_a_focus_change_and_are_consumed_once() {
+        let mut app = App::default();
+        app.open("/a".into());
+        let id = app.current().unwrap().id;
+        for text in ["a", "ab", "ab", "abc"] {
+            app.edit_draft(id, text.into());
+        }
+        app.open("/b".into());
+        assert!(app.take_draft_edits(app.current().unwrap()).is_empty());
+        app.dispatch(Command::Focus(id));
+        let current = app.current().unwrap();
+        assert_eq!(app.take_draft_edits(current), ["", "a", "ab"]);
+        assert!(app.take_draft_edits(current).is_empty());
+    }
+
+    #[test]
+    fn external_replacement_invalidates_pending_edits_even_if_the_text_returns() {
+        let mut app = App::default();
+        app.open("/a".into());
+        let session = app.current().unwrap().id;
+        app.edit_draft(session, "target".into());
+        for text in ["other", "target"] {
+            app.dispatch(Command::SetDraft {
+                session,
+                text: text.into(),
+            });
+        }
+        assert!(app.take_draft_edits(app.current().unwrap()).is_empty());
+    }
 
     #[test]
     fn switching_focus_keeps_each_draft_and_reuses_the_original_session() {

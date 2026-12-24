@@ -485,6 +485,7 @@ impl Tui {
             if let Some(float) = app.float() {
                 let dialog = self.hits.dialog.as_ref();
                 match float::event(
+                    &app.keymap,
                     float,
                     dialog,
                     &mut self.float_keys,

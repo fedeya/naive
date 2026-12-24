@@ -191,7 +191,7 @@ Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the
 
 Several questions in a row work the same way. The Claude Code adapter opens the next one from its `respond` handler and answers the agent after the last.
 
-The default `y` and `n` keys select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
+The default `<leader>ay` and `n` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 
 ### Processes
 

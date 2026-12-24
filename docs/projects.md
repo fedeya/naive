@@ -150,7 +150,7 @@ A source is a function, so it can also prepare a directory without Git. It recei
 
 ## Modal navigation
 
-The two editing modes are normal and insert. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
+Use normal mode to navigate, visual mode to select and insert mode to type. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
 
 | Normal mode | Default action | Result |
 |---|---|---|
@@ -176,7 +176,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `G` | `transcript.follow` | Follow new output. |
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
-| `y` or `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
+| `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |
 | `n` or `<leader>an` | `naive.requests.decline` | Decline the first request if it offers that action. |
 | `<leader>ag` | `pickers.agent` | Choose the agent for a session without a conversation. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |

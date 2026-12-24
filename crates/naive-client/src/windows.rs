@@ -24,6 +24,10 @@ pub enum WindowAction {
     PreviousTurn,
     NextTurn,
     SelectTurn,
+    SetTurn {
+        cursor: usize,
+        selection: Option<usize>,
+    },
 }
 
 pub struct ViewState {
@@ -57,13 +61,17 @@ impl ViewState {
     }
 
     fn navigate(&mut self, action: WindowAction, last: usize) {
-        self.block = None;
         let current = self
             .cursor
-            .or(self.anchor.map(|a| a.turn))
+            .or(self.block.or(self.anchor).map(|a| a.turn))
             .unwrap_or(last)
             .min(last);
+        self.block = None;
         let turn = match action {
+            WindowAction::SetTurn { cursor, selection } => {
+                self.selection = selection;
+                cursor
+            }
             WindowAction::PreviousTurn => current.saturating_sub(1),
             WindowAction::NextTurn => (current + 1).min(last),
             WindowAction::SelectTurn => {
@@ -548,7 +556,7 @@ impl App {
         let terminal = matches!(group.root, ResourceId::Terminal(_));
         let mut target = id;
         match action {
-            PreviousTurn | NextTurn | SelectTurn => {
+            PreviousTurn | NextTurn | SelectTurn | SetTurn { .. } => {
                 let session = self.active.ok_or("Open a session first")?;
                 if self.panels.window(id).unwrap().resource != ResourceId::Conversation(session) {
                     return Err("Focus a conversation window first");
@@ -558,6 +566,11 @@ impl App {
                     .get(session)
                     .and_then(|s| s.turns.len().checked_sub(1))
                     .ok_or("No turns yet")?;
+                if let SetTurn { cursor, selection } = action
+                    && (cursor > last || selection.is_some_and(|i| i > last))
+                {
+                    return Err("Turn outside loaded history");
+                }
                 self.panels.window_mut(id).unwrap().navigate(action, last);
             }
             SplitRight | SplitDown => {

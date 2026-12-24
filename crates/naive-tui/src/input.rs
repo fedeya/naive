@@ -219,7 +219,7 @@ fn key_command(
         && let Char(ch) = key.code
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
     {
-        return binding(pending.push(&app.keymap, ch)?);
+        return pending.push_for(app, ch, binding);
     }
     if key.code == Esc && !pending.prefix().is_empty() {
         pending.clear();
@@ -227,6 +227,9 @@ fn key_command(
     }
     pending.clear();
     if key.code == Esc {
+        if app.mode() == Mode::Normal && app.visual_selection() && app.keymap.modal.is_some() {
+            return pending.push_for(app, '\x1b', binding);
+        }
         return Some(Command::Normal);
     }
     match (app.mode(), key.code) {

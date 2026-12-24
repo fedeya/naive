@@ -372,7 +372,7 @@ fn workspace(
     editors.prune(app);
     let mut status = None;
     let mut has_header = false;
-    let mut visual = false;
+    let mut visual = app.visual_selection().then_some(" VISUAL ");
     let mut conversations = Vec::new();
     for pane in panes {
         let id = pane.id;
@@ -412,7 +412,7 @@ fn workspace(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                let inner = input_area(palette, frame, app, id, area, &view, false);
+                let inner = input_area(palette, frame, app, id, area, &view, None);
                 field(
                     palette,
                     frame,
@@ -428,8 +428,8 @@ fn workspace(
             crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
         } else if let Some(panel) = app.panels.get(id) {
             if let Some(view) = &pane.input {
-                if view.vim && id == app.panel() && app.mode() == Mode::Normal {
-                    visual = editors.vim(app).is_some_and(|editor| editor.visual());
+                if view.vim && id == app.panel() {
+                    visual = editors.vim(app).and_then(|editor| editor.mode_label());
                 }
                 let inner = input_area(palette, frame, app, id, area, view, visual);
                 if view.vim {
@@ -603,7 +603,7 @@ fn input_area(
     id: PanelId,
     area: Rect,
     view: &InputView,
-    visual: bool,
+    visual: Option<&'static str>,
 ) -> Rect {
     let focused = app.panel() == id;
     // Keep the margin in the pane bounds so directional navigation crosses it.
@@ -719,12 +719,16 @@ fn field(
     }
 }
 
-fn mode_style(palette: &Palette, mode: Mode, visual: bool) -> (&'static str, Color) {
-    match mode {
-        Mode::Normal if visual => (" VISUAL ", palette.fg("visual")),
-        Mode::Normal => (" NORMAL ", palette.fg("normal")),
-        Mode::Insert => (" INSERT ", palette.fg("insert")),
-        Mode::Terminal => (" TERMINAL ", palette.fg("terminal")),
+fn mode_style(
+    palette: &Palette,
+    mode: Mode,
+    visual: Option<&'static str>,
+) -> (&'static str, Color) {
+    match (mode, visual) {
+        (Mode::Normal, Some(label)) => (label, palette.fg("visual")),
+        (Mode::Normal, None) => (" NORMAL ", palette.fg("normal")),
+        (Mode::Insert, label) => (label.unwrap_or(" INSERT "), palette.fg("insert")),
+        (Mode::Terminal, _) => (" TERMINAL ", palette.fg("terminal")),
     }
 }
 
@@ -820,7 +824,7 @@ fn status_line(
     frame: &mut Frame,
     app: &App,
     area: Rect,
-    visual: bool,
+    visual: Option<&'static str>,
     has_header: bool,
     position: Option<String>,
 ) -> Option<Rect> {
@@ -910,6 +914,7 @@ pub(super) mod tests {
         let Some(Binding::Callback(id)) = keys.push(&config.keymap, 'P') else {
             panic!("missing mapping")
         };
+        app.keymap = config.keymap;
         let open = naive_client::Msg::Command(Command::Callback(id));
         config.runtime.update(app, open);
         config.runtime
@@ -925,9 +930,14 @@ pub(super) mod tests {
         event: Event,
     ) {
         let float = app.float().expect("an open dialog");
-        if let crate::float::Reply::Command(command) =
-            crate::float::event(float, hits.dialog.as_ref(), keys, editors, &event)
-        {
+        if let crate::float::Reply::Command(command) = crate::float::event(
+            &app.keymap,
+            float,
+            hits.dialog.as_ref(),
+            keys,
+            editors,
+            &event,
+        ) {
             runtime.update(app, naive_client::Msg::Command(command));
         }
     }
@@ -1559,8 +1569,14 @@ pub(super) mod tests {
             assert_eq!(preview.overlay.unwrap().bottom(), height - 1);
             match width {
                 110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
-                54 => assert!(text.contains("+ Windows") && text.contains("… p r s t u z")),
-                _ => assert!(text.contains("+ Agent") && text.contains("… g w b c d e l n o")),
+                54 => assert!(
+                    text.contains("+ Windows") && text.contains("… o p r s t u z"),
+                    "{text}"
+                ),
+                _ => assert!(
+                    text.contains("+ Agent") && text.contains("… g w y b c d e l n"),
+                    "{text}"
+                ),
             }
             let (nested, text) = screen(" w");
             assert_eq!(nested.panels, base.panels);
@@ -1731,6 +1747,10 @@ pub(super) mod tests {
         send(&mut app, "ddpA2\x1bo");
         let text = &app.float().unwrap().text;
         assert!(!text.contains('\n') && text.ends_with('2'), "{text:?}");
+        send(&mut app, "cc🍊test\x1bVyp");
+        assert_eq!(app.float().unwrap().text, "🍊test🍊test");
+        send(&mut app, "ddp");
+        assert_eq!(app.float().unwrap().text, "🍊test🍊test");
         send(&mut app, "ddggjj\r");
         assert_eq!(app.notice(), Some("chose Item 3"));
     }

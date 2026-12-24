@@ -45,7 +45,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
     (runtime, app, key)
 }
 
-fn conversation(n: usize) -> ConversationRef {
+pub(super) fn conversation(n: usize) -> ConversationRef {
     ConversationRef {
         provider: "".into(),
         native_id: n.to_string(),

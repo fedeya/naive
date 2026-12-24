@@ -220,3 +220,34 @@ fn assistant_image_links_render_inside_and_outside_the_project() {
         ],
     );
 }
+
+fn modal_scenario(name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/tests/headless");
+    let config = root.join(format!("{name}_config.lua"));
+    let scenario = root.join(format!("{name}.lua"));
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "run",
+            scenario.to_str().unwrap(),
+        ],
+    );
+}
+
+#[test]
+fn visual_draft_mappings_receive_the_selected_graphemes_and_shape() {
+    modal_scenario("visual");
+}
+
+#[test]
+fn modal_plugins_share_operators_and_registers_across_surfaces() {
+    modal_scenario("operators");
+}
+
+#[test]
+fn shared_visual_and_operator_mappings_resolve_ranges_on_the_focused_surface() {
+    modal_scenario("ranges");
+}

@@ -1,6 +1,9 @@
 //! Character sequences and single Ctrl chords. Only complete mappings resolve to actions.
 //! The frontend supplies the targets from its last presented frame.
-use crate::Direction;
+use crate::{Command, Direction};
+use std::rc::Rc;
+
+use crate::modal::{self, Modal, Mode, Op, Surface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
@@ -94,6 +97,7 @@ pub enum InsertAction {
 
 #[derive(Clone)]
 pub struct Keymap {
+    pub modal: Option<Rc<dyn Modal>>,
     pub insert_timeout: std::time::Duration,
     insert: Vec<(String, InsertAction)>,
     /// Control chord that starts a global sequence in any input mode.
@@ -113,6 +117,7 @@ impl Keymap {
 
     pub fn new(leader: char) -> Self {
         let mut map = Self {
+            modal: None,
             insert_timeout: std::time::Duration::from_millis(Self::DEFAULT_INSERT_TIMEOUT_MS),
             insert: Vec::new(),
             prefix: Some('a'),
@@ -315,6 +320,7 @@ impl Keymap {
 pub struct PendingKeys {
     sequence: String,
     global: bool,
+    modal: bool,
 }
 
 impl PendingKeys {
@@ -334,7 +340,50 @@ impl PendingKeys {
 
     pub fn clear(&mut self) {
         self.global = false;
+        self.modal = false;
         self.sequence.clear();
+    }
+
+    /// Choose a resolver once per prefix. A miss cannot fall through and
+    /// accidentally run an unrelated binding on the final character.
+    pub fn push_for(
+        &mut self,
+        app: &crate::App,
+        ch: char,
+        binding: impl FnOnce(Binding) -> Option<Command>,
+    ) -> Option<Command> {
+        let map = &app.keymap;
+        let selecting = app.visual_selection();
+        if self.sequence.is_empty() {
+            let explicit = map.bindings.iter().any(|m| {
+                m.keys
+                    .sequence(false)
+                    .is_some_and(|keys| keys.starts_with(ch))
+            });
+            self.modal = (selecting || (!explicit && ch != map.leader())) && map.modal.is_some();
+        }
+        if self.modal {
+            let engine = map.modal.as_ref()?;
+            let result = modal::feed(&mut self.sequence, ch, |keys| {
+                engine.parse(Surface::Workspace, keys, Mode::indexed(selecting))
+            });
+            match result {
+                Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => return None,
+                Ok(Some(cmd)) => {
+                    self.clear();
+                    if cmd.action == Op::Cancel {
+                        return Some(Command::Normal);
+                    }
+                    return Some(Command::Modal(cmd, None));
+                }
+                Err(error) => {
+                    self.clear();
+                    return Some(Command::ModalError(error));
+                }
+                Ok(None) => self.clear(),
+            }
+        }
+        binding(self.push(map, ch)?)
     }
 
     pub fn push(&mut self, keymap: &Keymap, ch: char) -> Option<Binding> {
