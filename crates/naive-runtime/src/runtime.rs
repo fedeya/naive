@@ -28,6 +28,13 @@ struct ProcessCallbacks {
     exit: Option<Function>,
 }
 
+struct HistoryLoad {
+    session: SessionId,
+    done: Function,
+    /// For pagination, only a new history page counts as progress.
+    older_revision: Option<u64>,
+}
+
 struct Timer {
     due: Instant,
     callback: Function,
@@ -54,7 +61,7 @@ pub struct Runtime {
     /// Requests from callbacks that ran after an update with its own effect.
     deferred: VecDeque<Effect>,
     /// Callbacks waiting for a conversation to load.
-    loads: Vec<(SessionId, Function, bool)>,
+    loads: Vec<HistoryLoad>,
     submissions: Vec<submission::Pending>,
 }
 
@@ -559,7 +566,7 @@ impl Runtime {
                 }
                 // One at a time, because each callback can request an effect.
                 Effect::None => match self.loaded(app) {
-                    Some(done) => (self.call(app, done, ()), true),
+                    Some(result) => (result, true),
                     None => match self.deferred.pop_front() {
                         Some(effect) => {
                             update.effect = effect;
@@ -615,20 +622,25 @@ impl Runtime {
         self.call(app, callback, (id.index() + 1, project))
     }
 
-    /// The next callback whose conversation finished loading, or could not.
-    fn loaded(&mut self, app: &App) -> Option<Function> {
-        let settled = |(id, _, older): &(SessionId, Function, bool)| {
-            let session = app.sessions().get(id.index());
-            session.is_none_or(|s| {
-                if *older {
-                    !s.loading_older
-                } else {
-                    s.history != History::Loading
-                }
-            })
-        };
-        let index = self.loads.iter().position(settled)?;
-        Some(self.loads.remove(index).1)
+    /// Resume one history reader at a time. Each callback can request another page.
+    fn loaded(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
+        let index = self.loads.iter().position(|load| {
+            let session = &app.sessions()[load.session.index()];
+            if load.older_revision.is_some() {
+                !session.loading_older
+            } else {
+                session.history != History::Loading
+            }
+        })?;
+        let load = self.loads.remove(index);
+        Some(match load.older_revision {
+            Some(before) => {
+                let session = &app.sessions()[load.session.index()];
+                let changed = session.history_revision != before && !session.older_failed;
+                self.call(app, load.done, (changed, session.has_older()))
+            }
+            None => self.call(app, load.done, ()),
+        })
     }
 
     fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
@@ -1151,7 +1163,12 @@ impl Runtime {
             }
             None => match load {
                 Some((session, done, older)) => {
-                    self.loads.push((session, done, older.is_some()));
+                    self.loads.push(HistoryLoad {
+                        session,
+                        done,
+                        older_revision: older
+                            .map(|_| app.sessions()[session.index()].history_revision),
+                    });
                     if matches!(effect, Effect::None) {
                         match older {
                             Some(limit) => app.load_older(session, limit),

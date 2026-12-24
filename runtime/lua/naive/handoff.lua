@@ -19,24 +19,26 @@ group:on("session.agent_label", function(event)
 end, { desc = "Show how the selected agent will continue" })
 
 local function recent_turns(session, count)
-  local id, limit = session.id, count + 1
+  local id, limit, more = session.id, count + 1, session.has_older
   while true do
     local turns = assert(naive.sessions.turns(id, { last = limit, items = 1000 }))
     local recent = {}
     for i = #turns, 1, -1 do
       local turn = turns[i]
       if turn.accepted then table.insert(recent, 1, turn) end
-      if #recent == count then return recent, turn.index > 1 or session.has_older end
+      if #recent == count then return recent, turn.index > 1 or more end
     end
     local missing = count - #recent
     if not turns[1] or turns[1].index == 1 then
-      if not session.has_older or session.older_failed then return recent, session.has_older end
-      if not naive.sessions.load_older(id, missing) then return recent, true end
-      for _, item in ipairs(naive.sessions.list()) do
-        if item.id == id then session = item break end
-      end
+      if not more or session.older_failed then return recent, more end
+      local changed, remaining = naive.sessions.load_older(id, missing)
+      if not changed then return recent, more end
+      more = remaining
+      limit = limit + missing
+    else
+      -- Some loaded turns may have failed before acknowledgement.
+      limit = math.min(limit * 2, turns[#turns].index)
     end
-    limit = limit + missing
   end
 end
 

@@ -1392,7 +1392,8 @@ fn submit_listeners_can_wait_for_history_and_a_timer_without_following_focus() {
 fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() {
     for result in [
         "event.cancelled = true",
-        "error('no context')",
+        "naive.system({'unused'}, {}, function() end) error('no context')",
+        "coroutine.yield()",
         "event.resume = true",
     ] {
         let mut rt = parse(&format!(
@@ -1412,6 +1413,7 @@ fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() 
         app.open("/project".into());
         assert_eq!(composer(&mut rt, &mut app, "draft"), Effect::None);
         assert_eq!(rt.update(&mut app, Msg::Timer).effect, Effect::None);
+        assert!(rt.process_requests().is_empty());
         let session = app.current().unwrap();
         assert!(session.active_turn().is_none());
         assert_eq!(session.draft, "draft");

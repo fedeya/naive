@@ -319,11 +319,10 @@ end
 ---@param id Naive.SessionId
 ---@param limit integer
 ---@return boolean changed
+---@return boolean has_older
 function naive.sessions.load_older(id, limit)
   assert(math.type(limit) == "integer" and limit > 0, "expected a positive page size")
-  local revision = naive.sessions.revision(id)
-  tasks.wait(function(done) request("load", { id = id, older = limit, done = done }) end)
-  return naive.sessions.revision(id) ~= revision
+  return tasks.wait(function(done) request("load", { id = session_id(id), older = limit, done = done }) end)
 end
 
 ---@param id Naive.SessionId?
@@ -519,14 +518,18 @@ naive.emit = events.emit
 naive.dispatch = events.dispatch
 
 function hooks.before_submit(event, state)
-  state.task = tasks.spawn(function()
-    local ok, err = pcall(events.dispatch, "session.before_submit", event)
-    if not ok then state.error = tostring(err) end
-    state.done = true
-  end)
+  state.task = tasks.spawn(function() naive.dispatch("session.before_submit", event) end)
+  local ok, err = pcall(state.task.join, state.task)
+  state.done = true
+  if not ok and not state.cancelled then
+    state.error = tostring(err)
+    -- Fail the host action too, so invoke discards any requests staged on this resume.
+    error(err, 0)
+  end
 end
 
 function hooks.cancel_submit(state)
+  state.cancelled = true
   state.task:cancel()
 end
 
