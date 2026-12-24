@@ -55,16 +55,20 @@ t.describe("Terminal tabs", function()
     t.eq(original, t.tab(app))
   end)
 
-  t.it("keeps old custom terminal layouts working through Lua", function(app)
+  t.it("passes the selected group to custom terminal layouts", function(app)
     local ui = require("naive.ui")
-    local layout = ui.column { { kind = "tab" } }
-    ui.terminal_tab = function() return layout end
+    ui.terminal_tab = function(ctx, group)
+      t.eq("windows", group.kind)
+      assert(group.resource == ctx.windows[group.key])
+      return ui.column { ui.text({ "Shell" }, { height = 1 }), group }
+    end
     app:open("/alpha")
-    app:terminal_tab()
-    assert(app:panes(100, 24)[1].focused)
-    app:terminal_tab()
-    assert(app:panes(100, 24)[1].focused)
-    t.eq("tab", layout[1].kind)
+    for _ = 1, 2 do
+      app:terminal_tab()
+      local panes = app:panes(100, 24)
+      assert(panes[2].focused)
+      t.eq(23, panes[2].bounds.height)
+    end
   end)
 
   t.it("places tabs below the header and keeps the sidebar in place", function(app)
@@ -143,7 +147,7 @@ t.it("lets a plugin show a keyed window from ordinary styled text", function(app
       ui.stack {
         active = visible and 2 or 1,
         root(ctx),
-        ui.window { key = key, resource = ctx.windows[key] },
+        ui.windows { key = key, resource = ctx.windows[key] },
       },
     }
   end)

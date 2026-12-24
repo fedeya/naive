@@ -216,13 +216,13 @@ impl Scene {
             let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
-                Leaf::Window {
+                Leaf::Windows {
                     resource,
                     key,
                     title,
                     follow,
                     render,
-                    compose,
+                    projection,
                 } => {
                     let windows = match resource {
                         ResourceId::Conversation(session) => {
@@ -240,7 +240,7 @@ impl Scene {
                             return Err(Error::runtime("Use ui.input for a draft"));
                         }
                     };
-                    let views = if let Some(callback) = compose {
+                    let views = if let Some(callback) = render {
                         let visible = lua.create_table()?;
                         for &(id, area) in &windows {
                             let win = lua.create_table()?;
@@ -254,7 +254,10 @@ impl Scene {
                             win.set("height", area.height)?;
                             visible.raw_push(win)?;
                         }
-                        Some(callback.call::<Table>(visible)?)
+                        Some(
+                            ui.get::<Function>("_render_windows")?
+                                .call::<Table>((callback, visible))?,
+                        )
                     } else {
                         None
                     };
@@ -266,11 +269,11 @@ impl Scene {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
                         let Some(ref views) = views else {
-                            layout.push((Leaf::Mounted(id, render.clone()), area));
+                            layout.push((Leaf::Mounted(id, projection.clone()), area));
                             continue;
                         };
                         let node = views.raw_get(index + 1)?;
-                        let children = layout_window(app, node, &mut seen, id, area, &render)?;
+                        let children = layout_window(app, node, &mut seen, id, area, &projection)?;
                         layout.extend(children.into_iter().rev());
                     }
                     continue;
@@ -1049,13 +1052,13 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 enum Leaf {
     Mounted(PanelId, Option<Function>),
     Surface(u64),
-    Window {
+    Windows {
         resource: ResourceId,
         key: String,
         title: String,
         follow: Option<bool>,
-        compose: Option<Function>,
         render: Option<Function>,
+        projection: Option<Function>,
     },
     List(Box<ListSpec>),
     Text {
@@ -1085,7 +1088,7 @@ fn layout_window(
                 *child = Leaf::Mounted(id, render.clone());
                 mounted = true;
             }
-            Leaf::Window { .. } | Leaf::Surface(_) => {
+            Leaf::Windows { .. } | Leaf::Surface(_) => {
                 return Err(Error::runtime(
                     "A split cannot mount another window or surface",
                 ));
@@ -1141,7 +1144,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
             }
         }
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
-        "list" | "text" | "input" | "window" | "windows" => {
+        "list" | "text" | "input" | "windows" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -1161,10 +1164,10 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 })
                 .replace(char::is_control, " ");
             View::Leaf(match kind.as_str() {
-                "window" | "windows" => {
+                "windows" => {
                     let resource = node.get::<AnyUserData>("resource")?;
                     let resource = resource.borrow::<Resource>()?.0;
-                    Leaf::Window {
+                    Leaf::Windows {
                         resource,
                         key,
                         title: if title.is_empty() {
@@ -1177,8 +1180,8 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                             title
                         },
                         follow: node.get("follow")?,
-                        compose: node.get("compose")?,
                         render: node.get("render")?,
+                        projection: node.get("projection")?,
                     }
                 }
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),

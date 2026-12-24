@@ -1439,8 +1439,8 @@ fn equal_splits_project_independently_and_reordered_items_keep_their_identity() 
           transcript = function(ctx)
             if not ctx.session then return nil end
             return ui.row {
-              ui.window {key = "summary", resource = ctx.session.conversation, render = custom},
-              ui.window {key = "full", resource = ctx.session.conversation},
+              ui.windows {key = "summary", resource = ctx.session.conversation, projection = custom},
+              ui.windows {key = "full", resource = ctx.session.conversation},
             }
           end,
         }

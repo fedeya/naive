@@ -13,7 +13,7 @@ function ui.root(render)
   root = render
 end
 
----@param kind "row"|"column"|"list"|"input"|"window"|"frame"|"field"|"image"
+---@param kind "row"|"column"|"list"|"input"|"windows"|"frame"|"field"|"image"
 ---@return fun(spec: table): Naive.Node
 local function constructor(kind)
   return function(spec)
@@ -31,32 +31,24 @@ function ui.input(spec)
   if type(spec) == "string" then return require("naive.ui.prompt")(spec) end
   return input(spec)
 end
-ui.window = constructor("window")
+
+ui.windows = constructor("windows")
+ui.frame = constructor("frame")
+ui.field = constructor("field")
+ui.image = constructor("image")
 
 local function view(win)
   return ui.surface(win.id)
 end
 
----@param spec Naive.WindowsSpec
----@return Naive.Node
-function ui.windows(spec)
-  local render = assert(spec.render, "ui.windows requires a render callback")
-  return {
-    kind = "windows", key = spec.key, resource = spec.resource, title = spec.title,
-    width = spec.width, height = spec.height, follow = spec.follow,
-    render = spec.projection,
-    compose = function(visible)
-      for _, win in ipairs(visible) do win.view = view end
-      local nodes = {}
-      for i, win in ipairs(visible) do nodes[i] = render(win, visible) end
-      return nodes
-    end,
-  }
+---@param render Naive.WindowRenderer
+---@param visible Naive.WindowLeaf[]
+function ui._render_windows(render, visible)
+  for _, win in ipairs(visible) do win.view = view end
+  local nodes = {}
+  for i, win in ipairs(visible) do nodes[i] = render(win, visible) end
+  return nodes
 end
-
-ui.frame = constructor("frame")
-ui.field = constructor("field")
-ui.image = constructor("image")
 
 ---@param item Naive.TranscriptItem
 ---@return Naive.Node

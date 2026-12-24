@@ -19,43 +19,33 @@ end
 ---@return Naive.Node
 return function(ctx, components, window)
   local header = components.header and components.header(ctx)
-  local transcript = not window and components.transcript and components.transcript(ctx)
-  local chat = transcript and transcript.kind == "window" and ctx.session
-    and transcript.resource == ctx.session.conversation
-  local custom = transcript and transcript.kind == "windows"
-  local split = (chat or custom) and ctx.splits[transcript.key]
-  local status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
+  local draft, split, status
+
+  -- The group calls this after the outer layout has reserved the status row.
+  ---@type Naive.WindowRenderer
+  local function render(win, visible)
+    if not ctx.session or win.resource ~= ctx.session.conversation then return win:view() end
+    draft = draft or draft_window(visible, win.resource, ctx.last_conversation)
+    if win ~= draft then return win:view() end
+
+    local pane = split and setmetatable({ width = win.width, height = win.height }, { __index = ctx }) or ctx
+    local controls
+    if split and win.height >= 8 and components.agent_status then controls = components.agent_status(pane) end
+    local rows = { win:view() }
+    if components.queued then rows[#rows + 1] = components.queued(pane) end
+    if components.requests then rows[#rows + 1] = components.requests(pane) end
+    if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
+    rows[#rows + 1] = controls
+    return ui.column(rows)
+  end
+
+  local content = window or (components.transcript and components.transcript(ctx, render))
+  split = content and content.kind == "windows" and ctx.splits[content.key]
+  status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
   local height = ctx.height - (header and header.height or 0) - (status and status.height or 0)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
-  if window or custom then
-    main[1] = window or transcript
-  elseif chat then
-    local draft
-    main[1] = ui.windows {
-      key = transcript.key, resource = transcript.resource, title = transcript.title,
-      width = transcript.width, height = transcript.height, follow = transcript.follow,
-      projection = transcript.render,
-      render = function(win, visible)
-        if win.resource ~= transcript.resource then return win:view() end
-        draft = draft or draft_window(visible, transcript.resource, ctx.last_conversation)
-        if win ~= draft then return win:view() end
-        local pane = split and setmetatable({ width = win.width, height = win.height }, { __index = ctx }) or ctx
-        local controls
-        if split and win.height >= 8 and components.agent_status then controls = components.agent_status(pane) end
-        local rows = { win:view() }
-        if components.queued then rows[#rows + 1] = components.queued(pane) end
-        if components.requests then rows[#rows + 1] = components.requests(pane) end
-        if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
-        rows[#rows + 1] = controls
-        return ui.column(rows)
-      end,
-    }
-  else
-    if transcript then main[1] = transcript end
-    if components.requests then main[#main + 1] = components.requests(ctx) end
-    if components.composer then main[#main + 1] = components.composer(ctx, status) end
-  end
+  if content then main[1] = content end
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then
     local sidebar = components.sidebar(ctx)
     if sidebar then

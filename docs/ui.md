@@ -439,7 +439,7 @@ Use `local ui = require("naive.ui")` or the equivalent `local ui = naive.ui`. Ea
 | `ui.list { key = "results", ... }` | Render selectable items using the [list contract](#list-contract). |
 | `ui.text({ { label } }, { height = 1 })` | Draw [styled lines with clickable spans](#clickable-text). |
 | `ui.span("Ready", "accent")` | Style text, a list row or an input badge. |
-| `ui.window { key = "review", resource = ctx.session.conversation }` | Mount a [conversation group](#conversation-windows) or a [live terminal](#terminal-windows). |
+| `ui.windows { key = "review", resource = ctx.session.conversation }` | Mount a [conversation group](#conversation-windows) or a [live terminal](#terminal-windows). |
 | `ui.surface(id, opts)` | Place a native view using a handle from the render context. |
 
 Give every input, scroll view, and list a unique, stable string `key`. Plain text can omit the key. A view keeps its state while its key and kind stay in the tree. Removing it retires its panel ID. An unbound input reads `initial` only when created. Its value stays local to that view and never enters the session draft or SQLite. Save the submitted value in Lua to restore it when reopening a view.
@@ -454,12 +454,12 @@ local transcript = require("naive.components.transcript")
 
 require("naive.defaults").setup {
   sidebar = false,
-  transcript = function(ctx)
-    if not ctx.session or ctx.width < 60 then return transcript(ctx) end
+  transcript = function(ctx, render)
+    if not ctx.session or ctx.width < 60 then return transcript(ctx, render) end
     local conversation = ctx.session.conversation
     return ui.row {
-      ui.window { key = "plan", title = "Plan", resource = conversation, follow = false },
-      ui.window { key = "live", title = "Output", resource = conversation, follow = true },
+      ui.windows { key = "plan", title = "Plan", resource = conversation, follow = false },
+      ui.windows { key = "live", title = "Output", resource = conversation, follow = true, render = render },
     }
   end,
 }
@@ -467,7 +467,8 @@ require("naive.defaults").setup {
 
 - `resource` accepts the active session's conversation handle, including before the first prompt. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
 - Each `key` names a group within a session. Use a stable key. The client retains hidden groups, their splits and their reading positions until exit. Do not generate fresh keys on every render.
-- `render` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
+- `render(win, visible)` builds each split. Omit it to show just the resource.
+- `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
 - `title` names the window in the status line and split headings. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
@@ -492,7 +493,7 @@ end)
 
 `render(win, visible)` runs once per visible window in tree order. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
 
-Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Keys must be unique across the workspace. Use `projection` for a custom transcript projection. The existing `ui.window` keeps its original `render` option for projections.
+Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Keys must be unique across the workspace. Use `projection` for a custom transcript projection.
 
 Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
 
@@ -518,7 +519,7 @@ local ui = require("naive.ui")
 ui.root(function(ctx)
   local term = ctx.terminals[1]
   if not term then return ui.text("Open a terminal to begin") end
-  return ui.window { key = "tool", title = "Tool", resource = term.resource }
+  return ui.windows { key = "tool", title = "Tool", resource = term.resource }
 end)
 ```
 
@@ -547,7 +548,7 @@ For labels that depend on available space, pass `ui.text(function(width, height)
 
 ### Choosing windows in Lua
 
-The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes a keyed `ui.window` to `ui.terminal_tab(ctx, window)` for a terminal. Return the window directly to give it the whole screen. The plugin also expands the older `{ kind = "tab" }` layout placeholder. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
+The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes a keyed `ui.windows` to `ui.terminal_tab(ctx, window)` for a terminal. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
 
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 
@@ -721,7 +722,7 @@ The header is hidden by default. To move the project path back to the top, use `
 
 The [status line](../runtime/lua/naive/components/statusline.lua) combines the native surface with clickable Lua text. Set `naive.g.statusline_icons = false` for terminals without a Nerd Font. This keeps the section colors and drops the Powerline edges. Click the branch or line counts to open the unstaged diff. Git runs in the background while the segment fits, refreshing every five seconds in a repository. Set `naive.g.statusline_git = false` to disable these checks. Linked PRs come from session links.
 
-Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. In a split, the default layout keeps the agent controls inside the conversation. It calls the status component with `"workspace"` as its second argument for the global row. Set `agent_status` to customize the conversation row. A custom `transcript` returning `ui.windows` controls the complete contents of each split, including any draft input. The default layout passes the local status node, or the global node when there is no local row, as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
+Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. In a split, the default layout keeps the agent controls inside the conversation. It calls the status component with `"workspace"` as its second argument for the global row. Set `agent_status` to customize the conversation row. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout. The default layout passes the local status node, or the global node when there is no local row, as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
 
 The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. This example keeps its actions and styling while showing the newest sessions first.
 

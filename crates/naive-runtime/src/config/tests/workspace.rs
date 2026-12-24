@@ -544,19 +544,19 @@ fn declarative_conversation_views_have_typed_resources_and_independent_defaults(
 #[test]
 fn invalid_resources_and_keys_fail_into_the_native_layout() {
     for invalid in [
-        "return ui.window {key='bad', resource=ctx.draft}",
+        "return ui.windows {key='bad', resource=ctx.draft}",
         "return ui.input {key='bad', buffer=ctx.session.conversation, on_submit=print}",
         "return ui.row {w,w}",
-        "w.render = function() return ui.text('missing') end return ui.windows(w)",
-        "w.render = function(win) return ui.row {win:view(),win:view()} end return ui.windows(w)",
-        "w.render = function(win) return ui.row {win:view(),ui.surface(ctx.surfaces.header)} end return ui.windows(w)",
-        "return ui.window {resource=ctx.session.conversation}",
+        "w.render = function() return ui.text('missing') end return w",
+        "w.render = function(win) return ui.row {win:view(),win:view()} end return w",
+        "w.render = function(win) return ui.row {win:view(),ui.surface(ctx.surfaces.header)} end return w",
+        "return ui.windows {resource=ctx.session.conversation}",
     ] {
         let mut rt = parse(&format!(
             r#"
             local ui = naive.ui
             ui.root(function(ctx)
-              local w = ui.window {{ key='one', resource=ctx.session.conversation }}
+              local w = ui.windows {{ key='one', resource=ctx.session.conversation }}
               {invalid}
             end)
         "#
@@ -579,7 +579,7 @@ fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
         naive.ui.root(function(ctx)
           resource = resource or ctx.session.conversation
           assert(resource == ctx.session.conversation and resource ~= ctx.draft)
-          return naive.ui.window { key = "only", resource = resource, follow = false }
+          return naive.ui.windows { key = "only", resource = resource, follow = false }
         end)
         naive.keymap.set("n", "<leader>r", function()
           local w = naive.windows.current()
@@ -759,7 +759,7 @@ fn lua_can_mount_a_live_terminal_without_a_session_and_detect_replacement() {
         local ui = naive.ui
         ui.root(function(ctx)
             if #ctx.terminals == 0 then return ui.text("No terminal") end
-            return ui.window { key = "shell", resource = ctx.terminals[1].resource }
+            return ui.windows { key = "shell", resource = ctx.terminals[1].resource }
         end)
         naive.keymap.set("n", "r", function()
             local w = naive.windows.current()
@@ -804,7 +804,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
         ui.root(function(ctx)
           if not visible then return ui.text("Hidden") end
           local resource = ctx.windows.tool or ctx.terminals[1].resource
-          return ui.window { key = "tool", resource = resource }
+          return ui.windows { key = "tool", resource = resource }
         end)
     "#,
     )

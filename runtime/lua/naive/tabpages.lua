@@ -86,31 +86,12 @@ function M.key(id)
   return set and set.current.key
 end
 
--- Older layouts used a placeholder for the selected terminal.
-local function expand(node, window, depth)
-  if node.kind == "tab" then
-    return naive.ui.window { key = window.key, resource = window.resource, width = node.width, height = node.height }
-  end
-  if (node.kind == "row" or node.kind == "column") and depth < 32 then
-    for i, child in ipairs(node) do
-      local replacement = expand(child, window, depth + 1)
-      if replacement ~= child then
-        local copy = {}
-        for k, v in pairs(node) do copy[k] = v end
-        copy[i] = replacement
-        node = copy
-      end
-    end
-  end
-  return node
-end
-
 ---@param ctx Naive.Context
 function naive.ui.compose(ctx)
   local key = M.key(ctx.active or 0)
   if not key then return naive.ui.root()(ctx) end
-  local window = naive.ui.window { key = key, resource = ctx.windows[key] }
-  return expand(naive.ui.terminal_tab(ctx, window), window, 0)
+  local window = naive.ui.windows { key = key, resource = ctx.windows[key] }
+  return naive.ui.terminal_tab(ctx, window)
 end
 
 -- Reading or cycling tabs during checkout must not pin a workspace tab.

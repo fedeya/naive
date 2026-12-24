@@ -153,7 +153,7 @@ The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal
 
 Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
 
-A custom layout can also [mount an existing terminal](ui.md#terminal-windows) through `ui.window`. The resource handle lasts until the child exits. Launching the same command again after exit creates a new resource.
+A custom layout can also [mount an existing terminal](ui.md#terminal-windows) through `ui.windows`. The resource handle lasts until the child exits. Launching the same command again after exit creates a new resource.
 
 ## Future integrations
 

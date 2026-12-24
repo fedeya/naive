@@ -1,8 +1,9 @@
 local ui = require("naive.ui")
 
 ---@param ctx Naive.Context
+---@param render? Naive.WindowRenderer
 ---@return Naive.Node
-return function(ctx)
+return function(ctx, render)
   if not ctx.session then return ui.surface(ctx.surfaces.transcript) end
-  return ui.window { key = "transcript", resource = ctx.session.conversation }
+  return ui.windows { key = "transcript", resource = ctx.session.conversation, render = render }
 end
