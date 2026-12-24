@@ -170,7 +170,7 @@ The two editing modes are normal and insert. The project picker floats over the 
 | `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in sidebar order, skipping settled ones. |
 | `i` | `prompt.insert` | Edit the current prompt. |
 | `k` / `j` | `transcript.up` / `transcript.down` | Move between transcript blocks or move the cursor in Sessions. |
-| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Scroll three rows at a time. |
+| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Scroll a quarter of a page. |
 | `Ctrl-b` / `Ctrl-f` | `transcript.page_up` / `transcript.page_down` | Scroll a full page. |
 | `gg` | `transcript.first` | Jump to the first transcript block. |
 | `G` | `transcript.follow` | Follow new output. |
