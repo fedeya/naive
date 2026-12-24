@@ -176,6 +176,14 @@ naive.keymap.set("n", "<leader>f", require("naive.pickers").projects)
 
 The global prefix follows the same mappings. With the example above, `Ctrl-a f` opens the project picker and `Ctrl-a ,` switches back. Set `naive.g.prefix = "<C-g>"` to change the prefix or `naive.g.prefix = nil` to disable it.
 
+To leave insert mode in the [Vim draft editor](docs/ui.md#draft-inputs) by typing `jk` quickly, add this mapping to your own `init.lua`.
+
+```lua
+naive.keymap.set("i", "jk", "<Esc>")
+```
+
+A lone `j` appears after 300 ms. A different next key releases it immediately. Set `naive.g.insert_timeout` in milliseconds to adjust the delay. Pasted text stays literal.
+
 You can also bind a Lua closure. This example gives `<leader>p` a short list of favorite directories.
 
 ```lua

@@ -37,6 +37,7 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
     let mut pending = PendingKeys::default();
     let defaults = Source::Default(file.clone()).load().unwrap();
     assert_eq!(defaults.keymap.prefix, Some('a'));
+    assert!(defaults.keymap.insert_mapping("j").is_none());
     assert_eq!(
         parse(r#"naive.g.prefix = "<C-g>""#).unwrap().keymap.prefix,
         Some('g')
@@ -150,6 +151,9 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.g.prefix = "<C-m>""#,
         r#"naive.keymap.set("n", "p", "unknown")"#,
         r#"naive.keymap.set("i", "p", "projects.pick")"#,
+        r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,
+        r#"naive.keymap.set("i", "", "<Esc>")"#,
+        r#"naive.g.insert_timeout = -1"#,
         r#"naive.g.title_model = "" "#,
         r#"naive.ui.panel { title = "Bad\ntitle", text = "" }"#,
         r#"naive.ui.panel { title = "Missing text" }"#,

@@ -326,3 +326,72 @@ async fn creating_a_tab_from_fullscreen_keeps_the_existing_shell_one_switch_away
     assert!(app.terminal_layout());
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, original);
 }
+
+#[tokio::test]
+async fn insert_sequences_preserve_literal_input_and_use_vim_escape() {
+    let (mut app, _, mut tui, tx) = setup();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("init.lua");
+    std::fs::write(
+        &file,
+        r#"
+        naive.keymap.set("i", "jk", "<Esc>")
+        naive.keymap.set("i", "zz", "<Esc>")
+        naive.keymap.del("i", "zz")
+        naive.keymap.set("i", "界x", function() naive.notify("matched") end)
+    "#,
+    )
+    .unwrap();
+    let config = Source::Explicit(file).load().unwrap();
+    app.keymap = config.keymap;
+    let mut runtime = config.runtime;
+    app.dispatch(Command::Insert);
+    tui.draw(&mut app, &mut runtime);
+    tx.try_send(Input::Event(1, Event::Paste("jk".into())))
+        .ok()
+        .unwrap();
+    for ch in "zz界xjajjk".chars() {
+        key(&tx, KeyCode::Char(ch));
+    }
+    for expected in ["jk", "jkz", "jkzz", "matched", "jkzzj", "jkzzja", "jkzzjaj"] {
+        let cmd = next(&mut tui, &mut app).await.unwrap();
+        runtime.update(&mut app, Msg::Command(cmd));
+        assert_eq!(app.mode(), Mode::Insert);
+        if expected == "matched" {
+            assert_eq!(app.notice(), Some("matched"));
+        } else {
+            assert_eq!(app.current().unwrap().draft, expected);
+        }
+        tui.draw(&mut app, &mut runtime);
+    }
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
+    app.dispatch(Command::Normal);
+    key(&tx, KeyCode::Char('u'));
+    let undo = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(undo));
+    assert!(app.current().unwrap().draft.is_empty());
+}
+
+#[tokio::test]
+async fn pending_insert_text_flushes_on_timeout_and_before_an_edit() {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    app.keymap
+        .set_insert("jk", Some(naive_client::InsertAction::Escape))
+        .unwrap();
+    app.keymap.insert_timeout = Duration::from_millis(20);
+    app.dispatch(Command::Insert);
+    tui.draw(&mut app, &mut runtime);
+    key(&tx, KeyCode::Char('j'));
+    let cmd = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(cmd));
+    assert_eq!(app.current().unwrap().draft, "j");
+    key(&tx, KeyCode::Char('k'));
+    key(&tx, KeyCode::Char('j'));
+    key(&tx, KeyCode::Backspace);
+    for expected in ["jk", "jkj", "jk"] {
+        let cmd = next(&mut tui, &mut app).await.unwrap();
+        runtime.update(&mut app, Msg::Command(cmd));
+        assert_eq!(app.current().unwrap().draft, expected);
+        assert_eq!(app.mode(), Mode::Insert);
+    }
+}

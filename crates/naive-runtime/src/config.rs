@@ -6,7 +6,7 @@ use std::{
 };
 
 use mlua::{Function, Lua, Table, Value, chunk::ChunkMode};
-use naive_client::{DEFAULT_LEADER, Keymap, Panels};
+use naive_client::{DEFAULT_LEADER, InsertAction, Keymap, Panels};
 use naive_ui::Appearance;
 
 mod theme;
@@ -87,9 +87,10 @@ pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
 fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
     let lua = lua_for(file)?;
     // Expand <leader> after init.lua finishes, including in the defaults.
-    let (settings, finish): (Table, Function) = lua
-        .load(include_str!("keymap.lua"))
-        .call(DEFAULT_LEADER.to_string())?;
+    let (settings, finish): (Table, Function) = lua.load(include_str!("keymap.lua")).call((
+        DEFAULT_LEADER.to_string(),
+        Keymap::DEFAULT_INSERT_TIMEOUT_MS,
+    ))?;
     let mut runtime = Runtime::load(lua.clone())?;
     naive_backend::Registry::install(&lua)?;
     lua.set_app_data(Panels::default());
@@ -130,10 +131,23 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
             }
         },
     };
+    map.insert_timeout =
+        std::time::Duration::from_millis(settings.get::<u32>("insert_timeout")?.into());
     for edit in edits.sequence_values::<Table>() {
         let edit = edit?;
         let keys = edit.get::<String>(1)?;
-        match edit.get::<Value>(2)? {
+        let command = edit.get::<Value>(2)?;
+        if edit.get::<String>("mode")? == "i" {
+            let action = match command {
+                Value::Function(callback) => Some(InsertAction::Run(runtime.binding(callback)?)),
+                Value::String(_) => Some(InsertAction::Escape),
+                _ => None,
+            };
+            map.set_insert(&keys, action)
+                .map_err(mlua::Error::runtime)?;
+            continue;
+        }
+        match command {
             Value::Function(callback) => map.set_binding(&keys, Some(runtime.binding(callback)?)),
             Value::String(command) => map.set(&keys, Some(&command.to_str()?)),
             _ => map.set(&keys, None),

@@ -4,6 +4,7 @@ mod console;
 mod editor;
 mod float;
 mod input;
+mod insert;
 mod list;
 mod palette;
 mod screen;
@@ -14,7 +15,13 @@ pub use screen::{ClientId, Input, Painter, Picture, View};
 pub use terminal::TerminalOutput;
 mod view;
 
-use std::{collections::HashMap, future::pending, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    future::pending,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, watch},
     time::{Instant, sleep_until},
@@ -54,7 +61,8 @@ pub struct Tui {
     screen: screen::Screen,
     inputs: mpsc::Receiver<Input>,
     // Input that arrived with a new layout waits until that layout is drawn.
-    deferred: Option<Event>,
+    deferred: VecDeque<Event>,
+    insert: Option<insert::Pending>,
     /// Read while looking for more steps of the wheel.
     next_input: Option<Input>,
     hits: Hits,
@@ -76,7 +84,8 @@ impl Tui {
             appearance: Appearance::default(),
             screen: screen::Screen::new(),
             inputs,
-            deferred: None,
+            deferred: VecDeque::new(),
+            insert: None,
             next_input: None,
             hits: Hits::default(),
             children: HashMap::new(),
@@ -376,7 +385,11 @@ impl Tui {
                 self.prefetch =
                     target.map(|id| (id, Instant::now() + std::time::Duration::from_millis(150)));
             }
-            let mut event = if let Some(event) = self.deferred.take() {
+            let deadline = self.insert_deadline(app);
+            if deadline.is_some_and(|at| at <= Instant::now()) {
+                return self.flush_insert(app);
+            }
+            let mut event = if let Some(event) = self.deferred.pop_front() {
                 event
             } else {
                 let input = if let Some(input) = self.next_input.take() {
@@ -388,6 +401,8 @@ impl Tui {
                             Some(input) => input,
                             None => pending().await, // Nobody else can attach.
                         },
+                        _ = sleep_until(deadline.unwrap_or_else(Instant::now)),
+                            if deadline.is_some() => return self.flush_insert(app),
                         _ = sleep_until(self.motion.as_ref().map_or_else(Instant::now, |m| m.due)),
                             if self.motion.is_some() => return self.scroll_step(app),
                         _ = sleep_until(self.prefetch.map_or_else(Instant::now, |(_, at)| at)),
@@ -408,6 +423,12 @@ impl Tui {
                         }
                     }
                 };
+                if self.insert.is_some()
+                    && !matches!(&input, Input::Event(id, _) if self.screen.is_latest(*id))
+                {
+                    self.next_input = Some(input);
+                    return self.flush_insert(app);
+                }
                 if !matches!(&input, Input::Event(_, Event::Key(k)) if k.kind == KeyEventKind::Release)
                     && !matches!(&input, Input::Event(_, Event::Mouse(m)) if m.kind == MouseEventKind::Moved)
                 {
@@ -437,7 +458,7 @@ impl Tui {
                         }
                         match accepted {
                             (event, true) => {
-                                self.deferred = event;
+                                self.deferred.extend(event);
                                 return None;
                             }
                             (Some(event), false) => event,
@@ -446,6 +467,14 @@ impl Tui {
                     }
                 }
             };
+            match self.insert_input(app, &mut event) {
+                PrefixInput::Forward => {}
+                PrefixInput::Consumed => continue,
+                PrefixInput::Redraw => return None,
+                PrefixInput::Run(binding) => {
+                    return input::binding_command(app, &self.hits, binding);
+                }
+            }
             if app.float().is_none()
                 && matches!(&event, Event::Key(key) if key.code == KeyCode::F(12)
                 && key.modifiers.is_empty() && key.kind != KeyEventKind::Release)
