@@ -1,7 +1,12 @@
 local t = require("test")
 local calls = {}
 naive.system = function(argv, opts, finish)
-  local process = { opts = opts, finish = finish, killed = false }
+  local process = { opts = opts, finish = finish, killed = false, writes = {} }
+  function process:write(text)
+    assert(self.opts.stdin == true and not self.closed)
+    self.writes[#self.writes + 1] = text
+  end
+  function process:close_stdin() self.closed = true end
   function process:kill() self.killed = true end
   calls[argv[1]] = process
   return process
@@ -17,8 +22,11 @@ t.describe("Agent usage", function()
     app:filter("usage")
     app:feed("<CR>")
     assert(content(app):find("Loading"))
-    assert(calls.codex.opts.keep_stdin_open)
-    assert(calls.codex.opts.stdin:find("account/rateLimits/read"))
+    t.eq(1, #calls.codex.writes)
+    t.eq("initialize", naive.json.decode(calls.codex.writes[1]).method)
+    calls.codex.opts.on_stdout({ [[{"id":1,"result":{}}]] })
+    assert(calls.codex.writes[2]:find("account/rateLimits/read"))
+    assert(not calls.codex.closed)
     assert(calls.claude.opts.stdin:find("get_usage"))
     calls.claude.opts.on_stdout({
       [[{"type":"control_response","response":{"request_id":"init"}}]],
@@ -31,13 +39,13 @@ t.describe("Agent usage", function()
     assert(partial:find("Loading") and partial:find("92%%") and partial:find(" 0%%"), partial)
     assert(partial:find(os.date("%a %H:%M", 1735689600), 1, true))
     calls.codex.opts.on_stdout({
-      [[{"id":1,"result":{}}]], "unexpected output",
+      "unexpected output",
       [[{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":34,"windowDurationMins":300},
         "secondary":null},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":34}},
         "other":{"primary":{"usedPercent":77,"windowDurationMins":10080}}}}}]],
     })
-    assert(calls.codex.killed)
-    calls.codex.finish({ signal = 15 })
+    assert(calls.codex.closed and not calls.codex.killed)
+    calls.codex.finish({ code = 0 })
     calls.opencode.finish({ code = 0, stdout = [[{
       "tokens":{"input":100,"output":30,"reasoning":5,"cache":{"read":50,"write":1}},"cost":0.1251
     }]] })
@@ -50,10 +58,10 @@ t.describe("Agent usage", function()
     t.eq(nil, app:dialog())
   end)
 
-  t.it("stops the server when limits are unavailable and keeps error details private", function(app)
+  t.it("closes stdin when limits are unavailable and keeps error details private", function(app)
     app:feed(" au")
     calls.codex.opts.on_stdout({ [[{"id":2,"error":{"message":"private details"}}]] })
-    assert(calls.codex.killed)
+    assert(calls.codex.closed and not calls.codex.killed)
     calls.claude.opts.on_stdout({
       [[{"type":"control_response","response":{"request_id":"usage","response":{"rate_limits":null}}}]],
     })

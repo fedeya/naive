@@ -1,12 +1,12 @@
 use super::*;
-use naive_client::{ProcessSpec, Stream};
+use naive_client::{ProcessInput, ProcessSpec, Stream};
 
 fn start(runtime: &mut Runtime) -> Vec<(u64, ProcessSpec)> {
     let requests = runtime.process_requests().into_iter();
     requests
         .map(|request| match request {
             ProcessRequest::Start(id, spec) => (id, spec),
-            ProcessRequest::Kill(id) => panic!("stopped {id}"),
+            other => panic!("unexpected request {other:?}"),
         })
         .collect()
 }
@@ -35,7 +35,7 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
         naive.keymap.set("n", "P", function()
           local lines, process = {}, nil
           process = naive.system({ "make", "all" }, {
-            cwd = "~/app", env = { CI = "1" }, stdin = "y", keep_stdin_open = true, timeout = 1500,
+            cwd = "~/app", env = { CI = "1" }, stdin = "y", timeout = 1500,
             on_stdout = function(more)
               for _, line in ipairs(more) do lines[#lines + 1] = line end
             end,
@@ -57,8 +57,7 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
     assert_eq!(spec.argv, ["make", "all"]);
     assert_eq!(spec.cwd.as_deref(), Some(Path::new("~/app")));
     assert_eq!(spec.env, [("CI".into(), "1".into())]);
-    assert_eq!(spec.stdin.as_deref(), Some("y"));
-    assert!(spec.keep_stdin_open);
+    assert_eq!(spec.stdin, Some(ProcessInput::Text("y".into())));
     assert_eq!(spec.timeout.unwrap().as_millis(), 1500);
     assert!(spec.stream_stdout && !spec.stream_stderr);
 
@@ -76,6 +75,58 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
     // Nothing remains to call after the exit.
     runtime.update(&mut app, exit(*id, "", Some("late")));
     assert!(app.notice().is_none());
+}
+
+#[test]
+fn a_plugin_can_write_at_start_and_again_after_a_reply() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local child
+          child = naive.system({ "server" }, {
+            stdin = true,
+            on_stdout = function(lines)
+              child:write(lines[1] .. "\n")
+              child:close_stdin()
+            end,
+          }, function(result) naive.notify(result.stdout) end)
+          child:write("hello\n")
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    let requests = runtime.process_requests();
+    let [ProcessRequest::Start(id, spec), write] = &requests[..] else {
+        panic!()
+    };
+    assert_eq!(spec.stdin, Some(ProcessInput::Pipe));
+    assert_eq!(write, &ProcessRequest::Write(*id, "hello\n".into()));
+    let reply = ProcessEvent::Output(Stream::Stdout, vec!["ready".into()]);
+    runtime.update(&mut app, Msg::Process(*id, reply));
+    assert_eq!(
+        runtime.process_requests(),
+        [
+            ProcessRequest::Write(*id, "ready\n".into()),
+            ProcessRequest::CloseStdin(*id)
+        ]
+    );
+    runtime.update(&mut app, exit(*id, "finished", None));
+    assert_eq!(app.notice(), Some("finished"));
+}
+
+#[test]
+fn interactive_input_requires_a_handle_and_a_pipe() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          assert(not pcall(naive.system, { "cat" }, { stdin = true }))
+          local child = naive.system({ "cat" }, { stdin = "once" }, function() end)
+          assert(not pcall(child.write, child, "extra"))
+          assert(not pcall(child.close_stdin, child))
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    assert!(app.notice().is_none());
+    assert_eq!(start(&mut runtime).len(), 1);
 }
 
 #[test]

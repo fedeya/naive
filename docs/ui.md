@@ -329,10 +329,21 @@ local branch, status = naive.task.all({
 
 - `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
-- Set `opts.keep_stdin_open = true` for programs that shut down on EOF. After writing `opts.stdin`, Naive keeps the pipe open until the program exits or is stopped. Use a timeout and stop long-lived servers with `process:kill()` once the reply arrives.
+- With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues UTF-8 text exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
+
+For example, a plugin can send several lines to a filter and let it finish normally.
+
+```lua
+local process = naive.system({ "sort" }, { stdin = true, timeout = 5000 }, function(result)
+  naive.notify(result.error or result.stdout)
+end)
+process:write("beta\n")
+process:write("alpha\n")
+process:close_stdin()
+```
 
 A program has no terminal, so interactive ones belong in `naive.terminals.open`. It keeps the [workspace](server.md) alive after you detach and stops with it. If a callback raises an error, the programs it requested never start.
 

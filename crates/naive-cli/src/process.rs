@@ -8,7 +8,9 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
-use naive_client::{ProcessEvent, ProcessRequest, ProcessResult, ProcessSpec, Stream};
+use naive_client::{
+    ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -20,14 +22,21 @@ use crate::projects;
 
 /// The most output to keep in memory for one stream.
 const LIMIT: usize = 16 << 20;
+/// The UI cannot wait for a slow child to drain its pipe.
+const INPUT_QUEUE: usize = 64;
 /// How long a process has to exit after a polite request.
 const GRACE: Duration = Duration::from_secs(2);
 
 type Events = mpsc::Sender<(u64, ProcessEvent)>;
 
+struct Handle {
+    /// Dropping the sender stops the process. Send a reason on failure.
+    stop: Option<oneshot::Sender<String>>,
+    input: Option<mpsc::Sender<String>>,
+}
+
 pub struct Processes {
-    /// Dropping a sender stops its process.
-    live: HashMap<u64, oneshot::Sender<()>>,
+    live: HashMap<u64, Handle>,
     events: Events,
     received: mpsc::Receiver<(u64, ProcessEvent)>,
 }
@@ -50,10 +59,22 @@ impl Processes {
         match request {
             ProcessRequest::Start(id, spec) => {
                 let (stop, stopped) = oneshot::channel();
-                self.live.insert(id, stop);
+                let (input, writes) = if spec.stdin == Some(ProcessInput::Pipe) {
+                    let (tx, rx) = mpsc::channel(INPUT_QUEUE);
+                    (Some(tx), Some(rx))
+                } else {
+                    (None, None)
+                };
+                self.live.insert(
+                    id,
+                    Handle {
+                        stop: Some(stop),
+                        input,
+                    },
+                );
                 let (events, base) = (self.events.clone(), base.to_owned());
                 tokio::spawn(async move {
-                    let result = execute(id, spec, base, &events, stopped).await;
+                    let result = execute(id, spec, base, &events, stopped, writes).await;
                     let result = result.unwrap_or_else(|error| ProcessResult {
                         error: Some(error.to_string()),
                         ..Default::default()
@@ -61,10 +82,25 @@ impl Processes {
                     let _ = events.send((id, ProcessEvent::Exited(result))).await;
                 });
             }
-            // It still reports its exit.
+            ProcessRequest::Write(id, text) => {
+                // Never block the UI or silently skip part of a live protocol.
+                if let Some(handle) = self.live.get_mut(&id)
+                    && let Some(input) = &handle.input
+                    && let Err(mpsc::error::TrySendError::Full(_)) = input.try_send(text)
+                    && let Some(stop) = handle.stop.take()
+                {
+                    handle.input = None;
+                    let _ = stop.send("Process input queue full".into());
+                }
+            }
+            ProcessRequest::CloseStdin(id) => {
+                if let Some(handle) = self.live.get_mut(&id) {
+                    handle.input = None;
+                }
+            }
             ProcessRequest::Kill(id) => {
-                if let Some(stop) = self.live.get_mut(&id) {
-                    *stop = oneshot::channel().0;
+                if let Some(handle) = self.live.get_mut(&id) {
+                    handle.stop = None;
                 }
             }
         }
@@ -120,7 +156,7 @@ pub async fn tool(
     let (events, _) = mpsc::channel(1);
     let result = tokio::select! {
         _ = reply.closed() => return,
-        result = execute(0, spec, PathBuf::from("."), &events, stop) => result,
+        result = execute(0, spec, PathBuf::from("."), &events, stop, None) => result,
     };
     let _ = reply.send(match result {
         Err(err) => Err(err.to_string()),
@@ -141,7 +177,8 @@ async fn execute(
     spec: ProcessSpec,
     base: PathBuf,
     events: &Events,
-    stopped: oneshot::Receiver<()>,
+    stopped: oneshot::Receiver<String>,
+    writes: Option<mpsc::Receiver<String>>,
 ) -> io::Result<ProcessResult> {
     let cwd = spec.cwd.as_deref().unwrap_or(Path::new("."));
     let cwd = projects::resolve(&base, cwd)
@@ -152,7 +189,7 @@ async fn execute(
         .args(&spec.argv[1..])
         .current_dir(cwd)
         .envs(spec.env)
-        .stdin(if spec.stdin.is_some() || spec.keep_stdin_open {
+        .stdin(if spec.stdin.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -167,16 +204,19 @@ async fn execute(
         .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
     let mut group = Group(child.id());
 
-    let mut input = child.stdin.take();
-    let write = async {
-        if let (Some(pipe), Some(text)) = (&mut input, spec.stdin) {
-            // The process may exit without reading everything.
+    let input = child.stdin.take();
+    let write = async move {
+        let Some(mut pipe) = input else { return };
+        if let Some(ProcessInput::Text(text)) = spec.stdin {
             let _ = pipe.write_all(text.as_bytes()).await;
+        } else if let Some(mut writes) = writes {
+            while let Some(text) = writes.recv().await {
+                // The program can exit or close its input before reading everything.
+                if pipe.write_all(text.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
         }
-        if !spec.keep_stdin_open {
-            input.take();
-        }
-        Ok(())
     };
     let report = |stream, enabled: bool| enabled.then(|| (id, stream, events.clone()));
     let stdout = read(
@@ -187,10 +227,17 @@ async fn execute(
         child.stderr.take().unwrap(),
         report(Stream::Stderr, spec.stream_stderr),
     );
-    let mut work = pin!(async {
-        let (stdout, stderr, ()) = tokio::try_join!(stdout, stderr, write)?;
+    let mut output = pin!(async {
+        let (stdout, stderr) = tokio::try_join!(stdout, stderr)?;
         // Reap it last, so its ID stays valid for as long as we may signal it.
         io::Result::Ok((child.wait().await?, stdout, stderr))
+    });
+    // A process can exit while the plugin still holds its input handle.
+    let mut work = pin!(async {
+        tokio::select! {
+            result = &mut output => result,
+            () = write => output.await,
+        }
     });
     let stop = async {
         let expired = async {
@@ -200,7 +247,7 @@ async fn execute(
             }
         };
         tokio::select! {
-            _ = stopped => None,
+            reason = stopped => reason.ok(),
             () = expired => Some(format!("{} timed out", spec.argv[0])),
         }
     };
@@ -338,7 +385,6 @@ printf '%s\n' "$@"
             cwd: None,
             env: vec![],
             stdin: None,
-            keep_stdin_open: false,
             timeout: None,
             stream_stdout: false,
             stream_stderr: false,
@@ -360,7 +406,7 @@ printf '%s\n' "$@"
     async fn output_status_and_input_reach_the_result() {
         let mut processes = Processes::new();
         let mut spec = shell("cat; pwd; echo $NAME >&2; exit 3");
-        spec.stdin = Some("typed\n".into());
+        spec.stdin = Some(ProcessInput::Text("typed\n".into()));
         spec.env = vec![("NAME".into(), "naive".into())];
         let (lines, result) = finish(&mut processes, spec).await;
         assert!(lines.is_empty());
@@ -376,23 +422,68 @@ printf '%s\n' "$@"
     }
 
     #[tokio::test]
-    async fn keep_stdin_open_allows_a_reply_before_eof() {
+    async fn writes_are_ordered_and_close_sends_eof_after_the_last_chunk() {
         let mut processes = Processes::new();
-        let mut spec = shell("read request; echo \"$request\"; read more || echo eof");
-        spec.stdin = Some("probe\n".into());
-        spec.keep_stdin_open = true;
+        let mut spec = shell("read request; echo \"$request\"; cat; echo done");
+        spec.stdin = Some(ProcessInput::Pipe);
         spec.stream_stdout = true;
         spec.timeout = Some(Duration::from_secs(5));
-        processes.apply(ProcessRequest::Start(1, spec), Path::new("/"));
+        let base = Path::new("/");
+        processes.apply(ProcessRequest::Start(1, spec), base);
+        processes.apply(ProcessRequest::Write(1, "probe\n".into()), base);
         let (_, ProcessEvent::Output(_, lines)) = processes.next().await else {
             panic!()
         };
         assert_eq!(lines, ["probe"]);
-        processes.apply(ProcessRequest::Kill(1), Path::new("/"));
+        processes.apply(ProcessRequest::Write(1, "a".into()), base);
+        processes.apply(ProcessRequest::Write(1, "b\n".into()), base);
+        processes.apply(ProcessRequest::CloseStdin(1), base);
+        processes.apply(ProcessRequest::Write(1, "late".into()), base);
+        let mut output = vec![];
+        loop {
+            match processes.next().await.1 {
+                ProcessEvent::Output(_, lines) => output.extend(lines),
+                ProcessEvent::Exited(result) => {
+                    assert_eq!(result.code, Some(0));
+                    break;
+                }
+            }
+        }
+        assert_eq!(output, ["ab", "done"]);
+    }
+
+    #[tokio::test]
+    async fn an_open_input_handle_does_not_hold_up_exit_or_timeout() {
+        let mut processes = Processes::new();
+        for script in ["exit 3", "cat"] {
+            let mut spec = shell(script);
+            spec.stdin = Some(ProcessInput::Pipe);
+            spec.timeout = Some(Duration::from_millis(500));
+            let (_, result) = finish(&mut processes, spec).await;
+            if script == "cat" {
+                assert!(result.error.unwrap().contains("timed out"));
+            } else {
+                assert_eq!(result.code, Some(3));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_input_queue_reports_failure_instead_of_blocking_the_ui() {
+        let mut processes = Processes::new();
+        let mut spec = shell("sleep 60");
+        spec.stdin = Some(ProcessInput::Pipe);
+        spec.timeout = Some(Duration::from_secs(5));
+        let base = Path::new("/");
+        processes.apply(ProcessRequest::Start(1, spec), base);
+        // Stay on this task until the queue fills.
+        for _ in 0..=INPUT_QUEUE {
+            processes.apply(ProcessRequest::Write(1, "x".into()), base);
+        }
         let (_, ProcessEvent::Exited(result)) = processes.next().await else {
             panic!()
         };
-        assert_eq!(result.signal, Some(15));
+        assert_eq!(result.error.as_deref(), Some("Process input queue full"));
     }
 
     #[tokio::test]

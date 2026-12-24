@@ -90,13 +90,18 @@ end
 local providers = {
   {
     name = "Codex", command = { "codex", "app-server" },
-    -- App Server shuts down on EOF, even with a request in flight.
-    keep_stdin_open = true,
-    stdin = [[{"method":"initialize","id":1,"params":{"clientInfo":{"name":"naive","version":"1"}}}
-{"method":"initialized","params":{}}
+    stdin = true,
+    start = function(process)
+      process:write([[{"method":"initialize","id":1,"params":{"clientInfo":{"name":"naive","version":"1"}}}
+]])
+    end,
+    parse = function(message, process)
+      if message.id == 1 then
+        if type(message.result) ~= "table" then return {} end
+        process:write([[{"method":"initialized","params":{}}
 {"method":"account/rateLimits/read","id":2}
-]],
-    parse = function(message)
+]])
+      end
       if message.id == 2 then
         if type(message.result) ~= "table" then return {} end
         return codex(message.result)
@@ -132,16 +137,16 @@ local function fetch(provider)
   local state = { status = "Loading…" }
   local function receive(message)
     if state.rows or type(message) ~= "table" then return end
-    local ok, rows = pcall(provider.parse, message)
+    local ok, rows = pcall(provider.parse, message, state.process)
     if ok and rows then
       state.rows = rows
       state.status = #rows == 0 and "No limits reported" or nil
-      if provider.keep_stdin_open and state.process then state.process:kill() end
+      if provider.stdin == true then state.process:close_stdin() end
     end
   end
   local opts = {
     cwd = os.getenv("HOME"), timeout = 12000,
-    stdin = provider.stdin, keep_stdin_open = provider.keep_stdin_open,
+    stdin = provider.stdin,
   }
   if provider.stdin then
     opts.on_stdout = function(lines)
@@ -153,6 +158,7 @@ local function fetch(provider)
     if not provider.stdin and result.code == 0 then receive(json.decode(result.stdout)) end
     if not state.rows then state.status = "Unavailable · check CLI and sign-in" end
   end)
+  if provider.start then provider.start(state.process) end
   return state
 end
 
