@@ -315,7 +315,7 @@ function ui.select(items, opts, choose) end
 ---@field index integer
 ---@field prompt Naive.TranscriptItem
 ---@field items Naive.TranscriptItem[]
----@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
 ---@field error? string
 

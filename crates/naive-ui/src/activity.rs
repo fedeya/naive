@@ -48,6 +48,7 @@ impl Activity {
             return Self::NeedsInput;
         }
         match turn.status {
+            Status::Queued => Self::Preparing,
             Status::Sending => Self::Sending,
             Status::Running => Self::Working,
             Status::Finished(Outcome::Completed) => Self::Done,

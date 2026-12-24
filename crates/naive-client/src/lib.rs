@@ -969,10 +969,11 @@ impl App {
     }
 
     fn send_queued(&mut self, id: SessionId) -> Effect {
-        if !self.workspace.take_queued(id) {
+        if !self.workspace.get(id).is_some_and(Session::queued) {
             return Effect::None;
         }
         if let Some(error) = self.offline.get(self.backend(id)) {
+            self.workspace.restore_queued(id);
             self.notice = Some(error.clone());
             return Effect::None;
         }
