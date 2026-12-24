@@ -18,6 +18,18 @@ The background process exits by itself when the last terminal leaves and nothing
 
 Processes inherit the environment of the terminal that started the workspace. Relative paths and new shells without a session start where you ran the `naive` you are typing in.
 
+## Update and restart
+
+On macOS and Linux, run `:update` from a trusted source checkout built with `cargo run --locked` or its `--release` equivalent. The [Lua command](../runtime/lua/naive/update.lua) finds the checkout from `target/debug/naive` or `target/release/naive`, independently of the project on screen. It requires a clean `main`, pulls `origin main` with `--ff-only` and builds with `--locked` in the same profile. You can keep using Naive during the build. A Git or Cargo failure leaves the workspace running. If compilation fails after a successful pull, the checkout stays updated.
+
+- **`:update`** checks for busy sessions and embedded terminals before pulling. Naive checks again at restart, including any programs started from Lua. If the build finished but work is still running, finish that work and run `:restart` to use the new build.
+- **`:update!`** keeps the same Git and build checks. After the build succeeds it interrupts agent turns, stops programs and closes embedded terminals in the whole workspace. **Unsaved editor changes are lost.** Shells and editors stay closed.
+- **`:restart`** reloads an idle workspace without pulling or rebuilding.
+
+A forced update passes the IDs of acknowledged, working sessions to the new workspace once. If the provider reports the latest turn as interrupted, Naive sends a new follow-up in that conversation asking the agent to check its work and continue. This can use agent quota. An interrupted command cannot resume mid-execution. Sessions awaiting input, unacknowledged prompts, completed turns and unavailable histories receive no follow-up. Check these sessions manually. Drafts stay separate.
+
+A restart closes the workspace and relaunches attached clients from the same executable path with their original arguments. Clients launched from other binaries disconnect. This also works in `--standalone` mode. Naive loads your configuration again and restores [saved sessions and drafts](persistence.md). In-memory state such as splits and folds resets.
+
 ## Connect over SSH
 
 Leave Naive running on a Mac or Linux host you can reach with SSH. From another computer with Naive and OpenSSH installed, run one of these commands.

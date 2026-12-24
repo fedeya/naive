@@ -26,6 +26,8 @@ With stable Rust and Cargo installed, run this command from the repository root.
 cargo run --locked
 ```
 
+After merging a PR, run [`:update`](docs/server.md#update-and-restart) in normal mode to fast-forward Naive's clean `main` checkout, rebuild and restart in the same terminal. Use `:restart` alone to reload your configuration. **`:update!` interrupts agents and closes terminals, losing unsaved editor changes.** It asks agents with interrupted turns to continue after restart.
+
 Embedded terminals use libghostty-vt. On macOS the build downloads a verified prebuilt library. On Linux install Zig 0.17 for the default source build. You can run Naive in your existing terminal emulator. See [how the terminal works](docs/terminal.md#how-the-terminal-works-today).
 
 To start [without a project](docs/projects.md#sessions-without-a-project), choose **No project** in **New session** or run `:scratch`. Each session gets its own empty directory.

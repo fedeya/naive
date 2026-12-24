@@ -19,7 +19,7 @@ function M.add(name, run, opts)
   local desc = opts
   if type(opts) == "table" then desc = opts.desc end
   assert(desc == nil or type(desc) == "string", "expected a command description")
-  assert(type(name) == "string" and name:match("^[%a][%w_-]*$"), "expected a command name")
+  assert(type(name) == "string" and name:match("^[%a][%w_-]*!?$"), "expected a command name")
   assert(type(run) == "function", "expected a command callback")
   assert(name ~= "set", "set is a built-in command")
   for _, command in ipairs(commands) do

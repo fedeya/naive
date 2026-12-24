@@ -20,7 +20,7 @@ use std::{
 use naive_backend::{Event as BackendEvent, Host};
 use naive_client::{App, Command, Effect, Msg, ProcessEvent, Setup};
 use naive_runtime::{Runtime, config};
-use naive_tui::Tui;
+use naive_tui::{Farewell, Tui};
 use tokio::{
     sync::mpsc,
     task::JoinSet,
@@ -48,51 +48,96 @@ fn require_terminal() -> io::Result<()> {
 /// Attach this terminal to the shared workspace, starting it when necessary.
 #[cfg(unix)]
 #[tokio::main(flavor = "current_thread")]
-async fn shared(source: config::Source) -> io::Result<()> {
+async fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
     require_terminal()?;
+    // On Linux current_exe can point to a deleted inode after a rebuild.
+    let executable = std::env::current_exe()?;
     let shutdown = signals()?;
     let farewell = tokio::select! {
-        farewell = daemon::attach(&source) => farewell?,
+        farewell = daemon::attach(&source, restart.as_deref()) => farewell?,
         result = shutdown => return result,
     };
-    if !farewell.is_empty() {
-        println!("{farewell}");
-    }
-    Ok(())
+    finish(&executable, farewell)
 }
 
 #[cfg(not(unix))]
-fn shared(source: config::Source) -> io::Result<()> {
-    standalone(source)
+fn shared(source: config::Source, restart: Option<String>) -> io::Result<()> {
+    standalone(source, restart)
 }
 
 /// Run a separate workspace that lasts as long as this terminal.
 #[tokio::main(flavor = "current_thread")]
-async fn standalone(source: config::Source) -> io::Result<()> {
+async fn standalone(source: config::Source, restart: Option<String>) -> io::Result<()> {
     require_terminal()?;
+    // On Linux current_exe can point to a deleted inode after a rebuild.
+    let executable = std::env::current_exe()?;
     // Register before entering raw mode, even if the signal arrives during the first draw.
     let shutdown = signals()?;
     let (server, client) = tokio::io::duplex(1 << 16);
     let (ended, farewell) = tokio::join!(
-        run(&source, shutdown, server::Listener::Once(Some(server))),
+        run(
+            &source,
+            restart,
+            shutdown,
+            server::Listener::Once(Some(server))
+        ),
         attach::attach(client),
     );
     // Without a workspace there was nothing to attach to. Report why.
     ended?;
-    farewell.map(|_| ())
+    match farewell? {
+        Some(restart @ Farewell::Restart(..)) => finish(&executable, restart),
+        _ => Ok(()),
+    }
+}
+
+fn finish(executable: &Path, farewell: Farewell) -> io::Result<()> {
+    match farewell {
+        Farewell::Bye(text) => {
+            if !text.is_empty() {
+                println!("{text}");
+            }
+            Ok(())
+        }
+        Farewell::Restart(path, data) => {
+            // Never execute a path supplied by the server.
+            if path != executable {
+                return Err(io::Error::other(
+                    "Workspace restarted from a different executable",
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                let mut command = std::process::Command::new(executable);
+                // The previous handoff belongs to this launch only.
+                command.args(
+                    std::env::args_os()
+                        .skip(1)
+                        .filter(|arg| !arg.as_encoded_bytes().starts_with(b"--restart-data=")),
+                );
+                if let Some(data) = data {
+                    command.arg(format!("--restart-data={data}"));
+                }
+                Err(command.exec())
+            }
+            #[cfg(not(unix))]
+            Err(io::Error::other("Restart requires Unix"))
+        }
+    }
 }
 
 /// Host the workspace for `naive` clients. Started by the first of them.
 #[cfg(unix)]
 #[tokio::main(flavor = "current_thread")]
-async fn serve(source: config::Source) -> io::Result<()> {
+async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()> {
     // Closing the terminal that started this process must not reach it.
     let _ = rustix::process::setsid();
     let shutdown = signals()?;
     let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
         return Ok(()); // Another server won.
     };
-    run(&source, shutdown, server::Listener::Shared(lock)).await
+    run(&source, restart, shutdown, server::Listener::Shared(lock)).await
 }
 
 #[cfg(unix)]
@@ -115,10 +160,17 @@ fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
 
 async fn run(
     source: &config::Source,
+    restart: Option<String>,
     shutdown: impl Future<Output = io::Result<()>>,
     listener: server::Listener,
 ) -> io::Result<()> {
     let config = source.load()?;
+    if let Some(data) = restart {
+        config
+            .runtime
+            .restarted(data)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+    }
     let dir = naive_store::data_dir()?;
     let local = storage::open(&dir)
         .await
@@ -149,6 +201,31 @@ async fn run(
     let _ = tokio::time::timeout(Duration::from_secs(2), host.shutdown()).await;
     writer.await??;
     result
+}
+
+/// Give providers a short chance to record the interruption before closing
+/// their transports. Preserve acknowledgements that arrive during shutdown.
+async fn interrupt(app: &mut App, host: &mut Host, events: &mut mpsc::Receiver<BackendEvent>) {
+    for session in app.sessions() {
+        if let Some(turn) = session.active_turn() {
+            let _ = host.send(
+                app.backend(session.id),
+                naive_client::Action::Interrupt(turn.id),
+            );
+        }
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while app.sessions().iter().any(|s| s.active_turn().is_some()) {
+            match events.recv().await {
+                Some(BackendEvent::Agent(event)) => {
+                    app.update(Msg::Agent(event));
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+    })
+    .await;
 }
 
 /// Describe what would stop with this workspace.
@@ -222,6 +299,7 @@ async fn event_loop(
     #[cfg(unix)]
     let mut mcp = naive_mcp::Server::start(control.directory.path())?;
     let mut jobs = JoinSet::new();
+    let executable = std::env::current_exe()?;
     let mut processes = process::Processes::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
@@ -248,6 +326,22 @@ async fn event_loop(
             processes.apply(request, tui.directory().unwrap_or(Path::new(".")));
         }
         match update.effect {
+            Effect::Restart { force, data } => {
+                if !cfg!(unix) || !executable.is_file() {
+                    app.notify("Cannot restart this executable".into());
+                } else if !force && let Some(work) = running(app, processes.len()) {
+                    app.notify(format!("Cannot restart · {work} still running"));
+                } else if !app.storage_failed() && tui.is_attached() {
+                    if force {
+                        app.notify("Restarting Naive…".into());
+                        tui.draw(app, &mut runtime);
+                        interrupt(app, host, &mut events).await;
+                        saves.send_replace(std::sync::Arc::new(app.saved_state()));
+                    }
+                    tui.restart(&executable, data);
+                    return Ok(());
+                }
+            }
             // Only this terminal leaves. Everything else continues without it.
             Effect::Quit if connections.shared() => {
                 tui.detach(

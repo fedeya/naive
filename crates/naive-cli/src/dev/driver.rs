@@ -116,6 +116,7 @@ impl Preview {
                 Effect::Agent(action) => {
                     queue.extend(self.backend.command(action)?.into_iter().map(Msg::Agent))
                 }
+                Effect::Restart { .. } => return Err(Error::runtime("Cannot restart a preview")),
                 Effect::Quit => {
                     return Err(Error::runtime(
                         "Preview requested quit. Use dev start to reset",

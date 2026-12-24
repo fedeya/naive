@@ -496,7 +496,11 @@ impl Workspace {
     }
 
     pub fn submit(&mut self, id: SessionId) -> Option<Submission> {
-        self.sessions.get_mut(id.0)?.submit()
+        self.sessions.get_mut(id.0)?.submit(None)
+    }
+
+    pub fn follow_up(&mut self, id: SessionId, text: String) -> Option<Submission> {
+        self.sessions.get_mut(id.0)?.submit(Some(text))
     }
 
     pub fn steer(&mut self, id: SessionId) -> Option<Action> {

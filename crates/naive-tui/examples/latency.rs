@@ -74,7 +74,7 @@ struct Bench {
     tui: Tui,
     inputs: mpsc::Sender<Input>,
     painter: Painter,
-    _closed: oneshot::Receiver<String>,
+    _closed: oneshot::Receiver<naive_tui::Farewell>,
 }
 
 impl Bench {
