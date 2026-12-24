@@ -4,6 +4,7 @@ local sessions = require("naive.sessions")
 local windows = require("naive.windows")
 
 add("new", pickers.new_session, "New session")
+add("scratch", require("naive.projects").scratch, "New session without a project")
 add("sessions", pickers.sessions, "Find session")
 add("pr", require("naive.github").refresh, "Link and refresh pull requests for this branch")
 add("settle", sessions.settle, "Settle session")
