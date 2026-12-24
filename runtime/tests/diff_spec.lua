@@ -1,12 +1,15 @@
 local t = require("test")
 
-t.it("opens the Git diff to the right of the conversation", function(app)
+t.it("opens the diff on the right with Git's configured pager", function(app)
   local opts
   naive.terminals.open = function(args) opts = args end
   app:open("/work/project")
   app:feed(" gd")
   t.eq("right", opts.split)
-  assert(table.concat(opts.command, " "):find("git --no-pager diff", 1, true))
+  local script = opts.command[3]
+  assert(script:find('exec git diff "$@"', 1, true))
+  assert(not script:find("--no-pager", 1, true))
+  assert(not script:find("--exit-code", 1, true))
 end)
 
 t.it("lists the diff shortcut in the command picker", function(app)

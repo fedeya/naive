@@ -22,18 +22,37 @@ end
 
 ---@param base? string
 function M.diff_right(base)
-  -- Keep short diffs and Git errors visible until the reader presses q.
+  -- Check separately because --exit-code disables Git's pager.
   local diff = [[
-    {
-      git rev-parse --show-toplevel >/dev/null || exit 1
-      if [ "$#" -gt 0 ]; then
-        git --no-pager diff --color=always --exit-code --merge-base --end-of-options "$1" -- &&
-          echo "No changes since the common ancestor with $1."
-      else
-        git --no-pager diff --color=always --exit-code &&
-          echo "No unstaged changes."
-      fi
-    } 2>&1 | less -R -+F
+    empty="No unstaged changes."
+    if [ "$#" -gt 0 ]; then
+      empty="No changes since the common ancestor with $1."
+      set -- --merge-base --end-of-options "$1" --
+    fi
+
+    message=$({ git rev-parse --show-toplevel >/dev/null && git diff --quiet "$@"; } 2>&1)
+    status=$?
+    if [ "$status" -ne 1 ]; then
+      if [ "$status" -eq 0 ]; then message=$empty; fi
+      printf '%s\n' "$message" | less -R -+F
+      exit
+    fi
+
+    # Keep short diffs open even when Git or delta would quit after one screen.
+    export LESS="${LESS:-RX} -+F"
+    export DELTA_PAGER="${DELTA_PAGER:-${PAGER:-less -R -+F}}"
+
+    # Only supply our own viewer when Git would print and close the split.
+    pager=$(git config --type=bool-or-str --get pager.diff)
+    case "$pager" in
+      ""|true) pager=$(git var GIT_PAGER) ;;
+      false) pager=cat ;;
+      *) pager=${GIT_PAGER-$pager} ;;
+    esac
+    case "$pager" in
+      ""|cat) git diff --color=always "$@" | less -R -+F ;;
+      *) exec git diff "$@" ;;
+    esac
   ]]
   naive.terminals.open({ command = { "sh", "-c", diff, "diff", base }, split = "right" })
 end
