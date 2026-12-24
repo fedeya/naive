@@ -908,14 +908,16 @@ fn turn_cursor_and_selection_stay_with_the_window() {
     let left = screen.app.panel();
     screen.keys("[t");
     screen.keys("v");
-    screen.keys("[t");
+    screen.keys("k");
     let (_, lines) = screen.render(120);
+    assert!(lines.last().unwrap().contains("VISUAL"));
     assert!(lines.last().unwrap().contains("turns 1–2"));
     assert!(!lines[0].contains("Transcript"));
     screen.keys(" wv");
     let right = screen.app.panel();
     let (_, lines) = screen.render(120);
     assert!(lines[0].contains("turns 1–2"));
+    assert!(lines.last().unwrap().contains("NORMAL"));
     let view = screen.app.panels.window(left).unwrap();
     assert_eq!((view.cursor, view.selection), (Some(0), Some(1)));
     assert!(view.selected(0) && view.selected(1) && !view.selected(2));

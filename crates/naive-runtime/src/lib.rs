@@ -2,6 +2,7 @@
 mod agent;
 pub mod config;
 mod float;
+mod modal;
 mod runtime;
 mod workspace;
 

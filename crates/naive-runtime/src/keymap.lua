@@ -1,5 +1,5 @@
 -- Record edits in order. Rust resolves <leader> and <prefix> using the final startup settings.
----@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i" }
+---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"x"|"o", object?: boolean, scope?: "draft"|"conversation" }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
 local leader, timeout = ...
@@ -8,36 +8,54 @@ local settings = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", 
 local startup = {}
 ---@type Naive.Lent
 local host
----@param mode "n"|"i"
+---@param mode Naive.MapMode|Naive.MapMode[]
 ---@param keys string
 ---@param command? Naive.Mapping|"<Esc>"
----@param opts? {desc?: string}
+---@param opts? {desc?: string, scope?: "draft"|"conversation"}
 local function map(mode, keys, command, opts)
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
-    assert(mode == "n" or mode == "i", "expected normal ('n') or insert ('i') mode")
-    if mode == "i" then
-        assert(command == nil or command == "<Esc>" or type(command) == "function",
-               "insert mappings require <Esc> or a function")
-    end
-    assert(type(keys) == "string", "expected a key sequence")
+    local modes = type(mode) == "table" and mode or { mode }
+    assert(#modes > 0, "expected at least one mode")
+    local scope = opts and opts.scope
+    assert(not scope or scope == "draft" or scope == "conversation", "expected draft or conversation scope")
+    assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
     if command == "request.decline" then command = naive.requests.decline end
-    local desc = opts and opts.desc
+    local seen = {}
+    for _, name in ipairs(modes) do
+        if name == "v" then name = "x" end
+        assert(name == "n" or name == "i" or name == "x" or name == "o", "expected n, i, v, x or o mode")
+        if name == "x" or name == "o" then
+            assert(command == nil or type(command) == "function", "visual and operator mappings require a function")
+            assert(not (keys:find("%c") or keys:find("<prefix>") or keys:match("^<[Cc]%-[a-zA-Z]>$")),
+                   "visual and operator mappings require printable keys")
+        else
+            assert(not scope, "scope requires a visual or operator mapping")
+        end
+        if name == "i" then
+            assert(command == nil or command == "<Esc>" or type(command) == "function",
+                   "insert mappings require <Esc> or a function")
+        end
+        seen[name] = true
+    end
     batch.edits = batch.edits or {}
-    table.insert(batch.edits, { keys, command, desc, mode = mode })
+    for name in pairs(seen) do
+        table.insert(batch.edits, { keys, command, opts and opts.desc, mode = name,
+            scope = scope, object = seen.o and (name == "x" or name == "o") })
+    end
 end
 naive = { g = settings, keymap = {
-    ---@param mode "n"|"i"
+    ---@param mode Naive.MapMode|Naive.MapMode[]
     ---@param keys string
     ---@param command Naive.Mapping|"<Esc>"
-    ---@param opts? {desc?: string}
+    ---@param opts? {desc?: string, scope?: "draft"|"conversation"}
     set = function(mode, keys, command, opts)
         assert(type(command) == "function" or type(command) == "string",
                "expected a function or command name")
         map(mode, keys, command, opts)
     end,
-    ---@param mode "n"|"i"
+    ---@param mode Naive.MapMode|Naive.MapMode[]
     ---@param keys string
-    del = function(mode, keys) map(mode, keys, nil) end,
+    del = function(mode, keys, opts) map(mode, keys, nil, opts) end,
     hint = function(action) return host and host.hints[action] end,
 } }
 

@@ -228,6 +228,7 @@ fn canonical(key: &KeyEvent) -> Option<String> {
 
 /// The dialog receives every event. Nothing below it reacts until it closes.
 pub fn event(
+    map: &naive_client::Keymap,
     float: &Float,
     dialog: Option<&Dialog>,
     pending: &mut Pending,
@@ -273,7 +274,7 @@ pub fn event(
             return Reply::Command(Command::Quit);
         }
     }
-    if field && let Some(edit) = editors.float(float).field(float, event) {
+    if field && let Some(edit) = editors.float_keys(float, map).field(float, event) {
         return match edit {
             Edit::Changed(command) => Reply::Command(command),
             Edit::Cursor => Reply::Redraw,

@@ -27,9 +27,51 @@
 ---@field which_key_groups table<string, string>
 
 ---Use <prefix> at the start for a global shortcut. Normal-mode <leader> mappings are independent.
+---@alias Naive.MapMode "n"|"i"|"v"|"x"|"o"
+---@alias Naive.RangeReader fun(ctx: Naive.RangeContext): integer?, integer?
+---@class Naive.RangeContext
+---@field scope string
+---@field mode "x"|"o"
+---@field cursor integer
+---@field anchor? integer
+---@field count integer
+---@field size integer
+---@field text? string
+---@field operator? string
+---@field register? string
+
+---@class Naive.ModalSpec
+---@field position fun(): integer?, integer?, integer?
+---@field select fun(cursor: integer, anchor?: integer)
+---@field read fun(first: integer, last: integer): Naive.Object?
+---@field put? fun(value: Naive.Object, before: boolean, count: integer)
+---@field copied? fun(value: Naive.Object, name?: string)
+---@field motions? table<string, fun(cursor: integer, count: integer, size: integer): integer>
+---@field objects? table<string, fun(first: integer, last: integer): Naive.Object?>
+---@field normal? table<string, string>
+---@field visual? table<string, string>
+---@field operators? table<string, string>
+---@field descriptions? table<string, string>
+---@field empty? fun()
+---@field missing? fun()
+
+---@class Naive.ModalView
+---@field spec Naive.ModalSpec
+---@field mode fun(self: Naive.ModalView): "n"|"x"|"o"
+---@field feed fun(self: Naive.ModalView, key: string): boolean
+---@field keys fun(self: Naive.ModalView, close?: function): table<string, function>
+
+---@class Naive.Modal
+---@field workspace Naive.ModalView
+---@field text table<string, table>
+---@field new fun(spec: Naive.ModalSpec): Naive.ModalView
+---@field get fun(name?: string): Naive.Object?
+---@field yank fun(value: Naive.Object, name?: string)
+---@field operator fun(key: string, run: fun(value: Naive.Object, name?: string), opts?: {default?: string})
+
 ---@class Naive.Keymap
----@field set (fun(mode: "n", keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
----@field del fun(mode: "n"|"i", keys: string)
+---@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "n", keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: "draft"|"conversation"})
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---@class Naive.Project
@@ -111,7 +153,7 @@
 ---@field list fun(opts?: {writable?: boolean}): Naive.Session[] In creation order.
 ---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
 ---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
----@field turns fun(id: Naive.SessionId, opts?: {last?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
+---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
 ---@field revision fun(id: Naive.SessionId): integer Changes with the turns or the state of their history. Use it to avoid reading them in every frame.
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
@@ -128,6 +170,7 @@
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
 ---@field follow_up fun(id: Naive.SessionId, text: string) Send without changing focus or draft. Requires a loaded, idle conversation.
 ---@field submit fun(id: Naive.SessionId)
+---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string)
 ---@field options fun(): Naive.SessionOption[] Options of the active session.
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
@@ -199,6 +242,7 @@
 ---@field following? boolean
 ---@field zoomed boolean
 ---@field cursor? integer
+---@field anchor_turn? integer
 ---@field selection_start? integer
 
 ---@class Naive.SessionEntry
@@ -223,6 +267,7 @@
 ---@field previous_turn fun()
 ---@field next_turn fun()
 ---@field select_turn fun()
+---@field set_turn fun(cursor: integer, selection?: integer)
 
 ---@class Naive.Backends
 ---@field register fun(id: string, module: string)
@@ -316,6 +361,7 @@
 ---@field sleep fun(ms: integer) Suspend this action for a delay.
 ---@field g Naive.Settings
 ---@field keymap Naive.Keymap
+---@field modal Naive.Modal
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions

@@ -376,13 +376,14 @@ impl Scene {
 }
 
 fn key_preview(
-    lua: &Lua,
+    runtime: &Runtime,
     app: &App,
     prefix: &str,
     global: bool,
     width: u16,
     height: u16,
 ) -> Result<Option<Overlay>> {
+    let lua = &runtime.lua;
     let ui = lua.globals().get::<Table>("naive")?.get::<Table>("ui")?;
     let Some(render) = ui.get::<Option<Function>>("key_preview")? else {
         return Ok(None);
@@ -397,7 +398,9 @@ fn key_preview(
     let ctx = lua.create_table()?;
     ctx.set("prefix", prefix)?;
     ctx.set("global", global)?;
+    ctx.set("visual", app.visual_selection())?;
     ctx.set("matches", matches)?;
+    runtime.modal.preview(&ctx)?;
     ctx.set("width", width)?;
     ctx.set("height", height)?;
     let Some(view) = render.call::<Option<Table>>(ctx)? else {
@@ -580,7 +583,7 @@ impl Workspace for Runtime {
         width: u16,
         height: u16,
     ) -> Option<Overlay> {
-        key_preview(&self.lua, app, prefix, global, width, height).unwrap_or_else(|error| {
+        key_preview(self, app, prefix, global, width, height).unwrap_or_else(|error| {
             Some(Overlay {
                 title: "Lua".into(),
                 lines: vec![vec![Span {
@@ -844,12 +847,16 @@ pub(super) fn lend<R>(
                 .collect::<Result<Vec<_>>>()
         })?;
         lent.set("sessions", sessions)?;
+        lent.set(
+            "draft",
+            scope.create_function(|lua, id: usize| lua.create_string(&session(id)?.draft))?,
+        )?;
         lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
             "turns",
             scope.create_function(
-                |lua, (id, last, items, output): (usize, usize, usize, bool)| {
-                    turns(lua, session(id)?, last, items, output)
+                |lua, (id, last, items, output, through): (usize, usize, usize, bool, usize)| {
+                    turns(lua, session(id)?, last, items, output, through)
                 },
             )?,
         )?;
@@ -859,6 +866,7 @@ pub(super) fn lend<R>(
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
+        lent.set("draft", Value::Nil)?;
         lent.set("session", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
@@ -873,6 +881,7 @@ fn turns(
     last: usize,
     items: usize,
     output: bool,
+    through: usize,
 ) -> Result<(Option<Table>, Option<String>)> {
     if session.turns.is_empty() {
         match &session.history {
@@ -883,12 +892,13 @@ fn turns(
         }
     }
     let list = lua.create_table()?;
-    let latest = &session.turns[session.turns.len().saturating_sub(last)..];
+    let end = through.min(session.turns.len());
+    let latest = &session.turns[end.saturating_sub(last)..end];
     let total: usize = latest.iter().map(|turn| turn.items.len()).sum();
     let mut skip = total.saturating_sub(items);
     for (index, turn) in latest.iter().enumerate() {
         let spec = lua.create_table()?;
-        spec.set("index", session.turns.len() - latest.len() + index + 1)?;
+        spec.set("index", end - latest.len() + index + 1)?;
         spec.set("prompt", turn.prompt.as_str())?;
         transcript::status(&spec, turn)?;
         let items = lua.create_table()?;

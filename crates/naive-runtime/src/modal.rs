@@ -1,0 +1,429 @@
+//! Host for the modal grammar. Lua supplies live binding tables and callbacks.
+//! Completed workspace actions run inside the ordinary staged callback boundary.
+mod indexed;
+mod parse;
+
+use indexed::Indexed;
+use mlua::{AnyUserData, Function, Lua, Result, Table, UserData};
+use naive_client::{
+    Modal, ModalAction, TextSelection,
+    modal::{Mode, Op, Surface, Target},
+};
+use parse::Parser;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Scope {
+    Draft,
+    Field,
+    Conversation,
+    List,
+}
+
+impl Scope {
+    fn text(self) -> bool {
+        matches!(self, Self::Draft | Self::Field)
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Field => "field",
+            Self::Conversation => "conversation",
+            Self::List => "list",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Operator {
+    run: Function,
+    default: Option<String>,
+}
+
+#[derive(Clone)]
+struct Mapping {
+    run: Function,
+    desc: Option<String>,
+    object: bool,
+}
+
+#[derive(Default)]
+struct Bindings {
+    operators: RefCell<HashMap<char, Operator>>,
+    maps: RefCell<HashMap<(Scope, bool), HashMap<String, Mapping>>>,
+    registers: RefCell<HashMap<char, Table>>,
+    leader: Cell<char>,
+}
+
+impl Bindings {
+    fn get(&self, name: Option<char>) -> Option<Table> {
+        self.registers.borrow().get(&name.unwrap_or('"')).cloned()
+    }
+
+    fn yank(&self, value: Table, name: Option<char>) {
+        let mut registers = self.registers.borrow_mut();
+        if let Some(name) = name {
+            registers.insert(name, value.clone());
+        }
+        registers.insert('"', value);
+    }
+
+    fn mapping(&self, scope: Scope, operator: bool, key: &str) -> Result<Function> {
+        self.maps
+            .borrow()
+            .get(&(scope, operator))
+            .and_then(|map| map.get(key))
+            .map(|entry| entry.run.clone())
+            .ok_or_else(|| mlua::Error::runtime("Mapping removed"))
+    }
+
+    fn operator(&self, cmd: &ModalAction, value: Table) -> Result<Function> {
+        let run = cmd
+            .operator
+            .and_then(|key| self.operators.borrow().get(&key).map(|op| op.run.clone()))
+            .ok_or_else(|| mlua::Error::runtime("Unknown operator"))?;
+        run.bind((value, cmd.register.map(|ch| ch.to_string())))
+    }
+
+    fn range(
+        &self,
+        lua: &Lua,
+        scope: Scope,
+        cmd: &ModalAction,
+        pos: Position,
+        text: Option<&str>,
+    ) -> Result<Option<(usize, usize)>> {
+        let Target::Mapping(key) = &cmd.target else {
+            return Err(mlua::Error::runtime("Expected a range mapping"));
+        };
+        let operator = cmd.action != Op::Select;
+        let reader = self.mapping(scope, operator, key)?;
+        let ctx = lua.create_table()?;
+        ctx.set("scope", scope.name())?;
+        ctx.set("mode", if operator { "o" } else { "x" })?;
+        ctx.set("count", cmd.count.max(1))?;
+        ctx.set("cursor", pos.cursor)?;
+        ctx.set("anchor", pos.anchor)?;
+        ctx.set("size", pos.size)?;
+        ctx.set("text", text)?;
+        ctx.set("register", cmd.register.map(|c| c.to_string()))?;
+        ctx.set("operator", cmd.operator.map(|c| c.to_string()))?;
+        checked_range(reader.call(ctx)?, pos.size)
+    }
+}
+
+// Both kinds of reader use one-based inclusive indices at the plugin boundary.
+struct Position {
+    cursor: usize,
+    anchor: Option<usize>,
+    size: usize,
+}
+
+fn checked_range(
+    pair: (Option<usize>, Option<usize>),
+    size: usize,
+) -> Result<Option<(usize, usize)>> {
+    match pair {
+        (None, None) => Ok(None),
+        (Some(a), Some(b)) if a > 0 && a <= b && b <= size => Ok(Some((a, b))),
+        _ => Err(mlua::Error::runtime(
+            "Expected a one-based inclusive range within the surface",
+        )),
+    }
+}
+
+pub(crate) struct Grammar {
+    // Function handles alone do not keep the owning state alive.
+    lua: Lua,
+    bindings: Rc<Bindings>,
+    workspace: Rc<Indexed>,
+    text: Table,
+    pub dispatch: Function,
+}
+
+pub(crate) struct Invocation(pub ModalAction, pub Option<TextSelection>);
+impl UserData for Invocation {}
+
+fn letter(name: &str) -> Result<char> {
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => Ok(ch),
+        _ => Err(mlua::Error::runtime("Expected one key")),
+    }
+}
+
+fn snapshot(lua: &Lua, value: TextSelection) -> Result<Table> {
+    let table = lua.create_table()?;
+    table.set("text", value.text)?;
+    table.set("kind", value.kind)?;
+    Ok(table)
+}
+
+// Leave the native call before invoking plugin actions. This keeps them on
+// the caller's coroutine, where dialogs and task.wait can suspend and resume.
+fn yieldable(lua: &Lua, resolve: Function) -> Result<Function> {
+    lua.load(
+        r#"
+        local resolve = ...
+        return function(...)
+            local handled, run = resolve(...)
+            if run then run() end
+            return handled
+        end
+    "#,
+    )
+    .set_name("naive.modal.action")
+    .call(resolve)
+}
+
+pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
+    let bindings = Rc::new(Bindings::default());
+    let module = lua.create_table()?;
+    let text = lua.create_table()?;
+    module.set("text", text.clone())?;
+    let bank = bindings.clone();
+    module.set(
+        "get",
+        lua.create_function(move |_, name: Option<String>| {
+            Ok(bank.get(name.as_deref().map(letter).transpose()?))
+        })?,
+    )?;
+    let bank = bindings.clone();
+    module.set(
+        "yank",
+        lua.create_function(move |_, (value, name): (Table, Option<String>)| {
+            bank.yank(value, name.as_deref().map(letter).transpose()?);
+            Ok(())
+        })?,
+    )?;
+    let ops = bindings.clone();
+    module.set(
+        "operator",
+        lua.create_function(
+            move |_, (key, run, opts): (String, Function, Option<Table>)| {
+                let default = opts.map(|t| t.get("default")).transpose()?.flatten();
+                ops.operators
+                    .borrow_mut()
+                    .insert(letter(&key)?, Operator { run, default });
+                Ok(())
+            },
+        )?,
+    )?;
+    let workspace = Indexed::new(bindings.clone(), Scope::Conversation, lua.create_table()?);
+    module.set("workspace", workspace.view(lua)?)?;
+    let lists = bindings.clone();
+    module.set(
+        "new",
+        lua.create_function(move |lua, spec: Table| {
+            Indexed::new(lists.clone(), Scope::List, spec).view(lua)
+        })?,
+    )?;
+    api.set("modal", module)?;
+    let window = workspace.clone();
+    let dispatch = lua.create_function(move |lua, invocation: AnyUserData| {
+        let Invocation(cmd, selection) = invocation.take::<Invocation>()?;
+        let Some(value) = selection else {
+            return Ok((true, window.execute(lua, cmd)?));
+        };
+        let run = if let (Op::Callback, Target::Mapping(key)) = (cmd.action, &cmd.target) {
+            window
+                .bindings
+                .mapping(Scope::Draft, false, key)?
+                .bind((value.text, value.kind))?
+        } else {
+            let v = snapshot(lua, value)?;
+            let windows: Table = lua.globals().get::<Table>("naive")?.get("windows")?;
+            v.set(
+                "session",
+                windows.get::<Function>("session")?.call::<usize>(())?,
+            )?;
+            window.bindings.operator(&cmd, v)?
+        };
+        Ok((true, Some(run)))
+    })?;
+    let dispatch = yieldable(lua, dispatch)?;
+    Ok(Rc::new(Grammar {
+        lua: lua.clone(),
+        bindings,
+        workspace,
+        text,
+        dispatch,
+    }))
+}
+
+impl Grammar {
+    pub fn apply_maps(&self, edits: Table, leader: char) -> Result<()> {
+        let mut maps = self.bindings.maps.borrow().clone();
+        for edit in edits.sequence_values::<Table>() {
+            let edit = edit?;
+            let operator = match edit.get::<String>("mode")?.as_str() {
+                "x" => false,
+                "o" => true,
+                _ => continue,
+            };
+            let key = edit
+                .get::<String>(1)?
+                .replace("<leader>", &leader.to_string());
+            let scope: Option<String> = edit.get("scope")?;
+            let entry = edit
+                .get::<Option<Function>>(2)?
+                .map(|run| -> Result<_> {
+                    Ok(Mapping {
+                        run,
+                        desc: edit.get(3)?,
+                        object: edit.get("object")?,
+                    })
+                })
+                .transpose()?;
+            for target in [Scope::Draft, Scope::Conversation, Scope::List] {
+                if scope.as_deref().is_some_and(|s| s != target.name()) {
+                    continue;
+                }
+                let map = maps.entry((target, operator)).or_default();
+                if let Some(entry) = &entry {
+                    map.retain(|old, _| !key.starts_with(old) && !old.starts_with(&key));
+                    map.insert(key.clone(), entry.clone());
+                } else {
+                    map.remove(&key);
+                }
+            }
+        }
+        self.bindings.maps.replace(maps);
+        self.bindings.leader.set(leader);
+        Ok(())
+    }
+
+    fn parser(&self, scope: Scope) -> Parser<'_> {
+        Parser {
+            lua: &self.lua,
+            bindings: &self.bindings,
+            scope,
+            spec: if scope.text() {
+                &self.text
+            } else {
+                &self.workspace.spec
+            },
+            hints: None,
+        }
+    }
+
+    pub fn preview(&self, ctx: &Table) -> Result<()> {
+        let visual: bool = ctx.get("visual")?;
+        if ctx.get::<bool>("global")? || (!visual && ctx.get::<Table>("matches")?.raw_len() > 0) {
+            return Ok(());
+        }
+        let hints = self.lua.create_table()?;
+        let mut parser = self.parser(Scope::Conversation);
+        parser.hints = Some(&hints);
+        parser.resolve(&ctx.get::<String>("prefix")?, Mode::indexed(visual))?;
+        if hints.raw_len() > 0 {
+            ctx.set("matches", hints)?;
+        }
+        Ok(())
+    }
+
+    fn resolve(&self, surface: Surface, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
+        let scope = match surface {
+            Surface::Workspace => Scope::Conversation,
+            Surface::Draft { empty } => {
+                if empty
+                    && mode == Mode::Normal
+                    && self
+                        .text
+                        .get::<Table>("passthrough")?
+                        .raw_get::<bool>(keys)?
+                {
+                    return Ok(None);
+                }
+                Scope::Draft
+            }
+            Surface::Field => Scope::Field,
+        };
+        let cmd = self.parser(scope).resolve(keys, mode)?;
+        if cmd.is_none()
+            && scope.text()
+            && matches!(mode, Mode::Visual(_))
+            && !keys.starts_with(self.bindings.leader.get())
+        {
+            return Ok(Some(ModalAction::new(Op::Ignore)));
+        }
+        Ok(cmd)
+    }
+
+    fn text_range(
+        &self,
+        cmd: &ModalAction,
+        text: &str,
+        cursor: usize,
+        anchor: Option<usize>,
+    ) -> Result<Option<(usize, usize)>> {
+        let result = if let Target::Object(key) = &cmd.target {
+            let reader = self
+                .text
+                .get::<Table>("objects")?
+                .get::<Function>(key.as_str())?;
+            checked_range(
+                reader.call((text, cursor + 1, cmd.count.max(1)))?,
+                text.len(),
+            )?
+        } else {
+            let pos = Position {
+                cursor: cursor + 1,
+                anchor: anchor.map(|i| i + 1),
+                size: text.len(),
+            };
+            self.bindings
+                .range(&self.lua, Scope::Draft, cmd, pos, Some(text))?
+        };
+        Ok(result.map(|(a, b)| (a - 1, b)))
+    }
+}
+
+impl Modal for Grammar {
+    fn parse(
+        &self,
+        surface: Surface,
+        keys: &str,
+        mode: Mode,
+    ) -> std::result::Result<Option<ModalAction>, String> {
+        self.resolve(surface, keys, mode)
+            .map_err(|err| err.to_string())
+    }
+    fn range(
+        &self,
+        cmd: &ModalAction,
+        text: &str,
+        cursor: usize,
+        anchor: Option<usize>,
+    ) -> std::result::Result<Option<(usize, usize)>, String> {
+        self.text_range(cmd, text, cursor, anchor)
+            .map_err(|err| err.to_string())
+    }
+    fn read(&self, name: Option<char>) -> std::result::Result<Option<TextSelection>, String> {
+        self.bindings
+            .get(name)
+            .map(|t| -> Result<_> {
+                Ok(TextSelection {
+                    text: t.get("text")?,
+                    kind: t.get("kind")?,
+                })
+            })
+            .transpose()
+            .map_err(|err| err.to_string())
+    }
+    fn write(
+        &self,
+        name: Option<char>,
+        value: TextSelection,
+        session: usize,
+    ) -> std::result::Result<(), String> {
+        let v = snapshot(&self.lua, value).map_err(|err| err.to_string())?;
+        v.set("session", session).map_err(|err| err.to_string())?;
+        self.bindings.yank(v, name);
+        Ok(())
+    }
+}

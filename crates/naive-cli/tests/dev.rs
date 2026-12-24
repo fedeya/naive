@@ -220,3 +220,169 @@ fn assistant_image_links_render_inside_and_outside_the_project() {
         ],
     );
 }
+
+#[test]
+fn visual_draft_mappings_receive_the_selected_graphemes_and_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("config.lua"),
+        r#"
+        naive.keymap.set("x", "gx", function(text, kind)
+          naive.notify(kind .. " " .. text:gsub("\n", "|"))
+        end, { scope = "draft" })
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("visual.lua"),
+        r#"
+        local app = naive.headless.new({width = 80, height = 24})
+        app:open("/work")
+        app:feed("ia12z<C-n>b34z<C-n>c56z<Esc>ggl<C-v>ljj")
+        local function expect(text) assert(app:screen():find(text, 1, true), app:screen()) end
+        expect("V-BLOCK")
+        app:feed("gx")
+        expect("block 12|34|56")
+        app:feed("ggl<C-v>ljjcXY<Esc>")
+        expect("bXYz")
+        app:feed("uggV")
+        expect("V-LINE")
+        app:feed("gx")
+        expect("line a12z")
+        app:feed("ggviwgx")
+        expect("character a12z")
+        app:feed("ggR")
+        expect("REPLACE")
+        app:feed("fo<Esc>j0.")
+        expect("fo4z")
+    "#,
+    )
+    .unwrap();
+    dev(dir.path(), &["--config", "config.lua", "run", "visual.lua"]);
+}
+
+#[test]
+fn modal_plugins_share_operators_and_registers_across_surfaces() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("config.lua"),
+        r#"
+        local modal = require("naive.modal")
+        modal.operator("m", function(value, name)
+          naive.g.snapshot = value
+          naive.g.register = name
+        end)
+        modal.text.objects.ix = function(text) return text:find("green", 1, true) end
+        modal.text.motions.z = modal.text.motions.w
+        naive.keymap.set("n", "<leader>H", function()
+          local rows = {"one", "two", "three"}
+          local cursor, anchor = 1, nil
+          local function read(a, b)
+            return { kind = "hunk", text = table.concat(rows, " ", a, b) }
+          end
+          local hunks = modal.new {
+            position = function() return cursor, anchor, #rows end,
+            select = function(i, from) cursor, anchor = i, from end,
+            read = read, objects = { ih = read },
+          }
+          naive.ui.float {
+            mode = "normal", keys = { n = hunks:keys(naive.ui.close) },
+            render = function()
+              return {width = 20, height = 3, view = naive.ui.text(rows)}
+            end,
+          }
+        end)
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("modal.lua"),
+        r#"
+        local app = naive.headless.new({width=100, height=24})
+        app:open("/work/source")
+        app:submit("question")
+        app:notify("reply", {session=1, text="answer"})
+        app:feed('<Esc><Esc>"amia')
+        app:lua([[assert(naive.g.snapshot.text == "answer" and naive.g.register == "a")]])
+        app:feed("ired green<Esc>0miw")
+        app:lua([[assert(naive.g.snapshot.text == "red" and naive.g.register == nil)]])
+        app:feed("zviwm")
+        app:lua([[assert(naive.g.snapshot.text == "green")]])
+        app:feed("0dix")
+        app:lua([[assert(naive.sessions.draft(1) == "red ")]])
+        app:feed('u0"byiw')
+        app:lua([[assert(require("naive.modal").get("b").text == "red")]])
+        app:feed('<C-k>"bp')
+        app:lua([[assert(naive.sessions.draft(1) == "red green\n\nred")]])
+        app:feed('<leader>Hjmih')
+        app:lua([[assert(naive.g.snapshot.kind == "hunk" and naive.g.snapshot.text == "two")]])
+        app:feed('vj"cy<Esc>')
+        app:lua([[assert(require("naive.modal").get("c").text == "two three")]])
+        app:feed('"ayia')
+        app:open("/work/target")
+        app:feed('ikeep<Esc>"ap')
+        app:lua([[assert(naive.sessions.draft(2) == "keep\n\nanswer")]])
+    "#,
+    )
+    .unwrap();
+    dev(dir.path(), &["--config", "config.lua", "run", "modal.lua"]);
+}
+
+#[test]
+fn shared_visual_and_operator_mappings_resolve_ranges_on_the_focused_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("config.lua"),
+        r#"
+        naive.keymap.set({"x", "o"}, "iz", function(ctx)
+          if ctx.text then
+            assert(ctx.scope == "draft")
+            return ctx.text:find("%a+", ctx.cursor)
+          end
+          assert(ctx.scope == "conversation")
+          return 1, ctx.size
+        end)
+        naive.keymap.set("o", "ih", function(ctx)
+          assert(ctx.mode == "o" and ctx.operator == "y" and ctx.register == "b")
+          return ctx.cursor, ctx.cursor + ctx.count - 1
+        end, {scope = "draft"})
+        naive.keymap.set({"o", "v"}, "ie", function() return 1, 1 end, {scope = "draft"})
+        naive.keymap.set("n", "<leader>Z", function()
+          naive.keymap.del({"o", "x"}, "iz")
+        end)
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("ranges.lua"),
+        r#"
+        local app = naive.headless.new({width=100, height=24})
+        app:open("/work/source")
+        for i=1,2 do
+          app:submit("q"..i)
+          app:notify("reply", {session=1, text="a"..i})
+        end
+        app:feed('<Esc><Esc>"ayiz')
+        app:lua([[local r = require("naive.modal").get("a"); assert(r.first == 1 and r.last == 2)]])
+        app:feed("viz")
+        assert(app:screen():find("VISUAL", 1, true))
+        app:feed('yired green blue<Esc>0"b2y2ih')
+        app:lua([[assert(require("naive.modal").get("b").text == "red ")]])
+        app:feed('wvizy')
+        app:lua([[assert(require("naive.modal").get().text == "green")]])
+        app:feed('0dizw.')
+        app:lua([[assert(naive.sessions.draft(1) == "  blue")]])
+        app:feed('uu0ciznew<Esc>')
+        app:lua([[assert(naive.sessions.draft(1) == "new green blue")]])
+        app:feed('0di<Esc>vi<Esc>')
+        assert(app:screen():find("VISUAL", 1, true))
+        app:feed('<Esc><leader>Zdiz')
+        app:lua([[assert(naive.sessions.draft(1) == "new green blue")]])
+        app:feed('cc🍊x<Esc>0die')
+        assert(app:screen():find("splits a grapheme", 1, true))
+        app:lua([[assert(naive.sessions.draft(1) == "🍊x")]])
+    "#,
+    )
+    .unwrap();
+    dev(dir.path(), &["--config", "config.lua", "run", "ranges.lua"]);
+}

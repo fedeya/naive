@@ -6,7 +6,8 @@
 ---@field session? integer
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field sessions? fun(writable: boolean): Naive.Session[]
----@field turns? fun(id: integer, last: integer, items: integer, output: boolean): Naive.Turn[]?, string?
+---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
+---@field draft? fun(id: integer): string
 ---@field revision? fun(id: integer): integer
 ---@type Naive.Lent
 local lent = ...
@@ -28,7 +29,7 @@ local lent = ...
 ---@field redraw? boolean
 ---@field edit? boolean
 ---@field release? string
----@field window? {action: string, amount?: integer}
+---@field window? {action: string, amount?: integer, cursor?: integer, selection?: integer}
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -240,6 +241,14 @@ function naive.windows.split(direction)
   assert(direction == "right" or direction == "down", "expected right or down")
   request("window", { action = direction })
 end
+---@param cursor integer
+---@param selection? integer
+function naive.windows.set_turn(cursor, selection)
+  assert(math.type(cursor) == "integer" and cursor > 0, "expected a turn index")
+  assert(selection == nil or (math.type(selection) == "integer" and selection > 0), "expected a selection index")
+  request("window", { action = "set_turn", cursor = cursor - 1, selection = selection and selection - 1 })
+end
+
 ---@param amount integer
 function naive.windows.resize(amount)
   assert(math.type(amount) == "integer" and math.abs(amount) <= 100,
@@ -291,14 +300,14 @@ local function session_id(id)
 end
 
 ---@param id Naive.SessionId
----@param opts? {last?: integer, items?: integer, output?: boolean}
+---@param opts? {last?: integer, through?: integer, items?: integer, output?: boolean}
 ---@return Naive.Turn[]? turns
 ---@return string? reason
 function naive.sessions.turns(id, opts)
   opts = opts or {}
   local turns = assert(lent.turns, "sessions are only available while a callback runs")
   return turns(session_id(id), opts.last or math.maxinteger, opts.items or math.maxinteger,
-    opts.output == true)
+    opts.output == true, opts.through or math.maxinteger)
 end
 
 ---@param id Naive.SessionId
@@ -331,6 +340,11 @@ end
 function naive.sessions.follow_up(id, text)
   assert(type(text) == "string" and text:find("%S"), "expected a follow-up prompt")
   request("draft", { id = session_id(id), follow_up = text })
+end
+
+---@param id Naive.SessionId
+function naive.sessions.draft(id)
+  return assert(lent.draft, "sessions are only available while a callback runs")(session_id(id))
 end
 
 ---@param id Naive.SessionId

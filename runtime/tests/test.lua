@@ -44,6 +44,7 @@ local prefix = ""
 ---@field click fun(self: TestApp, row: integer)
 ---@field close fun(self: TestApp)
 ---@field key_preview fun(self: TestApp, prefix: string, global?: boolean, width?: integer, height?: integer): {title: string, text: string}?
+---@field turn fun(self: TestApp, prompt: string, reply: string) Add a synthetic completed turn.
 ---@field draft fun(self: TestApp, text: string)
 ---@field submit fun(self: TestApp): "quit"? Invoke the composer without starting a worker.
 ---@field panes fun(self: TestApp, width: integer, height: integer): TestPane[]

@@ -32,6 +32,12 @@ impl Editors {
     }
 
     /// The text field of a dialog. Each dialog starts with a new undo history.
+    pub fn float_keys(&mut self, float: &Float, map: &naive_client::Keymap) -> &mut Vim {
+        let editor = self.float(float);
+        editor.set_grammar(map);
+        editor
+    }
+
     pub fn float(&mut self, float: &Float) -> &mut Vim {
         if self.float.as_ref().is_none_or(|(id, _)| *id != float.id()) {
             self.float = Some((float.id(), Vim::default()));

@@ -33,6 +33,7 @@ struct Timer {
 }
 
 pub struct Runtime {
+    pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) theme: std::rc::Rc<naive_ui::Theme>,
     pub(crate) lua: Lua,
     pub(crate) scene: Scene,
@@ -107,6 +108,7 @@ impl Runtime {
     pub fn load(lua: Lua) -> mlua::Result<Self> {
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
+        let modal = crate::modal::install(&lua, &api)?;
         api.set(
             "executable",
             std::env::current_exe()
@@ -266,6 +268,10 @@ impl Runtime {
                     snapshot.set("following", view.anchor.is_none())?;
                 }
                 snapshot.set("zoomed", view.zoomed)?;
+                snapshot.set(
+                    "anchor_turn",
+                    view.block.or(view.anchor).map(|a| a.turn + 1),
+                )?;
                 snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
                 snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
                 Ok(Some(snapshot))
@@ -284,6 +290,7 @@ impl Runtime {
         lua.load("require('naive.defaults.keymaps')").exec()?;
         lua.load("require('naive.defaults').setup()").exec()?;
         Ok(Self {
+            modal,
             scene: Scene::default(),
             theme: Default::default(),
             lua,
@@ -340,10 +347,14 @@ impl Runtime {
         let mut added = HashMap::new();
         let projects = self.pickers.get::<Function>("projects")?;
         let new_session = self.pickers.get::<Function>("new_session")?;
-        for edit in edits.sequence_values::<Table>() {
+        for edit in edits.clone().sequence_values::<Table>() {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
-            let insert = edit.get::<String>("mode")? == "i";
+            let mode = edit.get::<String>("mode")?;
+            if matches!(mode.as_str(), "x" | "o") {
+                continue;
+            }
+            let insert = mode == "i";
             match edit.get::<Value>(2)? {
                 Value::Function(callback) => {
                     // Stock pickers share their actions with mouse and startup events.
@@ -396,6 +407,7 @@ impl Runtime {
         for (name, hint) in updated.command_hints() {
             hints.set(name, hint)?;
         }
+        self.modal.apply_maps(edits, updated.leader())?;
         self.lent.set("hints", hints)?;
         self.next_callback += added.len();
         self.callbacks = callbacks;
@@ -419,6 +431,7 @@ impl Runtime {
     // Session changes and PTY exits can happen between runtime updates.
     // Callbacks receive only values, never a borrowed client or renderer.
     pub fn bind_hooks(&self, app: &mut App) {
+        app.keymap.modal.get_or_insert_with(|| self.modal.clone());
         if app.listener.is_some() {
             return;
         }
@@ -654,6 +667,10 @@ impl Runtime {
             }
             UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
             UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
+            UiEvent::Modal(cmd, selection) => {
+                let args = crate::modal::Invocation(cmd, selection);
+                self.call(app, self.modal.dispatch.clone(), args)
+            }
             UiEvent::Callback(id) => {
                 let callback = self
                     .callbacks
@@ -954,6 +971,10 @@ impl Runtime {
                 "previous_turn" => WindowAction::PreviousTurn,
                 "next_turn" => WindowAction::NextTurn,
                 "select_turn" => WindowAction::SelectTurn,
+                "set_turn" => WindowAction::SetTurn {
+                    cursor: spec.get("cursor")?,
+                    selection: spec.get("selection")?,
+                },
                 _ => return Err(mlua::Error::runtime("Unknown window action")),
             };
             app.dispatch(Command::Window(action))

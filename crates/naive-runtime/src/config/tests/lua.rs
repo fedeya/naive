@@ -178,15 +178,18 @@ impl UserData for TestApp {
                 if binding.is_some() {
                     return Err(Error::runtime("feed expects one mapping"));
                 }
-                binding = pending.push(&this.app.keymap, ch);
+                binding = pending.push_for(&this.app, ch, |action| match action {
+                    Binding::Callback(id) => Some(Command::Callback(id)),
+                    _ => None,
+                });
                 if binding.is_none() && pending.prefix().is_empty() {
                     return Err(Error::runtime(format!("unknown mapping: {keys}")));
                 }
             }
-            let Some(Binding::Callback(id)) = binding else {
+            let Some(command) = binding else {
                 return Err(Error::runtime(format!("expected a Lua mapping: {keys}")));
             };
-            this.dispatch(Command::Callback(id))
+            this.dispatch(command)
         });
         methods.add_method("notice", |_, this, ()| {
             Ok(this.app.notice().map(str::to_owned))
@@ -260,6 +263,36 @@ impl UserData for TestApp {
                 Ok(Some(table))
             },
         );
+        methods.add_method_mut("turn", |_, this, (text, reply): (String, String)| {
+            use naive_client::{AgentEvent, Change, Outcome};
+            let session = this
+                .app
+                .current()
+                .ok_or_else(|| Error::runtime("no session"))?
+                .id;
+            this.app.dispatch(Command::SetDraft { session, text });
+            this.app.dispatch(Command::Submit);
+            let run = this
+                .app
+                .current()
+                .unwrap()
+                .active_turn()
+                .ok_or_else(|| Error::runtime("no turn"))?
+                .id;
+            for change in [
+                Change::Started(sessions::conversation(session.index() + 1)),
+                Change::Delta {
+                    item: format!("reply-{}", run.index),
+                    text: reply,
+                },
+                Change::Finished(Outcome::Completed),
+            ] {
+                this.runtime
+                    .update(&mut this.app, Msg::Agent(AgentEvent::Turn { run, change }));
+            }
+            this.runtime.compose(&mut this.app, 100, 24);
+            this.dispatch(Command::Normal)
+        });
         methods.add_method_mut("draft", |_, this, text: String| {
             let session = this
                 .app

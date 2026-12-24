@@ -26,13 +26,12 @@ shared("gd", windows.diff_right)
 -- Vim owns plain keys while the prompt has text. These leader keys work there too.
 shared("ay", naive.requests.approve, { desc = "Approve request" })
 shared("an", naive.requests.decline, { desc = "Decline request" })
--- Hints show the last key of an action.
-map("n", "y", naive.requests.approve)
 map("n", "n", naive.requests.decline)
 shared("r", pickers.requests)
 shared("u", require("naive.links").pick)
 
 naive.g.which_key_groups = {
+  ["<leader>y"] = "Registers", ["yi"] = "Yank",
   ["<leader>w"] = "Windows", ["<leader>a"] = "Agent",
   ["<leader>g"] = "Git", ["<prefix>g"] = "Git",
   ["<prefix>w"] = "Windows", ["<prefix>a"] = "Agent",
@@ -57,7 +56,7 @@ shared("w+", windows.grow)
 shared("w-", windows.shrink)
 map("n", "[t", naive.windows.previous_turn)
 map("n", "]t", naive.windows.next_turn)
-map("n", "v", naive.windows.select_turn)
+require("naive.defaults.objects")
 
 local tabs = require("naive.tabs")
 shared("b", function() naive.g.hide_sidebar = not naive.g.hide_sidebar end, { desc = "Toggle sidebar" })

@@ -186,7 +186,7 @@ fn unknown_settings_are_reported() {
 }
 
 #[test]
-fn y_approves_only_requests_that_offer_it() {
+fn leader_ay_approves_only_requests_that_offer_it() {
     let config = parse("").unwrap();
     let mut rt = config.runtime;
     let mut app = App::default();
@@ -224,7 +224,7 @@ fn y_approves_only_requests_that_offer_it() {
             }],
         })
     };
-    let approve = window_key(&config.keymap, "y");
+    let approve = window_key(&config.keymap, " ay");
     turn(&mut rt, &mut app, request("one", "decline"));
     assert_eq!(run(&mut rt, &mut app, approve.clone()), Effect::None);
     turn(&mut rt, &mut app, Change::Resolved("one".into()));

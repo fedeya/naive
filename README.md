@@ -144,13 +144,13 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `Ctrl-u` / `Ctrl-d` | Scroll the focused transcript up or down a quarter of a page. |
 | `Ctrl-b` / `Ctrl-f` | Scroll up or down a full page. |
 | `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
-| `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `u` to undo and `Ctrl-r` to redo. |
+| `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `V` for lines or `Ctrl-v` for blocks. [Draft mappings](docs/ui.md#draft-inputs) also include `r`, `R` and `.`. Use `u` to undo and `Ctrl-r` to redo. |
 | `[i` / `]i` | Select the previous or next tool or thinking block in the focused conversation. |
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
 | `gg` | Jump to the first block in the transcript. |
 | `G` or `End` | In the transcript, follow new output again. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
-| `y` / `n` | Approve or decline the first pending request. In the prompt, these work while the draft is empty. |
+| `n` | Decline the first pending request. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
 | `:images` | Browse [session images](docs/transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
@@ -181,7 +181,9 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |
 | `<leader>wc` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
-| `v` | Start or end a turn selection. Extend it with `[t` or `]t`. `Esc` clears the highlight. |
+| `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
+| `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](docs/ui.md#conversation-objects). |
+| `p` / `P` | Append or prepend the copy to the draft without sending. Try `"ayia`, switch sessions, then `"ap`. |
 | `G` / `End` | Resume live output in this window. |
 
 Each session remembers its splits while the workspace runs. After it stops, SQLite restores one reading position per session. The [Lua window API](docs/ui.md#conversation-windows) also supports custom layouts. Run `cargo run --locked -- --config examples/windows.lua` to try the [plan and output example](examples/windows.lua).

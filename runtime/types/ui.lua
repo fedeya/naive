@@ -127,6 +127,7 @@
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
+---@field visual boolean
 ---@field prefix string
 ---@field global boolean
 ---@field matches {keys: string, desc?: string}[]

@@ -1,6 +1,7 @@
 //! Modal client state shared by frontends. Commands are independent of input devices.
 mod float;
 mod keymap;
+pub mod modal;
 mod panels;
 mod process;
 mod state;
@@ -8,6 +9,7 @@ mod terminals;
 mod windows;
 pub use float::{Float, FloatAction, FloatId, KeyMatch, key_name, parse_keys, project_name};
 pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
+pub use modal::{Modal, ModalAction, TextSelection};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
@@ -95,6 +97,7 @@ pub enum InputAction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    ModalError(String),
     ToggleTerminal,
     EnterTerminal(WindowId),
     Quit,
@@ -104,6 +107,7 @@ pub enum Command {
     Float(FloatId, FloatAction),
     Callback(usize),
     TranscriptAction(SessionId, std::sync::Arc<str>),
+    Modal(ModalAction, Option<TextSelection>),
     Focus(SessionId),
     Prefetch(SessionId),
     FillHistory {
@@ -176,6 +180,7 @@ pub enum UiEvent {
     Projects,
     NewSession,
     Callback(usize),
+    Modal(ModalAction, Option<TextSelection>),
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
     Process(u64, ProcessEvent),
@@ -300,6 +305,12 @@ pub struct App {
 impl App {
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    pub fn visual_selection(&self) -> bool {
+        self.panels
+            .window(self.panel())
+            .is_some_and(|view| view.selection.is_some())
     }
 
     pub fn panel(&self) -> PanelId {
@@ -1331,6 +1342,8 @@ impl App {
             Command::Pick => return Effect::Ui(UiEvent::Projects),
             Command::NewSession => return Effect::Ui(UiEvent::NewSession),
             Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
+            Command::ModalError(error) => self.notice = Some(error),
+            Command::Modal(cmd, text) => return Effect::Ui(UiEvent::Modal(cmd, text)),
             Command::Focus(id) => return self.focus(id),
             Command::FillHistory {
                 session,
