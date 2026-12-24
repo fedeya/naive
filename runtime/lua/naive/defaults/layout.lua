@@ -51,10 +51,7 @@ return function(ctx, components, window)
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then
     local sidebar = components.sidebar(ctx)
     if sidebar then
-      if #main > 0 and not sidebar.width then
-        -- Keep the new-session shortcut visible on narrow screens.
-        sidebar.width = math.max(27, ui.cells(0.29, ctx.width))
-      end
+      if #main > 0 then sidebar.width = sidebar.width or 30 end
       columns[#columns + 1] = sidebar
     end
   end

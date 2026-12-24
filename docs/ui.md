@@ -852,7 +852,7 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines the n
 
 Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. In a split, the default layout keeps the agent controls inside the conversation. It calls the status component with `"workspace"` as its second argument for the global row. Set `agent_status` to customize the conversation row. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout. The default layout passes the local status node, or the global node when there is no local row, as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. It takes 29% of the width with a minimum of 27 columns to fit the default shortcut. This example keeps its actions and styling while showing the newest sessions first.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Its default width is 30 cells. This example keeps its actions and styling while showing the newest sessions first.
 
 ```lua
 local sidebar = require("naive.components.sidebar")
@@ -885,7 +885,7 @@ ui.root(function(ctx)
   local main = ui.column { transcript(ctx), composer(ctx) }
   if not ctx.active or ctx.width < 72 then return main end
   local sessions = sidebar(ctx)
-  sessions.width = 0.29
+  sessions.width = 30
   return ui.row { main, sessions }
 end)
 ```
