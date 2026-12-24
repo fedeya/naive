@@ -1,0 +1,99 @@
+local t = require("test")
+
+t.it("lists distinct web links from the latest replies first and opens the selected URL", function(app)
+  app:open("/work/project")
+  local url = "https://example.org/wiki/A_(B)?a=1&b=$test#topic"
+  naive.sessions.turns = function(id)
+    t.eq(1, id)
+    return {
+      { prompt = "https://prompt.test", items = {
+        { kind = "message", text = "Earlier: <https://older.test>." },
+      } },
+      { items = {
+        { kind = "thinking", text = "https://thinking.test" },
+        { kind = "tool", text = "https://tool.test" },
+        { kind = "message", text = "Try `http://localhost:3000`." },
+        { kind = "message", text = "[https://label.test](" .. url .. "), or http://localhost:3000." },
+      } },
+    }
+  end
+  local opened
+  naive.system = function(argv)
+    if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    opened = argv
+    return { code = 0 }
+  end
+  app:feed(" u")
+  local rows = app:dialog(96, 24).rows
+  t.eq(3, #rows)
+  assert(rows[1]:find(url, 1, true))
+  assert(rows[2]:find("http://localhost:3000", 1, true))
+  assert(rows[3]:find("https://older.test", 1, true))
+  t.eq(nil, opened)
+  app:feed("<CR>")
+  t.eq({ "open", url }, opened)
+  t.eq(nil, app:dialog())
+end)
+
+t.it("filters :links and reports browser errors on click", function(app)
+  app:open("/work/project")
+  naive.sessions.turns = function()
+    return { { items = { { kind = "message", text = "https://a.test and **https://b.test**." } } } }
+  end
+  naive.system = function(argv)
+    if argv[1] == "uname" then return { code = 0, stdout = "Linux\n" } end
+    t.eq({ "xdg-open", "https://b.test" }, argv)
+    return { code = 1, stderr = "No browser\n" }
+  end
+  app:feed(":")
+  app:filter("links")
+  app:feed("<CR>")
+  app:filter("b.test")
+  t.eq(1, #app:dialog().rows)
+  app:click(1)
+  t.eq("Cannot open link · No browser", app:notice())
+end)
+
+t.it("leaves the picker closed without a session or supported links", function(app)
+  app:feed(" u")
+  t.eq("Open a session first", app:notice())
+  app:open("/work/project")
+  naive.sessions.turns = function()
+    local text = "[remote](file://other/tmp/example) mailto:a@test https:// [bad](javascript:test) #anchor"
+    return { { items = { { kind = "message", text = text } } } }
+  end
+  app:feed(" u")
+  t.eq("No links in agent replies", app:notice())
+  t.eq(nil, app:dialog())
+end)
+
+t.it("uses open for file links, paths and web links in the same reply", function(app)
+  app:open("/work/project")
+  naive.sessions.turns = function()
+    local text = table.concat({
+      "[report](file:///tmp/A%20%26%20B.pdf)",
+      "[source](./src/main.rs#L22-L24) and `src/main.rs:22:5`",
+      "[notes](/tmp/Meeting notes (draft).md:4)",
+      "See `README.md`, README.md:42 and /tmp/output.png.",
+      "[more](https://example.org/a_(b)#L3)",
+      "[option](-a)",
+    }, "\n")
+    return { { items = { { kind = "message", text = text } } } }
+  end
+  local opened
+  naive.system = function(argv)
+    if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    opened = argv
+    return { code = 0 }
+  end
+  local expected = {
+    "/tmp/A & B.pdf", "/work/project/src/main.rs", "/tmp/Meeting notes (draft).md",
+    "/work/project/README.md", "/tmp/output.png", "https://example.org/a_(b)#L3", "/work/project/-a",
+  }
+  for row, path in ipairs(expected) do
+    app:feed(" u")
+    t.eq(#expected, #app:dialog(96, 24).rows)
+    app:click(row)
+    t.eq({ "open", path }, opened)
+  end
+end)
