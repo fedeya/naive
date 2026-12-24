@@ -26,6 +26,14 @@ pub use naive_core::{
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
+#[derive(Default)]
+pub struct ChildOptions {
+    pub backend: Option<String>,
+    pub prompt: Option<String>,
+    pub consume: Option<String>,
+    pub background: bool,
+}
+
 pub enum SessionStart {
     Connect,
     Terminal(Vec<String>),
@@ -746,12 +754,7 @@ impl App {
 
     /// Reuse a resolved checkout. Only consume the exact draft that invoked
     /// the action, and only once creation is certain to succeed.
-    pub fn create_child(
-        &mut self,
-        parent: SessionId,
-        prompt: Option<String>,
-        consume: Option<String>,
-    ) -> Effect {
+    pub fn create_child(&mut self, parent: SessionId, opts: ChildOptions) -> Effect {
         let Some(source) = self.workspace.get(parent) else {
             return Effect::None;
         };
@@ -759,16 +762,30 @@ impl App {
             self.notify("Prepare the working directory first or use :here".into());
             return Effect::None;
         }
+        let backend = opts
+            .backend
+            .as_deref()
+            .unwrap_or_else(|| self.backend(parent));
+        let draft = opts.prompt.unwrap_or_default();
+        let send = !draft.trim().is_empty();
+        if send && let Some(reason) = self.offline.get(backend) {
+            self.notify(reason.clone());
+            return Effect::None;
+        }
         let directory = source.directory.clone();
         let record = Record {
             parent: Some(parent),
             project: source.project.clone(),
-            backend: Some(self.backend(parent).to_owned()),
-            options: source.options.clone(),
-            draft: prompt.unwrap_or_default(),
+            backend: Some(backend.to_owned()),
+            options: if backend == self.backend(parent) {
+                source.options.clone()
+            } else {
+                Settings::default()
+            },
+            draft,
             ..Record::new()
         };
-        if let Some(text) = consume {
+        if let Some(text) = opts.consume {
             if self.active != Some(parent) || source.draft != text {
                 self.notify("Session changed · draft preserved".into());
                 return Effect::None;
@@ -778,8 +795,14 @@ impl App {
             }
             self.workspace.set_draft(parent, String::new());
         }
-        let send = !record.draft.trim().is_empty();
         let child = self.workspace.restore(directory, record);
+        if opts.background {
+            return if send && self.claim(child) {
+                self.send(child)
+            } else {
+                Effect::None
+            };
+        }
         let effect = self.focus_new(child);
         if send {
             return self.dispatch(Command::SubmitDraft(child));
@@ -1773,6 +1796,42 @@ mod async_tests {
     fn event(app: &mut App, run: RunId, change: Change) -> bool {
         app.update(Msg::Agent(AgentEvent::Turn { run, change }))
             .redraw
+    }
+
+    #[test]
+    fn background_child_uses_its_own_backend_without_steering_or_focusing() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let run = send(&mut app, "parent task");
+        app.workspace
+            .set_option(run.session, "model".into(), "parent-only".into());
+        edit(&mut app, "new draft");
+        let launch = |app: &mut App, expected: &str| {
+            app.create_child(
+                run.session,
+                ChildOptions {
+                    background: true,
+                    backend: Some("other".into()),
+                    consume: Some(expected.into()),
+                    prompt: Some("child task".into()),
+                },
+            )
+        };
+        assert_eq!(launch(&mut app, "stale"), Effect::None);
+        assert_eq!(app.sessions().len(), 1);
+        assert_eq!(app.current().unwrap().draft, "new draft");
+        let Effect::Agent(Action::Submit(child)) = launch(&mut app, "new draft") else {
+            panic!()
+        };
+        assert_eq!(child.text, "child task");
+        assert_eq!(child.directory, PathBuf::from("/work"));
+        assert!(child.conversation.is_none());
+        assert!(!child.options.contains_key("model"));
+        assert_eq!(app.backend(child.run.session), "other");
+        assert_ne!(child.run.session, run.session);
+        let parent = app.current().unwrap();
+        assert_eq!(parent.active_turn().unwrap().id, run);
+        assert!(parent.draft.is_empty());
     }
 
     #[test]
