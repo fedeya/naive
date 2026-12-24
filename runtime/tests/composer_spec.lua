@@ -52,3 +52,112 @@ t.describe("Slash commands", function()
     t.eq(false, app:current().has_draft)
   end)
 end)
+
+t.describe("Chat references", function()
+  t.it("offers sources at word boundaries and preserves multiline drafts", function(app)
+    app:open("/work")
+    t.eq({ "See #pr:", "See #issue:" }, completions(app, "See #"))
+    t.eq({ "See\n\t#pr:" }, completions(app, "See\n\t#p"))
+    for _, text in ipairs { "repo#pr:", "#123", "##", "#pr:1 next", "#other:" } do
+      t.eq({}, completions(app, text))
+    end
+    naive.g.github = false
+    t.eq({}, completions(app, "#pr"))
+  end)
+
+  t.it("lets a plugin provide its own references independently of GitHub", function(app)
+    app:open("/work")
+    naive.g.github = false
+    table.insert(require("naive.references").sources, {
+      name = "doc", detail = "Docs",
+      items = function(session)
+        return { { label = "guide", detail = "Quick start", text = session.root .. "/guide.md" } }
+      end,
+    })
+    t.eq({ "Read #doc:" }, completions(app, "Read #"))
+    t.eq({ "Read /work/guide.md " }, completions(app, "Read #doc:quick"))
+  end)
+
+  t.it("filters a single request by number and literal title, preferring exact numbers", function(app)
+    app:open("/work")
+    naive.g.statusline_git = false
+    local start, finish, count
+    naive.defer = function(ms, fn) if ms == 0 then start = fn end end
+    naive.system = function(argv, opts, done)
+      t.eq("pr", argv[2])
+      t.eq("/work", opts.cwd)
+      count = (count or 0) + 1
+      finish = done
+    end
+    t.eq({}, completions(app, "See #pr:"))
+    start()
+    t.eq({}, completions(app, "See #pr:2"))
+    finish({ code = 0, stdout = [[
+      [{"number":23,"title":"Fix [UI]","url":"https://github.com/a/b/pull/23"},
+       {"number":2,"title":"Build","url":"https://github.com/a/b/pull/2"}]
+    ]] })
+    local url = "https://github.com/a/b/pull/"
+    t.eq({ "See " .. url .. "2 ", "See " .. url .. "23 " }, completions(app, "See #pr:2"))
+    t.eq({ "@codex Review\n" .. url .. "23 " }, completions(app, "@codex Review\n#pr:[ui"))
+    t.eq({}, completions(app, "#pr:missing"))
+    t.eq(1, count)
+  end)
+
+  t.it("keeps late results and failures scoped to the checkout", function()
+    local complete = require("naive.references").complete
+    local start, finish, retry
+    naive.defer = function(ms, fn)
+      if ms == 0 then start = fn else retry = fn end
+    end
+    naive.system = function(argv, _, done)
+      t.eq("issue", argv[2])
+      finish = done
+    end
+    local session = { cwd = "/a", ready = true }
+    complete("#issue:", session)
+    start()
+    local late = finish
+    session.cwd = "/b"
+    complete("#issue:", session)
+    start()
+    finish({ code = 1 })
+    late({ code = 0, stdout = '[{"number":1,"title":"Old","url":"https://github.com/a/b/issues/1"}]' })
+    local items, hint = complete("#issue:", session)
+    t.eq({}, items)
+    assert(hint:find("failed"))
+    retry()
+    complete("#issue:", session)
+    start()
+    finish({ code = 0, stdout = '[{"number":3,"title":"New","url":"https://github.com/b/c/issues/3"}]' })
+    t.eq("https://github.com/b/c/issues/3 ", complete("#issue:", session)[1].text)
+  end)
+end)
+
+t.describe("Agent mentions", function()
+  t.it("offers registered agents only at the start of a draft", function(app)
+    app:open("/work")
+    t.eq({ "@claude ", "@codex ", "@opencode " }, completions(app, "@"))
+    t.eq({ "@claude " }, completions(app, "@cl"))
+    t.eq({ "@codex " }, completions(app, "@co"))
+    for _, text in ipairs { "@claude Review this", "Ask @cl", "me@co", "/deleg" } do
+      t.eq({}, completions(app, text))
+    end
+  end)
+
+  t.it("leaves ordinary mentions and email addresses in the main chat", function()
+    local side = require("naive.side")
+    for _, text in ipairs { "Ask @codex", "me@claude", "@somebody review", "@codex-ish test" } do
+      t.eq(false, side.submit(1, text))
+    end
+  end)
+
+  t.it("keeps a bare agent mention until the user adds a task", function(app)
+    app:open("/work")
+    app:draft("@codex")
+    app:submit()
+    t.eq("Add a task after @codex", app:notice())
+    t.eq("@codex", app:current().preview)
+    t.eq(false, app:current().busy)
+    t.eq({ 1 }, app:list_ids("sessions"))
+  end)
+end)

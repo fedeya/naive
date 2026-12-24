@@ -115,7 +115,9 @@ impl InputSpec {
         let mut choices = Vec::new();
         for item in items.sequence_values::<Table>() {
             let item = item?;
-            let replacement = item.get::<String>("text")?.replace(char::is_control, " ");
+            let replacement = item
+                .get::<String>("text")?
+                .replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), " ");
             choices.push(Completion {
                 label: text(&item, "label", &replacement)?,
                 detail: text(&item, "detail", "")?,

@@ -149,6 +149,7 @@
 ---@field project? string
 ---@field backend? string
 ---@field prepare? boolean
+---@field background? boolean Keep focus when creating a child in an inherited checkout.
 ---@field prompt? string Send on creation in an inherited checkout.
 ---@field consume? string Clear this exact active parent draft on creation.
 

@@ -30,6 +30,12 @@ Use `/side` alone to start with an empty prompt and no copied context. If you al
 
 Deleting a parent makes its direct children independent. Settling a parent leaves its children in their current section.
 
+## Delegate a task
+
+Type `@` at the start of a message, choose a registered agent with the arrow keys and press `Tab`. Add the task and press `Enter`. For example, `@claude Review the error handling in src/main.rs` starts a child session in the background. You can [insert a PR or issue](ui.md#chat-references) in the task. Only a registered agent name at the beginning of a draft triggers delegation. A message like `How would @codex handle this?` goes to the current chat.
+
+The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
+
 ## Clean up the sidebar
 
 Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.

@@ -1,4 +1,5 @@
 local conversation = require("naive.conversation")
+local references = require("naive.references")
 local side = require("naive.side")
 local ui = require("naive.ui")
 
@@ -10,6 +11,7 @@ return function(ctx, status)
   if not id then return nil end
   local session = ctx.session
   ---@cast session Naive.ActiveSession
+  local hint
   -- Keep permissions visible when other panes leave little room.
   ---@param width integer
   ---@return Naive.InputFooter
@@ -21,7 +23,8 @@ return function(ctx, status)
         fields[#fields + 1] = option.label or option.value
       end
     end
-    if #fields == 0 then return {} end
+    local left = hint and { ui.span(hint, "muted") } or nil
+    if #fields == 0 then return { left = left } end
     local first = #fields
     width = width - naive.str.width(fields[first])
     while first > 1 do
@@ -33,12 +36,30 @@ return function(ctx, status)
     for i = first + 1, #fields do
       right[#right + 1] = ui.span(" · " .. fields[i], "muted")
     end
-    return { right = right }
+    return { left = left, right = right }
   end
 
   ---@param text string
   ---@return Naive.Completion[]?
   local function complete(text)
+    local matches
+    matches, hint = references.complete(text, session)
+    if matches then return matches end
+    local prefix = text:match("^@(%S*)$")
+    if prefix then
+      local agents = {}
+      for _, name in ipairs(naive.backends.list()) do
+        if name:sub(1, #prefix) == prefix then
+          local label = "@" .. name
+          agents[#agents + 1] = {
+            text = label .. " ", label = label, detail = "Background task · same checkout",
+          }
+        end
+      end
+      return agents
+    end
+    local agent = side.mention(text)
+    if agent then hint = "@" .. agent .. " · background task" end
     if text:sub(1, 1) ~= "/" then return end
     local items = naive.commands.complete(text:sub(2), session.options, true)
     local naming = not text:find("%s")
