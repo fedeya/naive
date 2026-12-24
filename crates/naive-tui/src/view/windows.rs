@@ -511,7 +511,7 @@ fn wheel_and_stream_target_distinct_windows_after_resizing() {
     );
 }
 
-async fn scrolling_tui() -> (App, Runtime, Tui, impl Fn(Event)) {
+async fn scrolling_tui(height: u16) -> (App, Runtime, Tui, impl Fn(Event)) {
     let mut app = App::default();
     app.open("/app".into());
     let session = app.current().unwrap().id;
@@ -525,7 +525,7 @@ async fn scrolling_tui() -> (App, Runtime, Tui, impl Fn(Event)) {
     let mut tui = Tui::new(rx);
     let (close, _closed) = tokio::sync::oneshot::channel();
     let view = View {
-        size: ratatui::layout::Size::new(80, 24),
+        size: ratatui::layout::Size::new(80, height),
         directory: "/".into(),
         notice: None,
         close,
@@ -540,7 +540,7 @@ async fn scrolling_tui() -> (App, Runtime, Tui, impl Fn(Event)) {
 #[tokio::test]
 async fn spinner_wakes_a_silent_turn_and_stops_when_it_finishes() {
     use tokio::time::{Duration, timeout};
-    let (mut app, mut runtime, mut tui, _send) = scrolling_tui().await;
+    let (mut app, mut runtime, mut tui, _send) = scrolling_tui(24).await;
     let run = app.current().unwrap().active_turn().unwrap().id;
     assert!(tui.hits.redraw_at.is_some());
     assert_eq!(
@@ -803,49 +803,43 @@ fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
 }
 
 #[tokio::test]
-async fn smooth_scroll_uses_fresh_rows_and_yields_to_new_input() {
-    use tokio::time::{Duration, timeout};
-
-    let (mut app, mut runtime, mut tui, send) = scrolling_tui().await;
-    let session = app.current().unwrap().id;
-    let ctrl = |ch| Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL));
-    send(ctrl('u'));
-    let mut offsets = Vec::new();
-    for _ in 0..3 {
-        let cmd = timeout(Duration::from_secs(1), tui.next_command(&mut app))
-            .await
+async fn transcript_scroll_moves_a_quarter_page_per_keypress() {
+    for height in [14, 24, 50] {
+        let (mut app, mut runtime, mut tui, send) = scrolling_tui(height).await;
+        let session = app.current().unwrap().id;
+        let page = tui
+            .hits
+            .scrolls
+            .iter()
+            .find(|(id, _)| *id == app.panel())
             .unwrap()
-            .unwrap();
-        app.dispatch(cmd);
-        tui.draw(&mut app, &mut runtime);
-        offsets.push(app.anchor(session).unwrap().offset);
+            .1
+            .area
+            .height;
+        let rows = (f64::from(page) / 4.0).round() as usize;
+        let mut offsets = Vec::new();
+        for key in ['u', 'u', 'd', 'd'] {
+            send(Event::Key(KeyEvent::new(
+                KeyCode::Char(key),
+                KeyModifiers::CONTROL,
+            )));
+            let cmd = tui.next_command(&mut app).await.unwrap();
+            app.dispatch(cmd);
+            tui.draw(&mut app, &mut runtime);
+            offsets.push(app.anchor(session).map(|a| a.offset));
+        }
+        let first = offsets[0].unwrap();
+        assert_eq!(offsets[1], Some(first - rows * "line 100\n".len()));
+        assert_eq!(offsets[2], Some(first));
+        assert_eq!(offsets[3], None);
     }
-    let row = "line 100\n".len();
-    assert_eq!(
-        offsets,
-        [offsets[0], offsets[0] - row, offsets[0] - 2 * row]
-    );
-    assert!(tui.motion.is_none());
-
-    for (key, expected) in [('d', offsets[1]), ('u', offsets[2])] {
-        send(ctrl(key));
-        let cmd = tui.next_command(&mut app).await.unwrap();
-        app.dispatch(cmd);
-        tui.draw(&mut app, &mut runtime);
-        assert_eq!(app.anchor(session).unwrap().offset, expected);
-    }
-    send(Event::Key(KeyCode::Char('G').into()));
-    let cmd = tui.next_command(&mut app).await.unwrap();
-    app.dispatch(cmd);
-    assert_eq!(app.anchor(session), None);
-    assert!(tui.motion.is_none());
 }
 
 #[tokio::test]
 async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
     use futures_util::FutureExt;
 
-    let (mut app, mut runtime, mut tui, send) = scrolling_tui().await;
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
     let session = app.current().unwrap().id;
     let wheel = Event::Mouse(MouseEvent {
         kind: MouseEventKind::ScrollUp,
@@ -1580,7 +1574,7 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
     use KeyCode::*;
     use futures_util::FutureExt;
 
-    let (mut app, mut runtime, mut tui, send) = scrolling_tui().await;
+    let (mut app, mut runtime, mut tui, send) = scrolling_tui(24).await;
     let panel = app.panels.prompt();
     runtime.update(&mut app, Msg::Command(Command::EditField(panel)));
     tui.draw(&mut app, &mut runtime);

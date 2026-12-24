@@ -151,24 +151,11 @@ pub fn wheel_steps(height: u16) -> std::ops::RangeInclusive<usize> {
     1..=(usize::from(height) / WHEEL).max(1)
 }
 
-#[cfg(test)]
 pub fn command(
     app: &App,
     hits: &Hits,
     pending: &mut PendingKeys,
     event: &Event,
-) -> Option<Command> {
-    resolve(app, hits, pending, event, |action| {
-        binding_command(app, hits, action)
-    })
-}
-
-pub fn resolve(
-    app: &App,
-    hits: &Hits,
-    pending: &mut PendingKeys,
-    event: &Event,
-    binding: impl FnOnce(Binding) -> Option<Command>,
 ) -> Option<Command> {
     if app.mode() != Mode::Normal
         || matches!(event, Event::FocusLost | Event::Paste(_))
@@ -178,7 +165,7 @@ pub fn resolve(
     }
     match event {
         Event::Key(key) if key.kind != KeyEventKind::Release => {
-            key_command(app, hits, pending, *key, binding)
+            key_command(app, hits, pending, *key)
         }
         Event::Mouse(mouse) => match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => hits
@@ -204,9 +191,9 @@ fn key_command(
     hits: &Hits,
     pending: &mut PendingKeys,
     key: KeyEvent,
-    binding: impl FnOnce(Binding) -> Option<Command>,
 ) -> Option<Command> {
     use KeyCode::*;
+    let binding = |action| binding_command(app, hits, action);
     if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         pending.clear();
         return Some(Command::Quit);

@@ -762,13 +762,14 @@ impl Transcripts {
                 .collect(),
             end: read(bottom),
         };
+        let step = ((page + 2) / 4).max(1);
         if top > 0 || has_older {
             hits.transcript
-                .push((window, Binding::ScrollUp, scroll.up.clone()));
+                .push((window, Binding::ScrollUp, read_up(step)));
         }
         if top < bottom {
             hits.transcript
-                .push((window, Binding::ScrollDown, scroll.down.clone()));
+                .push((window, Binding::ScrollDown, read(top + step)));
         }
         hits.transcript
             .push((window, Binding::PageUp, read_up(page)));

@@ -4,7 +4,7 @@
 
 Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to move between blocks. Each prompt, reply, tool call and thinking block is a separate stop. The focused conversation starts at the latest block while following output and the first visible block after scrolling. If the start of that block is above the screen, `k` brings it back into view.
 
-Use `Ctrl-d` and `Ctrl-u` to scroll down and up three rows at a time, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
+Use `Ctrl-d` and `Ctrl-u` to scroll down and up a quarter of a page, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
 
 Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
 
