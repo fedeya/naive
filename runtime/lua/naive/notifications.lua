@@ -29,9 +29,10 @@ local function render(ctx, index)
   if ctx.dialog or ctx.keys or ctx.width < 24 or ctx.height < 7 then return end
   local toast = active[index]
   if not toast then return end
+  local function rows(item) return math.max(1, ui.cells(item.height, ctx.height)) end
   local y = 1
-  for i = 1, index - 1 do y = y + math.max(1, ui.cells(active[i].height, ctx.height)) + 1 end
-  local height = math.min(math.max(1, ui.cells(toast.height, ctx.height)), ctx.height - y - 2)
+  for i = 1, index - 1 do y = y + rows(active[i]) + 1 end
+  local height = math.min(rows(toast), ctx.height - y - 2)
   if height < 1 then return end
   local width = math.min(math.max(1, ui.cells(toast.width, ctx.width)), ctx.width - 6)
   local content = toast.content
@@ -71,7 +72,7 @@ function Toast:update(content, opts)
   local width, height
   if type(content) == "string" then
     content = content:gsub("%c", " ")
-    width, height = math.max(1, naive.str.width(content)), 1
+    width, height = math.max(1, math.min(48, naive.str.width(content))), 1
   else
     width, height = content.width or 32, content.height or 1
     -- The row already reserves the requested size. Avoid applying fractions twice.

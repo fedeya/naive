@@ -1,5 +1,4 @@
-//! Lua draws a dialog and handles its keys. The host keeps the callbacks here
-//! and forwards events by position, so a click reaches the view on screen.
+//! Dialogs and passive floats share a layout. Only dialogs retain input handlers.
 use std::collections::HashMap;
 
 use mlua::{Error, Function, Lua, Result, Table, Value};
@@ -159,9 +158,8 @@ fn layout(
         width: columns,
         height: rows,
     };
-    let mut targets = Vec::new();
     let mut fields = 0;
-    let tree = parse(spec.get("view")?, rows, &mut targets, &mut fields, 0)?;
+    let tree = parse(spec.get("view")?, rows, passive, &mut fields, 0)?;
     if fields > 1 {
         return Err(Error::runtime("A float can only have one text field"));
     }
@@ -182,14 +180,14 @@ fn layout(
         area.x += bounds.x;
         area.y += bounds.y;
         if let Some(list) = &mut handlers {
-            list.push(target.map_or_else(Target::default, |i| std::mem::take(&mut targets[i])));
+            list.push(target);
         }
         views.push((area, node));
     }
     Ok(FloatView { bounds, views })
 }
 
-type Leaf = (FloatNode, Option<usize>);
+type Leaf = (FloatNode, Target);
 
 fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
     match node.get::<Value>(key)? {
@@ -201,7 +199,7 @@ fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
 fn parse(
     node: Table,
     rows: u16,
-    targets: &mut Vec<Target>,
+    passive: bool,
     fields: &mut usize,
     depth: u8,
 ) -> Result<Node<Leaf>> {
@@ -209,12 +207,19 @@ fn parse(
         return Err(Error::runtime("Float layout exceeds 32 levels"));
     }
     let kind = node.get::<String>("kind")?;
+    let handler = |key| {
+        if passive {
+            Ok(None)
+        } else {
+            node.get::<Option<Function>>(key)
+        }
+    };
     let view = match kind.as_str() {
         "row" | "column" => {
             let children = node
                 .clone()
                 .sequence_values::<Table>()
-                .map(|child| parse(child?, rows, targets, fields, depth + 1))
+                .map(|child| parse(child?, rows, passive, fields, depth + 1))
                 .collect::<Result<_>>()?;
             if kind == "row" {
                 View::Row(children)
@@ -223,40 +228,39 @@ fn parse(
             }
         }
         "frame" => {
-            let child = parse(node.get(1)?, rows, targets, fields, depth + 1)?;
+            let child = parse(node.get(1)?, rows, passive, fields, depth + 1)?;
             let frame = FloatNode::Frame {
                 title: label(&node, "title")?,
                 status: label(&node, "status")?,
                 footer: label(&node, "footer")?,
                 style: node.get::<Option<String>>("style")?.unwrap_or_default(),
             };
-            View::Frame((frame, None), Box::new(child))
+            View::Frame((frame, Target::default()), Box::new(child))
         }
         "image" => {
             let target = Target {
-                click: node.get("on_click")?,
+                click: handler("on_click")?,
                 scroll: None,
             };
             let image = FloatNode::Image {
                 thumbnail: crate::workspace::parse_thumbnail(&node, 128, 40)?,
                 clickable: target.click.is_some(),
             };
-            targets.push(target);
-            View::Leaf((image, Some(targets.len() - 1)))
+            View::Leaf((image, target))
         }
-        "rule" => View::Leaf((FloatNode::Rule, None)),
+        "rule" => View::Leaf((FloatNode::Rule, Target::default())),
         "field" => {
             *fields += 1;
             let placeholder = node
                 .get::<Option<String>>("placeholder")?
                 .unwrap_or_default()
                 .replace(char::is_control, " ");
-            View::Leaf((FloatNode::Field { placeholder }, None))
+            View::Leaf((FloatNode::Field { placeholder }, Target::default()))
         }
         "text" => {
             let target = Target {
-                click: node.get("on_click")?,
-                scroll: node.get("on_scroll")?,
+                click: handler("on_click")?,
+                scroll: handler("on_scroll")?,
             };
             let text = FloatNode::Text {
                 lines: text_lines(node.get("text")?, rows)?,
@@ -266,8 +270,7 @@ fn parse(
                 clickable: target.click.is_some(),
                 scrollable: target.scroll.is_some(),
             };
-            targets.push(target);
-            View::Leaf((text, Some(targets.len() - 1)))
+            View::Leaf((text, target))
         }
         _ => return Err(Error::runtime(format!("Unknown float view: {kind}"))),
     };
