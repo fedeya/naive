@@ -34,10 +34,11 @@
 ---@field height integer
 
 ---@class Naive.Node: Naive.Size
+---@field resource? Naive.Conversation|Naive.TerminalResource
 ---@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
@@ -61,12 +62,23 @@
 ---@field key string
 ---@field text string
 
----@class Naive.WindowSpec: Naive.Size
+---@class Naive.WindowLeaf
+---@field id integer
+---@field resource Naive.Conversation|Naive.TerminalResource
+---@field focused boolean
+---@field view fun(self: Naive.WindowLeaf): Naive.Node
+---@field width integer
+---@field height integer
+
+---@alias Naive.WindowRenderer fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
+
+---@class Naive.WindowsSpec: Naive.Size
 ---@field key string
 ---@field title? string
 ---@field resource Naive.Conversation|Naive.TerminalResource
 ---@field follow? boolean
----@field render? Naive.TranscriptProjection Overrides naive.transcript.render for this conversation window.
+---@field render? Naive.WindowRenderer
+---@field projection? Naive.TranscriptProjection
 
 ---@class Naive.InputFooter
 ---@field left? Naive.Line
@@ -123,6 +135,8 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
+---@field splits table<string, boolean> Keys of groups with splits, including zoomed groups.
+---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.TerminalResource> Selected terminal resource by window key.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
@@ -141,10 +155,12 @@
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
----@field transcript? Naive.Component|false
+---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
+---@field queued? Naive.Component|false
+---@field agent_status? Naive.Component|false
 ---@field requests? Naive.Component|false
 ---@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
----@field statusline? Naive.Component|false
+---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"|"agent"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 
@@ -246,7 +262,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
----@field window fun(spec: Naive.WindowSpec): Naive.Node
+---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float fun(spec: Naive.Float) Open a dialog, replacing the current one.
 ---@field close fun() Close the dialog.

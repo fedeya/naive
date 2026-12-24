@@ -20,6 +20,27 @@ impl Windows {
 }
 
 impl App {
+    pub fn last_conversation_window(&self) -> Option<WindowId> {
+        self.windows.last.get(&self.active?).copied()
+    }
+
+    /// Groups whose tree no longer consists of the original resource alone.
+    pub fn split_groups(&self) -> impl Iterator<Item = &str> + '_ {
+        self.windows
+            .groups
+            .get(&self.active)
+            .into_iter()
+            .flatten()
+            .filter(|(_, group)| match group.tree {
+                Tree::Split { .. } => true,
+                Tree::Leaf(id) => self
+                    .panels
+                    .window(id)
+                    .is_some_and(|v| v.resource != group.root),
+            })
+            .map(|(key, _)| key.as_str())
+    }
+
     pub fn terminal_windows(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
         self.windows
             .groups

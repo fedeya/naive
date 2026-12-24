@@ -8,13 +8,18 @@ function M.setup(opts)
   opts = opts or {}
   ---@type Naive.Components
   local components = {}
-  for _, name in ipairs({ "header", "sidebar", "tabs", "transcript", "requests", "composer", "statusline", "which_key", "activity" }) do
+  for _, name in ipairs({ "header", "sidebar", "tabs", "transcript", "queued", "requests", "composer", "statusline", "which_key", "activity" }) do
     local component = opts[name]
     if component == nil and name == "header" then component = false end
     if component == nil then component = require("naive.components." .. name) end
     assert(component == false or type(component) == "function",
       name .. " must be a function or false")
     components[name] = component
+  end
+  if opts.agent_status == nil and opts.statusline == nil then
+    components.agent_status = function(ctx) return components.statusline(ctx, "agent") end
+  else
+    components.agent_status = opts.agent_status
   end
   naive.transcript.footer = components.activity or nil
   ui.key_preview = components.which_key or nil

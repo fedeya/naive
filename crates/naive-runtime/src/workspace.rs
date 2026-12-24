@@ -190,20 +190,9 @@ impl Scene {
         let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(root, &mut seen, 0)?;
-        let layout = tree
-            .layout_measured(width, height, |leaf, columns| {
-                let Leaf::Input(spec) = leaf else { return None };
-                if !spec.view.vim {
-                    return None;
-                }
-                let limit = spec.max_rows?.max(1);
-                let inner = columns.saturating_sub(2 * spec.view.inset());
-                let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
-                    .take(limit.into())
-                    .count();
-                Some((rows as u16).saturating_add(spec.view.extra_rows()))
-            })
-            .map_err(Error::external)?;
+        let mut layout = layout_nodes(app, tree, width, height)?;
+        // Process in display order, expanding groups before their next sibling.
+        layout.reverse();
         let mut surfaces: HashMap<_, _> = app
             .panels
             .iter()
@@ -216,7 +205,7 @@ impl Scene {
             .collect();
         let mut sources = Vec::new();
         let mut terminals = HashSet::new();
-        for (leaf, bounds) in layout {
+        while let Some((leaf, bounds)) = layout.pop() {
             if bounds.width == 0
                 || bounds.height == 0
                 || bounds.x.saturating_add(bounds.width) > width
@@ -227,12 +216,13 @@ impl Scene {
             let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
-                Leaf::Window {
+                Leaf::Windows {
                     resource,
                     key,
                     title,
                     follow,
                     render,
+                    projection,
                 } => {
                     let windows = match resource {
                         ResourceId::Conversation(session) => {
@@ -250,23 +240,54 @@ impl Scene {
                             return Err(Error::runtime("Use ui.input for a draft"));
                         }
                     };
-                    for (id, bounds) in windows {
-                        if let Some(ResourceId::Terminal(key)) =
-                            app.panels.window(id).map(|v| v.resource)
+                    let views = if let Some(callback) = render {
+                        let visible = lua.create_table()?;
+                        for &(id, area) in &windows {
+                            let win = lua.create_table()?;
+                            win.set("id", id.get())?;
+                            win.set(
+                                "resource",
+                                Resource(app.panels.window(id).unwrap().resource),
+                            )?;
+                            win.set("focused", app.panel() == id)?;
+                            win.set("width", area.width)?;
+                            win.set("height", area.height)?;
+                            visible.raw_push(win)?;
+                        }
+                        Some(
+                            ui.get::<Function>("_render_windows")?
+                                .call::<Table>((callback, visible))?,
+                        )
+                    } else {
+                        None
+                    };
+                    for (index, (id, area)) in windows.into_iter().enumerate().rev() {
+                        let actual = app.panels.window(id).unwrap().resource;
+                        if let ResourceId::Terminal(key) = actual
                             && !terminals.insert(key)
                         {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
-                        sources.push(Source {
-                            text: None,
-                            render: render.clone(),
-                            id,
-                            bounds,
-                            list: None,
-                            actions: None,
-                            input: None,
-                        });
+                        let Some(ref views) = views else {
+                            layout.push((Leaf::Mounted(id, projection.clone()), area));
+                            continue;
+                        };
+                        let node = views.raw_get(index + 1)?;
+                        let children = layout_window(app, node, &mut seen, id, area, &projection)?;
+                        layout.extend(children.into_iter().rev());
                     }
+                    continue;
+                }
+                Leaf::Mounted(id, render) => {
+                    sources.push(Source {
+                        text: None,
+                        render,
+                        id,
+                        bounds,
+                        list: None,
+                        actions: None,
+                        input: None,
+                    });
                     continue;
                 }
                 Leaf::Surface(handle) => {
@@ -989,6 +1010,15 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         windows.set(key, Resource(resource))?;
     }
     ctx.set("windows", windows)?;
+    let splits = lua.create_table()?;
+    for key in app.split_groups() {
+        splits.set(key, true)?;
+    }
+    ctx.set("splits", splits)?;
+    ctx.set(
+        "last_conversation",
+        app.last_conversation_window().map(|id| id.get()),
+    )?;
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
@@ -1029,13 +1059,15 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
 }
 
 enum Leaf {
+    Mounted(PanelId, Option<Function>),
     Surface(u64),
-    Window {
+    Windows {
         resource: ResourceId,
         key: String,
         title: String,
         follow: Option<bool>,
         render: Option<Function>,
+        projection: Option<Function>,
     },
     List(Box<ListSpec>),
     Text {
@@ -1045,6 +1077,61 @@ enum Leaf {
         scroll: bool,
     },
     Input(Box<InputSpec>),
+}
+
+// Resolve a Lua layout in split-local coordinates while retaining the original view.
+fn layout_window(
+    app: &App,
+    node: Table,
+    seen: &mut HashSet<String>,
+    id: PanelId,
+    area: Bounds,
+    render: &Option<Function>,
+) -> Result<Vec<(Leaf, Bounds)>> {
+    let tree = parse_node(node, seen, 0)?;
+    let mut children = layout_nodes(app, tree, area.width, area.height)?;
+    let mut mounted = false;
+    for (child, rect) in &mut children {
+        match child {
+            Leaf::Surface(handle) if *handle == id.get() && !mounted => {
+                *child = Leaf::Mounted(id, render.clone());
+                mounted = true;
+            }
+            Leaf::Windows { .. } | Leaf::Surface(_) => {
+                return Err(Error::runtime(
+                    "A split cannot mount another window or surface",
+                ));
+            }
+            _ => {}
+        }
+        rect.x += area.x;
+        rect.y += area.y;
+    }
+    if !mounted {
+        return Err(Error::runtime("A split layout must include win:view()"));
+    }
+    Ok(children)
+}
+
+fn layout_nodes(
+    app: &App,
+    tree: Node<Leaf>,
+    width: u16,
+    height: u16,
+) -> Result<Vec<(Leaf, Bounds)>> {
+    tree.layout_measured(width, height, |leaf, columns| {
+        let Leaf::Input(spec) = leaf else { return None };
+        if !spec.view.vim {
+            return None;
+        }
+        let limit = spec.max_rows?.max(1);
+        let inner = columns.saturating_sub(2 * spec.view.inset());
+        let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
+            .take(limit.into())
+            .count();
+        Some((rows as u16).saturating_add(spec.view.extra_rows()))
+    })
+    .map_err(Error::external)
 }
 
 fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
@@ -1066,7 +1153,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
             }
         }
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
-        "list" | "text" | "input" | "window" => {
+        "list" | "text" | "input" | "windows" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -1086,10 +1173,10 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 })
                 .replace(char::is_control, " ");
             View::Leaf(match kind.as_str() {
-                "window" => {
+                "windows" => {
                     let resource = node.get::<AnyUserData>("resource")?;
                     let resource = resource.borrow::<Resource>()?.0;
-                    Leaf::Window {
+                    Leaf::Windows {
                         resource,
                         key,
                         title: if title.is_empty() {
@@ -1103,6 +1190,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                         },
                         follow: node.get("follow")?,
                         render: node.get("render")?,
+                        projection: node.get("projection")?,
                     }
                 }
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),

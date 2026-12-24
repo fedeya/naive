@@ -796,8 +796,18 @@ fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
     screen.start("Inspect");
     screen.keys(" wv");
     let (hits, lines) = screen.render(36);
-    let row = lines.iter().find(|row| row.contains("stop")).unwrap();
-    assert_eq!(row.matches("stop").count(), 2, "{lines:?}");
+    // The primary view reserves room for the prompt, so the two footers differ in height.
+    for start in [0, 18] {
+        assert!(
+            lines.iter().any(|row| row
+                .chars()
+                .skip(start)
+                .take(18)
+                .collect::<String>()
+                .contains("stop")),
+            "{lines:?}"
+        );
+    }
     assert!(!lines.join("").contains("Sending…"));
     assert!(hits.redraw_at.is_some());
 }
@@ -1423,8 +1433,8 @@ fn equal_splits_project_independently_and_reordered_items_keep_their_identity() 
           transcript = function(ctx)
             if not ctx.session then return nil end
             return ui.row {
-              ui.window {key = "summary", resource = ctx.session.conversation, render = custom},
-              ui.window {key = "full", resource = ctx.session.conversation},
+              ui.windows {key = "summary", resource = ctx.session.conversation, projection = custom},
+              ui.windows {key = "full", resource = ctx.session.conversation},
             }
           end,
         }
