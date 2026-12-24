@@ -1197,16 +1197,18 @@ fn passive_views_fit_the_screen_without_opening_an_editor() {
     let mut config = parse(
         r#"
         local ui = naive.ui
-        ui.overlays = function(ctx)
+        close_hint = ui.float { focusable = false, render = function(ctx)
           assert(ctx.width == 40 and ctx.height == 10 and ctx.elapsed_ms >= 0)
-          return { { x = 50, y = 20, width = 8, height = 1, view = ui.text("Hint") } }, 42
-        end
+          assert(#naive.sessions.list() == 1)
+          return { x = 50, y = 20, width = 8, height = 1, view = ui.text("Hint") }, 42
+        end }
     "#,
     )
     .unwrap();
     let mut app = App::default();
     let runtime = &mut config.runtime;
-    let (views, delay) = runtime.overlays(&mut app, 40, 10);
+    app.open("/work".into());
+    let (views, delay) = runtime.passive_floats(&mut app, 40, 10, None);
     assert_eq!(
         views[0].bounds,
         Bounds {
@@ -1221,14 +1223,24 @@ fn passive_views_fit_the_screen_without_opening_an_editor() {
         .lua
         .load(
             r#"
-        naive.ui.overlays = function()
-          return { { width = 8, height = 1, view = naive.ui.field {} } }
-        end
+        naive.ui.float { focusable = false, width = 8, height = 1, view = naive.ui.field {} }
+        naive.ui.float { focusable = false, anchor = "bottom-right", x = 2, y = 1,
+          width = 12, height = 1, view = naive.ui.text("Visible") }
     "#,
         )
         .exec()
         .unwrap();
-    assert!(runtime.overlays(&mut app, 40, 10).0.is_empty());
+    let (views, _) = runtime.passive_floats(&mut app, 40, 10, None);
+    assert_eq!(views.len(), 2);
+    assert_eq!((views[1].bounds.x, views[1].bounds.y), (26, 8));
+    runtime
+        .lua
+        .load("close_hint(); close_hint()")
+        .exec()
+        .unwrap();
+    let (views, delay) = runtime.passive_floats(&mut app, 40, 10, None);
+    assert_eq!(views.len(), 1);
+    assert_eq!(delay, None);
     assert!(app.notice().unwrap().contains("input fields"));
     assert!(app.float().is_none());
 }

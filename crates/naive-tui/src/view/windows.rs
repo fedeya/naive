@@ -1672,9 +1672,7 @@ async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
             "naive.eval",
             "run",
             r#"
-        naive.ui.overlays = function()
-          return { { x = 0, y = 1, width = 24, height = 1, view = naive.ui.text("Hint") } }
-        end
+            naive.ui.float { focusable = false, x = 0, y = 1, width = 24, height = 1, view = naive.ui.text("Hint") }
     "#,
         )
         .unwrap();

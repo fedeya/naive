@@ -2,13 +2,21 @@ local t = require("test")
 local ui = naive.ui
 
 local function render(ms, width)
-  return ui.overlays({ width = width or 80, height = 24, elapsed_ms = ms or 0 })
+  local views, delay = {}, nil
+  local ctx = { width = width or 80, height = 24, elapsed_ms = ms or 0 }
+  for i = 1, 3 do
+    local view, redraw = require("naive.notifications").render(ctx, i)
+    if not view then break end
+    views[i], delay = view, redraw or delay
+  end
+  if #views > 0 then return views, delay end
 end
 
 t.it("updates in place and ignores stale expirations", function()
   local timers = {}
   naive.defer = function(ms, callback) timers[ms] = callback end
   local toast = ui.toast("Waiting", { duration = 500 })
+  render()
   toast:update("Working", { kind = "loading" })
   timers[500]()
   local first, delay = render()
@@ -52,4 +60,18 @@ t.it("identifies completed background turns and ignores interruptions", function
   local views = render()
   t.eq(1, #views)
   t.eq("Agent finished · Review parser", views[1].view[2].text)
+end)
+
+t.it("starts expiry on display and brings updated work to the front", function()
+  local timers = {}
+  naive.defer = function(ms, callback) timers[ms] = callback end
+  local job = ui.toast("Checking", { kind = "loading" })
+  for i = 1, 3 do ui.toast("Task " .. i, { duration = 0 }) end
+  job:update("Build failed", { kind = "error", duration = 500 })
+  local notifications = require("naive.notifications")
+  t.eq(nil, notifications.render({ dialog = true }, 1))
+  t.eq(nil, timers[500])
+  t.eq("Build failed", render()[1].view[2].text)
+  timers[500]()
+  t.eq("Task 3", render()[1].view[2].text)
 end)

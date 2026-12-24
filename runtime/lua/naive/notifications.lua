@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
-local active = {}
+local active, slots = {}, {}
+local limit = 3
 local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 local marks = {
   info = ui.span(" • ", "info"),
@@ -10,13 +11,52 @@ local marks = {
 local Toast = {}
 Toast.__index = Toast
 
+local function remove(self)
+  for i, toast in ipairs(active) do
+    if toast == self then table.remove(active, i) return end
+  end
+end
+
 function Toast:close()
   if self.closed then return end
   self.closed = true
   self.expire = nil
-  for i, toast in ipairs(active) do
-    if toast == self then table.remove(active, i) return end
+  remove(self)
+  if #slots > #active then table.remove(slots)() end
+end
+
+local function render(ctx, index)
+  if ctx.dialog or ctx.keys or ctx.width < 24 or ctx.height < 7 then return end
+  local toast = active[index]
+  if not toast then return end
+  local y = 1
+  for i = 1, index - 1 do y = y + active[i].height + 1 end
+  local height = math.min(toast.height, ctx.height - y - 2)
+  if height < 1 then return end
+  local width = math.min(toast.width, ctx.width - 6)
+  local content = toast.content
+  if type(content) == "string" then
+    width = math.min(width, 48)
+    content = ui.text(naive.str.truncate(content, width))
   end
+  local mark, delay = marks[toast.kind], nil
+  if toast.kind == "loading" then
+    local frame = frames[1 + (ctx.elapsed_ms // 90) % #frames]
+    mark = ui.span(" " .. frame .. " ", "info")
+    delay = 90 - ctx.elapsed_ms % 90
+  end
+  -- Start the lifetime on first display, even if a dialog covered the notification.
+  if toast.duration > 0 and not toast.expire then
+    local function expire()
+      if toast.expire == expire then toast:close() end
+    end
+    toast.expire = expire
+    naive.defer(toast.duration, expire)
+  end
+  return {
+    anchor = "top-right", x = 1, y = y, width = width + 4, height = height,
+    view = ui.row { ui.text({ { mark } }, { width = 3 }), content, ui.text("", { width = 1 }) },
+  }, delay
 end
 
 function Toast:update(content, opts)
@@ -40,54 +80,22 @@ function Toast:update(content, opts)
     "Invalid toast size")
   self.kind, self.content = kind, content
   self.width, self.height = width, height
-  -- Reusing the callback resets its timer. Invalidate it when switching to persistent content.
-  if duration == 0 then
-    self.expire = nil
-  else
-    if not self.expire then
-      local function expire()
-        if self.expire == expire then self:close() end
-      end
-      self.expire = expire
-    end
-    naive.defer(duration, self.expire)
+  self.duration, self.expire = duration, nil
+  remove(self)
+  table.insert(active, 1, self)
+  if #slots < math.min(limit, #active) then
+    local index = #slots + 1
+    slots[index] = ui.float {
+      focusable = false,
+      render = function(ctx) return render(ctx, index) end,
+    }
   end
 end
 
 function ui.toast(content, opts)
   local toast = setmetatable({}, Toast)
   toast:update(content, opts)
-  table.insert(active, toast)
   return toast
-end
-
-function ui.overlays(ctx)
-  if #active == 0 or ctx.width < 24 or ctx.height < 7 then return end
-  local views, delay = {}, nil
-  local y = 1
-  for i = #active, math.max(1, #active - 2), -1 do
-    local toast = active[i]
-    local height = math.min(toast.height, ctx.height - y - 2)
-    if height < 1 then break end
-    local width = math.min(toast.width, ctx.width - 6)
-    local content = toast.content
-    if type(content) == "string" then
-      width = math.min(width, 48)
-      content = ui.text(naive.str.truncate(content, width))
-    end
-    local mark = marks[toast.kind]
-    if toast.kind == "loading" then
-      local frame = frames[1 + (ctx.elapsed_ms // 90) % #frames]
-      mark = ui.span(" " .. frame .. " ", "info")
-      delay = 90 - ctx.elapsed_ms % 90
-    end
-    views[#views + 1] = {
-      x = ctx.width - width - 5, y = y, width = width + 4, height = height,
-      view = ui.row { ui.text({ { mark } }, { width = 3 }), content, ui.text("", { width = 1 }) },
-    }
-    y = y + height + 1
-  end
-  return views, delay
 end
 
 naive.group("notifications", { clear = true }):on("session.finish", function(event)
@@ -99,3 +107,5 @@ naive.group("notifications", { clear = true }):on("session.finish", function(eve
   end
   ui.toast(message, { kind = "success" })
 end, { desc = "Show completed agent turns" })
+
+return { render = render }

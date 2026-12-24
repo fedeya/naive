@@ -1,8 +1,10 @@
 local t = require("test")
 
 local function progress()
-  local views, delay = naive.ui.overlays({ width = 100, height = 24, elapsed_ms = 0 })
-  return views[1].view[2].text, delay, #views
+  local ctx = { width = 100, height = 24, elapsed_ms = 0 }
+  local render = require("naive.notifications").render
+  local view, delay = render(ctx, 1)
+  return view.view[2].text, delay, render(ctx, 2) and 2 or 1
 end
 
 local function update(app, command)

@@ -1,6 +1,7 @@
 local ui = require("naive.ui")
 local layout = require("naive.defaults.layout")
 local M = {}
+local remove_hints
 require("naive.handoff")
 require("naive.notifications")
 
@@ -23,7 +24,16 @@ function M.setup(opts)
     components.agent_status = opts.agent_status
   end
   naive.transcript.footer = components.activity or nil
-  ui.key_preview = components.which_key or nil
+  if remove_hints then remove_hints() remove_hints = nil end
+  local hints = components.which_key
+  if hints then
+    remove_hints = ui.float {
+      focusable = false,
+      render = function(ctx)
+        if ctx.keys then return hints(ctx.keys) end
+      end,
+    }
+  end
   ui.root(function(ctx) return layout(ctx, components) end)
   ui.terminal_tab = function(ctx, window) return layout(ctx, components, window) end
 end

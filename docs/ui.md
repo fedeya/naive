@@ -47,7 +47,7 @@ require("naive.defaults").setup {
 }
 ```
 
-For compatibility, `ctx.prefix` starts with the configured leader character for both `<leader>` and `<prefix>`. Only matches from the active map appear. The renderer receives `ctx.prefix`, a boolean `ctx.global` indicating whether the global prefix started the sequence, the available content size in cells (`ctx.width`, `ctx.height`), and `ctx.matches`. Each match has the remaining `keys` and an optional `desc`. Return `nil` to hide the preview or `{ title = "Actions", lines = { "First line", { naive.ui.span("Second line", "accent") } } }`. Use `naive.str.width(text)` to align text by terminal cells. The preview also works with a custom `ui.root`.
+For both maps, `ctx.prefix` starts with the configured leader character. The renderer receives the screen size in cells (`width`, `height`), the prefix, a boolean `global` indicating whether the global prefix started the sequence, and `matches` from the active map. Each match has the remaining `keys` and an optional `desc`. Return a [float view](#passive-floats) or nil to hide the preview. The bundled component chooses the frame, padding and bottom-right placement in Lua. It also works with a custom `ui.root`.
 
 ## Command line
 
@@ -209,7 +209,7 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 
 ### Notifications
 
-Use `naive.ui.toast(content, opts)` to show a short message without moving focus. The three newest notices stack at the top right. A completed agent turn shows a check mark and includes the session name for background turns. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
+Use `naive.ui.toast(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. A completed agent turn shows a check mark and includes the session name for background turns. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
 
 A toast accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
 
@@ -234,11 +234,24 @@ end)
 - Strings use one line up to 48 cells. A custom view uses its own dimensions or 32 × 1 cells. Pass `width` and `height` to set the content size. The host clips views to the available space.
 - `job:update(content, opts)` replaces the content and resets the options and timer. `job:close()` dismisses it. Further calls on a closed handle do nothing.
 
-#### Passive overlays
+#### Passive floats
 
-Plugins can wrap or replace `naive.ui.overlays(ctx)` to draw notifications, key hints or other passive views. It receives the screen size in cells (`width`, `height`) and monotonic `elapsed_ms` since workspace startup. Return an array of `{ x, y, width, height, view }` entries in paint order, or nil to hide them. Coordinates start at zero and default to centered. A second result requests a redraw after that many milliseconds. When wrapping, preserve the earlier renderer's views and use the shorter pending delay.
+Use `ui.float` for both dialogs and passive views. With `focusable = false`, a float leaves keyboard focus and panel geometry alone. Each call registers an independent view and returns a function that removes just that view. For example, this hint stays on screen for two seconds.
 
-Overlays share the dialog layout and support rows, columns, text, frames, rules and images. They cannot contain input fields. They leave panel geometry and keyboard focus alone and block mouse input to covered cells. Click and scroll callbacks are ignored. Dialogs and completion menus hide overlays while their timers continue.
+```lua
+local ui = naive.ui
+local remove = ui.float {
+  focusable = false, anchor = "top-right", x = 1, y = 1,
+  width = 18, height = 1, view = ui.text("  Press ? for help"),
+}
+naive.defer(2000, remove)
+```
+
+For a dynamic view, pass `render(ctx)` in place of the position, size and view. Return `{ width, height, view, anchor, x, y }` or nil to hide the float for this frame. An optional second result requests a redraw after that many milliseconds. The earliest request wins. The context includes the screen size, monotonic `elapsed_ms` since workspace startup, a `dialog` flag and the [pending key context](#key-preview) in `keys` after the configured delay. Renderers can read session snapshots and history.
+
+Both kinds of floats accept `anchor` values `"top-left"`, `"top-right"`, `"bottom-left"` and `"bottom-right"`. Offsets count inward from that corner and default to zero. Without an anchor, coordinates start at the top left and each omitted coordinate centers that axis.
+
+Passive floats paint in registration order above the workspace and any dialog. Completion menus take precedence unless a key preview is pending. Passive floats use the [dialog widgets](#build-your-own-dialog) except input fields. They block mouse input to covered cells and ignore click and scroll callbacks. Use `ui.close()` for the active dialog and the returned removal function for a passive float.
 
 ### Session stages
 
@@ -353,7 +366,7 @@ return function()
 end
 ```
 
-`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return the size in cells and a `view`. The dialog is centered unless you also return `x` and `y`. Build the view from `ui.row`, `ui.column` and these nodes.
+`render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return the size in cells and a `view`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Build the view from `ui.row`, `ui.column` and these nodes.
 
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to `"selected"`, `"code"`, `"added"` or `"removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.

@@ -370,3 +370,33 @@ alerts:lua('progress:update("Indexed", { kind = "success", duration = 100 })')
 assert(alerts:screen():find("✓ Indexed", 1, true))
 alerts:wait(150)
 assert(not alerts:screen():find("Indexed"))
+
+-- A notification received while picking a session gets its full lifetime on first display.
+local floats = naive.headless.new({ width = 80, height = 24 })
+floats:open("/work/pickers")
+floats:feed("<Esc><leader>s")
+assert(floats:inspect().dialog)
+floats:lua('naive.ui.toast("Build finished", { duration = 100 })')
+floats:wait(150)
+assert(not floats:screen():find("Build finished"))
+floats:feed("<Esc><Esc>")
+assert(floats:screen():find("Build finished"), floats:screen())
+floats:wait(150)
+assert(not floats:screen():find("Build finished"))
+
+-- Independent plugins can pin hints without displacing the bundled key preview.
+floats:lua([[
+  local ui = naive.ui
+  unpin = ui.float {
+    focusable = false, anchor = "top-right", x = 1, width = 12, height = 1,
+    view = ui.text("Pinned hint"),
+  }
+]])
+floats:feed("<leader>")
+floats:wait(350)
+assert(floats:screen():find("Pinned hint") and floats:screen():find("+ Windows", 1, true), floats:screen())
+floats:resize(54, 10)
+assert(floats:screen():find("Pinned hint"))
+floats:feed("<Esc>")
+floats:lua("unpin()")
+assert(not floats:screen():find("Pinned hint"))

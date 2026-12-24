@@ -97,7 +97,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
     prefix(&tx);
     assert_eq!(next(&mut tui, &mut app).await, None);
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.overlay.is_some());
+    assert!(tui.hits.prefix_visible);
     assert!(tui.pictures().borrow().terminal_keys);
     key(&tx, KeyCode::Char('s'));
     let open = next(&mut tui, &mut app).await.unwrap();

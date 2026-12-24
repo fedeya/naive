@@ -13,7 +13,7 @@ pub struct Hits {
     pub(crate) graphics: Vec<crate::graphics::Strip>,
     pub fill_history: Option<Command>,
     pub redraw_at: Option<tokio::time::Instant>,
-    pub overlay: Option<Rect>,
+    pub prefix_visible: bool,
     pub passive: Vec<Rect>,
     pub dialog: Option<crate::float::Dialog>,
     pub panels: Vec<(PanelId, Rect)>,
@@ -31,11 +31,6 @@ impl Hits {
     pub fn redraw_after(&mut self, delay: std::time::Duration) {
         let next = tokio::time::Instant::now() + delay;
         self.redraw_at = Some(self.redraw_at.map_or(next, |old| old.min(next)));
-    }
-
-    pub fn over_overlay(&self, event: &Event) -> bool {
-        matches!(event, Event::Mouse(mouse) if self.overlay.is_some_and(|area|
-            area.contains(Position::new(mouse.column, mouse.row))))
     }
 
     pub fn visible(&self, id: PanelId) -> bool {

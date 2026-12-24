@@ -5,6 +5,7 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field title? fun(resource: Naive.TerminalResource): string?
+---@field passive function[]
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
@@ -85,9 +86,25 @@ naive.tools = require("naive.tools")
 naive.commands = require("naive.commands")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
----@param spec Naive.Float
+-- Each passive float has an independent lifetime. Dialogs still own the input field.
+lent.passive = {}
 function naive.ui.float(spec)
-  assert(type(spec) == "table" and type(spec.render) == "function", "ui.float needs a render function")
+  assert(type(spec) == "table", "ui.float needs a view or renderer")
+  local render = spec.render
+  if not render and spec.view then render = function() return spec end end
+  assert(type(render) == "function", "ui.float needs a view or renderer")
+  if spec.focusable == false then
+    assert(not (spec.keys or spec.on_change or spec.on_close or spec.text or spec.mode),
+      "Passive floats cannot own dialog input")
+    local function draw(ctx) return render(ctx) end
+    table.insert(lent.passive, draw)
+    return function()
+      for i, entry in ipairs(lent.passive) do
+        if entry == draw then table.remove(lent.passive, i) return end
+      end
+    end
+  end
+  if not spec.render then spec.render = render end
   request("float", spec)
 end
 function naive.ui.close()
