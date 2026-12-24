@@ -72,6 +72,12 @@ impl Runtime {
     pub fn load(lua: Lua) -> mlua::Result<Self> {
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
+        api.set(
+            "executable",
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.into_os_string().into_string().ok()),
+        )?;
         let strings = lua.create_table()?;
         strings.set(
             "lower",
@@ -259,6 +265,15 @@ impl Runtime {
             deferred: VecDeque::new(),
             loads: vec![],
         })
+    }
+
+    pub fn restarted(&self, data: String) -> mlua::Result<()> {
+        if let Some(handler) = self.hooks.get::<Option<Function>>("restart")? {
+            let api: Table = self.lua.globals().get("naive")?;
+            api.get::<Function>("defer")?
+                .call::<()>((0, handler.bind(data)?, true))?;
+        }
+        Ok(())
     }
 
     pub fn next_timer(&self) -> Option<Instant> {
@@ -709,6 +724,15 @@ impl Runtime {
         if pending.contains_key("close")? {
             app.close_float();
         }
+        if let Some(opts) = pending.get::<Option<Table>>("restart")? {
+            return Ok(Effect::Restart {
+                force: matches!(
+                    opts.get::<mlua::Value>("force")?,
+                    mlua::Value::Boolean(true)
+                ),
+                data: opts.get("data")?,
+            });
+        }
         if pending.contains_key("quit")? {
             return Ok(app.dispatch(Command::Quit));
         }
@@ -839,20 +863,30 @@ impl Runtime {
                 ));
             }
             let id = draft.get::<usize>("id")?;
-            let session = app
-                .current()
-                .filter(|s| s.id.index() + 1 == id)
-                .ok_or_else(|| mlua::Error::runtime("Draft requires the active session"))?
-                .id;
-            if draft.get::<bool>("submit")? {
-                app.dispatch(Command::SubmitDraft(session))
+            if let Some(text) = draft.get::<Option<String>>("follow_up")? {
+                let effect = app.follow_up(session_id(app, id)?, text);
+                if effect == Effect::None {
+                    return Err(mlua::Error::runtime(
+                        "Cannot send follow-up to this session",
+                    ));
+                }
+                effect
             } else {
-                let multiline = self.scene.modal_input(app.panels.prompt());
-                let text = draft
-                    .get::<String>("text")?
-                    .replace("\r\n", "\n")
-                    .replace(|c: char| c.is_control() && !(multiline && c == '\n'), " ");
-                app.dispatch(Command::SetDraft { session, text })
+                let session = app
+                    .current()
+                    .filter(|s| s.id.index() + 1 == id)
+                    .ok_or_else(|| mlua::Error::runtime("Draft requires the active session"))?
+                    .id;
+                if draft.get::<bool>("submit")? {
+                    app.dispatch(Command::SubmitDraft(session))
+                } else {
+                    let multiline = self.scene.modal_input(app.panels.prompt());
+                    let text = draft
+                        .get::<String>("text")?
+                        .replace("\r\n", "\n")
+                        .replace(|c: char| c.is_control() && !(multiline && c == '\n'), " ");
+                    app.dispatch(Command::SetDraft { session, text })
+                }
             }
         } else if let Some(id) = focus {
             if open.is_some() || float.is_some() || discover.is_some() {

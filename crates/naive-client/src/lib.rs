@@ -206,6 +206,10 @@ pub enum Effect {
     Ui(UiEvent),
     None,
     Quit,
+    Restart {
+        force: bool,
+        data: Option<String>,
+    },
     /// Start this backend early, so its options are known before the first prompt.
     Connect(String),
     Discover(u64),
@@ -973,6 +977,22 @@ impl App {
             return Effect::None;
         }
         self.send(id)
+    }
+
+    /// Send to an existing conversation without focusing it or consuming its draft.
+    pub fn follow_up(&mut self, id: SessionId, text: String) -> Effect {
+        if self.workspace.get(id).is_none_or(|s| {
+            s.deleted || s.conversation.is_none() || s.busy() || s.history != History::Ready
+        }) || self.offline.contains_key(self.backend(id))
+            || !self.claim(id)
+        {
+            return Effect::None;
+        }
+        let Some(mut submission) = self.workspace.follow_up(id, text) else {
+            return Effect::None;
+        };
+        submission.options = self.settings(id);
+        Effect::Agent(Action::Submit(submission))
     }
 
     fn send(&mut self, id: SessionId) -> Effect {

@@ -148,8 +148,11 @@ impl Drop for Listener {
     }
 }
 
-fn spawn(source: &Source, log: &Path) -> io::Result<Child> {
+fn spawn(source: &Source, log: &Path, data: Option<&str>) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
+    if let Some(data) = data {
+        command.arg(format!("--restart-data={data}"));
+    }
     match source {
         Source::Bundled => {
             command.arg("--clean");
@@ -168,7 +171,7 @@ fn spawn(source: &Source, log: &Path) -> io::Result<Child> {
 }
 
 /// Attach to the workspace and return its farewell.
-pub async fn attach(source: &Source) -> io::Result<String> {
+pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_tui::Farewell> {
     let data = naive_store::data_dir()?;
     naive_store::private_dir(&data)?;
     let paths = Paths::new(&data, source)?;
@@ -199,7 +202,7 @@ pub async fn attach(source: &Source) -> io::Result<String> {
             }
             (None, _) | (_, Some(_)) => {
                 let log = naive_store::private_file(&paths.log)?;
-                server = Some((spawn(source, &paths.log)?, log.metadata()?.len()));
+                server = Some((spawn(source, &paths.log, restart)?, log.metadata()?.len()));
             }
             _ => {}
         }
