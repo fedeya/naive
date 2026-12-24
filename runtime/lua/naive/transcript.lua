@@ -108,7 +108,7 @@ function bodies.message(item)
     local previews = {}
     for _, entry in ipairs(item.data.images) do
       previews[#previews + 1] = {
-        offset = entry.offset, thumbnail = entry.thumbnail, value = images.action(entry.thumbnail),
+        offset = entry.offset, thumbnail = entry.thumbnail, value = entry.video or images.action(entry.thumbnail),
       }
     end
     return { format = "markdown", images = previews, columns = 88, rows = 22 }

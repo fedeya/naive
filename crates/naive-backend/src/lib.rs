@@ -286,6 +286,9 @@ impl Provider {
         }
         let api = lua.create_table()?;
         api.set("json", json_api(&lua)?)?;
+        let fs = lua.create_table()?;
+        fs.set("stat", lua.create_function(stat)?)?;
+        api.set("fs", fs)?;
         api.set("thumbnail", lua.create_function(thumbnail::thumbnail)?)?;
         api.set(
             "markdown_links",
@@ -306,6 +309,30 @@ impl Provider {
             .call::<Table>(self.module.clone())?;
         Ok((lua, module))
     }
+}
+
+fn stat(lua: &Lua, path: String) -> Result<Option<Table>> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
+    let kind = if meta.is_file() {
+        "file"
+    } else if meta.is_dir() {
+        "directory"
+    } else {
+        "other"
+    };
+    let stat = lua.create_table()?;
+    stat.set("type", kind)?;
+    stat.set("size", meta.len())?;
+    if let Ok(time) = meta.modified() {
+        let nanos = match time.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_nanos() as i128,
+            Err(e) => -(e.duration().as_nanos() as i128),
+        };
+        stat.set("mtime", i64::try_from(nanos).ok())?;
+    }
+    Ok(Some(stat))
 }
 
 /// Shared JSON conversion for worker and controller scripts.

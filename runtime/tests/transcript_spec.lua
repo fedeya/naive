@@ -91,6 +91,32 @@ t.describe("Activity footer", function()
 end)
 
 t.describe("Image previews", function()
+  t.it("opens video posters in the system player and skips them in :images", function(app)
+    app:open("/work/project")
+    local path = "/work/project/demo clip.mp4"
+    local item = { kind = "message", data = { images = {
+      { offset = 10, thumbnail = { graphic = "abc" }, video = path },
+      { offset = 20, thumbnail = { graphic = "def" } },
+    } } }
+    local previews = transcript.bodies.message(item).images
+    t.eq(path, previews[1].value)
+    t.eq("image:def", previews[2].value)
+    local opened
+    naive.system = function(argv)
+      if argv[1] == "uname" then return { code = 0, stdout = "Darwin" } end
+      opened = argv
+      return { code = 0 }
+    end
+    transcript.on_click(previews[1].value)
+    t.eq({ "open", path }, opened)
+    item.data.images[2] = nil
+    naive.sessions.turns = function() return { { items = { item } } } end
+    app:feed(":")
+    app:filter("images")
+    app:feed("<CR>")
+    t.eq("No images in this session", app:notice())
+  end)
+
   t.it("sizes the image for each view and honors an explicit text formatter", function()
     local thumbnail = { width = 640, height = 480 }
     local item = { status = "completed", title = "View    sample.png", data = { thumbnail = thumbnail } }
