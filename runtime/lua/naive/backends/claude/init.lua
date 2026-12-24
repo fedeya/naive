@@ -1,4 +1,5 @@
 ---@class Naive.ClaudeBlock
+---@field source? {type: string, data?: string}
 ---@field type string
 ---@field id string
 ---@field name string

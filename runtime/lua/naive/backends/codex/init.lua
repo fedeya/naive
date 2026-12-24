@@ -10,10 +10,11 @@
 ---@field kind? {type: string}
 
 ---@class Naive.CodexItem
+---@field path? string
 ---@field server? string
 ---@field tool? string
 ---@field arguments? unknown
----@field result? {content: {type: string, text?: string}[], structuredContent?: unknown}
+---@field result? {content: {type: string, text?: string, data?: string}[], structuredContent?: unknown}
 ---@field error? {message: string}
 ---@field changes? Naive.CodexChange[]
 ---@field command? string
@@ -69,6 +70,7 @@
 
 ---@class Naive.CodexTurnState: Naive.CodexOpening
 ---@field turn? string
+---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
 ---@field requests table<string, {id: Naive.RpcId, method: string, params: Naive.CodexEvent}>
 ---@field thoughts table<string, Naive.Thought>
@@ -77,6 +79,7 @@
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
+local image = require("naive.backends.codex.image")
 local mcp = require("naive.backends.codex.mcp")
 local edit = require("naive.backends.codex.edit")
 local history = require("naive.backends.codex.history")
@@ -184,8 +187,9 @@ local function connect(rpc)
   ---@param done Naive.HistoryDone
   ---@param cursor? string
   ---@param limit integer
-  function api.history(thread, done, cursor, limit)
-    history(rpc, thread, done, cursor, limit)
+  ---@param cwd? string
+  function api.history(thread, done, cursor, limit, cwd)
+    history(rpc, thread, done, cursor, limit, cwd)
   end
 
   ---@param p Naive.CodexEvent
@@ -263,6 +267,9 @@ local function connect(rpc)
         end
       elseif item.type == "commandExecution" then
         local snapshot = command(item)
+        if snapshot then run:item(snapshot) end
+      elseif item.type == "imageView" then
+        local snapshot = image(item, a.cwd, method == "item/completed")
         if snapshot then run:item(snapshot) end
       elseif item.type == "mcpToolCall" then
         local snapshot = mcp(item)
@@ -342,9 +349,10 @@ local function connect(rpc)
   ---@param thread string
   ---@param text string
   ---@param chosen table<string, string>
-  local function start_turn(run, thread, text, chosen)
+  ---@param cwd string
+  local function start_turn(run, thread, text, chosen, cwd)
     ---@type Naive.CodexTurnState
-    local a = { run = run, early = {}, requests = {}, edits = {}, thoughts = {} }
+    local a = { run = run, cwd = cwd, early = {}, requests = {}, edits = {}, thoughts = {} }
     active[thread] = a
     local params = options.turn(chosen, config)
     params.threadId, params.input = thread, { { type = "text", text = text } }
@@ -373,7 +381,7 @@ local function connect(rpc)
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
     local session = run.session
-    if native_id and threads[session] == native_id then return start_turn(run, native_id, text, chosen) end
+    if native_id and threads[session] == native_id then return start_turn(run, native_id, text, chosen, cwd) end
     threads[session] = nil
     local params = options.thread(chosen)
     params.cwd = cwd
@@ -408,7 +416,7 @@ local function connect(rpc)
       end
       threads[session], owners[id] = id, session
       if opening.cancelled then return run:finish("interrupted") end
-      start_turn(run, id, text, chosen)
+      start_turn(run, id, text, chosen, cwd)
     end)
   end
   return api

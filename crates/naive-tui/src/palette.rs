@@ -14,6 +14,14 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 }
 
 impl Palette {
+    pub fn pixel(&self, [r, g, b, alpha]: [u8; 4]) -> Color {
+        let base = self.0.backgrounds.get("base").copied().unwrap_or_default();
+        let alpha = u16::from(alpha);
+        let blend =
+            |c: u8, bg: u8| ((u16::from(c) * alpha + u16::from(bg) * (255 - alpha)) / 255) as u8;
+        rgb([blend(r, base[0]), blend(g, base[1]), blend(b, base[2])])
+    }
+
     pub fn fg(&self, name: &str) -> Color {
         self.0
             .styles

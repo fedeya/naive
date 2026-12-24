@@ -1099,3 +1099,57 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
     assert_eq!(request["method"], "turn/start");
     assert_eq!(request["params"]["threadId"], "a");
 }
+
+#[test]
+fn image_views_and_mcp_results_keep_bounded_previews_in_live_and_saved_turns() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.png");
+    image::RgbImage::new(320, 240).save(&path).unwrap();
+    let encoded = STANDARD.encode(std::fs::read(&path).unwrap());
+    let view = json!({"type":"imageView","id":"view","path":path});
+    let mcp = json!({"type":"mcpToolCall","id":"shot","server":"browser","tool":"capture",
+        "status":"completed","result":{"content":[{"type":"image","data":encoded},{"type":"text","text":"caption"}]}});
+    let missing = json!({"type":"imageView","id":"missing","path":dir.path().join("missing.png")});
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    submit(&mut ws, session, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
+    );
+    apply(&mut ws, p.receive(item_event("item/started", &view)));
+    assert!(
+        ws.get(session).unwrap().latest().unwrap().items[0]
+            .info
+            .data["thumbnail"]
+            .is_null()
+    );
+    for item in [&view, &mcp, &missing] {
+        apply(&mut ws, p.receive(item_event("item/completed", item)));
+    }
+    let live = &ws.get(session).unwrap().latest().unwrap().items;
+    assert_eq!(live.len(), 3);
+    let thumb = &live[0].info.data["thumbnail"];
+    assert_eq!(thumb["width"], 320);
+    assert_eq!(thumb["rows"], 80);
+    assert_eq!(live[1].info.data["thumbnail"], *thumb);
+    assert_eq!(live[1].text, "[Image]\ncaption");
+    assert!(live[2].info.data["thumbnail"].is_null());
+    assert!(live[2].text.ends_with("missing.png"));
+
+    let (mut saved, id, mut p) = restored();
+    apply(
+        &mut saved,
+        p.receive(json!({"id":1,"result":{"data":[{"status":"completed",
+            "items":[view,mcp,missing]}]}})),
+    );
+    let items = &saved.get(id).unwrap().turns[0].items;
+    assert_eq!(items.len(), live.len());
+    for (a, b) in items.iter().zip(live) {
+        assert_eq!(a.info, b.info);
+        assert_eq!(a.text, b.text);
+    }
+}
