@@ -119,7 +119,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
         Some(ItemId::Integer(1))
     );
     run(&mut runtime, &mut app, Command::Activate(one, Some(key)));
-    assert_eq!(app.notice(), Some("one string"));
+    assert_eq!(notification(&runtime).as_deref(), Some("one string"));
 }
 
 #[test]
@@ -599,7 +599,7 @@ fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
     assert_eq!(panes.len(), 1);
     assert_eq!(panes[0].id, id);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
-    assert_eq!(app.notice().unwrap(), id.get().to_string());
+    assert_eq!(notification(&rt).unwrap(), id.get().to_string());
 }
 
 #[test]

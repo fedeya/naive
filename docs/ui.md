@@ -220,24 +220,27 @@ end
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
 - `naive.ui.cursor()` returns the `list` key and item `id` under the cursor while a list has focus, so a shortcut can act on a row without opening it.
-- `naive.notify(text)` shows a message in the status line.
+- [`naive.notify(content, opts)`](#notifications) sends text or a view to the installed notification provider.
 
 ### Notifications
 
-Use `naive.ui.toast(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. A completed agent turn shows a check mark and includes the session name for background turns. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
+Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. A completed agent turn shows a check mark and includes the session name for background turns. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
 
-A toast accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
+The default provider accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
 
 ```lua
 local ui = naive.ui
 naive.commands.add("check", function()
-  local job = ui.toast("Checking files", { kind = "loading" })
+  local job = naive.notify("Checking files", { kind = "loading" })
+  local function finish(message, opts)
+    if job then job:update(message, opts) else naive.notify(message, opts) end
+  end
   local result = naive.system({ "git", "diff", "--check" })
   if result.error or result.code ~= 0 then
-    job:update("Check failed", { kind = "error", duration = 6000 })
+    finish("Check failed", { kind = "error", duration = 6000 })
     return
   end
-  job:update(ui.column {
+  finish(ui.column {
     width = 22, height = 2,
     ui.text("Check complete"),
     ui.text({ { ui.span("No whitespace errors", "muted") } }),
@@ -246,8 +249,22 @@ end)
 ```
 
 - `kind` selects `"info"` (default), `"success"`, `"error"` or `"loading"`. Loading animates until updated or closed. Other messages expire after 3500 ms. Set `duration` in milliseconds or use `0` to keep a message open.
-- Strings use one line up to 48 cells. A custom view uses its own dimensions or 32 × 1 cells. Pass `width` and `height` to set the content size. The host clips views to the available space.
+- Strings use one line up to 48 cells. Long errors wrap across up to three rows. A custom view uses its own dimensions or 32 × 1 cells. Pass `width` and `height` to set the content size. The host clips views to the available space.
 - `job:update(content, opts)` replaces the content and resets the options and timer. `job:close()` dismisses it. Further calls on a closed handle do nothing.
+
+#### Replace the provider
+
+Assign a function to `naive.notify` in `init.lua`. Commands, agent completion listeners and update progress use the same function. For example, this wrapper hides informational messages while preserving the default handling of other kinds.
+
+```lua
+local show = naive.notify
+naive.notify = function(content, opts)
+  if not opts or not opts.kind or opts.kind == "info" then return end
+  return show(content, opts)
+end
+```
+
+A provider may return a handle with `:update(content, opts)` and `:close()`, or nil. Without a handle, `:update!` sends each step separately. The bundled provider publishes messages when the action succeeds or suspends. A failed action discards its pending messages. Native status messages, including Lua errors, remain visible in the status line even if a provider fails.
 
 #### Passive floats
 
@@ -636,7 +653,7 @@ To build a different switcher, store window keys in Lua and return the selected 
 - `naive.terminals.on_toggle(function(id) ... end)` handles F12 from a terminal layout. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session.
 - `naive.sessions.on_enter(function(session) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Return true or nil to connect the agent, false to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
 - Each of these registration functions returns the previous callback. Wrap it to retain the default behavior. The session ID is zero for Home.
-- From an action, `naive.windows.session()` returns the active session ID. `naive.sessions.edit()` connects the agent and focuses its prompt. Use `naive.after_action(callback)` to commit a Lua state change only if the calling action returns successfully.
+- From an action, `naive.windows.session()` returns the active session ID. `naive.sessions.edit()` connects the agent and focuses its prompt. Use `naive.after_action(callback)` to commit a Lua state change only if the calling action returns successfully. Callbacks run in registration order. Outside an action they run immediately.
 
 ### Session options
 

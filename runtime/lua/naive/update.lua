@@ -70,21 +70,23 @@ return function(force)
     if progress then progress:close() end
   end })
 
-  local function fail(message)
-    if naive.str.width(message) > 48 then
-      message = naive.ui.text(message, { width = 48, height = 3, wrap = true })
+  -- A simple notification provider can display each step without returning a handle.
+  local function show(message, opts)
+    if progress then
+      progress:update(message, opts)
+    else
+      progress = naive.notify(message, opts)
     end
-    progress:update(message, { kind = "error", duration = 6000 })
+  end
+
+  local function fail(message)
+    show(message, { kind = "error", duration = 6000 })
     progress = nil
   end
 
   local function run(step, argv)
     local git = argv[1] == "git"
-    if progress then
-      progress:update(step, { kind = "loading" })
-    else
-      progress = naive.ui.toast(step, { kind = "loading" })
-    end
+    show(step, { kind = "loading" })
     local result = naive.system(argv, {
       cwd = root,
       -- Never walk up to an enclosing repository if this checkout is missing.
@@ -108,7 +110,7 @@ return function(force)
   local build = { "cargo", "build", "--locked", "--bin", "naive", "--target-dir", "target" }
   if profile == "release" then build[#build + 1] = "--release" end
   if not run("Building Naive", build) then return end
-  progress:update("Restarting Naive", { kind = "success" })
+  show("Restarting Naive", { kind = "success" })
   progress = nil
   naive.restart({ force = force, data = force and interrupted_sessions() or nil })
 end

@@ -26,7 +26,7 @@ local lent = ...
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
----@field commit? function
+---@field commit? function[]
 ---@field redraw? boolean
 ---@field edit? boolean
 ---@field release? string
@@ -40,12 +40,11 @@ local lent = ...
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
----@field notice? string
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -230,7 +229,11 @@ function naive.windows.session()
 end
 
 -- Keep plugin state changes local until an action has returned successfully.
-function naive.after_action(callback) request("commit", callback) end
+function naive.after_action(callback)
+  if not pending then return callback() end
+  pending.commit = pending.commit or {}
+  table.insert(pending.commit, callback)
+end
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
 
@@ -490,11 +493,6 @@ function naive.sessions.set_backend(name)
   error("Open a session first")
 end
 
----@param message string
-function naive.notify(message)
-  request("notice", tostring(message))
-end
-
 -- Run a plugin action before choosing a fallback UI. A failed action
 -- discards its requests. A successful one may already own the next view.
 function naive.try_action(callback)
@@ -538,7 +536,7 @@ local function invoke(callback, requests, float, ...)
     error(value, 0)
   end
   if result.edits then lent.resolve_keys(result.edits) end
-  if result.commit then result.commit() end
+  for _, commit in ipairs(result.commit or {}) do commit() end
   result.value = value
   return result
 end

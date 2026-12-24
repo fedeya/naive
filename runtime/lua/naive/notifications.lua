@@ -38,7 +38,8 @@ local function render(ctx, index)
   local content = toast.content
   if type(content) == "string" then
     width = math.min(width, 48)
-    content = ui.text(naive.str.truncate(content, width))
+    local line = content:gsub("%c", " ")
+    content = height > 1 and ui.text(line, { wrap = true }) or ui.text(naive.str.truncate(line, width))
   end
   local mark, delay = marks[toast.kind], nil
   if toast.kind == "loading" then
@@ -71,8 +72,9 @@ function Toast:update(content, opts)
     "Expected text or a UI node")
   local width, height
   if type(content) == "string" then
-    content = content:gsub("%c", " ")
-    width, height = math.max(1, math.min(48, naive.str.width(content))), 1
+    local cells = naive.str.width(content)
+    width = math.max(1, math.min(48, cells))
+    height = kind == "error" and cells > width and 3 or 1
   else
     width, height = content.width or 32, content.height or 1
     -- The row already reserves the requested size. Avoid applying fractions twice.
@@ -86,21 +88,24 @@ function Toast:update(content, opts)
   assert(width > 0 and height > 0, "Invalid toast size")
   ui.cells(width, 1)
   ui.cells(height, 1)
-  self.kind, self.content = kind, content
-  self.width, self.height = width, height
-  self.duration, self.expire = duration, nil
-  remove(self)
-  table.insert(active, 1, self)
-  if #slots < math.min(limit, #active) then
-    local index = #slots + 1
-    slots[index] = ui.float {
-      focusable = false,
-      render = function(ctx) return render(ctx, index) end,
-    }
-  end
+  naive.after_action(function()
+    if self.closed then return end
+    self.kind, self.content = kind, content
+    self.width, self.height = width, height
+    self.duration, self.expire = duration, nil
+    remove(self)
+    table.insert(active, 1, self)
+    if #slots < math.min(limit, #active) then
+      local index = #slots + 1
+      slots[index] = ui.float {
+        focusable = false,
+        render = function(ctx) return render(ctx, index) end,
+      }
+    end
+  end)
 end
 
-function ui.toast(content, opts)
+function naive.notify(content, opts)
   local toast = setmetatable({}, Toast)
   toast:update(content, opts)
   return toast
@@ -113,7 +118,10 @@ naive.group("notifications", { clear = true }):on("session.finish", function(eve
   if not session.active then
     message = message .. " · " .. (session.title or session.project or ("Session " .. session.id))
   end
-  ui.toast(message, { kind = "success" })
+  naive.notify(message, { kind = "success" })
 end, { desc = "Show completed agent turns" })
 
-return { render = render }
+return {
+  render = render,
+  latest = function() return active[1] and active[1].content end,
+}

@@ -4,7 +4,9 @@ local function progress()
   local ctx = { width = 100, height = 24, elapsed_ms = 0 }
   local render = require("naive.notifications").render
   local view, delay = render(ctx, 1)
-  return view.view[2].text, delay, render(ctx, 2) and 2 or 1
+  local count = 1
+  while render(ctx, count + 1) do count = count + 1 end
+  return view.view[2].text, delay, count
 end
 
 local function update(app, command)
@@ -24,21 +26,22 @@ t.it("updates the executable checkout once and restarts only after building", fu
     return naive.task.wait(function(done) finish = done end)
   end
   update(app)
+  t.eq({ "Checking Naive", 90, 1 }, { progress() })
   update(app)
   t.eq(1, #calls)
-  t.eq({ "Checking Naive", 90, 1 }, { progress() })
+  t.eq({ "Update already in progress", nil, 2 }, { progress() })
   finish({ code = 0, stdout = "## main...origin/main [behind 1]\n" })
-  t.eq({ "Updating Naive", 90, 1 }, { progress() })
+  t.eq({ "Updating Naive", 90, 2 }, { progress() })
   t.eq({ "git", "pull", "--ff-only", "--no-rebase", "--no-autostash", "origin", "main" }, calls[2])
   finish({ code = 0, stdout = "" })
-  t.eq({ "Building Naive", 90, 1 }, { progress() })
+  t.eq({ "Building Naive", 90, 2 }, { progress() })
   t.eq({ "cargo", "build", "--locked", "--bin", "naive", "--target-dir", "target", "--release" }, calls[3])
   update(app, "update!")
   t.eq(3, #calls)
   t.eq(false, restarted)
   finish({ code = 0 })
   t.eq(true, restarted)
-  t.eq({ "Restarting Naive", nil, 1 }, { progress() })
+  t.eq({ "Restarting Naive", nil, 3 }, { progress() })
 end)
 
 t.it("leaves other branches and local changes alone", function(app)
@@ -106,4 +109,23 @@ t.it("forces only after a successful build and carries only running threads", fu
   fail = false
   update(app, "update!")
   t.eq({ force = true, data = "update:running" }, restart)
+end)
+
+t.it("sends progress and failures to a provider without handles", function(app)
+  naive.executable = "/src/target/debug/naive"
+  local messages = {}
+  naive.notify = function(content, opts)
+    messages[#messages + 1] = { content, opts.kind }
+  end
+  naive.system = function(argv)
+    if argv[1] == "cargo" then return { code = 1, stderr = "error: missing dependency" } end
+    return { code = 0, stdout = "## main\n" }
+  end
+  update(app, "update!")
+  t.eq({
+    { "Checking Naive", "loading" },
+    { "Updating Naive", "loading" },
+    { "Building Naive", "loading" },
+    { "Building Naive failed · error: missing dependency", "error" },
+  }, messages)
 end)

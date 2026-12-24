@@ -844,6 +844,17 @@ pub(super) mod tests {
         )
     }
 
+    fn passive_text(runtime: &Runtime, app: &mut App) -> String {
+        let (views, _) = runtime.passive_floats(app, 90, 24, None);
+        let mut text = String::new();
+        for (_, node) in views.into_iter().flat_map(|v| v.views) {
+            if let naive_ui::FloatNode::Text { lines, .. } = node {
+                text.extend(lines.into_iter().flat_map(|l| l.spans).map(|s| s.text));
+            }
+        }
+        text
+    }
+
     /// A picker with this many items, opened by a Lua callback.
     pub(super) fn show_picker(app: &mut App, count: usize) -> Runtime {
         let dir = tempfile::tempdir().unwrap();
@@ -1672,7 +1683,7 @@ pub(super) mod tests {
             &hits,
             click,
         );
-        assert_eq!(app.notice(), Some("chose Item 40"));
+        assert!(passive_text(&runtime, &mut app).contains("chose Item 40"));
         assert!(app.float().is_none());
     }
 
@@ -1715,7 +1726,7 @@ pub(super) mod tests {
         send(&mut app, "ddp");
         assert_eq!(app.float().unwrap().text, "🍊test🍊test");
         send(&mut app, "ddggjj\r");
-        assert_eq!(app.notice(), Some("chose Item 3"));
+        assert!(passive_text(&runtime, &mut app).contains("chose Item 3"));
     }
 
     #[test]

@@ -421,12 +421,20 @@ async fn insert_sequences_preserve_literal_input_and_use_vim_escape() {
         let cmd = next(&mut tui, &mut app).await.unwrap();
         runtime.update(&mut app, Msg::Command(cmd));
         assert_eq!(app.mode(), Mode::Insert);
+        tui.draw(&mut app, &mut runtime);
         if expected == "matched" {
-            assert_eq!(app.notice(), Some("matched"));
+            let screen: String = tui
+                .pictures()
+                .borrow()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(screen.contains("matched"));
         } else {
             assert_eq!(app.current().unwrap().draft, expected);
         }
-        tui.draw(&mut app, &mut runtime);
     }
     assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
     app.dispatch(Command::Normal);

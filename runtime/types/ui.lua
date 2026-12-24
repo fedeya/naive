@@ -239,13 +239,13 @@
 ---@field backgrounds table<string, string> Named background colors in #RRGGBB.
 ---@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
 
----@class Naive.ToastOptions: Naive.Size
+---@class Naive.NotificationOptions: Naive.Size
 ---@field kind? "info"|"loading"|"success"|"error"
 ---@field duration? integer Milliseconds until dismissal. Zero keeps the toast open.
 
----@class Naive.Toast
----@field update fun(self: Naive.Toast, content: string|Naive.Node, opts?: Naive.ToastOptions)
----@field close fun(self: Naive.Toast)
+---@class Naive.Notification
+---@field update fun(self: Naive.Notification, content: string|Naive.Node, opts?: Naive.NotificationOptions)
+---@field close fun(self: Naive.Notification)
 
 ---@class Naive.PassiveContext
 ---@field width integer
@@ -263,7 +263,6 @@
 
 ---@class Naive.UI
 ---@field cells fun(value: Naive.Extent, available: integer): integer
----@field toast fun(content: string|Naive.Node, opts?: Naive.ToastOptions): Naive.Toast
 ---@field compose Naive.Root
 ---@field terminal_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field theme Naive.Theme

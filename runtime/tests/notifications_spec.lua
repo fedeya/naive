@@ -15,7 +15,7 @@ end
 t.it("updates in place and ignores stale expirations", function()
   local timers = {}
   naive.defer = function(ms, callback) timers[ms] = callback end
-  local toast = ui.toast("Waiting", { duration = 500 })
+  local toast = naive.notify("Waiting", { duration = 500 })
   render()
   toast:update("Working", { kind = "loading" })
   timers[500]()
@@ -34,11 +34,11 @@ t.it("updates in place and ignores stale expirations", function()
 end)
 
 t.it("stacks UI nodes and clips long labels by cells", function()
-  ui.toast("Old")
-  ui.toast("Middle")
+  naive.notify("Old")
+  naive.notify("Middle")
   local node = ui.column { height = 2, ui.text("Review"), ui.text("3 files") }
-  ui.toast(node, { width = 12 })
-  local last = ui.toast(("界"):rep(40))
+  naive.notify(node, { width = 12 })
+  local last = naive.notify(("界"):rep(40))
   local views = render(0, 24)
   t.eq(3, #views)
   t.eq(2, views[2].height)
@@ -66,8 +66,8 @@ end)
 t.it("starts expiry on display and brings updated work to the front", function()
   local timers = {}
   naive.defer = function(ms, callback) timers[ms] = callback end
-  local job = ui.toast("Checking", { kind = "loading" })
-  for i = 1, 3 do ui.toast("Task " .. i, { duration = 0 }) end
+  local job = naive.notify("Checking", { kind = "loading" })
+  for i = 1, 3 do naive.notify("Task " .. i, { duration = 0 }) end
   job:update("Build failed", { kind = "error", duration = 500 })
   local notifications = require("naive.notifications")
   t.eq(nil, notifications.render({ dialog = true }, 1))
@@ -78,10 +78,39 @@ t.it("starts expiry on display and brings updated work to the front", function()
 end)
 
 t.it("resolves fractional notification sizes once on resize", function()
-  ui.toast(ui.text("Ready", { width = 0.5, height = 0.25 }))
+  naive.notify(ui.text("Ready", { width = 0.5, height = 0.25 }))
   local first = render(0, 80)[1]
   t.eq(44, first.width)
   t.eq(6, first.height)
   t.eq(nil, first.view[2].width)
   t.eq(24, render(0, 40)[1].width)
+end)
+
+t.it("uses the installed provider for commands and agent completions", function(app)
+  naive.group("github"):clear()
+  naive.group("sounds"):clear()
+  naive.defer = function(ms, callback) if ms == 0 then callback() end end
+  local seen = {}
+  naive.notify = function(content, opts)
+    seen[#seen + 1] = { content, opts and opts.kind }
+  end
+  app:feed(":")
+  app:filter("sounds")
+  app:feed("<CR>")
+  naive.emit("session.finish", { session = { active = true }, outcome = "completed" })
+  t.eq({ { "Agent sounds off" }, { "Agent finished", "success" } }, seen)
+  t.eq(nil, render())
+end)
+
+t.it("commits multiple messages together and drops failed action output", function(app)
+  app:feed(":")
+  app:filter([[lua naive.notify("first"); naive.notify("second")]])
+  app:feed("<CR>")
+  local views = render()
+  t.eq("second", views[1].view[2].text)
+  t.eq("first", views[2].view[2].text)
+  app:feed(":")
+  app:filter([[lua naive.notify("discard"); error("failed")]])
+  app:feed("<CR>")
+  t.eq("second", render()[1].view[2].text)
 end)

@@ -192,7 +192,11 @@ impl UserData for TestApp {
             this.dispatch(command)
         });
         methods.add_method("notice", |_, this, ()| {
-            Ok(this.app.notice().map(str::to_owned))
+            Ok(this
+                .app
+                .notice()
+                .map(str::to_owned)
+                .or_else(|| notification(&this.runtime)))
         });
         methods.add_method_mut(
             "dialog",

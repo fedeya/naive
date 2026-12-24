@@ -38,7 +38,7 @@ ui:feed("<Esc>:lua naive.g.hide_sidebar = true<CR>")
 assert(not ui:screen():find("Sessions"))
 ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
 ui:wait(10)
-assert(ui:inspect().notice == "split")
+assert(ui:screen():find("• split", 1, true))
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
 
@@ -112,7 +112,7 @@ local chat = naive.headless.new()
 chat:open("/work/project")
 chat:submit("Review the parser")
 chat:feed("<Esc><leader>ag")
-assert(chat:inspect().notice:find("Wait for the current turn"))
+assert(chat:screen():find("Wait for the current turn"))
 chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
 chat:lua([[
   calls, submissions, switches = 0, 0, {}
@@ -202,7 +202,7 @@ sounds:notify("error", { session = 2, text = "Failed" })
 sounds:wait(20)
 assert(sounds:lua("=#played") == "2")
 sounds:feed("<Esc>:sounds<CR>")
-assert(sounds:inspect().notice == "Agent sounds off")
+assert(sounds:screen():find("Agent sounds off"))
 sounds:submit("silent")
 sounds:notify("approval", { session = 2, text = "Run tests?" })
 sounds:notify("reply", { session = 2, text = "Done" })
@@ -386,7 +386,7 @@ alerts:feed("<Esc>i")
 local focus = alerts:inspect().focused
 alerts:lua([[
   local ui = naive.ui
-  progress = ui.toast(ui.column {
+  progress = naive.notify(ui.column {
     height = 2, ui.text("Indexing"), ui.text({ { ui.span("3 files", "muted") } }),
   }, { width = 15, kind = "loading" })
 ]])
@@ -405,7 +405,7 @@ local floats = naive.headless.new({ width = 80, height = 24 })
 floats:open("/work/pickers")
 floats:feed("<Esc><leader>s")
 assert(floats:inspect().dialog)
-floats:lua('naive.ui.toast("Build finished", { duration = 100 })')
+floats:lua('naive.notify("Build finished", { duration = 100 })')
 floats:wait(150)
 assert(not floats:screen():find("Build finished"))
 floats:feed("<Esc><Esc>")

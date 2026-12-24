@@ -836,7 +836,6 @@ impl Runtime {
         let float = pending.get::<Option<Table>>("float")?;
         let discover = pending.get::<Option<Function>>("discover")?;
         let open = pending.get::<Option<Table>>("open")?;
-        let notice = pending.get::<Option<String>>("notice")?;
         let focus = pending.get::<Option<usize>>("focus")?;
         let draft = pending.get::<Option<Table>>("draft")?;
         let window = pending.get::<Option<Table>>("window")?;
@@ -938,7 +937,7 @@ impl Runtime {
         let refused = deleted.into_iter().any(|id| !app.delete(id));
         let closed = opened && app.current().is_none();
         if refused || (closed && focus.is_none()) {
-            let notice = app.notice().map(str::to_owned).or(notice);
+            let notice = app.notice().map(str::to_owned);
             let effect = if closed {
                 app.focus_recent()
             } else {
@@ -1227,9 +1226,6 @@ impl Runtime {
                 self.processes.insert(id, callbacks);
             }
             self.requested.push(request);
-        }
-        if let Some(notice) = notice {
-            app.notify(notice);
         }
         Ok(effect)
     }
