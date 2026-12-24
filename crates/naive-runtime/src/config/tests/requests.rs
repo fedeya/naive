@@ -220,3 +220,58 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
     assert_eq!(response.action, "inspect");
     assert_eq!(run(&mut rt, &mut app, click), Effect::None);
 }
+
+#[test]
+fn turn_listeners_skip_duplicate_requests_and_stale_events() {
+    let mut rt = parse(
+        r#"
+        naive.g.sounds = false
+        naive.g.github = false
+        events = {}
+        naive.on("session.request", function(event)
+          table.insert(events, event.session.id .. "/" .. event.request_id .. "/" .. #event.session.requests)
+        end)
+        naive.sessions.on_finish(function(id, outcome)
+          table.insert(events, id .. "/" .. outcome)
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "test".into(),
+    });
+    let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+        panic!()
+    };
+    for change in [
+        pending_request("a"),
+        pending_request("a"),
+        pending_request("b"),
+        Change::Finished(naive_client::Outcome::Interrupted),
+        pending_request("late"),
+        Change::Finished(naive_client::Outcome::Completed),
+    ] {
+        rt.update(
+            &mut app,
+            Msg::Agent(AgentEvent::Turn {
+                run: submission.run,
+                change,
+            }),
+        );
+    }
+    while rt.keep_alive() {
+        rt.update(&mut app, Msg::Timer);
+    }
+    let events: String = rt
+        .lua
+        .load("return table.concat(events, ',')")
+        .eval()
+        .unwrap();
+    assert_eq!(events, "1/a/1,1/b/2,1/interrupted");
+    assert!(rt.process_requests().is_empty());
+}

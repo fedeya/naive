@@ -1,12 +1,14 @@
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
+local image = require("naive.backends.codex.image")
 local mcp = require("naive.backends.codex.mcp")
 local edit = require("naive.backends.codex.edit")
 -- Reading saved messages must not acquire a live writer on a restored thread.
 ---@param turn Naive.CodexTurn
+---@param cwd string?
 ---@return Naive.HistoricalTurn?
-local function decode(turn)
+local function decode(turn, cwd)
   if not worker.json.is_array(turn.items) then return nil end
   ---@type string?, Naive.ItemSnapshot[]
   local prompt, items = nil, {}
@@ -32,6 +34,9 @@ local function decode(turn)
     elseif item.type == "commandExecution" then
       local snapshot = command(item)
       if snapshot then items[#items + 1] = snapshot end
+    elseif item.type == "imageView" then
+      local snapshot = image(item, cwd, true)
+      if snapshot then items[#items + 1] = snapshot end
     elseif item.type == "mcpToolCall" then
       local snapshot = mcp(item)
       if snapshot then items[#items + 1] = snapshot end
@@ -53,7 +58,8 @@ end
 ---@param done Naive.HistoryDone
 ---@param before? string
 ---@param limit integer
-return function(rpc, thread, done, before, limit)
+---@param cwd string?
+return function(rpc, thread, done, before, limit, cwd)
   ---@type Naive.HistoricalTurn[], table<string, boolean>
   local turns, seen = {}, {}
   ---@param cursor? string
@@ -67,7 +73,7 @@ return function(rpc, thread, done, before, limit)
         return done(nil, "Invalid history response")
       end
       for _, turn in ipairs(result.data) do
-        local value = decode(turn)
+        local value = decode(turn, cwd)
         if not value then return done(nil, "Missing turn messages") end
         turns[#turns + 1] = value
       end

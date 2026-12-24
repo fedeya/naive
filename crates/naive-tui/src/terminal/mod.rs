@@ -69,7 +69,7 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         ..Default::default()
     })?;
     term.set_scrollback_max_lines(Some(2000))?;
-    // The outer compositor only draws cells. Never claim image support or
+    // Embedded programs only draw cells. Never claim image support or
     // let the embedded program access files or the host clipboard via VT.
     term.set_kitty_image_storage_limit(0)?
         .set_kitty_image_from_file_allowed(false)?
@@ -113,6 +113,7 @@ impl Terminal {
             "LINES",
             "COLUMNS",
             "TERM_PROGRAM",
+            "NAIVE_GRAPHICS",
             "KITTY_WINDOW_ID",
             "KITTY_LISTEN_ON",
             "TMUX",

@@ -40,7 +40,7 @@
 ---@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"
+---@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
@@ -266,6 +266,7 @@
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
+---@field image fun(spec: {thumbnail: Naive.Thumbnail, width?: integer, height?: integer, on_click?: fun(row: integer)}): Naive.Node Float only.
 ---@field rule fun(): Naive.Node
 ---@field field fun(spec: Naive.Field): Naive.Node
 ---@field key_preview? Naive.KeyPreview
@@ -302,7 +303,12 @@ function ui.select(items, opts, choose) end
 ---@alias Naive.TranscriptRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): {summary: Naive.Line}
 
 ---@class Naive.ToolBody
----@field format Naive.TextFormat|"shell"|"search"|"code"
+---@field format Naive.TextFormat|"shell"|"search"|"code"|"image"
+---@field thumbnail? Naive.Thumbnail Required for images.
+---@field value? string Action for a click on the image.
+---@field images? {offset: integer, thumbnail: Naive.Thumbnail, value?: string}[] Images after Markdown references.
+---@field columns? integer Maximum image width in cells.
+---@field rows? integer Maximum image height in cells.
 ---@field language? string For code, a language or file extension.
 
 ---@alias Naive.BodyRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): Naive.ToolBody?

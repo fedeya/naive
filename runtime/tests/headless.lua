@@ -106,6 +106,96 @@ click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
 
+-- Listen to a background agent without playing audio on the test machine.
+local sounds = naive.headless.new()
+sounds:lua([[
+  naive.g.github = false
+  naive.g.statusline_git = false
+  played = {}
+  naive.system = function(argv, opts, on_exit)
+    assert(opts.timeout and on_exit)
+    played[#played + 1] = argv[#argv]
+  end
+]])
+sounds:open("/work/agent")
+sounds:submit("review")
+sounds:open("/work/other")
+sounds:notify("approval", { session = 1, text = "Run tests?" })
+sounds:wait(20)
+assert(sounds:lua("=#played") == "1")
+sounds:notify("reply", { session = 1, text = "Done" })
+sounds:wait(20)
+assert(sounds:lua("=#played == 2 and played[1] ~= played[2]") == "true")
+sounds:submit("fail")
+sounds:notify("error", { session = 2, text = "Failed" })
+sounds:wait(20)
+assert(sounds:lua("=#played") == "2")
+sounds:feed("<Esc>:sounds<CR>")
+assert(sounds:inspect().notice == "Agent sounds off")
+sounds:submit("silent")
+sounds:notify("approval", { session = 2, text = "Run tests?" })
+sounds:notify("reply", { session = 2, text = "Done" })
+sounds:wait(20)
+assert(sounds:lua("=#played") == "2")
+
+-- Creation runs once per local session. Switching back only emits entry.
+local lifecycle = naive.headless.new()
+lifecycle:lua([[
+  seen = {}
+  local group = naive.group("navigation", { clear = true })
+  group:on("session.create", function(event)
+    table.insert(seen, "new " .. event.session.project)
+  end)
+  group:on("session.enter", function(event)
+    table.insert(seen, "enter " .. event.session.id)
+  end)
+]])
+lifecycle:open("/work/alpha")
+lifecycle:lua('naive.projects.open("/work/beta")')
+lifecycle:lua('naive.sessions.focus(1)')
+lifecycle:wait(40)
+assert(lifecycle:lua('=table.concat(seen, ",")') == '"new alpha,enter 1,new beta,enter 2,enter 1"')
+
+-- A one-column PNG with a red pixel above a blue one.
+local images = naive.headless.new({ width = 100, height = 30 })
+images:open("/work/example")
+images:submit("Review this image")
+images:notify("image", {
+  session = 1, name = "sample.png",
+  base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==",
+})
+images:notify("reply", { session = 1, text = "Done" })
+local left, top, red, blue
+for x, y, symbol, fg, bg in images:cells() do
+  if symbol == "▀" then
+    left, top = left or x, top or y
+    red = red or fg == "#ff0000"
+    blue = blue or bg == "#0000ff"
+  end
+end
+assert(red and blue and images:screen():find("1×2"))
+images:click(left, top - 1)
+assert(images:screen():find(string.rep("▀", 40)))
+images:click(left, top - 1)
+assert(not images:screen():find(string.rep("▀", 11)))
+images:resize(36, 20)
+assert(images:screen():find("▀"))
+
+-- The thumbnail opens a full-window dialog. The header still toggles output.
+images:resize(100, 30)
+local before = images:screen()
+images:click(left, top)
+assert(images:screen():find("Esc close") and images:screen():find(string.rep("▀", 28)), images:screen())
+images:resize(60, 18)
+assert(images:screen():find(string.rep("▀", 16)))
+images:feed("<Esc>")
+images:resize(100, 30)
+assert(images:screen() == before, images:screen())
+images:feed(":images<CR>")
+assert(images:screen():find("Esc close"), images:screen())
+images:feed("q")
+assert(images:screen() == before)
+
 -- The prompt and approval belong to the chat, including while the shell has focus.
 local function pane(app, title)
   local match

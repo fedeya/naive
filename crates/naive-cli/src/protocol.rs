@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Increase this after any change to the messages below.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 // Large enough for any paste or frame, small enough to reject garbage.
 const LIMIT: u32 = 64 << 20;
 const JSON: u8 = 0;
@@ -26,6 +26,8 @@ pub struct Hello {
     pub version: u32,
     pub build: String,
     pub size: (u16, u16),
+    #[serde(default)]
+    pub kitty_cell: Option<(u16, u16)>,
     pub directory: PathBuf,
     /// The control socket inherited when this terminal runs inside Naive.
     pub inside: Option<PathBuf>,

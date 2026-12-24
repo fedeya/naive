@@ -13,7 +13,7 @@ function ui.root(render)
   root = render
 end
 
----@param kind "row"|"column"|"list"|"input"|"window"|"frame"|"field"
+---@param kind "row"|"column"|"list"|"input"|"window"|"frame"|"field"|"image"
 ---@return fun(spec: table): Naive.Node
 local function constructor(kind)
   return function(spec)
@@ -34,6 +34,7 @@ end
 ui.window = constructor("window")
 ui.frame = constructor("frame")
 ui.field = constructor("field")
+ui.image = constructor("image")
 
 ---@param item Naive.TranscriptItem
 ---@return Naive.Node

@@ -97,8 +97,9 @@ fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
 fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool) -> Vec<Row> {
     let framed = width >= 10 && !matches!(format, ToolBody::Text(_));
     let width = if framed { width - 3 } else { width };
-    let lines = format.rows(text, width);
-    let skip = if preview {
+    let image = matches!(format, ToolBody::Image(_));
+    let lines = format.rows(if image && preview { "" } else { text }, width);
+    let skip = if preview && !image {
         lines.len().saturating_sub(2)
     } else {
         0
@@ -148,8 +149,7 @@ impl Layout {
             message(
                 &mut self.rows,
                 anchor,
-                Some(turn.prompt_status),
-                &turn.prompt,
+                Message::Prompt(&turn.prompt, turn.prompt_status),
                 gap,
                 width,
                 ui,
@@ -225,27 +225,45 @@ impl Geometry {
     }
 }
 
+enum Message<'a> {
+    Prompt(&'a str, ItemStatus),
+    Item(&'a Item),
+}
+
 fn message(
     rows: &mut Vec<Row>,
     anchor: Anchor,
-    prompt: Option<ItemStatus>,
-    text: &str,
+    source: Message,
     gap: usize,
     width: u16,
     ui: &impl Workspace,
 ) {
     let theme = ui.theme();
+    let (text, prompt) = match source {
+        Message::Prompt(text, status) => (text, Some(status)),
+        Message::Item(item) => (
+            item.text.as_str(),
+            (item.info.kind == "prompt").then_some(item.info.status),
+        ),
+    };
     let (kind, style) = if prompt.is_some() {
         ("prompt", &theme.prompt)
     } else {
         ("message", &theme.message)
     };
     let geometry = Geometry::new(style, width);
-    let lines = ui.transcript_format(kind).message_rows_with_actions(
-        text,
-        geometry.width.into(),
-        &ui.transcript_actions(kind, text),
-    );
+    let inner = geometry.width.into();
+    let actions = ui.transcript_actions(kind, text);
+    let lines = if let Message::Item(item) = source
+        && prompt.is_none()
+        && !item.info.data.is_null()
+    {
+        ui.transcript_body(item, false, inner)
+            .message_rows(text, inner, &actions)
+    } else {
+        ui.transcript_format(kind)
+            .message_rows_with_actions(text, inner, &actions)
+    };
     let blank = |offset, part| Row {
         anchor: Anchor { offset, ..anchor },
         line: TextRow::plain(offset, String::new()),
@@ -297,8 +315,7 @@ fn append_item(
     ui: &impl Workspace,
 ) {
     if !item.info.is_tool() {
-        let prompt = (item.info.kind == "prompt").then_some(item.info.status);
-        message(rows, anchor, prompt, &item.text, gap, width, ui);
+        message(rows, anchor, Message::Item(item), gap, width, ui);
         return;
     }
     let width = usize::from(width - 2 * gutter(&ui.theme(), width));
@@ -320,7 +337,12 @@ fn append_item(
         .unwrap_or_default();
     let title = single_line(&item.info.title, width);
     rows.push(Row::plain(anchor, format!("{icon} {title}{status}{exit}")));
-    if format == TextFormat::Diff && item.info.status == ItemStatus::Running {
+    if item.info.status == ItemStatus::Completed {
+        let formatter = ui.transcript_body(item, false, width);
+        if matches!(formatter, ToolBody::Image(_)) {
+            rows.extend(output(anchor, formatter, &item.text, width, true));
+        }
+    } else if format == TextFormat::Diff && item.info.status == ItemStatus::Running {
         if item.text.is_empty() {
             return;
         }
@@ -851,7 +873,9 @@ impl Transcripts {
                 content.width = geometry.width;
             }
             let summary;
-            let mut line = if let Part::Fold = row.part {
+            let mut line = if let Some(pixels) = &row.line.pixels {
+                crate::graphics::line(&mut hits.graphics, content, pixels, &palette)
+            } else if let Part::Fold = row.part {
                 if state.is_some() {
                     hits.targets.push((rect, block(row.anchor, true)));
                 }
@@ -879,8 +903,9 @@ impl Transcripts {
                     None => line,
                 }
             };
-            if state.is_some_and(|v| v.selected(row.anchor.turn))
-                || (state.is_some() && app.panel() == window && top + index == highlight)
+            if row.line.pixels.is_none()
+                && (state.is_some_and(|v| v.selected(row.anchor.turn))
+                    || (state.is_some() && app.panel() == window && top + index == highlight))
             {
                 line = line.bg(palette.bg("selected"));
             }

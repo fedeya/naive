@@ -159,8 +159,9 @@ function M.start(id, tool, input, live)
 end
 
 ---@param content unknown
+---@param data? table
 ---@return string
-function M.text(content)
+function M.text(content, data)
   if type(content) == "string" then return content end
   if not worker.json.is_array(content) then return "" end
   ---@type string[]
@@ -169,6 +170,11 @@ function M.text(content)
     if block.type == "text" and type(block.text) == "string" then
       parts[#parts + 1] = block.text
     elseif block.type == "image" then
+      local source = block.source
+      if data and not data.thumbnail and type(source) == "table" and source.type == "base64"
+          and type(source.data) == "string" then
+        data.thumbnail = worker.thumbnail { base64 = source.data }
+      end
       parts[#parts + 1] = "[Image]"
     end
   end
@@ -181,7 +187,7 @@ end
 ---@param detail unknown Structured output, whose shape depends on the tool.
 ---@return Naive.ItemSnapshot
 function M.finish(item, block, detail)
-  local text = M.text(block.content)
+  local text = M.text(block.content, not block.is_error and item.data or nil)
   if block.is_error == true then
     if text == M.declined or text:sub(1, #rejected) == rejected then
       return { id = item.id, kind = item.kind, status = "declined", title = item.title, data = item.data }

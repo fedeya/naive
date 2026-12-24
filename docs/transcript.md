@@ -194,6 +194,49 @@ end
 
 Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code, supply a language or extension with `{ format = "code", language = "rs" }`. To turn off automatic formatting for all commands, set `naive.transcript.formats.command = "text"`. Dialogs can use `naive.ui.code(text, language, width)` directly.
 
+## Image previews
+
+Click a preview to see it fit the entire terminal. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc`, `q` or click the image to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
+
+When an assistant finishes a reply, Naive displays local images below their Markdown references. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. References in code, remote URLs and files outside the session directory stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four images per reply.
+
+Tool previews appear independently. When Codex opens an image, Naive shows a thumbnail under the tool header. Claude Code, OpenCode and Codex MCP calls also show the first decodable image in a result. Click the header to enlarge it and see the path or tool output.
+
+On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
+
+Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
+
+### Plugin API
+
+The same transcript action handles text and images. Set `value` on an image body or a Markdown image entry to send that string to `naive.transcript.on_click` from the rendered cells. The bundled handler reserves `image:<graphic>` for the viewer. To customize link clicks and keep previews working, save the previous handler and delegate image actions to it.
+
+```lua
+local previous = naive.transcript.on_click
+naive.transcript.on_click = function(value)
+  if value:match("^image:") then return previous(value) end
+  naive.notify(value)
+end
+```
+
+A backend plugin can call `naive.thumbnail { path = absolute_path }` or `naive.thumbnail { base64 = encoded_bytes }`. Pass `root = cwd` with a relative or absolute path to limit reads to that directory after resolving symlinks. The result is `nil` on failure or a JSON-compatible table with the original `width` and `height`, up to 128 × 80 RGBA samples and a cache handle. Attach it as `data.thumbnail` to a completed `tool` item.
+
+A worker can override `naive.message_data(text, cwd)` to change how final replies and restored messages without metadata acquire images. Set the hook to `nil` to disable it. The worker function `naive.markdown_links(text)` returns entries with `url`, `image` (true for image syntax) and `offset` (the one-based final byte of the reference). The bundled UI uses `naive.transcript.bodies.message` to return `{format = "markdown", images = item.data.images, columns = 88, rows = 22}`. Each image entry pairs an `offset` with a `thumbnail`.
+
+A custom body renderer can also show an image for another kind of item, such as a chart from a test report.
+
+```lua
+naive.transcript.bodies.report = function(item, view)
+  if item.data and item.data.chart then
+    return {
+      format = "image", thumbnail = item.data.chart,
+      columns = 80, rows = view.expanded and 30 or 8,
+    }
+  end
+end
+```
+
+The size is a bounding box in cells. Naive preserves the aspect ratio and fits the available width. To disable previews for bundled tools, set `naive.transcript.formats.tool = "text"`. This also disables automatic code and search formatting for that kind.
+
 ## Text formats
 
 ![Example conversation with a highlighted Rust block and the composer in insert mode](transcript.png)

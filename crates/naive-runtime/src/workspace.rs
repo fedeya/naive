@@ -549,6 +549,16 @@ impl Workspace for Runtime {
         let select = || -> Result<ToolBody> {
             let result = render_tool(&self.lua, "bodies", item, expanded, width)?;
             Ok(match result.get::<String>("format")?.as_str() {
+                "image" => ToolBody::Image(thumbnail(&result, &result)?),
+                "markdown" if result.contains_key("images")? => {
+                    let mut images = Vec::new();
+                    for entry in result.get::<Table>("images")?.sequence_values::<Table>() {
+                        let entry = entry?;
+                        images.push((entry.get::<usize>("offset")?, thumbnail(&entry, &result)?));
+                    }
+                    images.sort_by_key(|entry| entry.0);
+                    ToolBody::Illustrated(images)
+                }
                 "shell" => ToolBody::Shell,
                 "search" => ToolBody::Search,
                 "code" => ToolBody::Code(
@@ -753,6 +763,40 @@ pub(super) fn styled_rows(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize)
         lines.raw_push(line)?;
     }
     Ok(lines)
+}
+
+fn thumbnail(entry: &Table, bounds: &Table) -> Result<naive_ui::Thumbnail> {
+    let mut image = parse_thumbnail(entry, bounds.get("columns")?, bounds.get("rows")?)?;
+    image.action = entry.get::<Option<String>>("value")?.map(Into::into);
+    Ok(image)
+}
+
+pub(crate) fn parse_thumbnail(
+    entry: &Table,
+    columns: u32,
+    rows: u32,
+) -> Result<naive_ui::Thumbnail> {
+    let source: Table = entry.get("thumbnail")?;
+    let rgba: mlua::LuaString = source.get("rgba")?;
+    let mut image = naive_ui::Thumbnail::new(
+        &rgba.as_bytes(),
+        source.get("columns")?,
+        source.get("rows")?,
+        columns,
+        rows,
+    )
+    .ok_or_else(|| Error::runtime("Invalid image body"))?;
+    if let Some(key) = source.get::<Option<String>>("graphic")?
+        && let Some(data) = naive_backend::graphic(&key)
+    {
+        image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
+            key,
+            width: data.width,
+            height: data.height,
+            png: data.png,
+        }));
+    }
+    Ok(image)
 }
 
 fn render_tool(

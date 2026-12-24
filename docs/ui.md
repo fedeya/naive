@@ -224,9 +224,55 @@ Call `set_stage(id)` without a name to clear it. A session has one stage at a ti
 
 `session.links` maps a string key to its last recorded state. In an action callback, call `naive.sessions.set_link(id, key, state)` to add or update a link. Omit the state to remove it. The host saves the strings unchanged. The [GitHub module](../runtime/lua/naive/github.lua) uses PR URLs as keys and `open`, `merged` and `closed` as states. A plugin can use its own keys and states.
 
-`naive.sessions.on_finish(callback)` runs the callback with the session ID after a turn ends. The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
+The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
+
+### Event listeners
+
+Run `:events` to search active listeners by event, group or description. Register your own with `naive.on(name, callback, opts)` or put related listeners in a named group. This example replaces the [bundled sounds](../runtime/lua/naive/sounds.lua) with a visual alert for background requests.
+
+```lua
+local alerts = naive.group("sounds", { clear = true })
+alerts:on("session.request", function(event)
+  local session = event.session
+  if not session.active then
+    naive.notify((session.title or session.project) .. " needs your input")
+  end
+end, { desc = "Show background requests" })
+```
+
+Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ clear = true }` before registering replacements to avoid duplicates on reload. Use `alerts:clear()` to remove the whole group. Both forms of `on` return a function that removes just that registration. Removing a listener cancels queued calls and leaves running actions alone.
+
+| Group | What clearing it removes |
+|---|---|
+| `sounds` | Input and completion sounds. Use `:sounds` to mute them temporarily instead. |
+| `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
+| `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
+
+Each listener receives one table. Treat it as read-only because listeners share it. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
+
+| Event | Fields | When it runs |
+|---|---|---|
+| `session.create` | `session` | A local action creates a session. Restoring saved sessions and syncing other clients do not count. |
+| `session.enter` | `session` | Focus changes to a different session. For new sessions this follows creation. |
+| `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
+| `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |
+| `github.scan` | Empty table | A scheduled PR check is due. |
+| `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
+| `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |
+
+The session helpers `naive.sessions.on_request(function(id, request_id) ... end)` and `naive.sessions.on_finish(function(id, outcome) ... end)` keep their positional arguments.
+
+Plugins can publish events with `naive.emit(name, event)`. Omit the table for an empty event. Listeners start in registration order as separate actions and can suspend or fail independently. Set `once = true` to handle only the first emission, even when several arrive before the callback starts.
+
+```lua
+local stop = naive.on("review.ready", function(event)
+  naive.notify("Ready to review " .. event.branch)
+end, { once = true, desc = "Show the next review" })
+
+naive.emit("review.ready", { branch = "feature" })
+```
 
 ### Build your own dialog
 
@@ -264,6 +310,7 @@ end
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to `"selected"`, `"code"`, `"added"` or `"removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.
 - `ui.markdown(text, width)` and `ui.diff(text, width)` return styled lines for `ui.text`, already wrapped to that width.
+- `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
 - `ui.rule()` draws a line that joins the frame around it.
 

@@ -3,6 +3,7 @@ mod completion;
 mod console;
 mod editor;
 mod float;
+mod graphics;
 mod input;
 mod insert;
 mod list;
@@ -305,7 +306,18 @@ impl Tui {
                 );
             }
             // Rendering can move the focus away from a panel that disappeared.
-            (app.terminal().is_some() || app.mode() == Mode::Terminal) && app.float().is_none()
+            let keys =
+                (app.terminal().is_some() || app.mode() == Mode::Terminal) && app.float().is_none();
+            let graphics = if self.hits.overlay.is_none() && self.hits.completion.is_none() {
+                if let Some(dialog) = &mut self.hits.dialog {
+                    std::mem::take(&mut dialog.graphics)
+                } else {
+                    std::mem::take(&mut self.hits.graphics)
+                }
+            } else {
+                Vec::new()
+            };
+            (keys, graphics)
         });
         let captured = if app.float().is_some() {
             None

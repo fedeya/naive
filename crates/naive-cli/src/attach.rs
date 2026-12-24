@@ -11,6 +11,7 @@ fn hello() -> io::Result<Hello> {
         version: protocol::VERSION,
         build: crate::server::build(),
         size: Console::size()?.into(),
+        kitty_cell: Console::kitty_cell(),
         directory: env::current_dir()?,
         inside: env::var_os("NAIVE_SOCKET").map(Into::into),
     })

@@ -213,7 +213,7 @@ impl Shared {
         }
         let result = tokio::select! {
             result = self.read(id, &mut input, resized) => result,
-            result = write(&mut out, pictures, size, closed) => result,
+            result = write(&mut out, pictures, size, closed, hello.kitty_cell) => result,
         };
         let _ = self.inputs.send(Input::Detach(id)).await;
         result
@@ -253,8 +253,9 @@ async fn write(
     mut pictures: watch::Receiver<Arc<Picture>>,
     mut size: watch::Receiver<Size>,
     mut closed: oneshot::Receiver<Farewell>,
+    kitty_cell: Option<(u16, u16)>,
 ) -> io::Result<()> {
-    let mut painter = Painter::default();
+    let mut painter = Painter::new(kitty_cell);
     let mut keys = false;
     let mut started = false;
     loop {
@@ -297,6 +298,7 @@ mod tests {
             build: build(),
             size,
             directory: "/".into(),
+            kitty_cell: None,
             inside: None,
         }
     }

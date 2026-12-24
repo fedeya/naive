@@ -97,6 +97,24 @@ Switching views preserves unsaved edits and running processes. Quitting Naive de
 
 Ask Codex to read a file in your project. The [transcript](docs/transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
 
+## Agent sounds
+
+Naive plays a sound when an agent asks for approval or input and a different one when a turn succeeds. Both work across sessions. Failed and interrupted turns stay quiet.
+
+Use `:sounds` to toggle both alerts for the running workspace. To start muted, set `naive.g.sounds = false` in `~/.config/naive/init.lua`.
+
+Sounds play on the machine running the workspace, including when you connect over SSH. On macOS, requests use Glass and completions use Tink. Linux uses `canberra-gtk-play` with the desktop sound theme if available.
+
+Set either sound in `init.lua` to a program and its arguments or to `false` to mute it. This macOS example plays Ping for requests and silences completions.
+
+```lua
+local sounds = require("naive.sounds")
+sounds.request = { "afplay", "/System/Library/Sounds/Ping.aiff" }
+sounds.completed = false
+```
+
+Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners). The [sounds plugin](runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.group("sounds"):clear()` to remove them before registering your own.
+
 ## Controls
 
 `Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
@@ -135,6 +153,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `y` / `n` | Approve or decline the first pending request. In the prompt, these work while the draft is empty. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
 | `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
+| `:images` | Browse [session images](docs/transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
 | `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
 | `<leader>ag` | Choose the agent for a new session. |
 | `<leader>au` | Show [agent usage](#agent-usage). |

@@ -17,6 +17,7 @@ use crate::{
 
 /// The views that react to the mouse in the frame on screen.
 pub struct Dialog {
+    pub(crate) graphics: Vec<crate::graphics::Strip>,
     pub area: Rect,
     field: bool,
     clicks: Vec<(Rect, usize)>,
@@ -42,6 +43,7 @@ pub fn draw(
     };
     let area = place(&view.bounds);
     let mut dialog = Dialog {
+        graphics: Vec::new(),
         area,
         field: false,
         clicks: Vec::new(),
@@ -62,6 +64,29 @@ pub fn draw(
                 style,
             } => frame.render_widget(border(area, title, status, footer, style, palette), area),
             FloatNode::Rule => rule(frame, area, palette),
+            FloatNode::Image {
+                thumbnail,
+                clickable,
+            } => {
+                let rows = thumbnail.fit(area.width.into(), area.height.into());
+                let width = rows[0].cells.len() as u16;
+                let height = rows.len() as u16;
+                let image = Rect::new(
+                    area.x + (area.width - width) / 2,
+                    area.y + (area.height - height) / 2,
+                    width,
+                    height,
+                );
+                for (rect, row) in image.rows().zip(&rows) {
+                    frame.render_widget(
+                        crate::graphics::line(&mut dialog.graphics, rect, row, palette),
+                        rect,
+                    );
+                }
+                if *clickable {
+                    dialog.clicks.push((image, index));
+                }
+            }
             FloatNode::Text {
                 lines,
                 wrap,

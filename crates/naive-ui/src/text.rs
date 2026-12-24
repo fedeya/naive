@@ -8,7 +8,9 @@ use unicode_width::UnicodeWidthStr;
 mod diff;
 mod markdown;
 mod syntax;
+mod thumbnail;
 mod tool;
+pub use thumbnail::{Graphic, PixelRow, Thumbnail};
 pub use tool::ToolBody;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub struct TextRow {
     pub text: String,
     /// End of each styled part. The rest is ordinary text.
     marks: Vec<(usize, TextStyle)>,
+    /// Upper and lower RGBA samples per cell for raster rows.
+    pub pixels: Option<Box<PixelRow>>,
     pub background: Option<&'static str>,
 }
 

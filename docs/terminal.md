@@ -219,15 +219,11 @@ A [PTY](https://man7.org/linux/man-pages/man7/pty.7.html) connects the program t
 
 ## Images and the Kitty graphics protocol
 
-The two use cases have different implementation costs.
+[Transcript images](transcript.md#image-previews) use the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) on supported outer terminals. The attaching client checks `TERM` and `TERM_PROGRAM` for Kitty, Ghostty or WezTerm and reports the cell dimensions. This is an environment check. It sends no terminal query. Inside tmux or screen the default is the Unicode fallback. `NAIVE_GRAPHICS=kitty` and `NAIVE_GRAPHICS=text` override the choice for an attachment.
 
-**A native view displays an image.** The plugin provides an image, alternative text, and the available space. The client probes the actual connection for the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/), including any intermediate layers. When supported, the client draws the image and updates its position as the pane changes. Otherwise it shows the alternative text and offers to open the file externally.
+The backend caches up to 128 previews within 32 MiB. Each attached terminal has its own image IDs. The [painter](../crates/naive-tui/src/graphics.rs) transmits each visible PNG in chunks, repositions or crops it while scrolling, and frees it when it disappears. A resize that clears the screen triggers a fresh transmission. Text clients and evicted previews keep their cell-based rendition. A dialog replaces transcript placements with its own images. Popups temporarily suppress native placements.
 
-**An embedded program emits graphics.** From the program's perspective, Naive is its terminal. Naive must respond to capability queries, interpret images and placements, and confine every draw and delete operation to the program's pane. Blindly forwarding bytes would let one program erase images in another pane. The [icat documentation](https://sw.kovidgoyal.net/kitty/kittens/icat/) explains why multiplexers need explicit support.
-
-The first experiment covers static images transmitted directly in the byte stream. Each terminal has its own ID namespace. The compositor assigns unique IDs in the outer terminal, clips images to the visible area, and removes obsolete placements when a pane moves or disappears. Advertise only the capabilities supported along the entire path.
-
-The [terminal engine evaluation](../spikes/terminal-engine/README.md) tested `kitten icat` in isolation with graphics enabled. The [Ghostty graphics example](https://github.com/ghostty-org/ghostty/blob/main/example/c-vt-kitty-graphics/README.md) illustrates pixel access and placement handling. Before enabling this in Naive, the compositor needs to measure cell geometry, clip image placements and clean them up when a terminal is hidden.
+Embedded programs still run with graphics disabled. Supporting graphics in a child PTY would require handling its own capability queries, placements and deletes inside the pane. The [terminal engine evaluation](../spikes/terminal-engine/README.md) tested `kitten icat` in isolation.
 
 ## Tests that inform the design
 
