@@ -11,11 +11,11 @@ end
 
 t.it("offers a standalone session even with no projects", function(app)
   local created
-  naive.system = function(command, opts, done)
+  naive.system = function(command, opts)
     t.eq("mktemp", command[1])
     t.eq("-d", command[2])
     t.eq("/", opts.cwd)
-    done({ code = 0, stdout = command[3]:gsub("XXXXXXXX$", "Abcd1234") .. "\n" })
+    return { code = 0, stdout = command[3]:gsub("XXXXXXXX$", "Abcd1234") .. "\n" }
   end
   naive.sessions.create = function(opts) created = opts end
   run(app, "new")
@@ -41,8 +41,8 @@ end)
 
 t.it("reports scratch creation errors without changing the active session", function(app)
   app:open("/work/app")
-  naive.system = function(_, _, done)
-    done({ code = 1, stdout = "", stderr = "Permission denied\n" })
+  naive.system = function()
+    return { code = 1, stdout = "", stderr = "Permission denied\n" }
   end
   run(app, "scratch")
   t.eq("Cannot create scratch directory · Permission denied", app:notice())

@@ -26,7 +26,11 @@ ui.row = constructor("row")
 ui.column = constructor("column")
 ui.list = constructor("list")
 
-ui.input = constructor("input")
+local input = constructor("input")
+function ui.input(spec)
+  if type(spec) == "string" then return require("naive.ui.prompt")(spec) end
+  return input(spec)
+end
 ui.window = constructor("window")
 ui.frame = constructor("frame")
 ui.field = constructor("field")

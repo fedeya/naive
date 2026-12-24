@@ -120,6 +120,7 @@ local select = naive.ui.select
 
 naive.ui.select = function(items, opts, choose)
   if items == naive.projects.list then
+    opts = opts or {}
     opts.filter = function(projects, query)
       local matches = {}
       local needle = naive.str.lower(query)
@@ -131,7 +132,7 @@ naive.ui.select = function(items, opts, choose)
       return matches
     end
   end
-  select(items, opts, choose)
+  return select(items, opts, choose)
 end
 ```
 
@@ -264,30 +265,52 @@ end
 
 Register normal-mode mappings during startup. Callbacks run on the UI thread, so keep them short. The runtime retains closures until shutdown and releases the active dialog when it closes. A callback error appears in the status line. To load a changed config, [restart the workspace](server.md#attach-detach-and-stop).
 
-## Run programs
+## Async actions
 
-`naive.system(command, opts, on_exit)` starts a program from any action callback and returns at once. The interface keeps responding while it runs.
+Keymaps, commands, dialog actions, timers and process callbacks can wait for results. Naive runs each action in a Lua coroutine. While it waits, the workspace can handle input and run other actions.
 
 ```lua
 naive.keymap.set("n", "<leader>gs", function()
-  naive.system({ "git", "status", "--short" }, { timeout = 5000 }, function(result)
-    if result.code ~= 0 then
-      return naive.notify(result.error or result.stderr)
-    end
-    local files = {}
-    for line in result.stdout:gmatch("[^\n]+") do files[#files + 1] = line end
-    naive.ui.select(files, { header = "Changes", empty = "Nothing changed." }, function(file)
-      if file then naive.notify(file) end
-    end)
-  end)
+  local result = naive.system({ "git", "status", "--short" }, { timeout = 5000 })
+  if result.code ~= 0 then return naive.notify(result.error or result.stderr) end
+  local files = {}
+  for line in result.stdout:gmatch("[^\n]+") do files[#files + 1] = line end
+  local file = naive.ui.select(files, { header = "Changes", empty = "Nothing changed." })
+  if file then naive.notify(file) end
 end, { desc = "git status" })
 ```
+
+- `naive.ui.input("Name")` asks for a line of text. Enter returns the text, including an empty string. Esc or Ctrl-c returns `nil`. Passing a table still builds an [input node](#text-panels-available-today).
+- `naive.ui.select(items, opts)` returns the chosen value or `nil` on dismissal. Use the callback form for repeated choices with `keep_open`.
+- `naive.sleep(ms)` pauses the action and keeps the workspace alive until the timer fires or the task is cancelled.
+- `naive.projects.list()` and `naive.projects.scan()` return their arrays. `naive.sessions.load(id)` waits for the history request to finish. All three also accept a final callback.
+
+Naive applies staged requests at each suspension and on successful return. After a wait, the active session, project or dialog may have changed. Save an ID or pass an explicit `cwd` when an operation belongs to the original project. Only one dialog can be active at a time. Keep rendering, configuration, lifecycle hooks that return a value and [agent tools](agent-tools.md) synchronous. CPU-intensive Lua still occupies the workspace thread.
+
+### Concurrent tasks
+
+```lua
+local branch, status = naive.task.all({
+  function() return naive.system({ "git", "branch", "--show-current" }) end,
+  function() return naive.system({ "git", "status", "--short" }) end,
+})
+```
+
+- `naive.task.spawn(fn)` starts immediately and returns a task when the function waits or finishes. `task:join()` returns all its values or raises its Lua error. Join a spawned task to observe failures.
+- `task:cancel()` stops a suspended task. It also stops the program it is waiting for, or dismisses its own dialog. Joining a cancelled task raises `task cancelled`. Cancelling a completed task has no effect.
+- `naive.task.all(functions)` returns one value per function in input order, including `nil` slots. A Lua error cancels unfinished siblings and propagates to the caller.
+- `naive.task.race(functions)` returns all values or raises the error of the first completion. It cancels the remaining work. A function that completes immediately can win before later functions start.
+- `naive.task.wait(start)` adapts a callback API. Naive calls `start(done)`. Invoke `done(...)` once, inline or inside a later action. Its arguments become the return values of `wait`. The registration function can return a cancellation function. Naive ignores late or repeated completions.
+
+## Run programs
+
+`naive.system(command, opts)` waits for a program and returns its result. To start a program and get a handle immediately, pass `naive.system(command, opts, on_exit)`. Plugins that previously called `naive.system` without a callback for background work should now pass a callback or use `naive.task.spawn`.
 
 - `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
-- `on_exit(result)` receives `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Without this callback, an `error` appears in the status line.
-- The returned process has a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
+- The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
+- The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
 
 A program has no terminal, so interactive ones belong in `naive.terminals.open`. It keeps the [workspace](server.md) alive after you detach and stops with it. If a callback raises an error, the programs it requested never start.
 

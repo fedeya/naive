@@ -240,7 +240,7 @@
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(text: string, width: integer): Naive.StyledLine[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
----@field input fun(spec: Naive.Input): Naive.Node
+---@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string): string?)
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
@@ -266,8 +266,9 @@ function ui.cursor() end
 
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
----@param opts Naive.SelectOptions<T>?
----@param choose fun(item: T?)
+---@param opts? Naive.SelectOptions<T>
+---@param choose? fun(item: T?)
+---@return T?
 function ui.select(items, opts, choose) end
 
 ---@class Naive.TranscriptItem

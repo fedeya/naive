@@ -82,7 +82,7 @@ fn process_failures_are_reported_without_closing_the_dialog_in_use() {
     let (mut runtime, mut app, key) = setup(
         r#"
         naive.keymap.set("n", "P", function()
-          naive.system({ "missing" })
+          naive.system({ "missing" }, {}, function(r) naive.notify(r.error) end)
           naive.system({ "broken" }, {}, function() error("bad callback") end)
           naive.ui.select({ "one" }, {}, function() end)
         end)"#,
@@ -104,7 +104,7 @@ fn a_failed_callback_starts_no_process() {
     let (mut runtime, mut app, key) = setup(
         r#"
         naive.keymap.set("n", "P", function()
-          naive.system({ "never" })
+          naive.system({ "never" }, {}, function() end)
           error("failed first")
         end)"#,
     );
@@ -169,4 +169,116 @@ fn project_sources_can_be_replaced_from_lua() {
     assert!(rows[0].ends_with("/ghq"));
     assert!(rows[1].contains("No project"));
     assert!(rows[2].ends_with("/fixed"));
+}
+
+#[test]
+fn sequential_actions_resume_with_fresh_state_after_sleep_and_process_exit() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.sleep(0)
+          local first = naive.system({ "first" })
+          local second = naive.system({ "second", first.stdout })
+          naive.notify(second.error)
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    assert!(runtime.keep_alive());
+    assert!(start(&mut runtime).is_empty());
+    runtime.update(&mut app, Msg::Timer);
+    assert!(!runtime.keep_alive());
+    let first = start(&mut runtime);
+    assert_eq!(first.len(), 1);
+    app.open("/different".into());
+    runtime.update(&mut app, exit(first[0].0, "argument", None));
+    let second = start(&mut runtime);
+    assert_eq!(second[0].1.argv, ["second", "argument"]);
+    assert_eq!(second[0].1.cwd.as_deref(), Some(Path::new("/different")));
+    runtime.update(&mut app, exit(second[0].0, "", Some("timed out")));
+    assert_eq!(app.notice(), Some("timed out"));
+}
+
+#[test]
+fn concurrent_processes_return_in_input_order() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local a, b = naive.task.all({
+            function() return naive.system({ "first" }).stdout end,
+            function() return naive.system({ "second" }).stdout end,
+          })
+          naive.notify(a .. b)
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    let jobs = start(&mut runtime);
+    assert_eq!(jobs.len(), 2);
+    runtime.update(&mut app, exit(jobs[1].0, "b", None));
+    assert!(app.notice().is_none());
+    runtime.update(&mut app, exit(jobs[0].0, "a", None));
+    assert_eq!(app.notice(), Some("ab"));
+}
+
+#[test]
+fn racing_processes_kills_the_loser_and_ignores_its_exit() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local first = naive.task.race({
+            function() return naive.system({ "slow" }) end,
+            function() return naive.system({ "fast" }) end,
+          })
+          naive.notify(first.stdout)
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    let jobs = start(&mut runtime);
+    runtime.update(&mut app, exit(jobs[1].0, "winner", None));
+    assert_eq!(
+        runtime.process_requests(),
+        [ProcessRequest::Kill(jobs[0].0)]
+    );
+    assert_eq!(app.notice(), Some("winner"));
+    runtime.update(&mut app, exit(jobs[0].0, "late", None));
+    assert_eq!(app.notice(), Some("winner"));
+}
+
+#[test]
+fn unhandled_task_errors_still_stop_running_siblings() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.task.all({
+            function() naive.system({ "slow" }) end,
+            function() naive.sleep(0) error("group failed") end,
+          })
+        end)"#,
+    );
+    run(&mut runtime, &mut app, key);
+    let jobs = start(&mut runtime);
+    runtime.update(&mut app, Msg::Timer);
+    assert!(app.notice().unwrap().contains("group failed"));
+    runtime.update(&mut app, Msg::Timer);
+    assert_eq!(
+        runtime.process_requests(),
+        [ProcessRequest::Kill(jobs[0].0)]
+    );
+}
+
+#[test]
+fn discovery_and_history_can_be_awaited_from_an_action() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local projects = naive.projects.list()
+          naive.sessions.load(1)
+          local paths = naive.projects.scan()
+          naive.notify(projects[2].path .. paths[1])
+        end)"#,
+    );
+    app.open("/current".into());
+    run(&mut runtime, &mut app, key);
+    discovered(&mut runtime, &mut app, 1, "/frequent\n", &[]);
+    discovered(&mut runtime, &mut app, 2, "", &["/root"]);
+    assert_eq!(app.notice(), Some("/frequent/root"));
 }

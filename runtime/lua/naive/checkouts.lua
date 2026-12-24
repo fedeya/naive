@@ -70,44 +70,40 @@ end
 ---local revisions. Never fall back to them when the remote cannot be reached.
 ---@param root string
 ---@param opts Naive.WorktreeOptions
----@param done fun(base?: string, reason?: string)
 ---@param report fun(step: string)
-local function resolve_base(root, opts, done, report)
+---@return string? base, string? reason
+local function resolve_base(root, opts, report)
   local remote = opts.remote
-  if not remote then return done(opts.base) end
+  if not remote then return opts.base end
   -- Nobody can answer a password prompt here.
   local env = { GIT_TERMINAL_PROMPT = "0" }
   for name, value in pairs(opts.env or {}) do env[name] = value end
-  ---@param args string[]
-  ---@param next fun(stdout: string)
-  local function git(args, next)
-    naive.system({ "git", table.unpack(args) }, { cwd = root, env = env, timeout = 60000 }, function(result)
-      if result.error or result.code ~= 0 then return done(nil, failure(result)) end
-      next(result.stdout)
-    end)
+  local function git(args)
+    local result = naive.system({ "git", table.unpack(args) }, { cwd = root, env = env, timeout = 60000 })
+    if result.error or result.code ~= 0 then return nil, failure(result) end
+    return result.stdout
   end
 
-  ---@param name string
-  local function fetch(name)
-    report("Fetching " .. remote .. "/" .. name)
-    -- Leave FETCH_HEAD alone, because a pull in the project may be using it.
-    git({
-      "fetch", "--no-tags", "--no-write-fetch-head", "--", remote,
-      ("+refs/heads/%s:refs/remotes/%s/%s"):format(name, remote, name),
-    }, function() done(remote .. "/" .. name) end)
-  end
-
-  git({ "remote" }, function(remotes)
-    if not ("\n" .. remotes):find("\n" .. remote .. "\n", 1, true) then return done(opts.base) end
-    if opts.base then return fetch(opts.base) end
+  local remotes, reason = git({ "remote" })
+  if not remotes then return nil, reason end
+  if not ("\n" .. remotes):find("\n" .. remote .. "\n", 1, true) then return opts.base end
+  local name = opts.base
+  if not name then
     report("Looking for the default branch of " .. remote)
     -- Ask the remote, because the local copy of its HEAD can be old or missing.
-    git({ "ls-remote", "--symref", "--", remote, "HEAD" }, function(refs)
-      local name = refs:match("^ref: refs/heads/([^\t\n]+)\tHEAD")
-      if not name then return done(nil, remote .. " has no default branch · set base") end
-      fetch(name)
-    end)
-  end)
+    local refs, err = git({ "ls-remote", "--symref", "--", remote, "HEAD" })
+    if not refs then return nil, err end
+    name = refs:match("^ref: refs/heads/([^\t\n]+)\tHEAD")
+    if not name then return nil, remote .. " has no default branch · set base" end
+  end
+  report("Fetching " .. remote .. "/" .. name)
+  -- Leave FETCH_HEAD alone, because a pull in the project may be using it.
+  local _, err = git({
+    "fetch", "--no-tags", "--no-write-fetch-head", "--", remote,
+    ("+refs/heads/%s:refs/remotes/%s/%s"):format(name, remote, name),
+  })
+  if err then return nil, err end
+  return remote .. "/" .. name
 end
 
 ---Use any program that creates a Git worktree for a new branch. Directories
@@ -120,46 +116,42 @@ function M.worktree(command, opts)
   return function(path, done, report)
     -- HEAD:./ exists only if Git tracks this directory. An untracked one can
     -- sit inside an unrelated repository.
-    naive.system({
+    local repository = naive.system({
       "git", "rev-parse", "--path-format=absolute",
       "--show-prefix", "--show-toplevel", "--git-common-dir", "HEAD:./",
-    }, { cwd = path, timeout = 10000 }, function(repository)
-      if repository.error then return done(nil, repository.error) end
-      if repository.code ~= 0 then return M.directory(path, done) end
-      local prefix, root, common = repository.stdout:match("^([^\n]*)\n([^\n]*)\n([^\n]*)\n")
-      -- From another worktree, the project is still the main one.
-      root = common:match("^(.+)/%.git$") or root
-      local inside = prefix ~= "" and "/" .. prefix:gsub("/$", "") or ""
-      local branch = M.branch()
+    }, { cwd = path, timeout = 10000 })
+    if repository.error then return done(nil, repository.error) end
+    if repository.code ~= 0 then return M.directory(path, done) end
+    local prefix, root, common = repository.stdout:match("^([^\n]*)\n([^\n]*)\n([^\n]*)\n")
+    -- From another worktree, the project is still the main one.
+    root = common:match("^(.+)/%.git$") or root
+    local inside = prefix ~= "" and "/" .. prefix:gsub("/$", "") or ""
+    local branch = M.branch()
 
-      resolve_base(root, opts, function(base, reason)
-        if reason then return done(nil, reason) end
-        report("Creating " .. branch)
-        ---@type string[]
-        local stderr = {}
-        naive.system(command(root, branch, base), {
-          cwd = root, env = opts.env, timeout = opts.timeout or 600000,
-          on_stderr = function(lines)
-            table.move(lines, 1, #lines, #stderr + 1, stderr)
-            local step = latest_step(lines)
-            if step then report(step) end
-          end,
-        }, function(created)
-          -- Ask Git for the path, so the program can choose it and print anything.
-          naive.system({ "git", "worktree", "list", "--porcelain" }, {
-            cwd = root, timeout = 10000,
-          }, function(list)
-            local worktree = find(list.stdout, branch)
-            if created.code ~= 0 or created.error then
-              local why = failure(created, stderr)
-              return done(nil, worktree and ("%s · kept %s"):format(why, worktree) or why)
-            end
-            if not worktree then return done(nil, "No worktree for " .. branch) end
-            done({ cwd = worktree .. inside, project = root .. inside })
-          end)
-        end)
-      end, report)
-    end)
+    local base, reason = resolve_base(root, opts, report)
+    if reason then return done(nil, reason) end
+    report("Creating " .. branch)
+    ---@type string[]
+    local stderr = {}
+    local created = naive.system(command(root, branch, base), {
+      cwd = root, env = opts.env, timeout = opts.timeout or 600000,
+      on_stderr = function(lines)
+        table.move(lines, 1, #lines, #stderr + 1, stderr)
+        local step = latest_step(lines)
+        if step then report(step) end
+      end,
+    })
+    -- Ask Git for the path, so the program can choose it and print anything.
+    local list = naive.system({ "git", "worktree", "list", "--porcelain" }, {
+      cwd = root, timeout = 10000,
+    })
+    local worktree = find(list.stdout, branch)
+    if created.code ~= 0 or created.error then
+      local why = failure(created, stderr)
+      return done(nil, worktree and ("%s · kept %s"):format(why, worktree) or why)
+    end
+    if not worktree then return done(nil, "No worktree for " .. branch) end
+    done({ cwd = worktree .. inside, project = root .. inside })
   end
 end
 
