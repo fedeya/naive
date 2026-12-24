@@ -291,8 +291,9 @@ exec /bin/sh -c "$4"
             dir.join("config.lua"),
             r#"
             naive.executable = "/test/target/debug/naive"
-            naive.system = function(argv, opts, done)
-              naive.defer(0, function() done({code = 0, stdout = '## main\n'}) end)
+            naive.system = function()
+              naive.sleep(0)
+              return {code = 0, stdout = '## main\n'}
             end
             require("naive.projects").sources = {}
         "#,

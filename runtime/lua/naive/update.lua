@@ -19,17 +19,16 @@ local function interrupted_sessions()
 end
 
 local function resume(id)
-  naive.sessions.load(id, function()
-    local turns = naive.sessions.turns(id, { last = 1, items = 0 })
-    if not turns or not turns[1] then
-      return naive.notify("Could not resume session " .. id .. " · check its history")
-    end
-    -- The agent may have finished between the snapshot and shutdown.
-    if turns[1].status == "interrupted" then
-      naive.sessions.follow_up(id, "Naive restarted for an update. Check the current state and "
-        .. "continue the interrupted task. Do not repeat completed actions or assume pending approvals.")
-    end
-  end)
+  naive.sessions.load(id)
+  local turns = naive.sessions.turns(id, { last = 1, items = 0 })
+  if not turns or not turns[1] then
+    return naive.notify("Could not resume session " .. id .. " · check its history")
+  end
+  -- The agent may have finished between the snapshot and shutdown.
+  if turns[1].status == "interrupted" then
+    naive.sessions.follow_up(id, "Naive restarted for an update. Check the current state and "
+      .. "continue the interrupted task. Do not repeat completed actions or assume pending approvals.")
+  end
 end
 
 naive.on_restart(function(data)
@@ -63,35 +62,35 @@ return function(force)
     return naive.notify("Update requires a Cargo build in target/debug or target/release")
   end
 
-  local function run(step, argv, done)
+  -- Hold the guard across all waits and release it on errors or cancellation.
+  updating = true
+  local guard <close> = setmetatable({}, { __close = function() updating = false end })
+
+  local function run(step, argv)
     local git = argv[1] == "git"
-    updating = true
     naive.notify(step .. "…")
-    naive.system(argv, {
+    local result = naive.system(argv, {
       cwd = root,
       -- Never walk up to an enclosing repository if this checkout is missing.
       env = git and { GIT_DIR = ".git", GIT_WORK_TREE = ".", GIT_TERMINAL_PROMPT = "0" } or nil,
       timeout = git and 60000 or nil,
-    }, function(result)
-      updating = false
-      if result.error or result.code ~= 0 then return failure(step, result) end
-      done(result.stdout)
-    end)
+    })
+    if result.error or result.code ~= 0 then return failure(step, result) end
+    return result
   end
 
-  run("Checking Naive", { "git", "status", "--porcelain=v1", "--branch" }, function(status)
-    local branch, changes = status:match("^## ([^\n]+)\n(.*)$")
-    if branch ~= "main" and not (branch and branch:match("^main%.%.%.")) then
-      return naive.notify("Update requires Naive's main branch")
-    end
-    if changes ~= "" then return naive.notify("Update requires a clean Naive checkout") end
+  local status = run("Checking Naive", { "git", "status", "--porcelain=v1", "--branch" })
+  if not status then return end
+  local branch, changes = status.stdout:match("^## ([^\n]+)\n(.*)$")
+  if branch ~= "main" and not (branch and branch:match("^main%.%.%.")) then
+    return naive.notify("Update requires Naive's main branch")
+  end
+  if changes ~= "" then return naive.notify("Update requires a clean Naive checkout") end
 
-    run("Updating Naive", { "git", "pull", "--ff-only", "--no-rebase", "--no-autostash", "origin", "main" }, function()
-      local build = { "cargo", "build", "--locked", "--bin", "naive", "--target-dir", "target" }
-      if profile == "release" then build[#build + 1] = "--release" end
-      run("Building Naive", build, function()
-        naive.restart({ force = force, data = force and interrupted_sessions() or nil })
-      end)
-    end)
-  end)
+  local pull = { "git", "pull", "--ff-only", "--no-rebase", "--no-autostash", "origin", "main" }
+  if not run("Updating Naive", pull) then return end
+  local build = { "cargo", "build", "--locked", "--bin", "naive", "--target-dir", "target" }
+  if profile == "release" then build[#build + 1] = "--release" end
+  if not run("Building Naive", build) then return end
+  naive.restart({ force = force, data = force and interrupted_sessions() or nil })
 end

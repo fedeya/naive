@@ -12,10 +12,10 @@ t.it("updates the executable checkout once and restarts only after building", fu
   local calls, finish, restarted = {}, nil, false
   naive.restart = function(opts) t.eq(false, opts.force) restarted = true end
   naive.notify = function() end
-  naive.system = function(argv, opts, done)
+  naive.system = function(argv, opts)
     t.eq("/work/naive app", opts.cwd)
     calls[#calls + 1] = argv
-    finish = done
+    return naive.task.wait(function(done) finish = done end)
   end
   update(app)
   update(app)
@@ -24,6 +24,8 @@ t.it("updates the executable checkout once and restarts only after building", fu
   t.eq({ "git", "pull", "--ff-only", "--no-rebase", "--no-autostash", "origin", "main" }, calls[2])
   finish({ code = 0, stdout = "" })
   t.eq({ "cargo", "build", "--locked", "--bin", "naive", "--target-dir", "target", "--release" }, calls[3])
+  update(app, "update!")
+  t.eq(3, #calls)
   t.eq(false, restarted)
   finish({ code = 0 })
   t.eq(true, restarted)
@@ -33,9 +35,9 @@ t.it("leaves other branches and local changes alone", function(app)
   naive.executable = "/src/target/debug/naive"
   local status, notice
   naive.notify = function(message) notice = message end
-  naive.system = function(argv, _, done)
+  naive.system = function(argv)
     t.eq("status", argv[2])
-    done({ code = 0, stdout = status })
+    return { code = 0, stdout = status }
   end
   status = "## feature...origin/feature\n"
   update(app)
@@ -50,9 +52,9 @@ t.it("keeps the workspace open on Git and Cargo failures and permits retry", fun
   local fail, notice
   naive.restart = function() error("unexpected restart") end
   naive.notify = function(message) notice = message end
-  naive.system = function(argv, _, done)
-    if argv[2] == fail then return done({ code = 1, stderr = "error: " .. fail }) end
-    done({ code = 0, stdout = "## main\n" })
+  naive.system = function(argv)
+    if argv[2] == fail then return { code = 1, stderr = "error: " .. fail } end
+    return { code = 0, stdout = "## main\n" }
   end
   for _, step in ipairs({ "pull", "build" }) do
     fail = step
@@ -81,9 +83,9 @@ t.it("forces only after a successful build and carries only running threads", fu
   end
   naive.restart = function(opts) restart = opts end
   naive.notify = function(text) notice = text end
-  naive.system = function(argv, _, done)
-    if fail and argv[1] == "cargo" then return done({ code = 1, stderr = "error: build" }) end
-    done({ code = 0, stdout = "## main\n" })
+  naive.system = function(argv)
+    if fail and argv[1] == "cargo" then return { code = 1, stderr = "error: build" } end
+    return { code = 0, stdout = "## main\n" }
   end
   update(app)
   t.eq("Active sessions · use :update! to force", notice)

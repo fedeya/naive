@@ -313,3 +313,33 @@ fn process_completion_can_install_a_shortcut() {
     run(&mut runtime, &mut app, Command::Callback(id));
     assert_eq!(app.notice(), Some("Loaded"));
 }
+
+#[test]
+fn update_waits_for_each_process_before_requesting_restart() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.executable = "/src/target/debug/naive"
+        local update = require("naive.update")
+        naive.keymap.set("n", "P", function() update(false) end)
+        "#,
+    );
+    assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
+    for (step, output) in [("status", "## main\n"), ("pull", ""), ("build", "")] {
+        let jobs = start(&mut runtime);
+        let [(id, spec)] = &jobs[..] else { panic!() };
+        assert_eq!(spec.argv[1], step);
+        assert_eq!(spec.cwd.as_deref(), Some(Path::new("/src")));
+        let effect = runtime.update(&mut app, exit(*id, output, None)).effect;
+        if step == "build" {
+            assert_eq!(
+                effect,
+                Effect::Restart {
+                    force: false,
+                    data: None
+                }
+            );
+        } else {
+            assert_eq!(effect, Effect::None);
+        }
+    }
+}
