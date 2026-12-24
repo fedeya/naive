@@ -5,7 +5,7 @@ use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserDa
 
 use naive_client::{
     AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LiveTerminal,
-    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Status,
+    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
 };
 use naive_ui::{
     Activity, Bounds, FloatView, InputView, Node, Overlay, Pane, Span, TextFormat, ToolBody, View,
@@ -80,8 +80,11 @@ impl UserData for Resource {
 pub(crate) struct Scene {
     size: Option<(u16, u16)>,
     terminal_revision: u64,
+    setup_seconds: Option<u64>,
     pub(super) requests: Option<Table>,
     sources: Vec<Source>,
+    span_actions: HashMap<PanelId, Vec<Option<Function>>>,
+    visible_run: Option<(RunId, std::time::Instant)>,
     panes: Vec<Pane>,
     rows_dirty: bool,
     /// Labels by slot, and the sessions they were computed for.
@@ -151,13 +154,13 @@ impl Scene {
         panel: PanelId,
         key: Option<&ItemId>,
     ) -> Option<(Function, Option<Table>)> {
-        let source = self.sources.iter().find(|s| s.id == panel)?;
-        if let Some(text) = &source.text {
+        if let Some(actions) = self.span_actions.get(&panel) {
             let ItemId::Integer(index) = key? else {
                 return None;
             };
-            return Some((text.actions.get(*index as usize)?.clone()?, None));
+            return Some((actions.get(*index as usize)?.clone()?, None));
         }
+        let source = self.sources.iter().find(|s| s.id == panel)?;
         let list = source.list.as_ref()?;
         match key {
             Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.clone()))),
@@ -424,6 +427,28 @@ impl Workspace for Runtime {
             .flatten()
     }
 
+    fn transcript_footer(
+        &mut self,
+        app: &App,
+        window: PanelId,
+        width: u16,
+        height: u16,
+    ) -> naive_ui::StyledText {
+        self.footer(app, window, width, height)
+            .unwrap_or_else(|error| naive_ui::StyledText {
+                lines: vec![naive_ui::Line {
+                    spans: vec![Span {
+                        text: format!("Lua · {error}").replace(char::is_control, " "),
+                        style: "warning".into(),
+                        ..Default::default()
+                    }],
+                    background: None,
+                }],
+                clickable: vec![false],
+                ..Default::default()
+            })
+    }
+
     fn transcript_blocks(
         &self,
         window: PanelId,
@@ -567,6 +592,16 @@ impl Workspace for Runtime {
         self.bind_hooks(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
+        scene.span_actions.clear();
+        // The host redraws during setup even when no input or process event arrives.
+        let elapsed = app.current().and_then(|s| match &s.setup {
+            Some(Setup::Running { since, .. }) => Some(since.elapsed().as_secs()),
+            _ => None,
+        });
+        if scene.setup_seconds != elapsed {
+            scene.setup_seconds = elapsed;
+            scene.size = None;
+        }
         // PTY exits can arrive between commands, even with an unchanged viewport.
         if scene.terminal_revision != app.terminal_revision() {
             scene.terminal_revision = app.terminal_revision();
@@ -617,10 +652,11 @@ impl Workspace for Runtime {
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
             }
         }
-        for (source, pane) in scene.sources.iter_mut().zip(&mut scene.panes) {
-            if let Some(spec) = &mut source.text {
+        for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
+            if let Some(spec) = &source.text {
+                let actions = scene.span_actions.entry(source.id).or_default();
                 pane.text = Some(
-                    spec.draw(&self.lua, &self.lent, source.bounds, title)
+                    spec.draw(&self.lua, &self.lent, source.bounds, title, actions)
                         .unwrap_or_else(|error| {
                             app.notify(format!("Lua · {error}"));
                             Default::default()
@@ -855,6 +891,11 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("provider", app.backend(s.id))?;
     item.set("status", Activity::of(s).name())?;
     item.set("ready", s.setup.is_none())?;
+    item.set("queued", s.queued())?;
+    if let Some(Setup::Running { since, step }) = &s.setup {
+        item.set("setup_seconds", since.elapsed().as_secs())?;
+        item.set("setup_step", step.as_deref())?;
+    }
     item.set("unread", s.summary.unread())?;
     item.set(
         "finished",
@@ -871,7 +912,10 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     )?;
     item.set("busy", s.busy())?;
     item.set("has_draft", !s.draft.is_empty())?;
-    let text = s.active_turn().map_or(&s.draft, |turn| &turn.prompt);
+    let text = s
+        .latest()
+        .filter(|turn| !matches!(turn.status, Status::Finished(_)))
+        .map_or(&s.draft, |turn| &turn.prompt);
     let preview: String = text
         .graphemes(true)
         .take(80)

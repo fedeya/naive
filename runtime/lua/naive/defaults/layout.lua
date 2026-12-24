@@ -13,9 +13,10 @@ return function(ctx, components, window)
   if window then
     main[1] = window
   else
-    for _, component in ipairs({ components.transcript, components.requests, components.composer }) do
+    for _, component in ipairs({ components.transcript, components.requests }) do
       if component then main[#main + 1] = component(ctx) end
     end
+    if components.composer then main[#main + 1] = components.composer(ctx, status) end
   end
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then
     local sidebar = components.sidebar(ctx)

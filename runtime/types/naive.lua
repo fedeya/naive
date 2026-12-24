@@ -10,6 +10,8 @@
 
 ---@class Naive.Settings
 ---@field mcp? boolean Expose Naive tools to agent sessions.
+---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
+---@field statusline_git? boolean Show the Git branch and unstaged line counts.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string Printable character for <leader> in normal mode.
@@ -57,6 +59,9 @@
 ---@field unread boolean
 ---@field finished boolean
 ---@field ready boolean Whether the session has its directory.
+---@field queued boolean A submitted prompt is waiting for the directory.
+---@field setup_seconds? integer Elapsed seconds while preparing the directory.
+---@field setup_step? string Latest progress reported by the checkout source.
 ---@field saved boolean
 ---@field updated_at integer Unix microseconds of last activity, or zero when unknown.
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
@@ -68,7 +73,7 @@
 ---@class Naive.Turn
 ---@field index integer
 ---@field prompt string
----@field status "sending"|"working"|"done"|"interrupted"|"error"
+---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
 ---@field error? string
 ---@field items Naive.TurnItem[]

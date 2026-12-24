@@ -41,6 +41,34 @@ ui:wait(10)
 assert(ui:inspect().notice == "split")
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
+-- Wait for a synthetic checkout with a submitted prompt and a separate draft.
+local pending = naive.headless.new({ width = 60, height = 14 })
+pending:lua([[
+  require("naive.checkouts").create = function(_, done, report)
+    finish_checkout = done
+    report("Creating worktree naive/test")
+  end
+  naive.sessions.create({ cwd = "/work/project", prepare = true })
+]])
+pending:type("First prompt")
+pending:feed("<CR>")
+local screen = pending:screen()
+assert(screen:find("› First prompt") and screen:find("Write a message…"), screen)
+assert(screen:find("Creating worktree naive/test · %ds") and not screen:find("interrupt"), screen)
+pending:type("Next draft")
+pending:feed("<CR>")
+pending:lua([[
+  local turns = naive.sessions.turns(1)
+  assert(#turns == 1 and turns[1].status == "queued" and turns[1].prompt == "First prompt")
+  finish_checkout({ cwd = "/work/tree" })
+]])
+screen = pending:screen()
+assert(screen:find("Next draft") and not screen:find("Creating worktree"), screen)
+pending:lua([[
+  local turns = naive.sessions.turns(1)
+  assert(#turns == 1 and turns[1].status == "working" and turns[1].prompt == "First prompt")
+]])
+
 -- Click the actual cells of a rendered reply, including the continuation of a
 -- long URL. Capture process arguments instead of launching desktop apps.
 local links = naive.headless.new({ width = 80, height = 20 })

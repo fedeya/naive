@@ -52,8 +52,6 @@ pub struct Session {
     pub project: Option<PathBuf>,
     /// Until this is over, `directory` is the project and nothing runs there.
     pub setup: Option<Setup>,
-    // The draft to send after the setup. Any edit cancels it.
-    queued: Option<u64>,
     pub title: Option<String>,
     pub draft: String,
     // Only user edits advance this counter. A failed send can restore the
@@ -117,7 +115,6 @@ impl Session {
             uuid: uuid.unwrap_or_else(Uuid::now_v7),
             project: project.filter(|project| *project != directory),
             setup: pending.then_some(Setup::Deferred),
-            queued: None,
             directory,
             title,
             draft,
@@ -158,9 +155,10 @@ impl Session {
         self.project.as_deref().unwrap_or(&self.directory)
     }
 
-    /// Whether the draft goes out as soon as the setup is over.
+    /// Whether the first prompt is waiting for its directory.
     pub fn queued(&self) -> bool {
-        self.queued == Some(self.draft_revision)
+        self.latest()
+            .is_some_and(|turn| turn.status == Status::Queued)
     }
 
     /// Track edits made by action callbacks without cloning or comparing draft text.
@@ -314,10 +312,10 @@ impl Workspace {
         let Some(session) = self.sessions.get_mut(id.0) else {
             return false;
         };
-        if session.setup.is_none() || session.draft.trim().is_empty() {
+        if session.setup.is_none() || !session.turns.is_empty() || session.draft.trim().is_empty() {
             return false;
         }
-        session.queued = Some(session.draft_revision);
+        session.push_prompt(None);
         !matches!(session.setup, Some(Setup::Running { .. }))
     }
 
@@ -342,6 +340,7 @@ impl Workspace {
     pub fn fail_setup(&mut self, id: SessionId, reason: String) {
         if let Some(setup) = self.setup_mut(id) {
             *setup = Setup::Failed(reason);
+            self.restore_queued(id);
         }
     }
 
@@ -362,12 +361,13 @@ impl Workspace {
         true
     }
 
-    pub fn take_queued(&mut self, id: SessionId) -> bool {
-        self.sessions.get_mut(id.0).is_some_and(|session| {
-            let queued = session.queued();
-            session.queued = None;
-            queued
-        })
+    pub fn restore_queued(&mut self, id: SessionId) {
+        if let Some(session) = self.sessions.get_mut(id.0).filter(|s| s.queued()) {
+            session.draft = session.draft_for_save();
+            session.turns.pop();
+            session.history_revision += 1;
+            session.revision += 1;
+        }
     }
 
     /// Adopt what the client that owns this session saved, including where it

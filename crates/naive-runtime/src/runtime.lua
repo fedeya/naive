@@ -29,6 +29,7 @@ local lent = ...
 ---@field edit? boolean
 ---@field release? string
 ---@field window? {action: string, amount?: integer}
+---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
 ---@field backend? string
@@ -42,12 +43,17 @@ local lent = ...
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
   assert(not pending[key], "duplicate request: " .. key)
   pending[key] = value
+end
+
+-- Capture the run that was drawn, even if a new turn starts before a click.
+function lent.interrupt(id, index)
+  return function() request("interrupt", { id = id, index = index }) end
 end
 
 function naive.quit()

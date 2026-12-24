@@ -52,7 +52,8 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 4);
+    assert_eq!(panes.len(), 5);
+    assert_eq!(panes[4].bounds.y, 23);
     assert_eq!(
         panes[0].bounds,
         Bounds {

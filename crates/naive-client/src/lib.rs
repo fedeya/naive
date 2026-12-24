@@ -826,6 +826,14 @@ impl App {
         self.capabilities.get(self.backend(id))
     }
 
+    /// The active turn available to interrupt through a key or a click.
+    pub fn interrupt_target(&self) -> Option<RunId> {
+        let run = self.current()?.active_turn()?.id;
+        self.capabilities(run.session)
+            .is_none_or(|c| c.interrupt)
+            .then_some(run)
+    }
+
     /// The option values that the next prompt will use. Empty until the backend
     /// has connected.
     pub fn options(&self, id: SessionId) -> Vec<(&OptionSpec, &OptionChoice)> {
@@ -971,10 +979,11 @@ impl App {
     }
 
     fn send_queued(&mut self, id: SessionId) -> Effect {
-        if !self.workspace.take_queued(id) {
+        if !self.workspace.get(id).is_some_and(Session::queued) {
             return Effect::None;
         }
         if let Some(error) = self.offline.get(self.backend(id)) {
+            self.workspace.restore_queued(id);
             self.notice = Some(error.clone());
             return Effect::None;
         }

@@ -4,9 +4,7 @@ mod projection;
 use projection::Projection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use naive_client::{
-    Anchor, App, Binding, Command, Item, ItemStatus, RunId, Session, SessionId, WindowId,
-};
+use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
 use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, Workspace};
 use ratatui::{
     Frame,
@@ -14,7 +12,6 @@ use ratatui::{
     style::Stylize,
     text::Line,
 };
-use tokio::time::Instant;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -26,7 +23,6 @@ use crate::{
 pub struct Transcripts {
     layouts: HashMap<(SessionId, u16), Transcript>,
     custom: HashMap<LayoutKey, (Layout, Projection)>,
-    animation: Option<(RunId, Instant)>,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -585,29 +581,6 @@ impl Transcript {
 }
 
 impl Transcripts {
-    // Use elapsed time so incoming tokens never speed up or postpone the spinner.
-    pub fn spinner_frame(
-        &mut self,
-        run: RunId,
-        spinner: &naive_ui::Spinner,
-        hits: &mut Hits,
-    ) -> usize {
-        if spinner.frames.len() == 1 {
-            return 0;
-        }
-        let now = Instant::now();
-        let (active, start) = self.animation.get_or_insert((run, now));
-        if *active != run {
-            *active = run;
-            *start = now;
-        }
-        let interval = spinner.interval.as_millis();
-        let elapsed = (now - *start).as_millis();
-        let remaining = interval - elapsed % interval;
-        hits.redraw_at = Some(now + std::time::Duration::from_millis(remaining as u64));
-        ((elapsed / interval) % spinner.frames.len() as u128) as usize
-    }
-
     pub fn finish_frame(&mut self) {
         let keep = |layout: &mut Layout| {
             layout

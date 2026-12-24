@@ -176,6 +176,8 @@ pub enum Outcome {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
+    /// Visible in the transcript, with no provider run to interrupt yet.
+    Queued,
     Sending,
     Running,
     Finished(Outcome),
@@ -201,7 +203,7 @@ pub struct Turn {
 
 impl Turn {
     pub fn active(&self) -> bool {
-        !matches!(self.status, Status::Finished(_))
+        matches!(self.status, Status::Sending | Status::Running)
     }
 
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
@@ -219,14 +221,14 @@ impl Turn {
             id,
             prompt,
             prompt_status: ItemStatus::Running,
-            status: Status::Sending,
+            status: Status::Queued,
             items: Vec::new(),
             item_index: HashMap::new(),
             requests: Vec::new(),
             notice: None,
             draft_revision,
             steering: None,
-            progress: Some("sending".into()),
+            progress: None,
         }
     }
 
@@ -317,28 +319,29 @@ impl Session {
     }
 
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
-    pub fn draft_for_save(&self) -> &str {
+    pub fn draft_for_save(&self) -> String {
+        // There is one recoverable draft per session. Keep both unsent texts.
+        if let Some(turn) = self.latest().filter(|t| t.status == Status::Queued) {
+            return if self.draft.is_empty() {
+                turn.prompt.clone()
+            } else {
+                format!("{}\n\n{}", turn.prompt, self.draft)
+            };
+        }
         if let Some(turn) = self.active_turn() {
             if turn.status == Status::Sending && turn.draft_revision == Some(self.draft_revision) {
-                return &turn.prompt;
+                return turn.prompt.clone();
             }
             if let Some((revision, index)) = turn.steering
                 && revision == self.draft_revision
             {
-                return &turn.items[index].text;
+                return turn.items[index].text.clone();
             }
         }
-        &self.draft
+        self.draft.clone()
     }
 
-    pub(crate) fn submit(&mut self, prompt: Option<String>) -> Option<Submission> {
-        if self.setup.is_some()
-            || self.history != History::Ready
-            || prompt.as_deref().unwrap_or(&self.draft).trim().is_empty()
-            || self.active_turn().is_some()
-        {
-            return None;
-        }
+    pub(crate) fn push_prompt(&mut self, prompt: Option<String>) {
         let run = RunId {
             session: self.id,
             index: self.turns.len(),
@@ -346,13 +349,33 @@ impl Session {
         // Only a submission from the composer can restore text there on failure.
         let revision = prompt.is_none().then_some(self.draft_revision);
         let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
-        self.turns.push(Turn::new(run, text.clone(), revision));
+        self.turns.push(Turn::new(run, text, revision));
         self.revision += 1;
+    }
+
+    pub(crate) fn submit(&mut self, prompt: Option<String>) -> Option<Submission> {
+        if self.setup.is_some() || self.history != History::Ready || self.active_turn().is_some() {
+            return None;
+        }
+        if self.queued() {
+            if prompt.is_some() {
+                return None;
+            }
+            self.revision += 1;
+        } else {
+            if prompt.as_deref().unwrap_or(&self.draft).trim().is_empty() {
+                return None;
+            }
+            self.push_prompt(prompt);
+        }
+        let turn = self.turns.last_mut()?;
+        turn.status = Status::Sending;
+        turn.progress = Some("sending".into());
         Some(Submission {
             conversation: self.conversation.clone(),
-            run,
+            run: turn.id,
             directory: self.directory.clone(),
-            text,
+            text: turn.prompt.clone(),
             options: self.options.clone(),
             title_seed: None,
             integration: None,

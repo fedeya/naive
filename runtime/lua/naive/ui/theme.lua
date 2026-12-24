@@ -1,5 +1,5 @@
 -- Shared by the workspace, conversation and floating views.
-return {
+local theme = {
   colors = {
     text = "#e2e3ec", muted = "#979bb1", accent = "#6be5bb", special = "#c1a3ff",
     info = "#85c6ff", warning = "#ffc476", removed = "#ff8791", line = "#3f4352",
@@ -27,3 +27,12 @@ return {
     ["syntax.comment"] = { color = "muted", italic = true },
   },
 }
+
+-- Powerline glyphs use the neighboring section's background as ink.
+theme.backgrounds.status_git = "#343047"
+theme.backgrounds.status_agent = "#ebbcba"
+theme.colors.status_git = theme.backgrounds.status_git
+theme.colors.status_agent = theme.backgrounds.status_agent
+theme.colors.status_panel = theme.backgrounds.panel
+theme.colors.status_ink = theme.backgrounds.base
+return theme

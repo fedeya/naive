@@ -3,8 +3,9 @@ local side = require("naive.side")
 local ui = require("naive.ui")
 
 ---@param ctx Naive.Context
+---@param status? Naive.Node
 ---@return Naive.Node?
-return function(ctx)
+return function(ctx, status)
   local id = ctx.active
   if not id then return nil end
   local session = ctx.session
@@ -13,8 +14,14 @@ return function(ctx)
   ---@param width integer
   ---@return Naive.InputFooter
   local function footer(width)
-    local fields = { conversation.agent(session.provider) }
-    for _, option in ipairs(session.options) do fields[#fields + 1] = option.label end
+    local compact = status and status.shows_agent
+    local fields = compact and {} or { conversation.agent(session.provider) }
+    for _, option in ipairs(session.options) do
+      if not compact or (option.id ~= "model" and option.id ~= "reasoning") then
+        fields[#fields + 1] = option.label or option.value
+      end
+    end
+    if #fields == 0 then return {} end
     local first = #fields
     width = width - naive.str.width(fields[first])
     while first > 1 do
@@ -84,6 +91,10 @@ return function(ctx)
           else naive.notify(reason or "Unknown session option") end
           return
         end
+      end
+      if session.queued and text:find("%S") then
+        naive.notify("Message already queued · draft preserved")
+        return
       end
       -- Picking up a settled session puts it back on the list.
       if session.stage == "settled" and text:find("%S") then naive.sessions.set_stage(id) end

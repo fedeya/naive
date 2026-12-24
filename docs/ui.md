@@ -98,7 +98,7 @@ naive.keymap.set("n", "<leader>fc", edit_config) -- Optional
 
 Use the same function for both registrations so the command line can show the current shortcut. The key preview uses the first command description for that function as a fallback. Give the mapping its own `desc` to override it. You can still use `require("naive.commands")` and pass the description as a string.
 
-Set `args = true` in the options to require an argument. The callback receives the remaining text as one string, including internal spaces. Set `prompt = false` for commands that should only run from `:`. Custom composers can use `naive.commands.complete(text, options, true)` to honor this setting.
+Set `args = true` in the options to require an argument or `args = "optional"` to accept a command with or without one. The callback receives the remaining text as one string, including internal spaces, or no arguments when omitted. Set `prompt = false` for commands that should only run from `:`. Custom composers can use `naive.commands.complete(text, options, true)` to honor this setting.
 
 ```lua
 naive.commands.add("echo", function(text) naive.notify(text) end,
@@ -194,7 +194,7 @@ A key maps to a name in `picker.actions` or to a function that receives the pick
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
 - `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Add `project` with an absolute path if the session belongs to another directory. Add `prepare = true` to let [naive.checkouts](projects.md#where-new-sessions-run) assign the working directory. Both resolve the path asynchronously.
-- `naive.sessions.prepare(id)` starts the configured checkout source for a session waiting for its directory. Calls during setup or after placement do nothing. The default `checkouts.on_submit` calls it when a nonempty draft is queued, including on retry.
+- `naive.sessions.prepare(id)` starts the configured checkout source for a session waiting for its directory. Calls during setup or after placement do nothing. The default `checkouts.on_submit` calls it when a nonempty draft is queued, including on retry. While a prompt waits for its directory, `session.queued` is true and the turn has status `"queued"`. During setup, `session.setup_seconds` gives elapsed seconds and `session.setup_step` holds the latest report, if any. Use these fields in a custom transcript or sidebar to show progress.
 - `naive.sessions.create({ parent = id })` opens a child in its parent's prepared directory with the same agent and options. Add `prompt` to send a first message immediately. Add `consume` to require and clear that exact draft in the active parent on creation. With an explicit `cwd`, `parent` only links the sessions and the usual directory and agent options apply.
 - `naive.sessions.promote(id)` detaches a child from its parent.
 - `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
@@ -530,7 +530,9 @@ naive.transcript.blocks.message.before = 1
 
 The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and replies separately. Each block accepts a `background` name and a first-line `prefix` span. Wrapped lines align with the text after the prefix. The horizontal `margin` sits outside the background and `padding` sits inside it. Both are measured in columns per side. Use `top` and `bottom` for rows inside the background, and `before` and `after` for blank rows outside it. Adjacent gaps use the larger value. Gaps only appear between blocks. Set `naive.transcript.gutter` to change the horizontal margin of tool and thinking blocks.
 
-While the agent is sending or working, the [default spinner](../runtime/lua/naive/transcript.lua) rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
+### Conversation footer
+
+While the agent is sending or working, the [activity component](../runtime/lua/naive/components/activity.lua) shows a spinner that rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The component leaves one blank line above the row when space permits. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
 
 ```lua
 naive.transcript.spinner = {
@@ -546,6 +548,22 @@ naive.transcript.progress.resuming = { naive.ui.span("Reopening session…", "in
 naive.transcript.progress.indexing = "Building index…"
 naive.transcript.progress.sending = nil
 ```
+
+Each conversation split has its own fixed footer. Use `require("naive.defaults").setup { activity = false }` to hide it and keep the interrupt shortcut. To replace it, supply a function as `activity` or assign `naive.transcript.footer` directly. For example, this footer keeps a clickable stop action and shows a retry hint after a failure.
+
+```lua
+naive.transcript.footer = function(ctx)
+  if ctx.status == "error" then return { "  Edit the draft to retry" } end
+  if not ctx.interrupt then return end
+  local stop = naive.ui.span("Stop", "warning")
+  stop.on_click = ctx.interrupt
+  return { "", { naive.ui.span("  "), stop } }
+end
+```
+
+The callback runs on each draw with the latest turn's `status`, `progress`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
+
+Return an array of lines with optional clickable spans, or `nil` for no footer. Rows count against the window height and stay in place while history scrolls. For animation, use `ctx.elapsed_ms` (milliseconds since the turn came into view) and return a second value with the delay in milliseconds until the next redraw. Omit the delay for static content.
 
 Try `naive --config examples/theme.lua` to see a [compact layout](../examples/theme.lua) that moves the agent and its options to the left side of the composer.
 
@@ -596,7 +614,7 @@ require("naive.defaults").setup {
 
 - Set `vim = true` on a draft input to enable modal editing. In a column, `max_rows` grows the input to fit wrapped text up to that many content rows. The host adds the space for decorations. Without `max_rows`, a fixed height includes all decorations. Plain inputs use single-line editing.
 - Use `background` to name a theme background. Set `padding` in columns on each side, and `top` and `bottom` in rows. Set `margin_top` to leave blank rows above the background. The margin stays inside the pane for keyboard navigation.
-- A `footer(width)` function reserves one row below the draft. It receives the available width in cells after borders and padding. Return a table with optional `left` and `right` fields, each a string or array of spans. The left side takes priority when the two overlap. The bundled composer shows the agent and its options on the right. When space is tight, it drops fields from the left to keep permissions visible.
+- A `footer(width)` function reserves one row below the draft. It receives the available width in cells after borders and padding. Return a table with optional `left` and `right` fields, each a string or array of spans. The left side takes priority when the two overlap. The bundled composer shows options on the right and skips agent details already visible in the status line. When space is tight, it drops fields from the left to keep permissions visible.
 - `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text)` replaces the active session's draft and schedules persistence. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
@@ -617,6 +635,10 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `requests`, `composer`, and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
 
 The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = require("naive.components.header") }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
+
+The [status line](../runtime/lua/naive/components/statusline.lua) combines the native surface with clickable Lua text. Set `naive.g.statusline_icons = false` for terminals without a Nerd Font. This keeps the section colors and drops the Powerline edges. Click the branch or line counts to open the unstaged diff. Git runs in the background while the segment fits, refreshing every five seconds in a repository. Set `naive.g.statusline_git = false` to disable these checks. Linked PRs come from session links.
+
+Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. The default layout passes the status node as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
 
 The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. This example keeps its actions and styling while showing the newest sessions first.
 

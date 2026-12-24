@@ -8,7 +8,7 @@ mod theme;
 pub use activity::Activity;
 pub use layout::{Bounds, Node, View};
 pub use text::{TextAction, TextFormat, TextRow, TextStyle, ToolBody};
-pub use theme::{MessageStyle, Paint, Spinner, Theme};
+pub use theme::{MessageStyle, Paint, Theme};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {
@@ -61,6 +61,15 @@ pub trait Workspace {
 
     /// None selects the shared identity layout. A new token invalidates cached turns.
     fn transcript_view(&self, window: PanelId) -> Option<u64>;
+
+    /// Fixed, interactive lines below each conversation viewport.
+    fn transcript_footer(
+        &mut self,
+        app: &App,
+        window: PanelId,
+        width: u16,
+        height: u16,
+    ) -> StyledText;
 
     fn transcript_blocks(
         &self,
@@ -141,7 +150,7 @@ pub struct Line {
 pub struct StyledText {
     pub lines: Vec<Line>,
     pub clickable: Vec<bool>,
-    pub uses_titles: bool,
+    pub redraw_after: Option<std::time::Duration>,
 }
 
 pub struct Pane {

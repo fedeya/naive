@@ -20,16 +20,22 @@ function M.editor_right()
   naive.terminals.open({ command = { "nvim", "." }, split = "right" })
 end
 
-function M.diff_right()
+---@param base? string
+function M.diff_right(base)
   -- Keep short diffs and Git errors visible until the reader presses q.
   local diff = [[
     {
-      git rev-parse --show-toplevel >/dev/null &&
-      git --no-pager diff --color=always --exit-code &&
-      echo "No unstaged changes."
+      git rev-parse --show-toplevel >/dev/null || exit 1
+      if [ "$#" -gt 0 ]; then
+        git --no-pager diff --color=always --exit-code --merge-base --end-of-options "$1" -- &&
+          echo "No changes since the common ancestor with $1."
+      else
+        git --no-pager diff --color=always --exit-code &&
+          echo "No unstaged changes."
+      fi
     } 2>&1 | less -R -+F
   ]]
-  naive.terminals.open({ command = { "sh", "-c", diff }, split = "right" })
+  naive.terminals.open({ command = { "sh", "-c", diff, "diff", base }, split = "right" })
 end
 
 return M

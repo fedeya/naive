@@ -5,7 +5,7 @@ return function(app)
   local out, text = {}, {}
   out[1] = string.format(
     '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" ' ..
-    'shape-rendering="crispEdges" font-family="Menlo,DejaVu Sans Mono,monospace" font-size="15">',
+    'shape-rendering="crispEdges" font-family="JetBrainsMono Nerd Font Mono,Menlo,DejaVu Sans Mono,monospace" font-size="15">',
     width * 9, height * 18, width * 9, height * 18)
 
   local start, background
