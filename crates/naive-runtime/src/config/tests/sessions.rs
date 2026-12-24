@@ -14,6 +14,8 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         pending: false,
         title: Some(format!("task {n}")),
         draft: String::new(),
+        previous_conversations: vec![],
+        provider_options: Default::default(),
         conversation: Some(conversation(n)),
         anchor: None,
         anchor_item_id: None,
@@ -756,6 +758,72 @@ fn bare_side_opens_an_empty_prompt_and_preserves_unrelated_drafts() {
 }
 
 #[test]
+fn switching_agents_preserves_the_session_and_quotes_chat_once() {
+    let (mut rt, mut app, _) = restored(1);
+    let session = app.current().unwrap().id;
+    let original = app.current().unwrap().uuid;
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "continue".into(),
+        },
+    );
+    command_line(&mut rt, &mut app, "agent");
+    filter(&mut rt, &mut app, "claude");
+    press(&mut rt, &mut app, "<CR>");
+    assert_eq!(app.backend(session), "claude");
+    assert_eq!(app.current().unwrap().draft, "continue");
+    let Effect::Agent(Action::Submit(first)) = composer(&mut rt, &mut app, "continue") else {
+        panic!()
+    };
+    assert!(first.conversation.is_none());
+    assert!(first.text.contains("> User: hello\n> Assistant: hi"));
+    assert!(!first.text.contains("long output"));
+    assert!(first.text.ends_with("\n\ncontinue"));
+    assert_eq!(app.saved_state().sessions[0].draft, "continue");
+    let failed = Change::Finished(Outcome::Failed("offline".into()));
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: first.run,
+            change: failed,
+        }),
+    );
+    assert_eq!(app.current().unwrap().conversation, Some(conversation(1)));
+    let Effect::Agent(Action::Submit(retry)) = composer(&mut rt, &mut app, "continue") else {
+        panic!()
+    };
+    assert_eq!(retry.text, first.text);
+    let next = ConversationRef {
+        provider: "claude".into(),
+        native_id: "new".into(),
+    };
+    for change in [
+        Change::Started(next.clone()),
+        Change::Finished(Outcome::Completed),
+    ] {
+        rt.update(
+            &mut app,
+            Msg::Agent(AgentEvent::Turn {
+                run: retry.run,
+                change,
+            }),
+        );
+    }
+    let s = app.current().unwrap();
+    assert_eq!(s.uuid, original);
+    assert_eq!(s.title.as_deref(), Some("task 1"));
+    assert_eq!(s.previous_conversations[0].conversation, conversation(1));
+    let Effect::Agent(Action::Submit(follow)) = composer(&mut rt, &mut app, "more") else {
+        panic!()
+    };
+    assert_eq!(follow.conversation, Some(next));
+    assert_eq!(follow.text, "more");
+}
+
+#[test]
 fn side_context_keeps_the_latest_unicode_characters_and_inherits_the_checkout() {
     let (_, original, _) = restored(1);
     let mut state = original.saved_state();
@@ -1137,4 +1205,112 @@ fn update_follows_up_only_on_interrupted_threads_without_touching_drafts_or_focu
         }),
     );
     assert_eq!(app.sessions()[0].draft, "unsent");
+}
+
+#[test]
+fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
+    for cancel in [true, false] {
+        let (mut rt, mut app, _) = restored(2);
+        let session = app.sessions()[0].id;
+        run(&mut rt, &mut app, Command::Focus(session));
+        rt.update(
+            &mut app,
+            Msg::Agent(AgentEvent::History {
+                session,
+                conversation: conversation(1),
+                older: Some("page".into()),
+                result: Ok(vec![HistoricalTurn {
+                    prompt: "recent".into(),
+                    items: vec![],
+                    outcome: Outcome::Completed,
+                }]),
+            }),
+        );
+        let switch = Command::SetBackend {
+            session,
+            backend: "claude".into(),
+        };
+        assert_eq!(
+            run(&mut rt, &mut app, switch),
+            Effect::Connect("claude".into())
+        );
+        assert!(!app.current().unwrap().loading_older);
+        let effect = composer(&mut rt, &mut app, "continue");
+        assert!(
+            matches!(effect, Effect::Agent(Action::LoadHistory { conversation: thread, cursor: Some(c), .. }) if thread == conversation(1) && c == "page")
+        );
+        let id = app.current().unwrap().active_turn().unwrap().id;
+        if cancel {
+            assert_eq!(run(&mut rt, &mut app, Command::Interrupt(id)), Effect::None);
+        }
+        let delivery = history(&mut rt, &mut app, 1, "first", "initial answer");
+        if cancel {
+            assert_eq!(delivery, Effect::None);
+            assert_eq!(app.current().unwrap().draft, "continue");
+        } else {
+            let Effect::Agent(Action::Submit(submit)) = delivery else {
+                panic!("{delivery:?}")
+            };
+            assert_eq!(submit.run, id);
+            assert!(submit.text.contains("initial answer"));
+            assert!(submit.text.contains("recent"));
+            assert!(submit.text.ends_with("continue"));
+        }
+    }
+}
+
+#[test]
+fn a_failed_resume_keeps_the_draft_and_the_next_send_can_start_fresh() {
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/project".into());
+    let session = app.current().unwrap().id;
+    let choose = |backend: &str| Command::SetBackend {
+        session,
+        backend: backend.into(),
+    };
+    for (backend, text) in [("codex", "first"), ("claude", "second")] {
+        run(&mut rt, &mut app, choose(backend));
+        let Effect::Agent(Action::Submit(submit)) = composer(&mut rt, &mut app, text) else {
+            panic!()
+        };
+        for change in [
+            Change::Started(ConversationRef {
+                provider: backend.into(),
+                native_id: "native".into(),
+            }),
+            Change::Finished(Outcome::Completed),
+        ] {
+            rt.update(
+                &mut app,
+                Msg::Agent(AgentEvent::Turn {
+                    run: submit.run,
+                    change,
+                }),
+            );
+        }
+    }
+    run(&mut rt, &mut app, choose("codex"));
+    let Effect::Agent(Action::Submit(resume)) = composer(&mut rt, &mut app, "next") else {
+        panic!()
+    };
+    assert_eq!(resume.conversation.unwrap().native_id, "native");
+    assert!(!resume.text.contains("User: first"));
+    assert!(resume.text.contains("User: second"));
+    let update = rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: resume.run,
+            change: Change::Finished(Outcome::Failed("thread not found".into())),
+        }),
+    );
+    assert_eq!(update.effect, Effect::None);
+    assert_eq!(app.current().unwrap().draft, "next");
+    let Effect::Agent(Action::Submit(fresh)) = composer(&mut rt, &mut app, "next") else {
+        panic!()
+    };
+    assert!(fresh.conversation.is_none());
+    assert!(fresh.text.contains("User: first") && fresh.text.contains("User: second"));
+    assert_eq!(fresh.text.matches("next").count(), 1);
 }

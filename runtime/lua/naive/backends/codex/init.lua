@@ -373,7 +373,8 @@ local function connect(rpc)
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
     local session = run.session
-    if threads[session] then return start_turn(run, threads[session], text, chosen) end
+    if native_id and threads[session] == native_id then return start_turn(run, native_id, text, chosen) end
+    threads[session] = nil
     local params = options.thread(chosen)
     params.cwd = cwd
     if integration then

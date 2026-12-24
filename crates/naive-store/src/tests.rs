@@ -20,6 +20,8 @@ fn two_projects() -> SavedState {
                 pending: false,
                 title: Some("Review the API".into()),
                 draft: "café 🍊".into(),
+                previous_conversations: vec![],
+                provider_options: Default::default(),
                 conversation: Some(reference("codex", "a")),
                 anchor_item_id: Some("reply".into()),
                 anchor: Some(Anchor {
@@ -45,6 +47,8 @@ fn two_projects() -> SavedState {
                 pending: true,
                 title: None,
                 draft: "draft b".into(),
+                previous_conversations: vec![],
+                provider_options: Default::default(),
                 conversation: None,
                 anchor_item_id: None,
                 anchor: None,
@@ -307,6 +311,12 @@ async fn switching_references_keeps_old_links_and_rolls_back_cross_session_bindi
     let first = two_projects();
     db.save(&SavedState::default(), &first).await.unwrap();
     let mut switched = db.load().await.unwrap();
+    switched.sessions[0]
+        .previous_conversations
+        .push(naive_client::Segment {
+            conversation: reference("codex", "a"),
+            end: 3,
+        });
     switched.sessions[0].conversation = Some(reference("another", "a"));
     db.save(&first, &switched).await.unwrap();
     assert_eq!(db.load().await.unwrap(), switched);
@@ -321,6 +331,7 @@ async fn switching_references_keeps_old_links_and_rolls_back_cross_session_bindi
     assert!(db.save(&switched, &collision).await.is_err());
     assert_eq!(db.load().await.unwrap(), switched);
     let mut detached = db.load().await.unwrap();
+    detached.sessions[0].previous_conversations.clear();
     detached.sessions[0].conversation = None;
     db.save(&switched, &detached).await.unwrap();
     assert_eq!(db.load().await.unwrap(), detached);
@@ -784,4 +795,94 @@ async fn session_uuids_link_children_across_client_orders_promotion_and_deletion
             }
         }
     }
+}
+
+#[tokio::test]
+async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).await.unwrap();
+    let mut saved = two_projects();
+    let record = &mut saved.sessions[0];
+    let first = reference("codex", "a");
+    let second = reference("claude", "b");
+    let third = first.clone();
+    record
+        .provider_options
+        .insert("claude".into(), [("model".into(), "chosen".into())].into());
+    record.previous_conversations = vec![
+        naive_client::Segment {
+            conversation: first.clone(),
+            end: 1,
+        },
+        naive_client::Segment {
+            conversation: second.clone(),
+            end: 2,
+        },
+    ];
+    record.conversation = Some(third.clone());
+    record.backend = Some("opencode".into());
+    record.anchor_window = Some(3);
+    db.save(&SavedState::default(), &saved).await.unwrap();
+    let loaded = db.load().await.unwrap();
+    assert_eq!(loaded, saved);
+    let (mut app, _) = App::restore(loaded);
+    let mut effect = app.dispatch(Command::Alternate);
+    let session = app.current().unwrap().id;
+    for (expected, remaining, prompt, before, older) in [
+        (
+            third,
+            1,
+            "<naive-context bytes=4>\n🍊\n</naive-context>\n\nthird",
+            None,
+            Some("codex-page"),
+        ),
+        (second, 2, "second", None, None),
+        (first, 1, "first", Some("codex-page"), None),
+    ] {
+        let Effect::Agent(Action::LoadHistory {
+            conversation,
+            cursor,
+            limit,
+            ..
+        }) = effect
+        else {
+            panic!("{effect:?}")
+        };
+        assert_eq!(conversation, expected);
+        assert_eq!(limit, remaining);
+        assert_eq!(cursor.as_deref(), before);
+        effect = app
+            .update(Msg::Agent(AgentEvent::History {
+                session,
+                conversation,
+                older: older.map(String::from),
+                result: Ok(vec![HistoricalTurn {
+                    prompt: prompt.into(),
+                    items: vec![],
+                    outcome: Outcome::Completed,
+                }]),
+            }))
+            .effect;
+    }
+    let s = app.current().unwrap();
+    assert_eq!(
+        s.turns
+            .iter()
+            .map(|t| t.prompt.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    assert!(!s.has_older());
+    assert_eq!(app.backend(session), "opencode");
+    app.dispatch(Command::SetBackend {
+        session,
+        backend: "claude".into(),
+    });
+    assert_eq!(app.current().unwrap().unseen_turns(), Some(1));
+    assert_eq!(app.current().unwrap().options["model"], "chosen");
+    let Effect::Agent(Action::Submit(submit)) = app.dispatch(Command::Submit) else {
+        panic!()
+    };
+    assert_eq!(submit.conversation, Some(reference("claude", "b")));
+    assert_eq!(submit.text, "café 🍊");
 }

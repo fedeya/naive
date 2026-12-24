@@ -10,24 +10,7 @@ local function current()
   naive.notify("Open a session first")
 end
 
--- Quote only recent chat messages. Leave tool output and reasoning behind.
----@param turns Naive.Turn[]
-local function excerpt(turns)
-  local messages = {}
-  for _, turn in ipairs(turns) do
-    messages[#messages + 1] = "User: " .. turn.prompt
-    for _, item in ipairs(turn.items) do
-      if item.text and (item.kind == "message" or item.kind == "prompt") then
-        local role = item.kind == "message" and "Assistant: " or "User: "
-        messages[#messages + 1] = role .. item.text
-      end
-    end
-  end
-  local text = table.concat(messages, "\n")
-  local start = utf8.offset(text, -8000)
-  if start and start > 1 then text = text:sub(start) end
-  return text
-end
+local excerpt = require("naive.conversation").excerpt
 
 ---@param id Naive.SessionId
 ---@param text string

@@ -384,6 +384,13 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
         let (run, request) = submit(&mut ws, session, p);
         ws.apply(AgentEvent::Turn {
             run,
+            change: Change::Started(ConversationRef {
+                provider: "codex".into(),
+                native_id: "a".into(),
+            }),
+        });
+        ws.apply(AgentEvent::Turn {
+            run,
             change: Change::Finished(Outcome::Completed),
         });
         request
@@ -1050,4 +1057,34 @@ fn codex_injects_the_session_server_on_start_and_resume() {
         assert_eq!(req["params"]["config"]["mcp_servers.naive"], server);
         assert_eq!(req["params"]["developerInstructions"], "Session rules");
     }
+}
+
+#[test]
+fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let id = ws.open("/a".into());
+    let (run, _) = submit(&mut ws, id, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    let accept = |ws: &mut Workspace, run, provider: &str| {
+        let reference = ConversationRef {
+            provider: provider.into(),
+            native_id: "a".into(),
+        };
+        for change in [
+            Change::Started(reference),
+            Change::Finished(Outcome::Completed),
+        ] {
+            assert!(ws.apply(AgentEvent::Turn { run, change }));
+        }
+    };
+    accept(&mut ws, run, "codex");
+    assert!(ws.set_backend(id, "claude".into()));
+    let other = ws.follow_up(id, "continue".into()).unwrap();
+    assert_eq!(other.conversation, None);
+    accept(&mut ws, other.run, "claude");
+    assert!(ws.set_backend(id, "codex".into()));
+    let (_, request) = submit(&mut ws, id, &mut p);
+    assert_eq!(request["method"], "turn/start");
+    assert_eq!(request["params"]["threadId"], "a");
 }

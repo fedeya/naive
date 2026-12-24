@@ -41,6 +41,7 @@ ui:wait(10)
 assert(ui:inspect().notice == "split")
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
+
 -- Wait for a synthetic checkout with a submitted prompt and a separate draft.
 local pending = naive.headless.new({ width = 60, height = 14 })
 pending:lua([[
@@ -105,3 +106,43 @@ click_glyph("Q", '"https://example.org/Q"')
 click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
+
+-- Changing agents keeps the current chat and sends context only on submit.
+local chat = naive.headless.new()
+chat:open("/work/project")
+chat:submit("Review the parser")
+chat:feed("<Esc><leader>ag")
+assert(chat:inspect().notice:find("Wait for the current turn"))
+chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
+chat:lua([[
+  calls = 0
+  local context = naive.sessions.context
+  naive.sessions.context = function(...)
+    calls = calls + 1
+    captured = context(...)
+    return captured
+  end
+]])
+chat:feed("<leader>agclaude<CR>")
+assert(chat:screen():find("Codex → Claude"), chat:screen())
+chat:feed("<leader>agcodex<CR>")
+chat:submit("One more check")
+chat:notify("reply", { session = 1, text = "Parser is ready" })
+chat:feed("<Esc><leader>agclaude<CR>")
+assert(chat:lua("=calls") == "0")
+chat:submit("Continue")
+assert(chat:lua("=calls") == "1")
+assert(chat:lua("=captured"):find("Check unicode 🍊"))
+assert(chat:lua("=captured"):find("Parser is ready"))
+assert(chat:screen():find("Review the parser") and chat:screen():find("Continue"))
+chat:notify("reply", { session = 1, text = "Added parser checks" })
+chat:feed("<Esc><leader>agcodex<CR>")
+assert(chat:screen():find("Claude → Codex · resume"), chat:screen())
+assert(chat:lua("=calls") == "1")
+chat:submit("Review those tests")
+assert(chat:lua("=calls") == "2")
+local delta = chat:lua("=captured")
+assert(delta:find("Added parser checks") and not delta:find("Parser is ready"), delta)
+chat:notify("reply", { session = 1, text = "All green" })
+chat:submit("One more thing")
+assert(chat:lua("=calls") == "2")

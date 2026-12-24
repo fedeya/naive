@@ -412,7 +412,9 @@ impl InMemory {
         self.0.capabilities
     }
 
-    pub fn command(&mut self, action: Action) -> Result<Vec<AgentEvent>> {
+    pub fn command(&mut self, provider: &str, action: Action) -> Result<Vec<AgentEvent>> {
+        // One simulator plays all providers. Each run keeps its own identity.
+        self.0.provider = provider.to_owned();
         Self::events(self.0.command(action)?)
     }
 

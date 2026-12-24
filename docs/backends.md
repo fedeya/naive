@@ -39,6 +39,18 @@ The first argument is a stable ID containing ASCII letters, digits, underscores 
 
 Naive uses the configured default until a turn is acknowledged. SQLite then records the backend ID and its native conversation ID. An unavailable backend produces an error and leaves the draft intact. Changing the default never migrates a linked session.
 
+### Switching agents
+
+Call `naive.sessions.set_backend(name)` between turns. The picker changes the selected provider and restores its options. The last agent to accept a prompt remains `session.conversation_provider` until the next acceptance. A returning provider gets its own most recent native ID. Always verify that ID before sending, and start a fresh thread when it is nil even if the adapter has a cached thread for this session.
+
+The workspace calls `naive.sessions.context(id, from, to, missed, more)` when submitting to a new thread or returning to a different agent. Plugins can replace this callback to supply onboarding notes for new sessions or select messages for handoffs. Return a string to include extra user text, or nil to omit it.
+
+- `from` is the previous agent or nil for a new session. `to` is the selected agent.
+- `missed` counts completed turns since the selected thread last answered. It is nil when starting a fresh thread. `more` indicates older history outside the loaded window.
+- Set `naive.sessions.context_turns` in `init.lua` to control how many recent accepted turns to load at send time. The default is 32. The callback reads `naive.sessions.turns(id)` and checks `turn.accepted` to skip failed sends and the pending prompt.
+
+The default callback includes up to 48,000 bytes of chat, excluding tools and reasoning. Naive frames this text in the user message and removes the frame when reading history. Preserve the complete prompt in `history`. A failed resume before acceptance keeps the draft. While `session.failed_resume` is true, the next explicit send uses a fresh thread.
+
 ## Module contract
 
 Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed.

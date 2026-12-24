@@ -55,6 +55,9 @@
 ---@field root string Path of the project. Sessions in different directories can share it.
 ---@field cwd string Where the agent runs.
 ---@field provider string
+---@field conversation_provider? string Agent that accepted the latest prompt.
+---@field failed_resume boolean A retry will start a fresh thread.
+---@field unseen_turns? integer Turns missed by the selected thread, or nil for a fresh thread.
 ---@field status Naive.Status
 ---@field unread boolean
 ---@field finished boolean
@@ -71,6 +74,7 @@
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
 ---@class Naive.Turn
+---@field accepted boolean The provider acknowledged this prompt.
 ---@field index integer
 ---@field prompt string
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
@@ -119,7 +123,9 @@
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
----@field set_backend fun(name: string) Choose who answers the active session. Only before its first prompt.
+---@field set_backend fun(name: string) Choose who answers the next prompt between turns.
+---@field context_turns integer Number of recent accepted turns to request on handoff.
+---@field context? fun(id: Naive.SessionId, from: string?, to: string, missed: integer?, more: boolean): string? Extra user context when starting or switching threads.
 ---@field focus fun(id: Naive.SessionId)
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.

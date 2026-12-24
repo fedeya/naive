@@ -113,9 +113,12 @@ impl Preview {
                         .show_terminal(spec, placement)
                         .map_err(Error::runtime)?;
                 }
-                Effect::Agent(action) => {
-                    queue.extend(self.backend.command(action)?.into_iter().map(Msg::Agent))
-                }
+                Effect::Agent(action) => queue.extend(
+                    self.backend
+                        .command(self.app.backend(action.session()), action)?
+                        .into_iter()
+                        .map(Msg::Agent),
+                ),
                 Effect::Restart { .. } => return Err(Error::runtime("Cannot restart a preview")),
                 Effect::Quit => {
                     return Err(Error::runtime(

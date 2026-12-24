@@ -24,6 +24,8 @@ end
 ---@param text string
 ---@return string
 local function prompt(text)
+  -- Quoted messages can themselves contain slash command tags.
+  if text:find("^<naive%-context bytes=%d+>") then return text end
   local name = text:match("<command%-name>(.-)</command%-name>")
   if not name then return text end
   local args = text:match("<command%-args>(.-)</command%-args>") or ""

@@ -418,7 +418,13 @@ async fn event_loop(
                     }
                 }
                 // Never block the UI waiting for a full or disconnected transport.
-                if let Err(event) = host.send(app.backend(action.session()), action) {
+                let provider = match &action {
+                    naive_client::Action::LoadHistory { conversation, .. } => {
+                        conversation.provider.clone()
+                    }
+                    _ => app.backend(action.session()).to_owned(),
+                };
+                if let Err(event) = host.send(&provider, action) {
                     msg = Msg::Agent(*event);
                     continue;
                 }

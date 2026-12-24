@@ -389,6 +389,12 @@ impl Runtime {
         }
         let lua = self.lua.clone();
         let hooks = self.hooks.clone();
+        app.context_turns = lua
+            .globals()
+            .get::<Table>("naive")
+            .and_then(|api| api.get::<Table>("sessions"))
+            .and_then(|sessions| sessions.get::<usize>("context_turns"))
+            .unwrap_or_default();
         app.on_enter = Some(Box::new(move |session| {
             session_start(&lua, &hooks, session).map_err(|err| format!("Lua · {err}"))
         }));
@@ -523,6 +529,46 @@ impl Runtime {
         }
         if app.float().is_none() {
             self.float = None;
+        }
+        if let Effect::Agent(naive_client::Action::Submit(submit)) = &mut update.effect
+            && (submit.conversation.is_none()
+                || submit.conversation != app.sessions()[submit.run.session.index()].conversation)
+        {
+            let id = submit.run.session;
+            let from = app.sessions()[id.index()]
+                .conversation
+                .as_ref()
+                .map(|r| r.provider.as_str());
+            let context = lend(&self.lua, &self.lent, app, || {
+                let api: Table = self.lua.globals().get("naive")?;
+                let sessions: Table = api.get("sessions")?;
+                let Some(callback) = sessions.get::<Option<Function>>("context")? else {
+                    return Ok(None);
+                };
+                let session = &app.sessions()[id.index()];
+                callback.call::<Option<String>>((
+                    id.index() + 1,
+                    from,
+                    app.backend(id),
+                    session.unseen_turns(),
+                    session.has_older(),
+                ))
+            });
+            match context {
+                Ok(Some(text)) if !text.is_empty() => submit.attach_context(&text),
+                Ok(_) => {}
+                Err(error) => {
+                    return self.update(
+                        app,
+                        Msg::Agent(naive_client::AgentEvent::Turn {
+                            run: submit.run,
+                            change: naive_client::Change::Finished(naive_client::Outcome::Failed(
+                                format!("Session context · {error}"),
+                            )),
+                        }),
+                    );
+                }
+            }
         }
         update.persist |= previous != version(app);
         update

@@ -115,7 +115,7 @@ function M.delete()
   local session = target()
   if not session or in_progress(session, "deleting") then return end
   local title = conversation.title(session)
-  local kept = session.saved and conversation.agent(session.provider) .. " keeps its own history" or nil
+  local kept = session.saved and "Agents keep their own history" or nil
   if session.cwd ~= session.root then
     kept = (kept and kept .. " · " or "") .. "the worktree stays on disk"
   end

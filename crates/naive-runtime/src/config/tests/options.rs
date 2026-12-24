@@ -278,7 +278,7 @@ fn command_line_completes_settings_and_applies_only_on_enter() {
 }
 
 #[test]
-fn a_new_session_can_use_another_agent_until_its_first_prompt() {
+fn agent_selection_is_locked_during_a_turn() {
     let config = parse(
         r#"
         naive.keymap.set("n", "<leader>ac", function()
@@ -334,7 +334,7 @@ fn a_new_session_can_use_another_agent_until_its_first_prompt() {
     };
     rt.update(&mut app, Msg::Agent(event));
     run(&mut rt, &mut app, agent);
-    assert!(app.float().is_none() && app.notice().unwrap().contains("belongs to Claude"));
+    assert!(app.float().is_none() && app.notice().unwrap().contains("Wait for the current turn"));
     app.dispatch(Command::SetBackend {
         session,
         backend: "codex".into(),

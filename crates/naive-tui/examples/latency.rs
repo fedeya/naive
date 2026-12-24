@@ -85,6 +85,8 @@ impl Bench {
             pending: false,
             title: Some(format!("Conversation number {n}")),
             draft: String::new(),
+            previous_conversations: vec![],
+            provider_options: Default::default(),
             conversation: Some(ConversationRef {
                 provider: "claude".into(),
                 native_id: n.to_string(),

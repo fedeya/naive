@@ -114,3 +114,18 @@ t.it("settles the session under the cursor without moving focus", function(app)
   t.eq(nil, app:dialog())
   t.eq("Move to a session first", app:notice())
 end)
+
+t.describe("Agent handoff", function()
+  t.it("keeps the goal and recent work within the byte limit without splitting Unicode", function()
+    local recent = { { prompt = "Fix parser", items = {
+      { kind = "thinking", text = "private" },
+      { kind = "command", text = "output" },
+      { kind = "prompt", status = "failed", text = "unsent" },
+      { kind = "message", text = ("🍊"):rep(15000) .. "Ready" },
+    } } }
+    local text, clipped = require("naive.conversation").excerpt(recent, 48000)
+    assert(clipped and utf8.len(text) and #text <= 48000)
+    assert(text:find("Fix parser") and text:find("Ready$"))
+    assert(not text:find("private") and not text:find("output") and not text:find("unsent"))
+  end)
+end)
