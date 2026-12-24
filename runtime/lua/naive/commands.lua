@@ -8,13 +8,13 @@ local M = {}
 ---@field current? boolean
 ---@field run? fun() Absent when another argument is needed.
 
----@type {name: string, run: function, desc: string, args: boolean, prompt: boolean}[]
+---@type {name: string, run: function, desc: string, args: boolean|"optional", prompt: boolean}[]
 local commands = {}
 
 ---Register a command independently of its shortcut.
 ---@param name string
 ---@param run function
----@param opts? string|{desc?: string, args?: boolean, prompt?: boolean}
+---@param opts? string|{desc?: string, args?: boolean|"optional", prompt?: boolean}
 function M.add(name, run, opts)
   local desc = opts
   if type(opts) == "table" then desc = opts.desc end
@@ -28,7 +28,7 @@ function M.add(name, run, opts)
   local options = type(opts) == "table" and opts or {}
   commands[#commands + 1] = {
     name = name, run = run, desc = desc or "",
-    args = options.args == true, prompt = options.prompt ~= false,
+    args = options.args or false, prompt = options.prompt ~= false,
   }
 end
 
@@ -89,15 +89,14 @@ function M.complete(text, options, prompt)
     for _, command in ipairs(commands) do
       if prompt and not command.prompt then goto continue end
       if command.args and command.name == name then
-        return { {
-          text = text, label = name, detail = command.desc,
-          run = tail ~= "" and function() command.run(tail) end or nil,
-        } }
+        local run = command.args == "optional" and command.run or nil
+        if tail ~= "" then run = function() command.run(tail) end end
+        return { { text = text, label = name, detail = command.desc, run = run } }
       end
       local hint = naive.keymap.hint(command.run)
       offer(text, {
-        text = command.name .. (command.args and " " or ""), label = command.name,
-        run = not command.args and command.run or nil,
+        text = command.name .. (command.args == true and " " or ""), label = command.name,
+        run = command.args ~= true and command.run or nil,
         detail = command.desc .. (hint and "  " .. hint or ""),
       })
       ::continue::
