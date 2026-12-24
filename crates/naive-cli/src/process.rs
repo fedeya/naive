@@ -152,7 +152,7 @@ async fn execute(
         .args(&spec.argv[1..])
         .current_dir(cwd)
         .envs(spec.env)
-        .stdin(if spec.stdin.is_some() {
+        .stdin(if spec.stdin.is_some() || spec.keep_stdin_open {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -167,11 +167,14 @@ async fn execute(
         .map_err(|e| io::Error::new(e.kind(), format!("{} · {e}", spec.argv[0])))?;
     let mut group = Group(child.id());
 
-    let input = child.stdin.take().zip(spec.stdin);
+    let mut input = child.stdin.take();
     let write = async {
-        if let Some((mut pipe, text)) = input {
+        if let (Some(pipe), Some(text)) = (&mut input, spec.stdin) {
             // The process may exit without reading everything.
             let _ = pipe.write_all(text.as_bytes()).await;
+        }
+        if !spec.keep_stdin_open {
+            input.take();
         }
         Ok(())
     };
@@ -335,6 +338,7 @@ printf '%s\n' "$@"
             cwd: None,
             env: vec![],
             stdin: None,
+            keep_stdin_open: false,
             timeout: None,
             stream_stdout: false,
             stream_stderr: false,
@@ -369,6 +373,26 @@ printf '%s\n' "$@"
         spec.argv = vec!["naive-missing-program".into()];
         let (_, result) = finish(&mut processes, spec).await;
         assert!(result.error.unwrap().contains("naive-missing-program"));
+    }
+
+    #[tokio::test]
+    async fn keep_stdin_open_allows_a_reply_before_eof() {
+        let mut processes = Processes::new();
+        let mut spec = shell("read request; echo \"$request\"; read more || echo eof");
+        spec.stdin = Some("probe\n".into());
+        spec.keep_stdin_open = true;
+        spec.stream_stdout = true;
+        spec.timeout = Some(Duration::from_secs(5));
+        processes.apply(ProcessRequest::Start(1, spec), Path::new("/"));
+        let (_, ProcessEvent::Output(_, lines)) = processes.next().await else {
+            panic!()
+        };
+        assert_eq!(lines, ["probe"]);
+        processes.apply(ProcessRequest::Kill(1), Path::new("/"));
+        let (_, ProcessEvent::Exited(result)) = processes.next().await else {
+            panic!()
+        };
+        assert_eq!(result.signal, Some(15));
     }
 
     #[tokio::test]

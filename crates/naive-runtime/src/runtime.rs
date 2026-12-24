@@ -97,6 +97,7 @@ impl Runtime {
             })?,
         )?;
         api.set("str", strings)?;
+        api.set("json", naive_backend::json_api(&lua)?)?;
         api.set(
             "traceback",
             lua.create_function(|lua, message: String| lua.traceback(Some(&message), 1))?,
@@ -1136,6 +1137,9 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         cwd: spec.get("cwd")?,
         env: env.unwrap_or_default().into_iter().collect(),
         stdin: spec.get("stdin")?,
+        keep_stdin_open: spec
+            .get::<Option<bool>>("keep_stdin_open")?
+            .unwrap_or(false),
         timeout: spec
             .get::<Option<u64>>("timeout")?
             .map(Duration::from_millis),

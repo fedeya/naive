@@ -9,6 +9,8 @@ pub struct ProcessSpec {
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
     pub stdin: Option<String>,
+    /// Hold the pipe open for servers that shut down on EOF.
+    pub keep_stdin_open: bool,
     pub timeout: Option<Duration>,
     /// Report lines as they arrive instead of collecting them.
     pub stream_stdout: bool,

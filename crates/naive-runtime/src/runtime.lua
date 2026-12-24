@@ -120,7 +120,7 @@ local function start(command, opts, on_exit)
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
-    env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
+    env = opts.env, stdin = opts.stdin, keep_stdin_open = opts.keep_stdin_open, timeout = opts.timeout,
     on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })

@@ -1,0 +1,235 @@
+-- Read each CLI's account independently, without starting a conversation.
+local ui = require("naive.ui")
+local json = naive.json
+
+local function window(minutes, fallback)
+  if type(minutes) ~= "number" then return fallback end
+  if minutes == 10080 then return "Weekly" end
+  if minutes % 1440 == 0 then return (minutes // 1440) .. "d" end
+  if minutes % 60 == 0 then return (minutes // 60) .. "h" end
+  return minutes .. "m"
+end
+
+local function codex(result)
+  local rows = {}
+  local function add(limits, prefix)
+    for _, key in ipairs({ "primary", "secondary" }) do
+      local limit = limits[key]
+      if type(limit) == "table" and type(limit.usedPercent) == "number" then
+        local label = window(limit.windowDurationMins, key)
+        rows[#rows + 1] = { label = prefix .. label, percent = limit.usedPercent, reset = limit.resetsAt }
+      end
+    end
+  end
+  local main = result.rateLimits
+  local main_id
+  if type(main) == "table" then
+    add(main, "")
+    if #rows > 0 then main_id = type(main.limitId) == "string" and main.limitId or "codex" end
+  end
+  local by_id = result.rateLimitsByLimitId
+  if type(by_id) == "table" then
+    local ids = {}
+    for id in pairs(by_id) do
+      if id ~= main_id then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+      local limits = by_id[id]
+      add(limits, (type(limits.limitName) == "string" and limits.limitName or id) .. " ")
+    end
+  end
+  return rows
+end
+
+-- Claude sends ISO 8601 timestamps. Interpret the date in UTC before
+-- applying the explicit zone offset. os.time alone assumes local time.
+local function timestamp(value)
+  if type(value) ~= "string" then return end
+  local y, m, d, h, min, sec, zone = value:match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)[%.%d]*(.*)$")
+  if not y then return end
+  local sign, hours, minutes = zone:match("^([+-])(%d%d):?(%d%d)$")
+  if zone ~= "Z" and not sign then return end
+  local offset = sign and (hours * 60 + minutes) * 60 * (sign == "-" and -1 or 1) or 0
+  local local_time = os.time { year = y, month = m, day = d, hour = h, min = min, sec = sec }
+  local utc = os.date("!*t", local_time)
+  utc.isdst = nil
+  return local_time + os.difftime(local_time, os.time(utc)) - offset
+end
+
+local function claude(result)
+  local rows, limits = {}, result.rate_limits
+  if type(limits) ~= "table" then return rows end
+  local function add(label, limit)
+    if type(limit) == "table" and type(limit.utilization) == "number" then
+      rows[#rows + 1] = { label = label, percent = limit.utilization, reset = timestamp(limit.resets_at) }
+    end
+  end
+  add("5h", limits.five_hour)
+  add("Weekly", limits.seven_day)
+  add("Weekly Opus", limits.seven_day_opus)
+  add("Weekly Sonnet", limits.seven_day_sonnet)
+  if type(limits.model_scoped) == "table" then
+    for _, limit in ipairs(limits.model_scoped) do
+      if type(limit.display_name) == "string" then add("Weekly " .. limit.display_name, limit) end
+    end
+  end
+  return rows
+end
+
+local function opencode(result)
+  local tokens = result.tokens
+  if type(tokens) ~= "table" then return {} end
+  local cache = tokens.cache or {}
+  local count = tokens.input + tokens.output + (tokens.reasoning or 0) + (cache.read or 0) + (cache.write or 0)
+  local text = ("%d tokens"):format(count)
+  if type(result.cost) == "number" then text = text .. ("   $%.2f"):format(result.cost) end
+  return { { text = text } }
+end
+
+local providers = {
+  {
+    name = "Codex", command = { "codex", "app-server" },
+    -- App Server shuts down on EOF, even with a request in flight.
+    keep_stdin_open = true,
+    stdin = [[{"method":"initialize","id":1,"params":{"clientInfo":{"name":"naive","version":"1"}}}
+{"method":"initialized","params":{}}
+{"method":"account/rateLimits/read","id":2}
+]],
+    parse = function(message)
+      if message.id == 2 then
+        if type(message.result) ~= "table" then return {} end
+        return codex(message.result)
+      end
+    end,
+  },
+  {
+    name = "Claude Code",
+    command = {
+      "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "user",
+      "--settings", '{"disableAllHooks":true}',
+    },
+    stdin = [[{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}
+{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage"}}
+]],
+    parse = function(message)
+      local reply = message.response
+      if message.type == "control_response" and reply.request_id == "usage" then
+        if type(reply.response) ~= "table" then return {} end
+        return claude(reply.response)
+      end
+    end,
+  },
+  {
+    name = "OpenCode", detail = "Today · local",
+    command = { "opencode", "stats", "--days", "0", "--cost", "--json" },
+    parse = opencode,
+  },
+}
+
+local function fetch(provider)
+  local state = { status = "Loading…" }
+  local function receive(message)
+    if state.rows or type(message) ~= "table" then return end
+    local ok, rows = pcall(provider.parse, message)
+    if ok and rows then
+      state.rows = rows
+      state.status = #rows == 0 and "No limits reported" or nil
+      if provider.keep_stdin_open and state.process then state.process:kill() end
+    end
+  end
+  local opts = {
+    cwd = os.getenv("HOME"), timeout = 12000,
+    stdin = provider.stdin, keep_stdin_open = provider.keep_stdin_open,
+  }
+  if provider.stdin then
+    opts.on_stdout = function(lines)
+      for _, line in ipairs(lines) do receive(json.decode(line)) end
+    end
+  end
+  state.process = naive.system(provider.command, opts, function(result)
+    state.process = nil
+    if not provider.stdin and result.code == 0 then receive(json.decode(result.stdout)) end
+    if not state.rows then state.status = "Unavailable · check CLI and sign-in" end
+  end)
+  return state
+end
+
+local function meter(row, width)
+  local percent = math.max(0, math.min(100, row.percent))
+  local color = percent >= 100 and "removed" or percent >= 80 and "warning" or "accent"
+  local column = math.max(8, math.min(18, width - 30))
+  local label = naive.str.truncate(row.label, column - 1)
+  local line = { ui.span("  " .. label .. (" "):rep(column - naive.str.width(label))) }
+  local size = math.min(16, width - 52)
+  if size >= 4 then
+    local filled = math.floor(size * percent / 100 + 0.5)
+    line[#line + 1] = ui.span(("━"):rep(filled), color)
+    line[#line + 1] = ui.span(("─"):rep(size - filled), "line")
+  end
+  line[#line + 1] = ui.span((" %3.0f%% used"):format(percent), color, true)
+  if type(row.reset) == "number" then
+    local prefix = width >= 52 and "   Resets " or "  ↻ "
+    line[#line + 1] = ui.span(prefix .. os.date("%a %H:%M", row.reset), "muted")
+  end
+  return line
+end
+
+return function()
+  local states, offset, last = {}, 0, 0
+  local function stop()
+    for _, state in ipairs(states) do
+      if state.process then state.process:kill() end
+    end
+  end
+  local function refresh()
+    stop()
+    offset = 0
+    for i, provider in ipairs(providers) do states[i] = fetch(provider) end
+  end
+  local function close() stop() ui.close() end
+  local function move(step) offset = math.max(0, math.min(last, offset + step)) end
+  local function down() move(1) end
+  local function up() move(-1) end
+  refresh()
+  ui.float {
+    mode = "normal", on_close = stop,
+    keys = { n = {
+      q = close, ["<Esc>"] = close, r = refresh,
+      j = down, k = up, ["<Down>"] = down, ["<Up>"] = up,
+    } },
+    render = function(ctx)
+      local width = math.min(68, ctx.width)
+      local lines = {}
+      for i, provider in ipairs(providers) do
+        if i > 1 then lines[#lines + 1] = {} end
+        lines[#lines + 1] = {
+          ui.span("  " .. provider.name, "info", true),
+          ui.span("   " .. (provider.detail or "Account limits"), "muted"),
+        }
+        local state = states[i]
+        if state.status then lines[#lines + 1] = { ui.span("  " .. state.status, "muted") } end
+        for _, row in ipairs(state.rows or {}) do
+          lines[#lines + 1] = row.text and { ui.span("  " .. row.text) } or meter(row, width)
+        end
+      end
+      local rows = 0
+      for _, line in ipairs(lines) do
+        local length = 0
+        for _, span in ipairs(line) do length = length + naive.str.width(span.text) end
+        rows = rows + math.max(1, math.ceil(length / math.max(1, width - 2)))
+      end
+      local height = math.min(ctx.height, rows + 2)
+      last = rows + 2 - height
+      return {
+        width = width, height = height,
+        view = ui.frame {
+          ui.text(lines, { wrap = true, offset = math.min(offset, last), on_scroll = move }),
+          title = " Agent usage ", style = "accent",
+          footer = " Esc close   r refresh " .. (last > 0 and "  j/k scroll " or ""),
+        },
+      }
+    end,
+  }
+end

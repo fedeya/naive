@@ -35,7 +35,7 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
         naive.keymap.set("n", "P", function()
           local lines, process = {}, nil
           process = naive.system({ "make", "all" }, {
-            cwd = "~/app", env = { CI = "1" }, stdin = "y", timeout = 1500,
+            cwd = "~/app", env = { CI = "1" }, stdin = "y", keep_stdin_open = true, timeout = 1500,
             on_stdout = function(more)
               for _, line in ipairs(more) do lines[#lines + 1] = line end
             end,
@@ -58,6 +58,7 @@ fn a_dialog_can_follow_a_process_and_stop_it() {
     assert_eq!(spec.cwd.as_deref(), Some(Path::new("~/app")));
     assert_eq!(spec.env, [("CI".into(), "1".into())]);
     assert_eq!(spec.stdin.as_deref(), Some("y"));
+    assert!(spec.keep_stdin_open);
     assert_eq!(spec.timeout.unwrap().as_millis(), 1500);
     assert!(spec.stream_stdout && !spec.stream_stderr);
 

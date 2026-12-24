@@ -226,6 +226,7 @@
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin? string
+---@field keep_stdin_open? boolean Keep the input pipe open after writing stdin.
 ---@field timeout? integer Milliseconds.
 ---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
@@ -293,6 +294,7 @@
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field str Naive.Strings
+---@field json Naive.Json
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.

@@ -75,6 +75,7 @@ impl Runtime {
                 cwd: Some(app.sessions()[id.index()].directory.clone()),
                 env: vec![],
                 stdin: None,
+                keep_stdin_open: false,
                 timeout: Some(std::time::Duration::from_secs(25)),
                 stream_stdout: false,
                 stream_stderr: false,
