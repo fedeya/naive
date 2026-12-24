@@ -53,7 +53,7 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
 
 pub const DEFAULT_LEADER: char = ' ';
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Keys {
     Text(String),
     Ctrl(char),
@@ -68,6 +68,7 @@ impl Keys {
     }
 }
 
+#[derive(Clone)]
 struct Mapping {
     keys: Keys,
     hint: String,
@@ -81,6 +82,7 @@ pub enum InsertAction {
     Run(Binding),
 }
 
+#[derive(Clone)]
 pub struct Keymap {
     pub insert_timeout: std::time::Duration,
     insert: Vec<(String, InsertAction)>,
@@ -247,6 +249,19 @@ impl Keymap {
             .iter()
             .find(|m| m.keys == Keys::Ctrl(ch))
             .map(|m| m.action)
+    }
+
+    /// Callbacks still reachable from either input mode after remapping.
+    pub fn callback_ids(&self) -> impl Iterator<Item = usize> + '_ {
+        let normal = self.bindings.iter().map(|mapping| mapping.action);
+        let insert = self.insert.iter().filter_map(|(_, action)| match action {
+            InsertAction::Run(binding) => Some(*binding),
+            InsertAction::Escape => None,
+        });
+        normal.chain(insert).filter_map(|binding| match binding {
+            Binding::Callback(id) => Some(id),
+            _ => None,
+        })
     }
 
     pub fn hints(&self) -> impl Iterator<Item = (Binding, &str)> {

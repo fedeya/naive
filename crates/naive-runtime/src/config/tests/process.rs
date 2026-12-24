@@ -178,6 +178,7 @@ fn sequential_actions_resume_with_fresh_state_after_sleep_and_process_exit() {
         naive.keymap.set("n", "P", function()
           naive.sleep(0)
           local first = naive.system({ "first" })
+          naive.keymap.set("n", "<C-e>", function() naive.notify(first.stdout) end)
           local second = naive.system({ "second", first.stdout })
           naive.notify(second.error)
         end)"#,
@@ -189,6 +190,7 @@ fn sequential_actions_resume_with_fresh_state_after_sleep_and_process_exit() {
     assert!(!runtime.keep_alive());
     let first = start(&mut runtime);
     assert_eq!(first.len(), 1);
+    assert_eq!(app.keymap.control('e'), None);
     app.open("/different".into());
     runtime.update(&mut app, exit(first[0].0, "argument", None));
     let second = start(&mut runtime);
@@ -196,6 +198,11 @@ fn sequential_actions_resume_with_fresh_state_after_sleep_and_process_exit() {
     assert_eq!(second[0].1.cwd.as_deref(), Some(Path::new("/different")));
     runtime.update(&mut app, exit(second[0].0, "", Some("timed out")));
     assert_eq!(app.notice(), Some("timed out"));
+    let Some(Binding::Callback(id)) = app.keymap.control('e') else {
+        panic!("missing shortcut after resume")
+    };
+    run(&mut runtime, &mut app, Command::Callback(id));
+    assert_eq!(app.notice(), Some("argument"));
 }
 
 #[test]
@@ -281,4 +288,28 @@ fn discovery_and_history_can_be_awaited_from_an_action() {
     discovered(&mut runtime, &mut app, 1, "/frequent\n", &[]);
     discovered(&mut runtime, &mut app, 2, "", &["/root"]);
     assert_eq!(app.notice(), Some("/frequent/root"));
+}
+
+#[test]
+fn process_completion_can_install_a_shortcut() {
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.system({ "git", "status" }, {}, function(result)
+            if result.code == 0 then
+              naive.keymap.set("n", "<C-e>", function() naive.notify("Loaded") end)
+            end
+          end)
+        end)
+        "#,
+    );
+    run(&mut runtime, &mut app, key);
+    let id = start(&mut runtime)[0].0;
+    assert_eq!(app.keymap.control('e'), None);
+    runtime.update(&mut app, exit(id, "", None));
+    let Some(Binding::Callback(id)) = app.keymap.control('e') else {
+        panic!("missing shortcut")
+    };
+    run(&mut runtime, &mut app, Command::Callback(id));
+    assert_eq!(app.notice(), Some("Loaded"));
 }

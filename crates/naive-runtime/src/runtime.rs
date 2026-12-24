@@ -7,12 +7,12 @@ use std::{
 
 use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
-use mlua::{Function, IntoLuaMulti, Lua, Table};
+use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
-    App, Binding, Command, Effect, FloatAction, History, InputBuffer, ItemId, LiveTerminal, Msg,
-    OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec, ResourceId,
-    Response, SessionId, SetupEvent, Stream, TerminalPlacement, TerminalSplit, UiEvent, Update,
-    WindowAction, project_name,
+    App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
+    LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessRequest, ProcessSpec,
+    ResourceId, Response, SessionId, SetupEvent, Stream, TerminalPlacement, TerminalSplit, UiEvent,
+    Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -36,14 +36,15 @@ pub struct Runtime {
     pub(crate) theme: std::rc::Rc<naive_ui::Theme>,
     pub(crate) lua: Lua,
     pub(crate) scene: Scene,
-    /// Functions that read the sessions. Empty outside a call.
+    /// Private host state shared with the Lua runtime.
     pub(crate) lent: Table,
     run: Function,
     finished: Function,
     hooks: Table,
     pickers: Table,
     checkouts: Table,
-    callbacks: Vec<Function>,
+    callbacks: HashMap<usize, Function>,
+    next_callback: usize,
     pub(crate) float: Option<FloatSpec>,
     discovery: Option<Function>,
     processes: HashMap<u64, ProcessCallbacks>,
@@ -251,7 +252,8 @@ impl Runtime {
             hooks,
             pickers,
             checkouts,
-            callbacks: vec![],
+            callbacks: HashMap::new(),
+            next_callback: 0,
             float: None,
             discovery: None,
             processes: HashMap::new(),
@@ -282,41 +284,73 @@ impl Runtime {
         std::mem::take(&mut self.requested)
     }
 
-    pub fn binding(&mut self, function: Function) -> mlua::Result<Binding> {
-        // Preserve hints and the shared mouse/startup actions for the stock functions.
-        if function == self.pickers.get::<Function>("projects")? {
-            return Ok(Binding::Pick);
+    /// Validate the whole batch before replacing the live bindings and hints.
+    pub(crate) fn apply_keymaps(&mut self, map: &mut Keymap, edits: Table) -> mlua::Result<()> {
+        let mut updated = map.clone();
+        let mut added = HashMap::new();
+        let projects = self.pickers.get::<Function>("projects")?;
+        let new_session = self.pickers.get::<Function>("new_session")?;
+        for edit in edits.sequence_values::<Table>() {
+            let edit = edit?;
+            let keys = edit.get::<String>(1)?;
+            let insert = edit.get::<String>("mode")? == "i";
+            match edit.get::<Value>(2)? {
+                Value::Function(callback) => {
+                    // Stock pickers share their actions with mouse and startup events.
+                    let binding = if callback == projects {
+                        Binding::Pick
+                    } else if callback == new_session {
+                        Binding::NewSession
+                    } else {
+                        let id = self.next_callback + added.len();
+                        added.insert(id, callback);
+                        Binding::Callback(id)
+                    };
+                    if insert {
+                        updated.set_insert(&keys, Some(InsertAction::Run(binding)))
+                    } else {
+                        updated.set_binding(&keys, Some(binding))
+                    }
+                }
+                Value::String(_) if insert => updated.set_insert(&keys, Some(InsertAction::Escape)),
+                Value::Nil if insert => updated.set_insert(&keys, None),
+                Value::String(command) => updated.set(&keys, Some(&command.to_str()?)),
+                _ => updated.set(&keys, None),
+            }
+            .map_err(mlua::Error::runtime)?;
+            if !insert && let Some(desc) = edit.get::<Option<String>>(3)? {
+                updated.describe(&keys, desc);
+            }
         }
-        if function == self.pickers.get::<Function>("new_session")? {
-            return Ok(Binding::NewSession);
-        }
-        let id = self.callbacks.len();
-        self.callbacks.push(function);
-        Ok(Binding::Callback(id))
-    }
 
-    // Resolve function identities only after remaps, deletions and leader expansion.
-    pub(crate) fn install_hints(&self, map: &naive_client::Keymap) -> mlua::Result<()> {
+        // Keep only reachable closures. Never reuse an ID from a queued input event.
+        let mut callbacks = HashMap::new();
+        for id in updated.callback_ids() {
+            let function = self
+                .callbacks
+                .get(&id)
+                .or_else(|| added.get(&id))
+                .ok_or_else(|| mlua::Error::runtime("Unknown callback"))?;
+            callbacks.insert(id, function.clone());
+        }
         let hints = self.lua.create_table()?;
-        for (binding, hint) in map.hints() {
-            let function: Function = match binding {
-                Binding::NewSession => self.pickers.get("new_session")?,
-                Binding::Pick => self.pickers.get("projects")?,
-                Binding::Callback(id) => self.callbacks[id].clone(),
+        for (binding, hint) in updated.hints() {
+            let function = match binding {
+                Binding::NewSession => &new_session,
+                Binding::Pick => &projects,
+                Binding::Callback(id) => &callbacks[&id],
                 _ => continue,
             };
             hints.set(function, hint)?;
         }
-        for (name, hint) in map.command_hints() {
+        for (name, hint) in updated.command_hints() {
             hints.set(name, hint)?;
         }
-        let api: Table = self.lua.globals().get("naive")?;
-        api.get::<Table>("keymap")?.set(
-            "hint",
-            self.lua.create_function(move |_, action: mlua::Value| {
-                hints.get::<Option<String>>(action)
-            })?,
-        )
+        self.lent.set("hints", hints)?;
+        self.next_callback += added.len();
+        self.callbacks = callbacks;
+        *map = updated;
+        Ok(())
     }
 
     /// External callers need the result of a resize or zoom to decide whether
@@ -383,10 +417,11 @@ impl Runtime {
                 "#,
             )
             .call((module, method, argument, &output))?;
-        let id = self.callbacks.len();
-        self.callbacks.push(action);
+        let id = self.next_callback;
+        self.next_callback += 1;
+        self.callbacks.insert(id, action);
         let update = self.update(app, Msg::Command(Command::Callback(id)));
-        self.callbacks.pop();
+        self.callbacks.remove(&id);
         let value = output.get::<Option<String>>("value")?.ok_or_else(|| {
             mlua::Error::runtime(
                 app.notice()
@@ -550,7 +585,7 @@ impl Runtime {
             UiEvent::Callback(id) => {
                 let callback = self
                     .callbacks
-                    .get(id)
+                    .get(&id)
                     .cloned()
                     .ok_or_else(|| mlua::Error::runtime("Unknown callback"))?;
                 self.call(app, callback, ())
@@ -705,6 +740,10 @@ impl Runtime {
             .map(|id| session_id(app, id))
             .collect::<mlua::Result<Vec<_>>>()?;
         let focus = focus.map(|id| session_id(app, id)).transpose()?;
+        if let Some(edits) = pending.get::<Option<Table>>("edits")? {
+            self.apply_keymaps(&mut app.keymap, edits)?;
+            self.scene.refresh();
+        }
         let mut acted = true;
         if pending.contains_key("close")? {
             app.close_float();
