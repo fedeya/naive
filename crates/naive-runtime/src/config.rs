@@ -5,8 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mlua::{Function, Lua, Table, Value, chunk::ChunkMode};
-use naive_client::{DEFAULT_LEADER, InsertAction, Keymap, Panels};
+use mlua::{Function, Lua, Table, chunk::ChunkMode};
+use naive_client::{DEFAULT_LEADER, Keymap, Panels};
 use naive_ui::Appearance;
 
 mod theme;
@@ -103,7 +103,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         .exec()?;
     runtime.theme = theme::parse(&lua)?.into();
     let panels = lua.remove_app_data::<Panels>().unwrap();
-    let edits: Table = finish.call(())?;
+    let edits: Table = finish.call(&runtime.lent)?;
     let value = settings.get::<String>("mapleader")?;
     let mut chars = value.chars();
     let Some(leader) = chars
@@ -133,31 +133,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
     };
     map.insert_timeout =
         std::time::Duration::from_millis(settings.get::<u32>("insert_timeout")?.into());
-    for edit in edits.sequence_values::<Table>() {
-        let edit = edit?;
-        let keys = edit.get::<String>(1)?;
-        let command = edit.get::<Value>(2)?;
-        if edit.get::<String>("mode")? == "i" {
-            let action = match command {
-                Value::Function(callback) => Some(InsertAction::Run(runtime.binding(callback)?)),
-                Value::String(_) => Some(InsertAction::Escape),
-                _ => None,
-            };
-            map.set_insert(&keys, action)
-                .map_err(mlua::Error::runtime)?;
-            continue;
-        }
-        match command {
-            Value::Function(callback) => map.set_binding(&keys, Some(runtime.binding(callback)?)),
-            Value::String(command) => map.set(&keys, Some(&command.to_str()?)),
-            _ => map.set(&keys, None),
-        }
-        .map_err(mlua::Error::runtime)?;
-        if let Some(desc) = edit.get::<Option<String>>(3)? {
-            map.describe(&keys, desc);
-        }
-    }
-    runtime.install_hints(&map)?;
+    runtime.apply_keymaps(&mut map, edits)?;
     let title_model = settings.get::<Option<String>>("title_model")?;
     if title_model.as_ref().is_some_and(|m| {
         m.is_empty() || m.starts_with('-') || m.chars().any(|c| c.is_whitespace() || c.is_control())
