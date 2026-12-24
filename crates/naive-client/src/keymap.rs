@@ -54,6 +54,20 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("<leader><leader>", "sessions.alternate", Binding::Alternate),
 ];
 
+impl Binding {
+    pub fn named(name: &str) -> Result<Self, String> {
+        match name {
+            "projects.pick" => Ok(Self::Pick),
+            "sessions.new" => Ok(Self::NewSession),
+            _ => DEFAULTS
+                .iter()
+                .find(|(_, cmd, _)| *cmd == name)
+                .map(|entry| entry.2)
+                .ok_or_else(|| format!("Unknown command · {name}")),
+        }
+    }
+}
+
 pub const DEFAULT_LEADER: char = ' ';
 
 #[derive(Clone, PartialEq)]
@@ -102,6 +116,7 @@ pub struct Keymap {
     insert: Vec<(String, InsertAction)>,
     /// Control chord that starts a global sequence in any input mode.
     pub prefix: Option<char>,
+    terminal: std::collections::HashMap<char, Binding>,
     leader: char,
     bindings: Vec<Mapping>,
 }
@@ -121,6 +136,7 @@ impl Keymap {
             insert_timeout: std::time::Duration::from_millis(Self::DEFAULT_INSERT_TIMEOUT_MS),
             insert: Vec::new(),
             prefix: Some('a'),
+            terminal: Default::default(),
             leader,
             bindings: Vec::new(),
         };
@@ -180,18 +196,7 @@ impl Keymap {
     }
 
     pub fn set(&mut self, keys: &str, command: Option<&str>) -> Result<(), String> {
-        let action = match command {
-            Some("projects.pick") => Some(Binding::Pick),
-            Some("sessions.new") => Some(Binding::NewSession),
-            Some(name) => Some(
-                DEFAULTS
-                    .iter()
-                    .find(|(_, cmd, _)| *cmd == name)
-                    .ok_or_else(|| format!("Unknown command · {name}"))?
-                    .2,
-            ),
-            None => None,
-        };
+        let action = command.map(Binding::named).transpose()?;
         self.set_binding(keys, action)
     }
 
@@ -219,6 +224,21 @@ impl Keymap {
             self.bindings.retain(|m| m.keys != expanded);
         }
         Ok(())
+    }
+
+    pub fn set_terminal(&mut self, keys: &str, action: Option<Binding>) -> Result<(), String> {
+        let ch =
+            Self::control_chord(keys).ok_or("Terminal mappings require a single Ctrl chord")?;
+        if let Some(action) = action {
+            self.terminal.insert(ch, action);
+        } else {
+            self.terminal.remove(&ch);
+        }
+        Ok(())
+    }
+
+    pub fn terminal_control(&self, ch: char) -> Option<Binding> {
+        self.terminal.get(&ch).copied()
     }
 
     pub fn set_insert(&mut self, keys: &str, action: Option<InsertAction>) -> Result<(), String> {
@@ -283,17 +303,20 @@ impl Keymap {
             .map(|m| m.action)
     }
 
-    /// Callbacks still reachable from either input mode after remapping.
+    /// Callbacks still reachable from any input mode after remapping.
     pub fn callback_ids(&self) -> impl Iterator<Item = usize> + '_ {
         let normal = self.bindings.iter().map(|mapping| mapping.action);
         let insert = self.insert.iter().filter_map(|(_, action)| match action {
             InsertAction::Run(binding) => Some(*binding),
             InsertAction::Escape => None,
         });
-        normal.chain(insert).filter_map(|binding| match binding {
-            Binding::Callback(id) => Some(id),
-            _ => None,
-        })
+        normal
+            .chain(insert)
+            .chain(self.terminal.values().copied())
+            .filter_map(|binding| match binding {
+                Binding::Callback(id) => Some(id),
+                _ => None,
+            })
     }
 
     pub fn hints(&self) -> impl Iterator<Item = (Binding, &str)> {
