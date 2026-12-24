@@ -1,0 +1,9 @@
+#!/bin/sh
+# Run the actual terminal smoke test, or drive the native in-memory preview.
+set -eu
+cd "$(dirname "$0")/.."
+if [ "${1-}" = smoke ]; then
+    exec python3 scripts/preview-smoke.py "$(scripts/build-dev)"
+fi
+if [ "$#" -eq 0 ]; then set -- screen; fi
+exec scripts/dev dev "$@"

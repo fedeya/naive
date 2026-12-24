@@ -109,6 +109,33 @@ impl Drop for Group {
     }
 }
 
+/// A registered tool runs away from the workspace thread. Closing the MCP
+/// request drops the execution future and terminates its process group.
+#[cfg(unix)]
+pub async fn tool(
+    spec: ProcessSpec,
+    mut reply: oneshot::Sender<Result<serde_json::Value, String>>,
+) {
+    let (_keep, stop) = oneshot::channel();
+    let (events, _) = mpsc::channel(1);
+    let result = tokio::select! {
+        _ = reply.closed() => return,
+        result = execute(0, spec, PathBuf::from("."), &events, stop) => result,
+    };
+    let _ = reply.send(match result {
+        Err(err) => Err(err.to_string()),
+        Ok(ProcessResult {
+            error: Some(reason),
+            ..
+        }) => Err(reason),
+        Ok(result) if result.code == Some(0) => Ok(result.stdout.into()),
+        Ok(result) => Err(format!(
+            "Tool exited with {:?} · {}",
+            result.code, result.stderr
+        )),
+    });
+}
+
 async fn execute(
     id: u64,
     spec: ProcessSpec,
@@ -254,6 +281,53 @@ async fn read(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tool_program_uses_the_calling_checkout_and_literal_arguments() {
+        use naive_client::{App, Command};
+        use naive_runtime::{ToolReply, config::Source};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let config = root.join("init.lua");
+        fs::write(&config, format!("require('naive.dev').setup({root:?})")).unwrap();
+        let mut runtime = Source::Explicit(config).load().unwrap().runtime;
+        let mut app = App::default();
+        app.open(root.clone());
+        let session = app.current().unwrap().id;
+        app.dispatch(Command::SetDraft {
+            session,
+            text: "preview".into(),
+        });
+        app.dispatch(Command::Submit);
+        app.open("/another".into());
+        let (tools, _) = runtime.agent_config(&app, session).unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "dev_type"));
+        let path = root.join("scripts/preview");
+        fs::create_dir(root.join("scripts")).unwrap();
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+test -f init.lua || exit 1
+printf '%s\n' "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let args = serde_json::json!({"text":"--config=$(pwd)"});
+        let ToolReply::Program(spec) = runtime
+            .call_tool(&mut app, session, "dev_type", args)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let (reply, result) = oneshot::channel();
+        tool(spec, reply).await;
+        assert_eq!(
+            result.await.unwrap().unwrap(),
+            "type\n--\n--config=$(pwd)\n"
+        );
+    }
 
     fn shell(script: &str) -> ProcessSpec {
         ProcessSpec {

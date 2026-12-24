@@ -350,6 +350,21 @@ Use `t.eq(expected, actual)` for scalars and plain tables. Unit tests can omit t
 
 Use [the test API](runtime/tests/test.lua) to inspect panes, key previews and dialogs. [Picker tests](runtime/tests/picker_spec.lua) show how to filter results, select rows and verify callbacks. Keep tests of native effects, worker events and persistence in Rust.
 
+### Preview the interface without a terminal
+
+From a checkout with Python 3 and Cargo, run these commands to review the same scene before and after an edit.
+
+```sh
+scripts/preview replay examples/preview.json
+scripts/preview keys '<leader>s'
+scripts/preview resize 80x24
+scripts/preview inspect
+scripts/preview reload
+scripts/preview screen --svg > /tmp/naive-preview.svg
+```
+
+The [preview guide](docs/preview.md) covers simulated providers, recording a regression, the interactive viewer and the optional development tools for agents. Run `scripts/preview smoke` for a separate check with a real PTY in a private tmux server.
+
 ### Try a worktree inside Naive
 
 Run `scripts/dev` from any worktree to build it and open the result. It also works in a terminal inside Naive, so you can try a branch without leaving your usual workspace. `F12` returns to the outer Naive. Every other key except `Ctrl-\` then `Ctrl-n` reaches the one you are trying.

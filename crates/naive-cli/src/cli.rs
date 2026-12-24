@@ -37,6 +37,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Drive an isolated, replayable workspace without a terminal or providers.
+    #[command(subcommand)]
+    Dev(crate::dev::Command),
     /// Open the workspace on another computer over SSH.
     ///
     /// Naive runs on the host, where --clean and --config select the
@@ -114,6 +117,7 @@ pub fn run() -> io::Result<()> {
     match args.command {
         #[cfg(unix)]
         Some(Command::Mcp) => naive_mcp::proxy(),
+        Some(Command::Dev(cmd)) => crate::dev::run(source, cmd),
         Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
         #[cfg(unix)]
         Some(Command::Stop { force }) => {

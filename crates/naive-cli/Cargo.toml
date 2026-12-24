@@ -23,6 +23,7 @@ which.workspace = true
 tempfile.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
+unicode-width.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

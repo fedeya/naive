@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Share Cargo dependencies, then pin this worktree's executable before unlocking."""
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+
+
+def git_dir(flag):
+    return Path(subprocess.check_output(
+        ["git", "rev-parse", "--path-format=absolute", flag], cwd=root, text=True
+    ).strip())
+
+
+target = Path(os.environ.get("CARGO_TARGET_DIR") or git_dir("--git-common-dir") / "naive-target").resolve()
+target.mkdir(parents=True, exist_ok=True)
+private = git_dir("--git-dir") / "naive-dev"
+private.mkdir(mode=0o700, exist_ok=True)
+binary = private / "naive"
+with (target / "naive-build.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    # Cargo includes the workspace wrapper path in *local* crate hashes. This
+    # prevents reusing another checkout's Rust code even with older mtimes.
+    wrapper = private / "rustc"
+    if not wrapper.exists():
+        wrapper.write_text('#!/bin/sh\nexec "$@"\n')
+        wrapper.chmod(0o700)
+    subprocess.run(["cargo", "build", "--locked", "--quiet", "--features",
+                    "naive-runtime/live-lua", "--target-dir", target, "--bin", "naive"],
+                   cwd=root, check=True, env=dict(os.environ, RUSTC_WORKSPACE_WRAPPER=str(wrapper)))
+    built = target / "debug/naive"
+    if not binary.exists() or binary.stat().st_mtime_ns != built.stat().st_mtime_ns:
+        with tempfile.TemporaryDirectory(dir=private) as tmp:
+            copy = Path(tmp) / "naive"
+            shutil.copy2(built, copy)
+            copy.replace(binary)
+print(binary)

@@ -47,7 +47,7 @@ naive.tools.register("session_directory", {
 
 The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
-Calls run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)`. The host rejects direct requests to change another session, control the UI or start a process from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
+Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)`. The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 
 ```lua
 naive.tools.remove("unlink_pull_request") -- Also removes its instructions.
@@ -55,6 +55,24 @@ naive.g.mcp = false -- Disable all Naive tools and their bundled instructions.
 ```
 
 Disabling MCP leaves independent Lua instructions and GitHub polling available. Set `naive.g.github = false` to disable automatic GitHub checks too.
+
+### Register a fixed program
+
+A plugin may need to wait for a headless [UI preview](preview.md) or a formatter. Waiting inside the callback would stall the workspace. Set `program` and `cwd` to absolute paths in a trusted plugin. Naive advertises the tool only to sessions whose directory matches `cwd` exactly. The host checks the directory again at call time.
+
+```lua
+naive.tools.register("format_check", {
+  description = "Check formatting in the configured Rust project.",
+  cwd = "/absolute/path/to/project",
+  program = "/absolute/path/to/cargo",
+  run = function(_, args)
+    assert(next(args) == nil)
+    return { "fmt", "--all", "--check" }
+  end,
+})
+```
+
+Return an array of literal argument strings. The host runs the program asynchronously without a shell, returns stdout on success and reports failure or a 25-second timeout. This kind of tool cannot also update links. No program is enabled by default. Programs inherit the workspace environment and user permissions. Only enable a checkout you trust, validate input in Lua and keep secrets out of stdout and stderr.
 
 ## Transport
 

@@ -8,6 +8,10 @@ function M.register(name, spec)
   assert(type(name) == "string" and #name <= 128 and name:match("^[%w_.-]+$"), "invalid tool name")
   assert(type(spec.run) == "function" and type(spec.description) == "string", "expected a tool description and callback")
   assert(not spec.input_schema or spec.input_schema.type == "object", "expected an object schema")
+  if spec.program then
+    assert(type(spec.program) == "string" and spec.program:sub(1, 1) == "/", "expected an absolute program path")
+    assert(type(spec.cwd) == "string" and spec.cwd:sub(1, 1) == "/", "program tools require an absolute cwd")
+  end
   assert(not registry[name], "duplicate tool: " .. name)
   if spec.instructions then
     naive.instructions.add("tool." .. name, function(ctx)
@@ -26,14 +30,20 @@ function M.remove(name)
   end
 end
 
-function M.list()
+function M.program(name)
+  return registry[name] and registry[name].program
+end
+
+function M.list(cwd)
   local tools = {}
   if naive.g.mcp == false then return tools end
   for name, spec in pairs(registry) do
-    tools[#tools + 1] = {
-      name = name, description = spec.description,
-      inputSchema = spec.input_schema or { type = "object", properties = {}, additionalProperties = false },
-    }
+    if not spec.cwd or spec.cwd == cwd then
+      tools[#tools + 1] = {
+        name = name, description = spec.description,
+        inputSchema = spec.input_schema or { type = "object", properties = {}, additionalProperties = false },
+      }
+    end
   end
   table.sort(tools, function(a, b) return a.name < b.name end)
   return tools
@@ -41,7 +51,7 @@ end
 
 local function context(session, model)
   local names = {}
-  for _, tool in ipairs(M.list()) do names[tool.name] = true end
+  for _, tool in ipairs(M.list(session.cwd)) do names[tool.name] = true end
   return {
     session = session.id, cwd = session.cwd, project = session.project, root = session.root,
     backend = session.provider, model = model, links = session.links, tools = names,
@@ -49,19 +59,20 @@ local function context(session, model)
 end
 
 function M.describe(session, model)
-  return M.list(), naive.instructions.resolve(context(session, model))
+  return M.list(session.cwd), naive.instructions.resolve(context(session, model))
 end
 
 function M.call(session, model, name, args)
   local spec = registry[name]
   assert(naive.g.mcp ~= false and spec, "Unknown Naive tool")
+  assert(not spec.cwd or spec.cwd == session.cwd, "Tool unavailable in this directory")
   local result = spec.run(context(session, model), args)
   if result == nil then return "OK" end
   return result
 end
 
 function M.show()
-  naive.ui.select(M.list(), {
+  naive.ui.select(M.list(naive.projects.current()), {
     header = "Naive MCP tools", empty = "No tools enabled", action = "close",
     format_item = function(tool) return tool.name, tool.description end,
     preview = function(tool) return tool.description end,

@@ -56,7 +56,12 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn load(lua: Lua) -> mlua::Result<Self> {
+        #[cfg(feature = "live-lua")]
+        lua.load(include_str!("live.lua"))
+            .call::<()>(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/lua"))?;
+        #[cfg(not(feature = "live-lua"))]
         let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
+        #[cfg(not(feature = "live-lua"))]
         for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
             preload.set(name, lua.load(source).set_name(name).into_function()?)?;
         }

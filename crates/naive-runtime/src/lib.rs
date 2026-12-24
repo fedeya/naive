@@ -5,4 +5,5 @@ mod float;
 mod runtime;
 mod workspace;
 
+pub use agent::ToolReply;
 pub use runtime::Runtime;
