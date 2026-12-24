@@ -28,12 +28,14 @@ pub enum TerminalPlacement {
     Split(TerminalSplit),
     NewSplit(TerminalSplit),
     Window,
+    /// A new window requested by the session entry callback.
+    Startup,
     Resume(ResourceId, Option<TerminalSplit>),
 }
 
 impl TerminalPlacement {
     pub(crate) fn fresh(self) -> bool {
-        matches!(self, Self::Window | Self::NewSplit(_))
+        matches!(self, Self::Window | Self::Startup | Self::NewSplit(_))
     }
 }
 
@@ -111,7 +113,7 @@ impl App {
         };
         let key = self
             .resume_window(resource)
-            .unwrap_or_else(|| self.open_terminal_window(resource));
+            .unwrap_or_else(|| self.open_terminal_window(resource, false));
         self.terminal_fullscreen = false;
         if let TerminalPlacement::NewSplit(mut split) = placement {
             let windows = self
@@ -139,7 +141,7 @@ impl App {
                     .position(|t| t.resource == id)
                     .ok_or("Terminal has exited")?,
             ),
-            Window | NewSplit(_) => None,
+            Window | Startup | NewSplit(_) => None,
             _ => self.terminals.iter().position(|t| t.spec == spec),
         };
         let resource = existing
@@ -163,8 +165,8 @@ impl App {
             let bounds = self.attach_terminal(split, resource)?;
             self.mode = Mode::Terminal;
             bounds
-        } else if matches!(placement, Window) {
-            self.open_terminal_window(resource);
+        } else if matches!(placement, Window | Startup) {
+            self.open_terminal_window(resource, placement == Startup);
             None
         } else {
             fullscreen = self.resume_window(resource).is_none();

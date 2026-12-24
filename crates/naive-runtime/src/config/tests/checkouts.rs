@@ -389,13 +389,13 @@ fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
     run(&mut runtime, &mut app, Command::NewSession);
     let open = press(&mut runtime, &mut app, "<CR>");
     let checkout = resolve(&mut runtime, &mut app, open);
-    let Effect::Terminal(spec, TerminalPlacement::Window) =
+    let Effect::Terminal(spec, TerminalPlacement::Startup) =
         resolve(&mut runtime, &mut app, checkout)
     else {
         panic!("expected the first shell");
     };
     assert_eq!(spec.cwd, PathBuf::from("/work/app-checkout"));
-    app.show_terminal(spec, TerminalPlacement::Window).unwrap();
+    app.show_terminal(spec, TerminalPlacement::Startup).unwrap();
     let session = app.current().unwrap().id;
     assert_eq!(
         run(&mut runtime, &mut app, Command::Focus(session)),
@@ -409,4 +409,39 @@ fn shell_first_waits_for_the_checkout_and_connects_only_when_opening_chat() {
     assert!(!app.terminal_layout());
     assert_eq!(app.terminal_windows().count(), 1);
     assert_eq!(app.mode(), Mode::Insert);
+}
+
+#[test]
+fn checkout_hooks_can_inspect_tabs_while_the_initial_program_waits() {
+    let config = parse(
+        r#"
+        naive.g.default_tab = "shell"
+        require("naive.projects").sources = { function(done) done({ "/work/app" }) end }
+        local checkouts = require("naive.checkouts")
+        checkouts.create = function(path, done) done({ cwd = path .. "-checkout" }) end
+        checkouts.on_create = function(id, terminal)
+          assert(terminal)
+          assert(naive.tabs.current() == 1)
+          assert(naive.tabs.count() == 1)
+          naive.tabs.next()
+          naive.g.default_tab = "agent"
+          naive.sessions.prepare(id)
+        end
+    "#,
+    )
+    .unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    run(&mut runtime, &mut app, Command::NewSession);
+    let open = press(&mut runtime, &mut app, "<CR>");
+    let checkout = resolve(&mut runtime, &mut app, open);
+    let Effect::Terminal(spec, placement) = resolve(&mut runtime, &mut app, checkout) else {
+        panic!("expected the first shell");
+    };
+    app.show_terminal(spec, placement).unwrap();
+    runtime
+        .lua
+        .load("assert(naive.tabs.shell_only(1))")
+        .exec()
+        .unwrap();
 }

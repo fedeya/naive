@@ -331,17 +331,21 @@ impl Runtime {
         let hooks = self.hooks.clone();
         app.listener = Some(Box::new(move |event| {
             use naive_client::Event::*;
-            let (name, session, key) = match event {
-                WindowOpened(session, key) => ("open", session, Some(key)),
-                WindowClosed(session, key) => ("close", session, Some(key)),
-                TerminalToggle(session) => ("toggle", session, None),
-                SessionClosed(session) => ("delete", Some(session), None),
-            };
-            let id = session.map_or(0, |s| s.index() + 1);
-            hooks
-                .get::<Function>(name)
-                .and_then(|f| f.call::<()>((id, key)))
-                .map_err(|err| format!("Lua · {err}"))
+            let id = |session: Option<SessionId>| session.map_or(0, |s| s.index() + 1);
+            let hook = |name| hooks.get::<Function>(name);
+            match event {
+                WindowOpened {
+                    session,
+                    key,
+                    startup,
+                } => hook("open").and_then(|f| f.call::<()>((id(session), key, startup))),
+                WindowClosed(session, key) => {
+                    hook("close").and_then(|f| f.call((id(session), key)))
+                }
+                TerminalToggle(session) => hook("toggle").and_then(|f| f.call(id(session))),
+                SessionClosed(session) => hook("delete").and_then(|f| f.call(id(Some(session)))),
+            }
+            .map_err(|err| format!("Lua · {err}"))
         }));
     }
 
@@ -403,11 +407,16 @@ impl Runtime {
             });
         }
         for event in app.take_setup_events() {
-            let (id, hook) = match event {
-                SetupEvent::Created(id) => (id, "on_create"),
-                SetupEvent::Submitted(id) => (id, "on_submit"),
+            let (id, result) = match event {
+                SetupEvent::Created(id) => {
+                    let args = (id.index() + 1, app.awaiting_terminal(id));
+                    (id, self.checkout_hook(app, "created", args))
+                }
+                SetupEvent::Submitted(id) => {
+                    (id, self.checkout_hook(app, "on_submit", id.index() + 1))
+                }
             };
-            match self.checkout_hook(app, hook, id) {
+            match result {
                 Ok(Effect::None) => {}
                 Ok(effect) if update.effect == Effect::None => update.effect = effect,
                 Ok(effect) => self.deferred.push_back(effect),
@@ -421,15 +430,16 @@ impl Runtime {
         update
     }
 
-    fn checkout_hook(&mut self, app: &mut App, hook: &str, id: SessionId) -> mlua::Result<Effect> {
+    fn checkout_hook(
+        &mut self,
+        app: &mut App,
+        hook: &str,
+        args: impl IntoLuaMulti,
+    ) -> mlua::Result<Effect> {
         let Some(callback) = self.checkouts.get::<Option<Function>>(hook)? else {
-            // A shell needs its checkout before the first prompt.
-            if hook == "on_create" && app.awaiting_terminal(id) && app.begin_setup(id) {
-                return self.prepare(app, id);
-            }
             return Ok(Effect::None);
         };
-        self.call(app, callback, id.index() + 1)
+        self.call(app, callback, args)
     }
 
     /// Only Lua knows where a session should run.
