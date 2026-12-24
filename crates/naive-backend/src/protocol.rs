@@ -478,7 +478,12 @@ pub(crate) struct Protocol {
 
 impl Protocol {
     pub fn new(provider: &Provider) -> Result<Self> {
-        Self::connect(provider, provider.load()?)
+        let (lua, module) = provider.load()?;
+        lua.globals().get::<Table>("naive")?.set(
+            "filter_thumbnail",
+            lua.create_function(crate::thumbnail::filter_thumbnail)?,
+        )?;
+        Self::connect(provider, (lua, module))
     }
 
     fn connect(provider: &Provider, (lua, module): (Lua, Table)) -> Result<Self> {

@@ -188,6 +188,53 @@ impl Drop for Group {
     }
 }
 
+/// Run a one-shot file converter with a bounded binary response. Worker Lua
+/// runs on the provider's current-thread runtime, so drive the timer separately.
+pub(super) fn filter(file: std::fs::File, argv: Vec<String>, limit: u64) -> Option<Vec<u8>> {
+    std::thread::Builder::new()
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?
+                .block_on(convert(file, argv, limit))
+        })
+        .ok()?
+        .join()
+        .ok()?
+}
+
+async fn convert(file: std::fs::File, argv: Vec<String>, limit: u64) -> Option<Vec<u8>> {
+    let (program, args) = argv.split_first()?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().ok()?;
+    let mut group = Group(child.id());
+    let mut stdout = child.stdout.take()?.take(limit + 1);
+    let mut bytes = Vec::new();
+    let read = async {
+        stdout.read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() as u64 > limit {
+            return None;
+        }
+        child.wait().await.ok()
+    };
+    if let Ok(Some(status)) = timeout(Duration::from_secs(1), read).await {
+        group.0 = None;
+        return status.success().then_some(bytes);
+    }
+    drop(group);
+    let _ = child.kill().await;
+    None
+}
+
 async fn execute(
     id: u64,
     spec: Spec,
@@ -305,4 +352,27 @@ async fn delayed_close_ends_input_even_without_more_output() {
     assert_eq!(id, 1);
     assert!(matches!(event, Event::Exited(Exit { code: Some(0), .. })));
     processes.shutdown().await;
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn file_filter_bounds_output_and_checks_exit_status() {
+    use std::io::{Seek, Write};
+    let run = |program: &str, limit| {
+        let mut input = tempfile::tempfile().unwrap();
+        input.write_all(b"\0\xffdata").unwrap();
+        input.rewind().unwrap();
+        filter(input, vec![program.into()], limit)
+    };
+    assert_eq!(run("cat", 6).unwrap(), b"\0\xffdata");
+    assert_eq!(run("cat", 5), None);
+    assert_eq!(run("false", 6), None);
+    assert_eq!(run("naive-missing-converter", 6), None);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn file_filter_stops_a_stalled_converter() {
+    let input = tempfile::tempfile().unwrap();
+    assert_eq!(filter(input, vec!["sleep".into(), "5".into()], 32), None);
 }

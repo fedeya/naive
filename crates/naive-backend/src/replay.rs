@@ -1156,3 +1156,39 @@ fn image_previews_match_in_live_and_saved_turns() {
         assert_eq!(a.text, b.text);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn video_previews_use_the_session_path_and_skip_remote_or_missing_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("demo clip.MP4");
+    // Stand in for the converter with a pre-rendered frame on stdin.
+    image::RgbImage::new(64, 36)
+        .save_with_format(&path, image::ImageFormat::Png)
+        .unwrap();
+    let p = Protocol::default();
+    let lua = &p.0.lua;
+    lua.load(
+        r#"
+        local filter = naive.filter_thumbnail
+        naive.filter_thumbnail = function(path, argv)
+            assert(argv[1] == "ffmpeg")
+            assert(path:match("/demo clip.MP4$") or path:match("/missing.webm$"))
+            return filter(path, {"cat"})
+        end
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let link = "[demo](demo%20clip.MP4)";
+    let text = format!(
+        "{link} {link} [bad](missing.webm) ![web](https://example.org/a.mov) `[code](clip.mkv)`"
+    );
+    let data = super::message_data(lua, &text, dir.path().to_str()).unwrap();
+    assert_eq!(data["images"].as_array().unwrap().len(), 1);
+    let entry = &data["images"][0];
+    assert_eq!(entry["offset"], link.len());
+    assert_eq!(entry["video"], json!(path));
+    assert_eq!(entry["thumbnail"]["width"], 64);
+    assert!(super::message_data(lua, link, None).is_none());
+}

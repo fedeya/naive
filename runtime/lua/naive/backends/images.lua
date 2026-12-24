@@ -3,6 +3,27 @@ local worker = naive --[[@as Naive.Worker]]
 local target = require("naive.link_target")
 local extensions = { png = true, jpg = true, jpeg = true, gif = true, webp = true }
 
+local containers = { mp4 = "mov", m4v = "mov", mov = "mov", mkv = "matroska", webm = "matroska" }
+
+-- Composite a play button on the first frame, including for text terminals.
+local poster = table.concat({
+  "[0:V:0]scale=640:360:force_original_aspect_ratio=decrease[frame]",
+  "color=black:s=64x64,format=yuva420p,"
+    .. "geq=lum='if(lte(abs(Y-32)*1.5+X,49)*gte(X,24),235,16)':cb=128:cr=128:"
+    .. "a='if(lte(hypot(X-32,Y-32),31),210,0)'[play]",
+  "[frame][play]overlay=(W-w)/2:(H-h)/2:shortest=1",
+}, ";")
+
+local function video(path, container)
+  if not worker.filter_thumbnail then return end
+  -- Only read the open file descriptor, even for media with external references.
+  return worker.filter_thumbnail(path, {
+    "ffmpeg", "-nostdin", "-v", "error", "-threads", "2",
+    "-protocol_whitelist", "fd", "-f", container, "-i", "fd:",
+    "-filter_complex", poster, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1",
+  })
+end
+
 return function(text, cwd)
   if not text:find("[", 1, true) then return end
   local images, seen, attempts = {}, {}, 0
@@ -11,13 +32,19 @@ return function(text, cwd)
     if path and path:sub(1, 2) == "./" then
       path = cwd and (cwd .. "/" .. path:sub(3))
     end
-    local ext = path and path:lower():match("%.([a-z]+)$")
-    if ext and extensions[ext] and not seen[path] and not path:lower():match("^https?://") then
+    local ext = path and path:lower():match("%.([a-z0-9]+)$")
+    local container = containers[ext]
+    if (extensions[ext] or container) and not seen[path] and not path:lower():match("^https?://") then
       seen[path] = true
       attempts = attempts + 1
-      local thumbnail = worker.thumbnail { path = path }
+      local thumbnail
+      if container then
+        thumbnail = video(path, container)
+      else
+        thumbnail = worker.thumbnail { path = path }
+      end
       if thumbnail then
-        images[#images + 1] = { offset = link.offset, thumbnail = thumbnail }
+        images[#images + 1] = { offset = link.offset, thumbnail = thumbnail, video = container and path }
       end
       if attempts == 8 or #images == 4 then break end
     end
