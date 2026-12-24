@@ -31,7 +31,11 @@ pub enum SessionStart {
 }
 
 pub enum Event {
-    WindowOpened(Option<SessionId>, String),
+    WindowOpened {
+        session: Option<SessionId>,
+        key: String,
+        startup: bool,
+    },
     WindowClosed(Option<SessionId>, String),
     TerminalToggle(Option<SessionId>),
     SessionClosed(SessionId),
@@ -1197,7 +1201,7 @@ impl App {
                 cwd: session.directory.clone(),
                 argv,
             },
-            TerminalPlacement::Window,
+            TerminalPlacement::Startup,
         )
     }
 

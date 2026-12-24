@@ -107,7 +107,7 @@ impl App {
         Ok(group.mount(area, &mut self.panels, &title))
     }
 
-    pub(crate) fn open_terminal_window(&mut self, resource: ResourceId) -> String {
+    pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) -> String {
         let ResourceId::Terminal(id) = resource else {
             unreachable!()
         };
@@ -121,7 +121,11 @@ impl App {
             key.push('_');
         }
         self.insert_terminal(key.clone(), resource, "Terminal".into());
-        self.lifecycle(Event::WindowOpened(self.active, key.clone()));
+        self.lifecycle(Event::WindowOpened {
+            session: self.active,
+            key: key.clone(),
+            startup,
+        });
         key
     }
 
@@ -144,7 +148,11 @@ impl App {
                     self.focus_panel(id);
                     self.mode = Mode::Terminal;
                 }
-                self.lifecycle(Event::WindowOpened(self.active, key.clone()));
+                self.lifecycle(Event::WindowOpened {
+                    session: self.active,
+                    key: key.clone(),
+                    startup: false,
+                });
                 return Some(key);
             }
         }

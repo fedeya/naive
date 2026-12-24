@@ -4,14 +4,14 @@ local M = {}
 local sessions = {}
 local hidden = false
 
+local function initial(key)
+  local first = { key = key, name = "" }
+  return { first, current = first, previous = first }
+end
+
 local function state(id)
-  local set = sessions[id]
-  if not set then
-    local home = { name = "" }
-    set = { home, current = home, previous = home }
-    sessions[id] = set
-  end
-  return set
+  if not sessions[id] then sessions[id] = initial() end
+  return sessions[id]
 end
 
 local function find(set, key)
@@ -55,10 +55,9 @@ naive.sessions.on_enter(function(session)
   return not M.shell_only(id)
 end)
 
-naive.windows.on_open(function(id, key)
-  if id ~= 0 and not sessions[id] and naive.g.default_tab == "shell" then
-    local first = { key = key, name = "" }
-    sessions[id] = { first, current = first, previous = first }
+naive.windows.on_open(function(id, key, startup)
+  if startup and not sessions[id] then
+    sessions[id] = initial(key)
     return
   end
   local set = state(id)
@@ -114,7 +113,8 @@ function naive.ui.compose(ctx)
   return expand(naive.ui.terminal_tab(ctx, window), window, 0)
 end
 
-local function current() return state(naive.windows.session()) end
+-- Reading or cycling tabs during checkout must not pin a workspace tab.
+local function current() return sessions[naive.windows.session()] or initial() end
 
 function M.current()
   local set = current()
@@ -140,10 +140,11 @@ function M.next() M.select(M.current() % M.count() + 1) end
 function M.previous() M.select((M.current() - 2) % M.count() + 1) end
 
 function M.agent()
-  if naive.windows.session() == 0 then return naive.notify("Open a session first") end
-  local set = current()
+  local id = naive.windows.session()
+  if id == 0 then return naive.notify("Open a session first") end
   naive.sessions.edit()
   naive.after_action(function()
+    local set = state(id)
     local home = find(set, nil)
     if not home then
       home = { name = "" }
@@ -168,9 +169,9 @@ function M.close()
 end
 
 function M.rename(name)
-  local item = current().current
+  local id = naive.windows.session()
   naive.after_action(function()
-    item.name = name:gsub("%c", " "):match("^%s*(.-)%s*$")
+    state(id).current.name = name:gsub("%c", " "):match("^%s*(.-)%s*$")
   end)
 end
 

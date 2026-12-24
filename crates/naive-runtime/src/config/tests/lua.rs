@@ -22,7 +22,9 @@ impl TestApp {
             Effect::None | Effect::Connect(_) => Ok(None),
             Effect::Terminal(
                 spec,
-                placement @ (TerminalPlacement::Window | TerminalPlacement::NewSplit(_)),
+                placement @ (TerminalPlacement::Window
+                | TerminalPlacement::Startup
+                | TerminalPlacement::NewSplit(_)),
             ) => {
                 self.app
                     .show_terminal(spec, placement)

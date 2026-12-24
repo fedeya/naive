@@ -200,7 +200,7 @@
 ---@field backend? string
 
 ---@class Naive.Windows
----@field on_open fun(callback: fun(session: integer, key: string)): function?
+---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?
 ---@field session fun(): integer
 ---@field release fun(key: string)

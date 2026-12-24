@@ -205,11 +205,18 @@ end
 ---@type Naive.CheckoutSource
 M.create = M.directory
 
----When a session needs a directory, wait until it has a prompt by default.
----@type fun(id: Naive.SessionId)?
+---@type fun(id: Naive.SessionId, terminal: boolean)?
 M.on_create = nil
 ---@type fun(id: Naive.SessionId)?
 M.on_submit = naive.sessions.prepare
+
+---A program needs its working directory before the first prompt.
+---@param id Naive.SessionId
+---@param terminal boolean
+function M.created(id, terminal)
+  if M.on_create then return M.on_create(id, terminal) end
+  if terminal then naive.sessions.prepare(id) end
+end
 
 ---The host calls this once it has reserved the session for setup.
 ---@param id Naive.SessionId
