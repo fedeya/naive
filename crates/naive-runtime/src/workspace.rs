@@ -222,7 +222,7 @@ impl Scene {
                     title,
                     follow,
                     render,
-                    decorate,
+                    compose,
                 } => {
                     let windows = match resource {
                         ResourceId::Conversation(session) => {
@@ -240,31 +240,37 @@ impl Scene {
                             return Err(Error::runtime("Use ui.input for a draft"));
                         }
                     };
-                    let primary = windows
-                        .iter()
-                        .filter(|(id, _)| app.panels.window(*id).unwrap().resource == resource)
-                        .min_by_key(|(id, _)| Some(*id) != app.last_conversation_window())
-                        .map(|(id, _)| *id);
-                    for (id, area) in windows.into_iter().rev() {
+                    let views = if let Some(callback) = compose {
+                        let visible = lua.create_table()?;
+                        for &(id, area) in &windows {
+                            let win = lua.create_table()?;
+                            win.set("id", id.get())?;
+                            win.set(
+                                "resource",
+                                Resource(app.panels.window(id).unwrap().resource),
+                            )?;
+                            win.set("focused", app.panel() == id)?;
+                            win.set("width", area.width)?;
+                            win.set("height", area.height)?;
+                            visible.raw_push(win)?;
+                        }
+                        Some(callback.call::<Table>(visible)?)
+                    } else {
+                        None
+                    };
+                    for (index, (id, area)) in windows.into_iter().enumerate().rev() {
                         let actual = app.panels.window(id).unwrap().resource;
                         if let ResourceId::Terminal(key) = actual
                             && !terminals.insert(key)
                         {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
-                        let Some(callback) = &decorate else {
+                        let Some(ref views) = views else {
                             layout.push((Leaf::Mounted(id, render.clone()), area));
                             continue;
                         };
-                        let children = decorate_window(
-                            lua,
-                            app,
-                            callback,
-                            &mut seen,
-                            (id, area),
-                            Some(id) == primary,
-                            &render,
-                        )?;
+                        let node = views.raw_get(index + 1)?;
+                        let children = layout_window(app, node, &mut seen, id, area, &render)?;
                         layout.extend(children.into_iter().rev());
                     }
                     continue;
@@ -992,14 +998,15 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         windows.set(key, Resource(resource))?;
     }
     ctx.set("windows", windows)?;
-    let groups = lua.create_table()?;
-    for (key, resources) in app.window_groups() {
-        groups.set(
-            key,
-            lua.create_sequence_from(resources.into_iter().map(Resource))?,
-        )?;
+    let splits = lua.create_table()?;
+    for key in app.split_groups() {
+        splits.set(key, true)?;
     }
-    ctx.set("groups", groups)?;
+    ctx.set("splits", splits)?;
+    ctx.set(
+        "last_conversation",
+        app.last_conversation_window().map(|id| id.get()),
+    )?;
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
@@ -1047,7 +1054,7 @@ enum Leaf {
         key: String,
         title: String,
         follow: Option<bool>,
-        decorate: Option<Function>,
+        compose: Option<Function>,
         render: Option<Function>,
     },
     List(Box<ListSpec>),
@@ -1060,30 +1067,15 @@ enum Leaf {
     Input(Box<InputSpec>),
 }
 
-// Lay out each decoration in local coordinates, then splice its panels into
-// the workspace. The content surface retains the original view and projection.
-fn decorate_window(
-    lua: &Lua,
+// Resolve a Lua layout in split-local coordinates while retaining the original view.
+fn layout_window(
     app: &App,
-    callback: &Function,
+    node: Table,
     seen: &mut HashSet<String>,
-    (id, area): (PanelId, Bounds),
-    primary: bool,
+    id: PanelId,
+    area: Bounds,
     render: &Option<Function>,
 ) -> Result<Vec<(Leaf, Bounds)>> {
-    let info = lua.create_table()?;
-    info.set("id", id.get())?;
-    info.set(
-        "resource",
-        Resource(app.panels.window(id).unwrap().resource),
-    )?;
-    info.set("primary", primary)?;
-    info.set("width", area.width)?;
-    info.set("height", area.height)?;
-    let content = lua.create_table()?;
-    content.set("kind", "surface")?;
-    content.set("id", id.get())?;
-    let node = callback.call::<Table>((info, content))?;
     let tree = parse_node(node, seen, 0)?;
     let mut children = layout_nodes(app, tree, area.width, area.height)?;
     let mut mounted = false;
@@ -1095,7 +1087,7 @@ fn decorate_window(
             }
             Leaf::Window { .. } | Leaf::Surface(_) => {
                 return Err(Error::runtime(
-                    "Window decoration cannot mount another window or surface",
+                    "A split cannot mount another window or surface",
                 ));
             }
             _ => {}
@@ -1104,7 +1096,7 @@ fn decorate_window(
         rect.y += area.y;
     }
     if !mounted {
-        return Err(Error::runtime("Window decoration must include its content"));
+        return Err(Error::runtime("A split layout must include win:view()"));
     }
     Ok(children)
 }
@@ -1149,7 +1141,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
             }
         }
         "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
-        "list" | "text" | "input" | "window" => {
+        "list" | "text" | "input" | "window" | "windows" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
                 None if kind == "text" => format!("@text:{}", seen.len()),
@@ -1169,7 +1161,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                 })
                 .replace(char::is_control, " ");
             View::Leaf(match kind.as_str() {
-                "window" => {
+                "window" | "windows" => {
                     let resource = node.get::<AnyUserData>("resource")?;
                     let resource = resource.borrow::<Resource>()?.0;
                     Leaf::Window {
@@ -1185,7 +1177,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                             title
                         },
                         follow: node.get("follow")?,
-                        decorate: node.get("decorate")?,
+                        compose: node.get("compose")?,
                         render: node.get("render")?,
                     }
                 }

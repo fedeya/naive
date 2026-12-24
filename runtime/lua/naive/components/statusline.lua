@@ -19,7 +19,7 @@ end
 ---@param ctx Naive.Context
 ---@param scope? "workspace"|"agent"
 ---@return Naive.Node?
-local function render(ctx, scope)
+return function(ctx, scope)
   local local_bar = scope == "agent"
   local native = ui.surface(ctx.surfaces.statusline, { height = 1 })
   local s = ctx.session
@@ -125,12 +125,4 @@ local function render(ctx, scope)
   append("activity", middle, "panel")
   append("agent", sections.agent, "status_agent")
   return ui.row(row)
-end
-
-return function(ctx, scope)
-  local bar = render(ctx, scope)
-  if bar and scope == "workspace" then
-    bar.agent_status = function(pane) return render(pane, "agent") end
-  end
-  return bar
 end

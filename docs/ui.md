@@ -472,19 +472,27 @@ require("naive.defaults").setup {
 - Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
 - `title` names the window in the status line and split headings. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
-Use `decorate(view, content)` on `ui.window` to compose a layout inside each visible split. For example, a plugin can add a toolbar to every terminal in a conversation group.
+Use `ui.windows` for a group where Lua composes each visible split. This example adds a toolbar to each terminal in a conversation group.
 
 ```lua
-ui.window {
-  key = "review", resource = ctx.session.conversation,
-  decorate = function(view, content)
-    if view.resource == ctx.session.conversation then return content end
-    return ui.column { content, ui.text({ "Shell" }, { height = 1 }) }
-  end,
-}
+local ui = require("naive.ui")
+ui.root(function(ctx)
+  if not ctx.session then return ui.text("Open a session") end
+  local conversation = ctx.session.conversation
+  return ui.windows {
+    key = "review", resource = conversation,
+    render = function(win)
+      if win.resource == conversation then return win:view() end
+      local title = win.focused and "Active shell" or "Shell"
+      return ui.column { win:view(), ui.text({ title }, { height = 1 }) }
+    end,
+  }
+end)
 ```
 
-The callback receives the leaf's `id`, `resource`, `width` and `height`. Include `content` exactly once and use ordinary layout, text, list or input nodes around it. Other windows and surfaces belong in the outer layout. Keys must be unique across the whole layout. Use `view.primary` for a control that should appear once per group. It selects the last focused conversation view if visible, otherwise the first visible leaf showing the requested resource. If that resource is hidden, no leaf is primary. Before layout, `ctx.groups[key]` lists the resources of an existing group in tree order, including hidden leaves.
+`render(win, visible)` runs once per visible window in tree order. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
+
+Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Keys must be unique across the workspace. Use `projection` for a custom transcript projection. The existing `ui.window` keeps its original `render` option for projections.
 
 Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
 
@@ -707,13 +715,13 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 
 ### Customize the defaults
 
-Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `requests`, `composer`, and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `queued`, `requests`, `composer`, `agent_status` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
 
 The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = require("naive.components.header") }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
 
 The [status line](../runtime/lua/naive/components/statusline.lua) combines the native surface with clickable Lua text. Set `naive.g.statusline_icons = false` for terminals without a Nerd Font. This keeps the section colors and drops the Powerline edges. Click the branch or line counts to open the unstaged diff. Git runs in the background while the segment fits, refreshing every five seconds in a repository. Set `naive.g.statusline_git = false` to disable these checks. Linked PRs come from session links.
 
-Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. In a split, the default layout keeps the agent controls inside the conversation. It calls the status component with `"workspace"` as its second argument for the global row. The returned node can supply an `agent_status(ctx)` function for the conversation row. The default layout passes the local status node, or the global node when there is no local row, as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
+Click the activity indicator to open sessions or pending requests. Click the agent, model or reasoning level to open its picker. When space runs out, agent details return to the composer. In a split, the default layout keeps the agent controls inside the conversation. It calls the status component with `"workspace"` as its second argument for the global row. Set `agent_status` to customize the conversation row. A custom `transcript` returning `ui.windows` controls the complete contents of each split, including any draft input. The default layout passes the local status node, or the global node when there is no local row, as the second argument to the composer. A custom status node can set `shows_agent = true` to keep the composer from repeating those details.
 
 The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. This example keeps its actions and styling while showing the newest sessions first.
 
@@ -764,6 +772,8 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | Context field | Value |
 |---|---|
 | `width`, `height` | Full workspace size in terminal cells |
+| `last_conversation` | ID of the last focused conversation window in the active session, if any. It can be hidden by zoom. |
+| `splits` | `splits[key]` is true for a group with splits, including zoomed groups and groups where only a different resource remains. |
 | `terminals` | Live terminals in most recently used order. Each entry has `id`, `resource`, `cwd` and `command`. |
 | `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |

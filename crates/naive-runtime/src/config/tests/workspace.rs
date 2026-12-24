@@ -547,9 +547,9 @@ fn invalid_resources_and_keys_fail_into_the_native_layout() {
         "return ui.window {key='bad', resource=ctx.draft}",
         "return ui.input {key='bad', buffer=ctx.session.conversation, on_submit=print}",
         "return ui.row {w,w}",
-        "w.decorate = function() return ui.text('missing') end return w",
-        "w.decorate = function(_, view) return ui.row {view,view} end return w",
-        "w.decorate = function(_, view) return ui.row {view,ui.surface(ctx.surfaces.header)} end return w",
+        "w.render = function() return ui.text('missing') end return ui.windows(w)",
+        "w.render = function(win) return ui.row {win:view(),win:view()} end return ui.windows(w)",
+        "w.render = function(win) return ui.row {win:view(),ui.surface(ctx.surfaces.header)} end return ui.windows(w)",
         "return ui.window {resource=ctx.session.conversation}",
     ] {
         let mut rt = parse(&format!(

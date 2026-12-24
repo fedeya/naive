@@ -32,6 +32,28 @@ function ui.input(spec)
   return input(spec)
 end
 ui.window = constructor("window")
+
+local function view(win)
+  return ui.surface(win.id)
+end
+
+---@param spec Naive.WindowsSpec
+---@return Naive.Node
+function ui.windows(spec)
+  local render = assert(spec.render, "ui.windows requires a render callback")
+  return {
+    kind = "windows", key = spec.key, resource = spec.resource, title = spec.title,
+    width = spec.width, height = spec.height, follow = spec.follow,
+    render = spec.projection,
+    compose = function(visible)
+      for _, win in ipairs(visible) do win.view = view end
+      local nodes = {}
+      for i, win in ipairs(visible) do nodes[i] = render(win, visible) end
+      return nodes
+    end,
+  }
+end
+
 ui.frame = constructor("frame")
 ui.field = constructor("field")
 ui.image = constructor("image")

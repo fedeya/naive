@@ -1,5 +1,18 @@
 local ui = require("naive.ui")
 
+-- A session has a single draft. Keep it on the last conversation when a
+-- terminal takes focus, falling back to the first visible copy after a close.
+local function draft_window(visible, resource, last)
+  local first
+  for _, win in ipairs(visible) do
+    if win.resource == resource then
+      if win.id == last then return win end
+      first = first or win
+    end
+  end
+  return first
+end
+
 ---@param ctx Naive.Context
 ---@param components Naive.Components
 ---@param window? Naive.Node
@@ -9,34 +22,35 @@ return function(ctx, components, window)
   local transcript = not window and components.transcript and components.transcript(ctx)
   local chat = transcript and transcript.kind == "window" and ctx.session
     and transcript.resource == ctx.session.conversation
-  local group = chat and ctx.groups[transcript.key]
-  local split = group and (#group > 1 or group[1] ~= transcript.resource)
+  local custom = transcript and transcript.kind == "windows"
+  local split = (chat or custom) and ctx.splits[transcript.key]
   local status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
   local height = ctx.height - (header and header.height or 0) - (status and status.height or 0)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
-  if window then
-    main[1] = window
+  if window or custom then
+    main[1] = window or transcript
   elseif chat then
-    local decorate = transcript.decorate
-    -- A plugin may reuse its window spec across frames.
-    local group_node = {}
-    for key, value in pairs(transcript) do group_node[key] = value end
-    group_node.decorate = function(view, content)
-      if decorate then content = decorate(view, content) end
-      if not view.primary then return content end
-      local pane = split and setmetatable({ width = view.width, height = view.height }, { __index = ctx }) or ctx
-      local controls
-      if split and view.height >= 8 and status and status.agent_status then
-        controls = status.agent_status(pane)
-      end
-      local rows = { content }
-      if components.requests then rows[#rows + 1] = components.requests(pane) end
-      if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
-      rows[#rows + 1] = controls
-      return ui.column(rows)
-    end
-    main[1] = group_node
+    local draft
+    main[1] = ui.windows {
+      key = transcript.key, resource = transcript.resource, title = transcript.title,
+      width = transcript.width, height = transcript.height, follow = transcript.follow,
+      projection = transcript.render,
+      render = function(win, visible)
+        if win.resource ~= transcript.resource then return win:view() end
+        draft = draft or draft_window(visible, transcript.resource, ctx.last_conversation)
+        if win ~= draft then return win:view() end
+        local pane = split and setmetatable({ width = win.width, height = win.height }, { __index = ctx }) or ctx
+        local controls
+        if split and win.height >= 8 and components.agent_status then controls = components.agent_status(pane) end
+        local rows = { win:view() }
+        if components.queued then rows[#rows + 1] = components.queued(pane) end
+        if components.requests then rows[#rows + 1] = components.requests(pane) end
+        if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
+        rows[#rows + 1] = controls
+        return ui.column(rows)
+      end,
+    }
   else
     if transcript then main[1] = transcript end
     if components.requests then main[#main + 1] = components.requests(ctx) end

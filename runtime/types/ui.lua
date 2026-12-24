@@ -34,13 +34,13 @@
 ---@field height integer
 
 ---@class Naive.Node: Naive.Size
----@field decorate? Naive.DecorateWindow
 ---@field resource? Naive.Conversation|Naive.TerminalResource
----@field agent_status? Naive.Component Controls rendered inside a split.
+---@field follow? boolean
+---@field render? Naive.TranscriptProjection
 ---@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "tab"|"row"|"column"|"text"|"surface"|"list"|"input"|"window"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
@@ -67,18 +67,22 @@
 ---@class Naive.WindowLeaf
 ---@field id integer
 ---@field resource Naive.Conversation|Naive.TerminalResource
----@field primary boolean Preferred visible leaf for the group's requested resource.
+---@field focused boolean
+---@field view fun(self: Naive.WindowLeaf): Naive.Node
 ---@field width integer
 ---@field height integer
 
----@alias Naive.DecorateWindow fun(view: Naive.WindowLeaf, content: Naive.Node): Naive.Node
-
----@class Naive.WindowSpec: Naive.Size
+---@class Naive.WindowBase: Naive.Size
 ---@field key string
 ---@field title? string
 ---@field resource Naive.Conversation|Naive.TerminalResource
----@field decorate? Naive.DecorateWindow
 ---@field follow? boolean
+
+---@class Naive.WindowsSpec: Naive.WindowBase
+---@field render fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
+---@field projection? Naive.TranscriptProjection
+
+---@class Naive.WindowSpec: Naive.WindowBase
 ---@field render? Naive.TranscriptProjection Overrides naive.transcript.render for this conversation window.
 
 ---@class Naive.InputFooter
@@ -136,7 +140,8 @@
 ---@field draft? Naive.Draft
 ---@field following? boolean
 ---@field panels Naive.Node[]
----@field groups table<string, (Naive.Conversation|Naive.TerminalResource)[]> Resources in each existing split tree.
+---@field splits table<string, boolean> Keys of groups with splits, including zoomed groups.
+---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.TerminalResource> Selected terminal resource by window key.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
@@ -156,9 +161,11 @@
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
 ---@field transcript? Naive.Component|false
+---@field queued? Naive.Component|false
+---@field agent_status? Naive.Component|false
 ---@field requests? Naive.Component|false
 ---@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
----@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
+---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"|"agent"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 
@@ -261,6 +268,7 @@
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
 ---@field window fun(spec: Naive.WindowSpec): Naive.Node
+---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float fun(spec: Naive.Float) Open a dialog, replacing the current one.
 ---@field close fun() Close the dialog.

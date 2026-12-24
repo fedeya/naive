@@ -249,3 +249,28 @@ assert(right.bounds[1] == 30 and right.bounds[3] == 30)
 views:feed("<C-h>")
 local left = pane(views, "Prompt")
 assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 30)
+
+-- A replacement layout can put controls on terminals and leave chats untouched.
+local custom = naive.headless.new({ width = 60, height = 20 })
+custom:open("/work/tool")
+custom:lua([[
+  local ui = naive.ui
+  require("naive.defaults").setup {
+    transcript = function(ctx)
+      return ui.windows {
+        key = "review", resource = ctx.session.conversation,
+        render = function(win, visible)
+          if win.resource == ctx.session.conversation then return win:view() end
+          local label = ("%dx%d / %d"):format(win.width, win.height, #visible)
+          if win.focused then label = "Active " .. label end
+          return ui.column { ui.text({ label }, { height = 1 }), win:view() }
+        end,
+      }
+    end,
+  }
+]])
+custom:feed("<prefix>%")
+assert(custom:screen():find("Active 30x19 / 2"), custom:screen())
+assert(not pane(custom, "Prompt") and pane(custom, "Terminal").bounds[2] == 1)
+custom:feed("<prefix>wz")
+assert(custom:screen():find("Active 60x19 / 1"), custom:screen())

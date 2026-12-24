@@ -24,20 +24,21 @@ impl App {
         self.windows.last.get(&self.active?).copied()
     }
 
-    /// Resources in tree order, including leaves hidden by zoom or a small viewport.
-    pub fn window_groups(&self) -> impl Iterator<Item = (&str, Vec<ResourceId>)> + '_ {
+    /// Groups whose tree no longer consists of the original resource alone.
+    pub fn split_groups(&self) -> impl Iterator<Item = &str> + '_ {
         self.windows
             .groups
             .get(&self.active)
             .into_iter()
             .flatten()
-            .map(|(key, group)| {
-                let mut resources = Vec::new();
-                group
-                    .tree
-                    .visit(&mut |id| resources.push(self.panels.window(id).unwrap().resource));
-                (key.as_str(), resources)
+            .filter(|(_, group)| match group.tree {
+                Tree::Split { .. } => true,
+                Tree::Leaf(id) => self
+                    .panels
+                    .window(id)
+                    .is_some_and(|v| v.resource != group.root),
             })
+            .map(|(key, _)| key.as_str())
     }
 
     pub fn terminal_windows(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
