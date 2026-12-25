@@ -272,7 +272,7 @@
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
----@field expanded? boolean Use most of the screen and put details below labels.
+---@field expanded? boolean Reserve preview space and put details below labels.
 ---@field on_move? fun(item: T) The cursor reached another item.
 ---@field on_empty? fun() Filtering removed the last match.
 ---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
