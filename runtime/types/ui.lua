@@ -237,6 +237,7 @@
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
+---@field recap? Naive.Component|false
 ---@field queued? Naive.Component|false
 ---@field requests? Naive.Component|false
 ---@field composer? Naive.Component|false

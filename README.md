@@ -185,6 +185,7 @@ You can also ask an agent to [delegate tasks to other agents and models](docs/ag
 | `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. Code opens in `$EDITOR` at the cited line. |
 | `<leader>ag` | Choose or switch agents between turns. |
 | `<leader>au` | Show [agent usage](#agent-usage). |
+| `<leader>aw`, `:recap` | Show or hide [where the session stands](docs/projects.md#return-to-a-session). It shows by itself when you return after 30 minutes. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
 
 Codex shows `Thinking…` during reasoning and the elapsed time when available. If Codex shares a summary or Claude Code shares thinking text, the transcript previews the latest two lines. Press `za` on a folded block to read it again. A dot marks activity with no text to expand.

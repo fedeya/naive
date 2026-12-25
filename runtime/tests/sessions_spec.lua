@@ -82,6 +82,27 @@ local function projects(count)
   return sessions
 end
 
+t.it("tells in the sidebar how long ago a session was last used", function(app)
+  local now = os.time()
+  app:restore({
+    { title = "today", updated_at = (now - 59 * 60) * 1000000 },
+    { title = "hours", updated_at = (now - 5 * 3600) * 1000000 },
+    { title = "days", updated_at = (now - 3 * 86400) * 1000000 },
+    { title = "unknown" },
+  })
+  local details
+  naive.ui.root(function(ctx)
+    local list = require("naive.components.sidebar")(ctx)
+    details = {}
+    for _, session in ipairs(list.items) do details[session.title] = list.render(session, {})[2][1].text end
+    return list
+  end)
+  app:panes(80, 24)
+  for title, age in pairs({ today = false, hours = "5h", days = "3d", unknown = false }) do
+    t.eq(age, details[title]:match(" · (%d+%a)$") or false)
+  end
+end)
+
 t.describe("Session picker", function()
   t.it("requires an open session", function(app)
     app:feed(" s")

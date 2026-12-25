@@ -453,6 +453,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
+| `recap` | Asking for a [recap](projects.md#return-to-a-session) ahead of time and discarding it when the conversation moves on. `<leader>aw` still asks. |
 
 Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
 
@@ -710,7 +711,7 @@ end
 naive.agent.defaults.agent = "llm"
 ```
 
-The [review panel](projects.md#read-a-diff-in-order) uses `ask` to put the files of a diff in reading order, and [session titles](persistence.md#session-titles) come from it too.
+The [review panel](projects.md#read-a-diff-in-order) uses `ask` to put the files of a diff in reading order. [Session titles](persistence.md#session-titles) and the [recap of a session](projects.md#return-to-a-session) come from it too.
 
 ## Start agents from a plugin
 
@@ -1460,7 +1461,7 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 
 ### Customize the defaults
 
-Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `queued`, `requests`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `recap`, `queued`, `requests`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
 
 The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = require("naive.components.header") }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
 

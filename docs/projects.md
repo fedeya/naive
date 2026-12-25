@@ -10,7 +10,7 @@ The first time you switch away from a new session, Naive automatically removes i
 
 The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
-The [default Lua sidebar](ui.md#lua-workspace) shows children under their parent within each section. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity. Each entry shows activity, the session title, and the project. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+The [default Lua sidebar](ui.md#lua-workspace) shows children under their parent within each section. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity. Each entry shows activity, the session title, and the project. After an hour without use it also shows how long ago the session last changed, such as `5h` or `3d`. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
 ## Sessions without a project
 
@@ -383,6 +383,45 @@ naive.keymap.set("n", "<C-b>", "panels.left")
 ```
 
 A shortcut for the next session needing attention (`ga`) is planned.
+
+## Return to a session
+
+Open a conversation that was off screen for 30 minutes or more and Naive shows where it stands, above the prompt.
+
+```text
+Recap · 3d ago                                               Space aw hide
+Goal  Move the tab bar to a Lua plugin without losing focus when a tab closes.
+Now   tabs.close returns to the previous tab and the specs pass.
+Next  Decide whether closing the last shell tab should focus the conversation.
+```
+
+- **Goal** is what you wanted from the session. **Now** is what is done and what the last reply concluded. **Next** is what the session waits for from you, and is absent when nothing is pending. The age counts from the last change to the session.
+- `<leader>aw` or `:recap` shows or hides the recap at any time, and so does clicking **hide**. Sending a prompt hides it and discards it, because it describes the conversation before that prompt.
+- The agent of the session writes the recap ten minutes after a turn ends without another prompt, so it is usually there when you return. Otherwise Naive asks when the recap shows. Until the answer arrives, or when the agent cannot answer, the first lines of your last prompt and of the last reply take its place. A failure shows its reason in the heading.
+- The recap is saved with the session and survives a restart. Its rows need a window of at least 30 columns and 12 rows.
+- Time away counts while the conversation is not drawn. That covers another session, a terminal tab, a detached terminal and a closed Naive. An hour in a shell tab of the same session counts too.
+
+Each recap [asks the agent](ui.md#ask-an-agent) that holds the conversation, through its lightweight model. Naive sends the project, the title and up to 16,000 bytes of chat from the last 12 turns, without tool output. This can consume account quota. OpenCode cannot answer questions yet, so its sessions show the last exchange. Delegated tasks and side chats get a recap only when you open them.
+
+The [recap plugin](../runtime/lua/naive/recap.lua) is Lua. It keeps the answer in the session link `naive:recap`, and `recap.get(session)` reads it for your own views.
+
+```lua
+local recap = require("naive.recap")
+recap.away = 2 * 3600 -- Seconds off screen before it shows by itself. Nil shows it on request only.
+recap.rest = nil      -- Seconds after a turn before asking ahead of time. Nil asks when it shows.
+recap.prompt = recap.prompt .. " Mention the pull request if there is one."
+```
+
+With both `away` and `rest` set to nil, Naive asks an agent only when you press `<leader>aw`. To draw the recap differently, pass your own component.
+
+```lua
+require("naive.defaults").setup {
+  recap = function(ctx)
+    local standing = ctx.session and recap.get(ctx.session)
+    if standing then return naive.ui.text("  " .. standing.state, { height = 1 }) end
+  end,
+}
+```
 
 ## Find a session
 

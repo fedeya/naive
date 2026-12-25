@@ -28,6 +28,9 @@ local function render(session, state)
   local padding = string.rep("  ", math.min(3, session.depth or 0))
   local indent = session.parent and padding .. "↳ " or ""
   local prs = github.label(session)
+  -- Tell the sessions left for hours or days from the ones in use.
+  local updated = session.updated_at // 1000000
+  local age = not session.busy and os.time() - updated >= 3600 and conversation.ago(updated) or ""
   return {
     background = background,
     {
@@ -37,7 +40,8 @@ local function render(session, state)
       ui.span(conversation.title(session),
         session.active and "sidebar.active" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session), "sidebar.detail") },
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session)
+      .. (age ~= "" and " · " .. age or ""), "sidebar.detail") },
   }
 end
 

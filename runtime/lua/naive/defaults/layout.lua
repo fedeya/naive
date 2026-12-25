@@ -48,6 +48,7 @@ return function(ctx, components, window)
       session = session, draft = session.draft_resource,
     }, { __index = ctx })
     local pane = (split or session ~= ctx.session) and area or ctx
+    if components.recap then rows[#rows + 1] = components.recap(area) end
     if components.queued then rows[#rows + 1] = components.queued(pane) end
     if components.requests then rows[#rows + 1] = components.requests(area) end
     if components.composer then rows[#rows + 1] = components.composer(pane) end

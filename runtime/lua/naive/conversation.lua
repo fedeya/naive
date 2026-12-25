@@ -48,6 +48,17 @@ function M.agent_label(session)
   return label
 end
 
+---How long ago something happened, as in `3d`. Empty when the time is unknown.
+---@param seconds? integer Unix seconds.
+---@return string
+function M.ago(seconds)
+  if not seconds or seconds <= 0 then return "" end
+  local elapsed = math.max(0, os.time() - seconds)
+  if elapsed < 3600 then return ("%dm"):format(elapsed // 60) end
+  if elapsed < 86400 then return ("%dh"):format(elapsed // 3600) end
+  return ("%dd"):format(elapsed // 86400)
+end
+
 -- Share the same chat filter between handoffs and history tools.
 function M.each_message(turn, visit)
   visit("User", turn.prompt)

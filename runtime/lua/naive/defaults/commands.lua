@@ -30,6 +30,7 @@ add("links", require("naive.links").pick, "Open agent link")
 add("options", pickers.options, { desc = "All options", complete = arguments.options })
 arguments.command("agent", pickers.agent, "Choose agent")
 add("usage", require("naive.usage"), "Show agent usage")
+add("recap", require("naive.recap").toggle, "Show or hide where this session stands")
 
 add("split", windows.split_down, "Split down")
 add("splitsh", windows.shell_below, "Shell below")

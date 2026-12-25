@@ -135,14 +135,6 @@ function M.attach(item, opts, done)
   end)
 end
 
-local function ago(updated)
-  if not updated then return "" end
-  local seconds = math.max(0, os.time() - updated)
-  if seconds < 3600 then return ("%dm"):format(seconds // 60) end
-  if seconds < 86400 then return ("%dh"):format(seconds // 3600) end
-  return ("%dd"):format(seconds // 86400)
-end
-
 ---@class Naive.ImportResult
 ---@field item Naive.Importable
 ---@field session? Naive.Session
@@ -213,7 +205,7 @@ function M.pick()
         or item.source .. " · " .. agent
       local path = item.project or item.cwd
       local detail = { source, path:match("([^/]+)/?$") or path }
-      if item.updated then detail[#detail + 1] = ago(item.updated) end
+      if item.updated then detail[#detail + 1] = conversation.ago(item.updated) end
       if item.stage then detail[#detail + 1] = item.stage end
       return item.title and M.clean(item.title) or "Untitled",
         table.concat(detail, " · "), icons[item]
