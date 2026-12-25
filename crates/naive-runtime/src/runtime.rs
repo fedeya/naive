@@ -87,7 +87,7 @@ pub struct Runtime {
     pub(crate) cell: Option<(u16, u16)>,
     discovery: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
-    attaching: HashMap<u64, Function>,
+    launching: HashMap<u64, Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
     clipboard: Option<String>,
@@ -428,7 +428,7 @@ impl Runtime {
             float: None,
             cell: None,
             discovery: None,
-            attaching: HashMap::new(),
+            launching: HashMap::new(),
             processes: HashMap::new(),
             requested: vec![],
             clipboard: None,
@@ -770,8 +770,8 @@ impl Runtime {
                     Err(error) => app.fail_setup(id, error.to_string()),
                 }
             }
-            for (token, result) in app.take_attached() {
-                match self.finish_attach(app, token, result) {
+            for (token, result) in app.take_launched() {
+                match self.finish_launch(app, token, result) {
                     Ok(Effect::None) => {}
                     Ok(effect) => self.deferred.push_back(effect),
                     Err(error) => app.notify(format!("Lua · {error}")),
@@ -834,13 +834,13 @@ impl Runtime {
     }
 
     /// Without a callback, only a failure needs reporting.
-    fn finish_attach(
+    fn finish_launch(
         &mut self,
         app: &mut App,
         token: u64,
         result: Result<SessionId, String>,
     ) -> mlua::Result<Effect> {
-        let Some(done) = self.attaching.remove(&token) else {
+        let Some(done) = self.launching.remove(&token) else {
             if let Err(reason) = result {
                 app.notify(reason);
             }
@@ -997,6 +997,50 @@ impl Runtime {
             }
             Err(reason) => ((None, Some(reason)), Effect::None),
         })
+    }
+
+    /// The host resolves the directory first. Only a session that asks for
+    /// nothing but focus gives way to further input.
+    fn create_session(&mut self, app: &mut App, open: &Table) -> mlua::Result<Effect> {
+        let backend = open.get::<Option<String>>("backend")?;
+        let new = naive_client::NewSession {
+            conversation: open.get::<Option<_>>("native_id")?.map(|native_id| {
+                naive_client::ConversationRef {
+                    provider: backend.clone().unwrap_or_default(),
+                    native_id,
+                }
+            }),
+            title: open.get("title")?,
+            links: open.get::<Option<_>>("links")?.unwrap_or_default(),
+            parent: open
+                .get::<Option<usize>>("parent")?
+                .map(|id| session_id(app, id))
+                .transpose()?,
+            project: project_path(open)?,
+            backend,
+            options: open.get::<Option<_>>("options")?.unwrap_or_default(),
+            prompt: open.get("prompt")?,
+            prepare: open.get::<Option<_>>("prepare")?.unwrap_or_default(),
+            background: open.get::<Option<_>>("background")?.unwrap_or_default(),
+        };
+        let path = open.get("path")?;
+        if !open.get::<bool>("launch")? {
+            return Ok(app.resolve(path, OpenIntent::Create(new)));
+        }
+        let done = open.get::<Option<Function>>("done")?;
+        match (app.launch(path, new), done) {
+            (Ok((token, effect)), done) => {
+                if let Some(done) = done {
+                    self.launching.insert(token, done);
+                }
+                Ok(effect)
+            }
+            (Err(reason), Some(done)) => self.call(app, done, (mlua::Value::Nil, reason)),
+            (Err(reason), None) => {
+                app.notify(reason);
+                Ok(Effect::None)
+            }
+        }
     }
 
     fn queue_history(
@@ -1647,33 +1691,8 @@ impl Runtime {
                         effect
                     }
                 }
-            } else if let Some(native_id) = open.get::<Option<String>>("native_id")? {
-                let attach = naive_client::Attach {
-                    conversation: naive_client::ConversationRef {
-                        provider: open.get("backend")?,
-                        native_id,
-                    },
-                    title: open.get("title")?,
-                    links: open.get::<Option<_>>("links")?.unwrap_or_default(),
-                    project: project_path(&open)?,
-                    background: open.get::<Option<bool>>("background")?.unwrap_or_default(),
-                };
-                let done = open.get::<Option<Function>>("done")?;
-                match (app.attach(open.get("path")?, attach), done) {
-                    (Ok((token, effect)), done) => {
-                        if let Some(done) = done {
-                            self.attaching.insert(token, done);
-                        }
-                        effect
-                    }
-                    (Err(reason), Some(done)) => {
-                        self.call(app, done, (mlua::Value::Nil, reason))?
-                    }
-                    (Err(reason), None) => {
-                        app.notify(reason);
-                        Effect::None
-                    }
-                }
+            } else if open.contains_key("create")? {
+                self.create_session(app, &open)?
             } else {
                 let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
                     validate_terminal(&argv)?;
@@ -1700,17 +1719,6 @@ impl Runtime {
                         TerminalPlacement::Fullscreen
                     };
                     OpenIntent::Terminal(argv, placement)
-                } else if open.get::<bool>("create")? {
-                    OpenIntent::Create {
-                        parent: open
-                            .get::<Option<usize>>("parent")?
-                            .map(|id| session_id(app, id))
-                            .transpose()?,
-                        project: project_path(&open)?,
-                        backend: open.get("backend")?,
-                        options: open.get("options")?,
-                        prepare: open.get::<Option<bool>>("prepare")?.unwrap_or_default(),
-                    }
                 } else {
                     OpenIntent::Resume
                 };
