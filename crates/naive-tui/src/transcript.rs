@@ -922,7 +922,9 @@ impl Transcripts {
                 && (state.is_some_and(|v| v.selected(row.anchor.turn))
                     || (state.is_some() && app.panel() == window && top + index == highlight))
             {
-                line = line.bg(palette.bg("selected"));
+                let visual = state.is_some_and(|v| v.selection.is_some());
+                let name = if visual { "text.selected" } else { "selected" };
+                line = line.bg(palette.bg(name));
             }
             frame.render_widget(line, content);
             if !matches!(row.part, Part::Padding | Part::Gap) {

@@ -1,5 +1,5 @@
 -- Record edits in order. Rust resolves <leader> and <prefix> using the final startup settings.
----@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", object?: boolean, scope?: "draft"|"conversation" }
+---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", object?: boolean, scope?: Naive.Scope }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
 local leader, timeout = ...
@@ -11,13 +11,14 @@ local host
 ---@param mode Naive.MapMode|Naive.MapMode[]
 ---@param keys string
 ---@param command? Naive.Mapping|"<Esc>"
----@param opts? {desc?: string, scope?: "draft"|"conversation"}
+---@param opts? {desc?: string, scope?: Naive.Scope}
 local function map(mode, keys, command, opts)
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
     local modes = type(mode) == "table" and mode or { mode }
     assert(#modes > 0, "expected at least one mode")
     local scope = opts and opts.scope
-    assert(not scope or scope == "draft" or scope == "conversation", "expected draft or conversation scope")
+    assert(not scope or scope == "draft" or scope == "conversation" or scope == "list",
+           "expected draft, conversation or list scope")
     assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
     if command == "request.decline" then command = naive.requests.decline end
     local seen = {}
@@ -47,7 +48,7 @@ naive = { g = settings, keymap = {
     ---@param mode Naive.MapMode|Naive.MapMode[]
     ---@param keys string
     ---@param command Naive.Mapping|"<Esc>"
-    ---@param opts? {desc?: string, scope?: "draft"|"conversation"}
+    ---@param opts? {desc?: string, scope?: Naive.Scope}
     set = function(mode, keys, command, opts)
         assert(type(command) == "function" or type(command) == "string",
                "expected a function or command name")

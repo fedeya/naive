@@ -108,6 +108,9 @@ pub(crate) struct Scene {
     labeled: (usize, usize),
 }
 
+/// Lists on screen by key, with their width. Actions read them between frames.
+pub(crate) struct Lists(pub HashMap<String, (Table, u16)>);
+
 struct Source {
     text: Option<TextSpec>,
     render: Option<Function>,
@@ -429,6 +432,11 @@ impl Scene {
         app.panels
             .retain_views(app.current().map(|s| s.id), |id| visible.contains(&id));
         Self::sync_resources(lua, app, &ui, ctx.get("session")?, Some(&visible), None)?;
+        let lists = sources
+            .iter()
+            .filter_map(|source| Some((source.list.as_ref()?, source.bounds.width)));
+        let lists = lists.map(|(list, width)| (list.key.clone(), (list.spec.clone(), width)));
+        lua.set_app_data(Lists(lists.collect()));
         self.sources = sources;
         Ok(())
     }
@@ -506,6 +514,7 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
     ctx.set("prefix", prefix)?;
     ctx.set("global", global)?;
     ctx.set("visual", app.visual_selection())?;
+    ctx.set("list", app.focused_list().is_some())?;
     ctx.set("matches", matches)?;
     runtime.modal.preview(&ctx)?;
     Ok(ctx)

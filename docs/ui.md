@@ -291,8 +291,8 @@ end)
 - `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
-- `naive.ui.cursor()` returns the focused list’s key in `list` and its current item in `id`. Pass a list key to read its cursor even when another pane has focus. An absent list returns nil.
-- From an action callback, `naive.ui.set_cursor("results", id)` focuses a mounted list and selects an item by ID on the next draw. A missing list is ignored. Use this to restore the previous item when switching review tabs or changing pages of search results.
+- `naive.ui.cursor()` returns the focused list’s key in `list` and its current item in `id`. While selecting, `anchor` is the item at the other end. Pass a list key to read its cursor even when another pane has focus. An absent list returns nil.
+- From an action callback, `naive.ui.set_cursor("results", id)` focuses a mounted list and selects an item by ID on the next draw. Pass another ID as a third argument to select the rows between them. Without it, any selection ends. A missing list is ignored. Use this to restore the previous item when switching review tabs or changing pages of search results.
 - [`naive.notify(content, opts)`](#notifications) sends text or a view to the installed notification provider.
 
 ### Notifications
@@ -473,7 +473,7 @@ modal.text.copied = nil
 
 `naive.clipboard.write(text)` works from any action and accepts up to 1 MiB.
 
-Naive asks the terminal you are using to set its clipboard with OSC 52, which also works over SSH. The terminal never confirms it. Some terminals need permission first, tmux needs `set -g set-clipboard on`, and Terminal.app on macOS does not support it. Where it is unavailable, pass the text to a program such as `pbcopy` with [`naive.system`](#run-programs). The color of the selection is the style `text.selected`.
+Naive asks the terminal you are using to set its clipboard with OSC 52, which also works over SSH. The terminal never confirms it. Some terminals need permission first, tmux needs `set -g set-clipboard on`, and Terminal.app on macOS does not support it. Where it is unavailable, pass the text to a program such as `pbcopy` with [`naive.system`](#run-programs). The style `text.selected` colors this selection and those in Visual mode.
 
 #### Ordered events
 
@@ -1090,6 +1090,21 @@ Try `"ayia` in a conversation, switch sessions with `<leader><leader>` and press
 
 With `v` or `V`, the window selects whole turns. Use `j` and `k` to extend, `gg` and `G` for the first and last loaded turns, `o` to exchange ends and `y` to copy in conversation order. `Esc` cancels. A printable mapping registered with `naive.keymap.set("x", keys, fn, { scope = "conversation" })` takes priority while the focused conversation has a selection. Other prefixes keep their normal mappings. Use `naive.keymap.del("x", keys, { scope = "conversation" })` to remove it.
 
+### Select rows in a list
+
+Modal keys act on the pane that has focus. In the [PR review](projects.md#review-a-pull-request), the sidebar or any plugin list, press `v`, extend with `j`, `k`, `gg`, `G` or a page jump, and copy with `y`. `yy` copies one row and `3yy` copies three. `o` exchanges ends and `Esc` leaves the selection without moving focus. A local shortcut acts on a single item, so shortcuts wait until the selection ends. Clicking a row, changing tabs or losing the first selected row also ends it.
+
+A list copies its rows as displayed, without the padding they share. Give it a `copy(items)` function to return something else. The review copies the original patch lines without line numbers or wrapping. Use [`naive.ui.selection()`](#list-contract) in a mapping to work with the selected items.
+
+```lua
+naive.keymap.set("x", "gx", function()
+  local rows = naive.ui.selection()
+  naive.notify(#rows.items .. " selected in " .. rows.list)
+end, { scope = "list" })
+```
+
+The [list adapter](../runtime/lua/naive/defaults/lists.lua) is a `modal.list` spec with the same fields as an [indexed view](#indexed-plugin-views). Replace `modal.list.spec.read` or add objects and motions to change it for every list.
+
 ### Extending the modal editor
 
 The [Rust parser](../crates/naive-runtime/src/modal/parse.rs) resolves counts, registers, operators, motions and objects using the [default bindings in Lua](../runtime/lua/naive/modal.lua). Each input stream owns its pending keys. The [client](../crates/naive-client/src/modal.rs) defines the modes and selection shapes, and each surface stores its own cursor and anchor. The shared register bank preserves the snapshot supplied by the plugin. A surface defines what its units mean and how to edit them. The [conversation adapter](../runtime/lua/naive/objects.lua) works with loaded turns. Drafts and filters use native text operations for grapheme boundaries, display columns and undo. Filter registers stay private and filters ignore plugin operators.
@@ -1133,7 +1148,7 @@ end, { desc = "Issue number or loaded conversation" })
 
 Try `viz`, `yiz`, or `miz` with the operator above. Drafts also support `diz` and `ciz`. Return two inclusive one-based indices or nil to leave the selection, text and registers alone. In a draft, indices are byte offsets and the range must contain whole graphemes. In a conversation or plugin list they are turn or row numbers. Keep readers free of side effects because `.` can recompute a range.
 
-The reader receives `scope` (`draft`, `conversation` or `list`), `mode` (`x` or `o`), `cursor`, optional visual `anchor`, `size`, `count`, optional `operator` and `register`, and draft `text` when available. For example, `"a2y3iz` supplies register `a`, operator `y` and count 6. Use `{ scope = "draft" }` or `{ scope = "conversation" }` to restrict a mapping. Unscoped ranges also work on plugin lists.
+The reader receives `scope` (`draft`, `conversation` or `list`), `mode` (`x` or `o`), `cursor`, optional visual `anchor`, `size`, `count`, optional `operator` and `register`, and draft `text` when available. For example, `"a2y3iz` supplies register `a`, operator `y` and count 6. Use `{ scope = "draft" }`, `{ scope = "conversation" }` or `{ scope = "list" }` to restrict a mapping. Unscoped ranges also work on plugin lists.
 
 Use `"o"` alone to register a range only for operators. A standalone `"x"` mapping still runs a [selection callback](#draft-inputs). `"v"` aliases `"x"`. Mappings can be removed independently with `naive.keymap.del("o", "iz")` or together with `naive.keymap.del({"x", "o"}, "iz")`. Removing an override reveals the built-in behavior again.
 
@@ -1431,16 +1446,17 @@ end
 
 `buf:line(line, item?)` appends text or a styled line and returns the item. Supply unique IDs for rows that should keep selection across refreshes. The default ID is the row number. `buf:append(lines)` adds several lines. Marks resolve to item IDs and survive inserted rows within the buffer.
 
-`buf:fold(id, header, build)` runs `build(buf)` only while open. Each child inherits its parent fold ID. Use `buf:open(id)` to style the header and `buf:toggle(id)` to change expansion from a mapping. Folds start closed unless `expanded[id]` or the optional `default_open(id)` says otherwise. `buf:view` accepts list options and supplies the items, mapped keys, a line renderer and a default activation handler that toggles folds. A plugin can override rendering and activation.
+`buf:fold(id, header, build)` runs `build(buf)` only while open. Each child inherits its parent fold ID. Use `buf:open(id)` to style the header and `buf:toggle(id)` to change expansion from a mapping. Folds start closed unless `expanded[id]` or the optional `default_open(id)` says otherwise. `buf:view` accepts list options and supplies the items, mapped keys, a line renderer and a default activation handler that toggles folds. A plugin can override rendering, activation and `copy`. When several rows show one source line, set the same `source = { text = ... }` table on each so a yank copies that text once.
 
 ### List contract
 
 - Each `ui.list` needs a unique string `key`, an array of `items`, a `render(item, state)` function, and an `on_activate(item)` function. Item IDs must be unique integers or nonempty strings within the list. Different lists can contain the same items. Removing a list retires its panel ID.
 - Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. The button shares the heading row, aligned to the right. Only its text and any spaces you include are clickable.
 - Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
-- The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. A line’s `background` shades that line when no row background, cursor or active highlight takes precedence. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
+- The renderer receives `state.width`, `state.focused`, `state.selected`, `state.active` and `state.marked`, which is true for rows in a visual selection. The frontend shades those rows with `text.selected`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. A line’s `background` shades that line when no row background, cursor or active highlight takes precedence. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
 - Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. Return an item ID synchronously from `on_activate` to focus the list and select that row. Global `[s` and `]s` cycle through open sessions in sidebar order.
 - Optional `keys` map printable normal-mode sequences and `<Tab>` to callbacks while this list has focus. A local match takes precedence over a workspace binding. The callback receives the selected item, or nil for an empty list. Return an item ID synchronously to move the cursor on the next draw, including to a row you just expanded. Return nil to keep the cursor. For example, `keys = { ["]g"] = function(item) return item and item.next_group_id end }` can jump between groups in a session list. The [PR review](../runtime/lua/naive/review/init.lua) uses the same mechanism to jump between hunks.
+- Every list supports [visual selection](#select-rows-in-a-list). Optional `copy(items)` returns the text for a yank. By default, Naive joins the rendered rows. `naive.ui.selection(list?)` returns the selected `items`, or the one under the cursor, with the positions `cursor` and `anchor` in `all` and a `text(items)` function that applies `copy`.
 - Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.
 
 ## What plain lines leave out

@@ -266,6 +266,8 @@ pub struct Row {
     pub background: Option<String>,
     pub lines: Vec<Line>,
     pub active: bool,
+    /// Inside the visual selection.
+    pub marked: bool,
 }
 
 #[derive(Clone, Default)]

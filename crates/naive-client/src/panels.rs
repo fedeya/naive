@@ -44,6 +44,8 @@ pub struct Panel {
 pub struct ListState {
     pub(crate) shortcuts: Vec<String>,
     pub cursor: Option<ItemId>,
+    /// The other end of a visual selection.
+    pub anchor: Option<ItemId>,
     /// Where the cursor was last drawn, in case its item goes away.
     pub position: usize,
     active: Option<ItemId>,
@@ -279,14 +281,17 @@ impl Panels {
         shortcuts: Vec<String>,
     ) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.list.is_some());
-        let (cursor, position) = panel
+        let (cursor, anchor, position) = panel
             .list
             .take()
             .filter(|old| !follow_active || old.active == active)
-            .map_or((None, 0), |old| (old.cursor, old.position));
+            .map_or((None, None, 0), |old| {
+                (old.cursor, old.anchor, old.position)
+            });
         panel.list = Some(ListState {
             shortcuts,
             cursor,
+            anchor,
             position,
             active,
             follow_active,
@@ -343,6 +348,15 @@ impl Panels {
             && let Some(list) = &mut panel.list
         {
             list.cursor = key;
+        }
+    }
+
+    /// Start a selection at an item, or end it with `None`.
+    pub fn set_anchor(&mut self, id: PanelId, key: Option<ItemId>) {
+        if let Some(panel) = self.registry.entries.get_mut(&id)
+            && let Some(list) = &mut panel.list
+        {
+            list.anchor = key;
         }
     }
 
@@ -412,6 +426,7 @@ impl Panels {
             && list.follow_active
         {
             list.cursor = list.active.clone();
+            list.anchor = None;
         }
         self.focused = id;
         true

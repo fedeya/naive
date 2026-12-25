@@ -6,6 +6,7 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
+---@field list fun(key: string): Naive.List?, integer?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
@@ -44,7 +45,7 @@ local lent = ...
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string, steer?: string, origin?: Naive.Origin}
 ---@field focus? integer
 ---@field follow? boolean
----@field list_cursor? {list: string, id: Naive.Id}
+---@field list_cursor? {list: string, id: Naive.Id, anchor?: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
@@ -69,9 +70,10 @@ function lent.follow(target)
   return function() request("window", { action = "follow", target = target }) end
 end
 
-function naive.ui.set_cursor(list, id)
-  request("list_cursor", { list = list, id = id })
+function naive.ui.set_cursor(list, id, anchor)
+  request("list_cursor", { list = list, id = id, anchor = anchor })
 end
+naive.ui.selection = require("naive.ui.selection").new(lent.list)
 
 function naive.quit()
   request("quit", true)
