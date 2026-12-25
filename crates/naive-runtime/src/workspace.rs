@@ -150,6 +150,11 @@ impl Scene {
         }
     }
 
+    pub fn right_click(&self, panel: PanelId) -> Option<Function> {
+        let source = self.sources.iter().find(|s| s.id == panel)?;
+        source.list.as_ref()?.on_right_click.clone()
+    }
+
     pub fn action(
         &self,
         panel: PanelId,

@@ -814,6 +814,12 @@ impl Runtime {
                 };
                 self.call(app, callback, value.as_ref())
             }
+            UiEvent::RightClick(panel, x, y) => {
+                let Some(callback) = self.scene.right_click(panel) else {
+                    return Ok(Effect::None);
+                };
+                self.call(app, callback, (x, y))
+            }
             UiEvent::Activate(panel, key) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);

@@ -2,6 +2,7 @@
 use naive_client::{Command, ItemId, PanelId};
 use naive_ui::List;
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     input::{Hits, Scroll},
@@ -18,27 +19,24 @@ pub fn draw(
     palette: &Palette,
 ) {
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
-    let mut lines = area.rows();
-    if let Some(heading) = &list.heading
-        && let Some(line) = lines.next()
-    {
-        frame.render_widget(
-            heading
-                .as_str()
-                .fg(if focused {
-                    palette.fg("normal")
-                } else {
-                    palette.fg("text")
-                })
-                .bold(),
-            line,
-        );
+    if list.right_click {
+        hits.right_clicks.push((area, panel));
     }
-    if let Some(button) = &list.button
-        && let Some(line) = lines.next()
+    let mut lines = area.rows();
+    if (list.heading.is_some() || list.button.is_some())
+        && let Some(mut line) = lines.next()
     {
-        frame.render_widget(button.as_str().fg(palette.fg("info")), line);
-        hits.targets.push((line, Command::Activate(panel, None)));
+        if let Some(button) = &list.button {
+            let width = button.width().min(usize::from(line.width)) as u16;
+            line.width -= width;
+            let target = Rect::new(line.right(), line.y, width, 1);
+            frame.render_widget(button.as_str().fg(palette.fg("info")), target);
+            hits.targets.push((target, Command::Activate(panel, None)));
+        }
+        if let Some(heading) = &list.heading {
+            let color = if focused { "normal" } else { "text" };
+            frame.render_widget(heading.as_str().fg(palette.fg(color)).bold(), line);
+        }
     }
     let (Some(nav), Some(top)) = (&list.navigation, lines.next()) else {
         return;

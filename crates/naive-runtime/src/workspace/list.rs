@@ -10,6 +10,7 @@ pub(super) struct ListSpec {
     heading: Option<String>,
     button: Option<String>,
     pub(super) on_button: Option<Function>,
+    pub(super) on_right_click: Option<Function>,
     render: Function,
     pub(super) activate: Function,
     row_height: u16,
@@ -60,6 +61,7 @@ impl ListSpec {
             key,
             button,
             on_button,
+            on_right_click: spec.get("on_right_click")?,
             items,
             keys,
             row_height,
@@ -91,11 +93,12 @@ impl ListSpec {
                 if gone { next() } else { Some(key) }
             })
             .or(self.active.as_ref());
-        let header = u16::from(self.heading.is_some()) + u16::from(self.button.is_some());
+        let header = u16::from(self.heading.is_some() || self.button.is_some());
         let capacity = bounds.height.saturating_sub(header) / self.row_height;
         let mut list = List {
             heading: self.heading.clone(),
             button: self.button.clone(),
+            right_click: self.on_right_click.is_some(),
             row_height: self.row_height,
             rows: vec![],
             navigation: None,

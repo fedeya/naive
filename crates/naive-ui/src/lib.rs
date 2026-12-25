@@ -213,6 +213,7 @@ impl InputView {
 pub struct List {
     pub heading: Option<String>,
     pub button: Option<String>,
+    pub right_click: bool,
     pub row_height: u16,
     pub rows: Vec<Row>,
     pub navigation: Option<Navigation>,

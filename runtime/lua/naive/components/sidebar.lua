@@ -38,6 +38,22 @@ local function render(session, state)
   }
 end
 
+---@param x integer
+---@param y integer
+local function menu(x, y)
+  local label = " New session "
+  ui.float {
+    mode = "normal",
+    keys = { n = { ["<CR>"] = pickers.new_session } },
+    render = function()
+      return {
+        x = x, y = y, width = naive.str.width(label) + 2, height = 3,
+        view = ui.frame { ui.text(label, { on_click = pickers.new_session }) },
+      }
+    end,
+  }
+end
+
 ---@param ctx Naive.Context
 ---@return Naive.Node
 return function(ctx)
@@ -54,8 +70,9 @@ return function(ctx)
     key = "sessions",
     title = "Sessions",
     heading = "  Sessions  " .. open,
-    button = "  + New session  " .. (naive.keymap.hint(pickers.new_session) or ""),
+    button = " + ",
     on_button = pickers.new_session,
+    on_right_click = menu,
     items = items,
     active = ctx.active,
     follow_active = true,

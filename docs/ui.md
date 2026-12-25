@@ -147,7 +147,7 @@ To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":
 
 ## Lua pickers
 
-The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](../README.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project path in the status line and the **New session** button.
+The [project and new-session pickers](../runtime/lua/naive/pickers.lua) use [`naive.ui.select`](../runtime/lua/naive/ui/select.lua). Start with the [favorites example](../README.md#lua-keybindings) to change just one shortcut. To change selection across the workspace, assign your function to `naive.ui.select` in `init.lua`. This also affects the first launch, the project path in the status line and both ways to create a session from the sidebar.
 
 For example, this wrapper changes project search to match anywhere in the full path. It delegates rendering, input and selection to the bundled implementation.
 
@@ -1058,7 +1058,7 @@ require("naive.defaults").setup {
 
 The **Settled** heading is one of `view.items`, with `id = 0`. It only exists while there are settled sessions. Skip it if you replace `view.render`.
 
-Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The sidebar uses this with `require("naive.pickers").new_session`.
+Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The command line uses this to show the shortcut for each suggestion.
 
 ### Compose a layout
 
@@ -1106,7 +1106,9 @@ Each snapshot has a stable, one-based `id`, `active`, `project` (short name), `r
 ### List contract
 
 - Each `ui.list` needs a unique string `key`, an array of `items`, a `render(item, state)` function, and an `on_activate(item)` function. Item IDs must be unique integers or nonempty strings within the list. Different lists can contain the same items. Removing a list retires its panel ID.
-- Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
+- Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. The button now shares the heading row, aligned to the right. Only its text and any spaces you include are clickable.
+- Set `on_right_click(x, y)` to handle right-clicks anywhere in a list without activating a row. The zero-based screen coordinates can position a [dialog](#build-your-own-dialog), as in the [sessions sidebar](../runtime/lua/naive/components/sidebar.lua).
+- Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
 - The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. The styles are `text`, `muted`, `accent`, `info`, and `warning`. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
 - Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `G` goes to the last item. Enter and a left click invoke the same callback. Global `[s` and `]s` cycle through open sessions in sidebar order.
 - Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.

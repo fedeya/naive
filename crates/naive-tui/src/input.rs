@@ -18,6 +18,7 @@ pub struct Hits {
     pub dialog: Option<crate::float::Dialog>,
     pub panels: Vec<(PanelId, Rect)>,
     pub targets: Vec<(Rect, Command)>,
+    pub right_clicks: Vec<(Rect, PanelId)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,
     pub transcript: Vec<(PanelId, Binding, Command)>,
@@ -170,6 +171,11 @@ pub fn command(
             key_command(app, hits, pending, *key)
         }
         Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::Down(MouseButton::Right) => hits
+                .right_clicks
+                .iter()
+                .find(|(rect, _)| rect.contains(Position::new(mouse.column, mouse.row)))
+                .map(|(_, panel)| Command::RightClick(*panel, mouse.column, mouse.row)),
             MouseEventKind::Down(MouseButton::Left) => hits
                 .targets
                 .iter()

@@ -121,6 +121,7 @@
 ---@field heading? string
 ---@field button? string
 ---@field on_button? fun()
+---@field on_right_click? fun(x: integer, y: integer) Zero-based screen coordinates.
 ---@field row_height? integer
 ---@field active? Naive.Id
 ---@field follow_active? boolean

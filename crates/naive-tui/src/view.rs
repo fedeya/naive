@@ -1293,7 +1293,7 @@ pub(super) mod tests {
             let event = Event::Mouse(MouseEvent {
                 kind,
                 column: 2,
-                row: 3,
+                row: 2,
                 modifiers: KeyModifiers::NONE,
             });
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
@@ -1573,7 +1573,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn local_shortcuts_stay_in_the_sidebar_and_picker() {
+    fn list_button_shares_the_heading_and_only_its_cells_are_clickable() {
         let mut app = App::default();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("init.lua");
@@ -1606,13 +1606,14 @@ pub(super) mod tests {
             (text, hits)
         };
         let (body, hits) = screen(&mut app, &mut config.runtime);
-        assert!(body.contains("Sessions  1"));
-        assert!(body.contains("+ New session  ,c"));
-        assert!(
-            hits.targets
-                .iter()
-                .any(|(_, cmd)| matches!(cmd, Command::Activate(_, None)))
-        );
+        assert!(body.starts_with("  Sessions  1               + "));
+        assert!(!body.contains("+ New session") && !body.contains(",c"));
+        let (button, _) = hits
+            .targets
+            .iter()
+            .find(|(_, cmd)| matches!(cmd, Command::Activate(_, None)))
+            .unwrap();
+        assert_eq!(*button, Rect::new(27, 0, 3, 1));
         let mut runtime = show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app, &mut runtime);
         // The mode shown is the one that receives the keys.

@@ -133,7 +133,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `/spawn <agent> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
 | `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
-| `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+ New session**. |
+| `<leader>n` | Choose a project or **No project** and start a new session in insert mode. Click **+** in the Sessions heading or right-click the sidebar and choose **New session**. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
