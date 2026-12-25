@@ -32,45 +32,40 @@ local function stats(file)
   return { span("+" .. file.additions, "accent"), span("  −" .. file.deletions, "removed") }
 end
 
+-- Mark the sections of a long description with a band across the panel, and
+-- give code a background that stands out from it.
+local function decorate(lines, cells)
+  for _, line in ipairs(lines) do
+    if line.background == "code" then
+      line.background = "review.code"
+    elseif line.heading and line.heading < 3 then
+      local room = cells
+      for _, part in ipairs(line) do room = room - width(part.text) end
+      line.background = "review.heading"
+      line[#line + 1] = span(string.rep(" ", math.max(0, room)))
+    end
+  end
+  return lines
+end
+
 local function body_rows(item, cells)
   local html = text(item.bodyHTML)
   if html:find("%S") then
-    -- GitHub emits disabled form controls for task lists. Keep their state
-    -- visible in text, and give disclosure summaries their own line.
-    html = html:gsub("<input%s+([^>]+)>", function(attrs)
-      if attrs:find('type="checkbox"', 1, true) then
-        return attrs:match("%f[%w]checked%f[%W]") and "☑ " or "☐ "
+    local lines, seen = ui.html(html, cells), {}
+    -- A wrapped label repeats its image. Keep the last row, where the preview goes.
+    for i = #lines, 1, -1 do
+      local images = lines[i].images or {}
+      for j = #images, 1, -1 do
+        local url = images[j]
+        if seen[url] then table.remove(images, j) end
+        seen[url] = true
       end
-    end)
-    html = html:gsub("<summary[^>]*>", "<p><strong>"):gsub("</summary>", "</strong></p>")
-    local ok, lines = pcall(ui.html, html, cells)
-    if ok then
-      local seen = {}
-      for i = #lines, 1, -1 do
-        local line = lines[i]
-        if line.images then
-          for j = #line.images, 1, -1 do
-            local url = line.images[j]
-            if seen[url] then table.remove(line.images, j) end
-            seen[url] = true
-          end
-        end
-        local first = line[1]
-        if first and not line.background then
-          local marker, task = first.text:match("^%* (☑ )(.*)")
-          if not marker then marker, task = first.text:match("^%* (☐ )(.*)") end
-          if marker then
-            first.text = task
-            table.insert(line, 1, span(marker, marker == "☑ " and "accent" or "muted"))
-          end
-        end
-      end
-      return lines
     end
+    return decorate(lines, cells)
   end
   local body = text(item.body)
   if not body:gsub("<!%-%-.-%-%->", ""):find("%S") then return {} end
-  return ui.markdown(body, cells)
+  return decorate(ui.markdown(body, cells), cells)
 end
 
 local function message(item, cells, emit, guide, label, report)

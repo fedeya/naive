@@ -1,8 +1,10 @@
 //! Markdown for a terminal. Incomplete text renders too, because replies are
-//! painted while they arrive.
+//! painted while they arrive. The HTML formatter lays out its blocks here too.
 use std::ops::Range;
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+};
 
 use super::{
     Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, joined, tabs, wrap,
@@ -12,8 +14,11 @@ const MARKER: TextStyle = TextStyle::tone("accent");
 const CODE: TextStyle = TextStyle::tone("markdown.code");
 const LINK: TextStyle = TextStyle::tone("markdown.link");
 
+const BAR: &str = "▎ ";
+
 enum Container {
-    Quote,
+    /// The style of its bar.
+    Quote(TextStyle),
     /// The marker goes on the first row, and the others align with its text.
     Item {
         marker: Option<String>,
@@ -24,12 +29,16 @@ enum Container {
 #[derive(Default)]
 struct Table<'a> {
     alignments: Vec<Alignment>,
+    /// The first row names the columns.
+    header: bool,
     rows: Vec<Vec<Vec<Run<'a>>>>,
 }
 
 #[derive(Default)]
 struct Renderer<'a> {
     actions: &'a [TextAction],
+    /// Show where a link leads when its label does not.
+    urls: bool,
     writer: Writer,
     width: usize,
     containers: Vec<Container>,
@@ -55,14 +64,12 @@ struct Code<'a> {
 type Part = (String, TextStyle);
 
 pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<TextRow> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut renderer = Renderer {
-        actions,
-        width,
-        ..Default::default()
-    };
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM;
+    let events = Parser::new_ext(text, options).into_offset_iter();
+    let events = events.map(|(event, range)| {
         // Inline code includes its backticks in the parser range.
         let range = if let Event::Code(code) = &event
             && let Some(offset) = text[range.clone()].find(code.as_ref())
@@ -72,12 +79,42 @@ pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<Text
         } else {
             range
         };
-        renderer.event(event, range);
-    }
-    if renderer.writer.rows.is_empty() {
+        (event, range)
+    });
+    let rows = layout(events, width, actions, true);
+    if rows.is_empty() {
         return vec![TextRow::plain(1, String::new())];
     }
+    rows
+}
+
+pub(super) fn layout<'a>(
+    events: impl IntoIterator<Item = (Event<'a>, Range<usize>)>,
+    width: usize,
+    actions: &'a [TextAction],
+    urls: bool,
+) -> Vec<TextRow> {
+    let mut renderer = Renderer {
+        actions,
+        urls,
+        width,
+        ..Default::default()
+    };
+    for (event, range) in events {
+        renderer.event(event, range);
+    }
     renderer.writer.rows
+}
+
+/// The label and color of a GitHub alert.
+fn alert(kind: BlockQuoteKind) -> (&'static str, &'static str) {
+    match kind {
+        BlockQuoteKind::Note => ("Note", "markdown.note"),
+        BlockQuoteKind::Tip => ("Tip", "markdown.tip"),
+        BlockQuoteKind::Important => ("Important", "markdown.important"),
+        BlockQuoteKind::Warning => ("Warning", "markdown.warning"),
+        BlockQuoteKind::Caution => ("Caution", "markdown.caution"),
+    }
 }
 
 impl<'a> Renderer<'a> {
@@ -155,10 +192,22 @@ impl<'a> Renderer<'a> {
                 self.separate();
                 self.heading = Some(level);
             }
-            Tag::BlockQuote(_) => {
+            Tag::BlockQuote(kind) => {
                 self.flush(range.start);
                 self.separate();
-                self.containers.push(Container::Quote);
+                let label = kind.map(alert);
+                let tone = label.map_or(MUTED.tone, |(_, tone)| tone);
+                self.containers
+                    .push(Container::Quote(TextStyle::tone(tone)));
+                if let Some((label, tone)) = label {
+                    let (first, _) = self.prefixes();
+                    let style = TextStyle {
+                        bold: true,
+                        ..TextStyle::tone(tone)
+                    };
+                    self.push(range.start, &first, [(label, style)], None);
+                    self.writer.rows.last_mut().unwrap().inset = quoted(&first);
+                }
             }
             Tag::CodeBlock(kind) => {
                 self.flush(range.start);
@@ -186,7 +235,12 @@ impl<'a> Renderer<'a> {
                         *number += 1;
                         format!("{}. ", *number - 1)
                     }
-                    _ => "• ".into(),
+                    _ => match self.lists.len() {
+                        0 | 1 => "• ",
+                        2 => "◦ ",
+                        _ => "▪ ",
+                    }
+                    .into(),
                 };
                 self.containers.push(Container::Item {
                     width: marker.chars().count(),
@@ -197,11 +251,12 @@ impl<'a> Renderer<'a> {
                 self.separate();
                 self.table = Some(Table {
                     alignments,
-                    rows: vec![],
+                    ..Default::default()
                 });
             }
             Tag::TableHead | Tag::TableRow => {
                 if let Some(table) = &mut self.table {
+                    table.header |= matches!(tag, Tag::TableHead);
                     table.rows.push(vec![]);
                 }
             }
@@ -271,6 +326,9 @@ impl<'a> Renderer<'a> {
                 let Some((url, first)) = self.links.pop() else {
                     return;
                 };
+                if !self.urls {
+                    return;
+                }
                 let label: String = self.runs[first..].iter().map(|r| &*r.text).collect();
                 // Local references already say where they point.
                 if url.starts_with("http") && !url.ends_with(&label) {
@@ -321,13 +379,16 @@ impl<'a> Renderer<'a> {
         let (mut first, mut rest) = (vec![], vec![]);
         for container in &mut self.containers {
             match container {
-                Container::Quote => {
-                    first.push(("▎ ".into(), MUTED));
-                    rest.push(("▎ ".into(), MUTED));
+                Container::Quote(style) => {
+                    first.push((BAR.into(), *style));
+                    rest.push((BAR.into(), *style));
                 }
                 Container::Item { marker, width } => {
                     let spaces = (" ".repeat(*width), TextStyle::default());
-                    first.push(marker.take().map_or(spaces.clone(), |m| (m, MARKER)));
+                    first.push(marker.take().map_or(spaces.clone(), |m| {
+                        let style = if m == "☐ " { MUTED } else { MARKER };
+                        (m, style)
+                    }));
                     rest.push(spaces);
                 }
             }
@@ -352,11 +413,18 @@ impl<'a> Renderer<'a> {
 
     fn separate(&mut self) {
         if std::mem::take(&mut self.gap) && !self.writer.rows.is_empty() {
-            let quotes = self.containers.iter();
-            let quotes = quotes.filter(|c| matches!(c, Container::Quote)).count();
-            let bars = "▎ ".repeat(quotes);
-            self.writer.push(0, [(bars.trim_end(), MUTED)], None);
-            self.writer.rows.last_mut().unwrap().inset = 2 * quotes;
+            let mut bars: Vec<_> = (self.containers.iter())
+                .filter_map(|container| match container {
+                    Container::Quote(style) => Some((BAR, *style)),
+                    Container::Item { .. } => None,
+                })
+                .collect();
+            let inset = 2 * bars.len();
+            if let Some((bar, _)) = bars.last_mut() {
+                *bar = BAR.trim_end();
+            }
+            self.writer.push(0, bars, None);
+            self.writer.rows.last_mut().unwrap().inset = inset;
         }
     }
 
@@ -411,8 +479,9 @@ impl<'a> Renderer<'a> {
             row.inset = if join.is_some() || code.is_some() {
                 cells(prefix) + margin
             } else {
-                2 * prefix.iter().take_while(|(text, _)| text == "▎ ").count()
+                quoted(prefix)
             };
+            row.heading = self.heading.map(|level| level as u8);
             row.join = join;
             row.map_actions(self.actions, line, cells(prefix) + margin);
         }
@@ -435,7 +504,7 @@ impl<'a> Renderer<'a> {
         for row in &table.rows {
             rows.push(row.iter().map(|cell| glyphs(cell)).collect());
         }
-        for glyph in rows.iter_mut().take(1).flatten().flatten() {
+        for glyph in (rows.iter_mut().take(table.header.into()).flatten()).flatten() {
             glyph.style.bold = true;
         }
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -520,12 +589,17 @@ impl<'a> Renderer<'a> {
                     row.map_actions(self.actions, text, offset);
                 }
             }
-            if index == 0 {
+            if index == 0 && table.header {
                 let line: Vec<_> = widths.iter().map(|w| "─".repeat(*w)).collect();
                 self.push(source, &rest, [(line.join("─┼─").as_str(), MUTED)], None);
             }
         }
     }
+}
+
+/// The columns that quote bars take before the text.
+fn quoted(prefix: &[Part]) -> usize {
+    2 * prefix.iter().take_while(|(text, _)| text == BAR).count()
 }
 
 fn cells(parts: &[Part]) -> usize {
@@ -606,6 +680,37 @@ mod tests {
             ]
         );
         assert_eq!(texts(&render("- a\n\n- b", 20)), ["• a", "", "• b"]);
+        assert_eq!(
+            texts(&render("- a\n  - b\n    - c\n      - d", 20)),
+            ["• a", "  ◦ b", "    ▪ c", "      ▪ d"]
+        );
+    }
+
+    #[test]
+    fn alerts_color_their_label_and_bar() {
+        let rows = render("> [!WARNING]\n> Back up\n>\n> > first\n\n> [!NO] plain", 20);
+        assert_eq!(
+            texts(&rows),
+            [
+                "▎ Warning",
+                "▎ Back up",
+                "▎",
+                "▎ ▎ first",
+                "",
+                "▎ [!NO] plain"
+            ]
+        );
+        let tone = |row: usize| rows[row].spans().next().unwrap().1.tone;
+        assert_eq!((tone(0), tone(2)), ("markdown.warning", "markdown.warning"));
+        assert_eq!(rows[3].spans().nth(1).unwrap().1.tone, "muted");
+        assert_eq!(tone(5), "muted");
+    }
+
+    #[test]
+    fn every_row_of_a_heading_has_its_level() {
+        let rows = render("## one two\ntext\n#### deep", 5);
+        let levels: Vec<_> = rows.iter().map(|row| row.heading).collect();
+        assert_eq!(levels, [Some(2), Some(2), None, None, Some(4)]);
     }
 
     #[test]
