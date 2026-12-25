@@ -40,23 +40,23 @@ return function(ctx, components, window)
 
     local area = setmetatable({ width = win.width, height = win.height }, { __index = ctx })
     local pane = split and area or ctx
-    local controls
-    if split and win.height >= 8 and components.agent_status then controls = components.agent_status(pane) end
     if components.queued then rows[#rows + 1] = components.queued(pane) end
     if components.requests then rows[#rows + 1] = components.requests(area) end
-    if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
-    rows[#rows + 1] = controls
+    if components.composer then rows[#rows + 1] = components.composer(pane, status) end
     return ui.column(rows)
   end
 
   local content = window or (components.transcript and components.transcript(ctx, render))
-  split = content and content.kind == "windows" and ctx.splits[content.key]
+  local key = content and content.kind == "windows" and content.key
+  split = key and ctx.splits[key]
+  local zoomed = key and ctx.zoomed[key]
+  local workspace = window or (zoomed and zoomed ~= content.resource)
   if not window and content and ctx.session then
     local combined = require("naive.subagents").layout(ctx, content)
     split = split or combined ~= content
     content = combined
   end
-  status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
+  status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil)
   local height = ctx.height
     - ui.cells(header and header.height or 0, ctx.height)
     - ui.cells(status and status.height or 0, ctx.height)

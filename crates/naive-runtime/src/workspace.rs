@@ -1078,10 +1078,15 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     }
     ctx.set("windows", windows)?;
     let splits = lua.create_table()?;
-    for key in app.split_groups() {
+    let zoomed = lua.create_table()?;
+    for (key, resource) in app.split_groups() {
         splits.set(key, true)?;
+        if let Some(resource) = resource {
+            zoomed.set(key, Resource(resource))?;
+        }
     }
     ctx.set("splits", splits)?;
+    ctx.set("zoomed", zoomed)?;
     if let Some(id) = app.last_conversation_window()
         && let Some(view) = app.panels.window(id)
     {

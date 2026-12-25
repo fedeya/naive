@@ -947,7 +947,8 @@ do
   local app = agent_picker(120, 24)
   assert(app:screen():find("Trace expiry") and app:screen():find("Check tests"))
   app:feed("expiry<CR>")
-  assert(app:screen():find("Subagent · Running") and app:inspect().session == 2, app:screen())
+  assert(app:screen():find("Subagent") and app:inspect().session == 2, app:screen())
+  assert(not app:screen():find("Subagent ·", 1, true), app:screen())
   app:feed("i")
   app:type("Keep my draft")
   app:feed("<prefix>ab")
@@ -1008,6 +1009,23 @@ for _, step in ipairs({
   assert(not app:screen():find(" · live", 1, true), app:screen())
   assert(child.bounds[axis] >= parent.bounds[axis] + parent.bounds[axis + 2], app:screen())
   assert(child.id == state.focused and composer.resource.session == 2)
+  assert(composer.bounds[2] + composer.bounds[4] == state.size[2] - 1, app:screen())
+  assert(not app:screen():find("Subagent ·", 1, true), app:screen())
+end
+
+-- The global status line follows focus even when the two runs differ.
+do
+  local app = agent_picker(130, 25)
+  local function status()
+    return app:screen():match("([^\n]+)\n?$")
+  end
+  app:feed("tests<C-v>")
+  app:notify("reply", { session = 2, text = "Tests passed" })
+  assert(status():find("Done") and status():find("1 running"), app:screen())
+  app:feed("<C-h>")
+  assert(status():find("Working") and not status():find("1 running"), app:screen())
+  app:feed("<C-l>")
+  assert(status():find("Done") and status():find("Codex"), app:screen())
 end
 do
   local app = agent_picker(130, 30)

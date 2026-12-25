@@ -25,7 +25,8 @@ impl App {
     }
 
     /// Groups whose tree no longer consists of the original resource alone.
-    pub fn split_groups(&self) -> impl Iterator<Item = &str> + '_ {
+    /// Report the zoomed resource before the layout mounts the group.
+    pub fn split_groups(&self) -> impl Iterator<Item = (&str, Option<ResourceId>)> + '_ {
         self.windows
             .groups
             .get(&self.active)
@@ -38,7 +39,10 @@ impl App {
                     .window(id)
                     .is_some_and(|v| v.resource != group.root),
             })
-            .map(|(key, _)| key.as_str())
+            .map(|(key, group)| {
+                let zoomed = self.panels.window(group.selected).filter(|_| group.zoom);
+                (key.as_str(), zoomed.map(|view| view.resource))
+            })
     }
 
     pub fn terminal_windows(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {

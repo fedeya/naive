@@ -141,6 +141,7 @@
 ---@field following? boolean
 ---@field panels Naive.Node[]
 ---@field splits table<string, boolean> Keys of groups with splits, including zoomed groups.
+---@field zoomed table<string, Naive.Conversation|Naive.TerminalResource> Zoomed resource by group key.
 ---@field conversation_window? Naive.Window Last focused conversation window in this session.
 ---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.TerminalResource> Selected terminal resource by window key.
@@ -160,10 +161,9 @@
 ---@field sidebar? Naive.Component|false
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field queued? Naive.Component|false
----@field agent_status? Naive.Component|false
 ---@field requests? Naive.Component|false
 ---@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
----@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"|"agent"): Naive.Node?)|false
+---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 

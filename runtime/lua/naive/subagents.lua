@@ -180,8 +180,7 @@ function M.header(ctx, win, child)
     parent = by_id[parent.parent]
   end
   return ui.text(function(width)
-    local status = labels[child.status]
-    local badge = "Subagent" .. (width >= 38 and " · " .. status or "")
+    local badge = "Subagent"
     local room = math.max(0, width - naive.str.width(badge) - 4)
     local name = naive.str.truncate(clean(conversation.title(child)), math.max(0, room * 2 // 3))
     local left = room - naive.str.width(name)

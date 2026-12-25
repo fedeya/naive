@@ -849,7 +849,10 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
         local visible = true
         naive.keymap.set("n", "Q", function() visible = not visible end)
         ui.root(function(ctx)
-          if not visible then return ui.text("Hidden") end
+          if not visible then
+            assert(ctx.zoomed.tool and ctx.zoomed.tool == ctx.windows.tool)
+            return ui.text("Hidden")
+          end
           local resource = ctx.windows.tool or ctx.terminals[1].resource
           return ui.windows { key = "tool", resource = resource }
         end)
@@ -879,6 +882,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     let toggle = || window_key(&config.keymap, "Q");
     run(&mut rt, &mut app, toggle());
     assert_ne!(rt.compose(&mut app, 100, 24)[0].id, right);
+    assert_eq!(app.notice(), None);
     run(&mut rt, &mut app, toggle());
     let panes = rt.compose(&mut app, 100, 24);
     assert_eq!(panes.len(), 1);
