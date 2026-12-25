@@ -17,7 +17,7 @@ local function codex(result)
       local limit = limits[key]
       if type(limit) == "table" and type(limit.usedPercent) == "number" then
         local label = window(limit.windowDurationMins, key)
-        rows[#rows + 1] = { label = prefix .. label, percent = limit.usedPercent, reset = limit.resetsAt }
+        rows[#rows + 1] = { label = prefix .. label, used = limit.usedPercent, reset = limit.resetsAt }
       end
     end
   end
@@ -62,7 +62,7 @@ local function claude(result)
   if type(limits) ~= "table" then return rows end
   local function add(label, limit)
     if type(limit) == "table" and type(limit.utilization) == "number" then
-      rows[#rows + 1] = { label = label, percent = limit.utilization, reset = timestamp(limit.resets_at) }
+      rows[#rows + 1] = { label = label, used = limit.utilization, reset = timestamp(limit.resets_at) }
     end
   end
   add("5h", limits.five_hour)
@@ -163,18 +163,18 @@ local function fetch(provider)
 end
 
 local function meter(row, width)
-  local percent = math.max(0, math.min(100, row.percent))
-  local color = percent >= 100 and "removed" or percent >= 80 and "warning" or "accent"
+  local left = 100 - math.max(0, math.min(100, row.used))
+  local color = left <= 0 and "removed" or left <= 20 and "warning" or "accent"
   local column = math.max(8, math.min(18, width - 30))
   local label = naive.str.truncate(row.label, column - 1)
   local line = { ui.span("  " .. label .. (" "):rep(column - naive.str.width(label))) }
   local size = math.min(16, width - 52)
   if size >= 4 then
-    local filled = math.floor(size * percent / 100 + 0.5)
+    local filled = math.floor(size * left / 100 + 0.5)
     line[#line + 1] = ui.span(("━"):rep(filled), color)
     line[#line + 1] = ui.span(("─"):rep(size - filled), "line")
   end
-  line[#line + 1] = ui.span((" %3.0f%% used"):format(percent), color, true)
+  line[#line + 1] = ui.span((" %3.0f%% left"):format(left), color, true)
   if type(row.reset) == "number" then
     local prefix = width >= 52 and "   Resets " or "  ↻ "
     line[#line + 1] = ui.span(prefix .. os.date("%a %H:%M", row.reset), "muted")
@@ -206,7 +206,7 @@ return function()
       j = down, k = up, ["<Down>"] = down, ["<Up>"] = up,
     } },
     render = function(ctx)
-      local width = ui.cells(0.68, ctx.width)
+      local width = math.min(60, ui.cells(0.68, ctx.width))
       local lines = {}
       for i, provider in ipairs(providers) do
         if i > 1 then lines[#lines + 1] = {} end
