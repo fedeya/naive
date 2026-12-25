@@ -203,11 +203,13 @@ fn configure_stream_approve_and_cancel() {
         &mut ws,
         json!({"sessionUpdate":"tool_call","toolCallId":"shell","kind":"execute","title":"pwd","status":"pending"}),
     );
-    let permission = json!({"id":0,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"title":"pwd"},
+    let permission = json!({"id":0,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"shell","title":"pwd"},
         "options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}});
     apply(&mut ws, p.receive(permission).unwrap());
     let request = &ws.get(id).unwrap().latest().unwrap().requests[0];
     assert_eq!(request.actions[1].id, "decline");
+    let items = &ws.get(id).unwrap().latest().unwrap().items;
+    assert_eq!(request.data["item"], items.last().unwrap().id);
     let response = ws
         .respond(Response {
             run,

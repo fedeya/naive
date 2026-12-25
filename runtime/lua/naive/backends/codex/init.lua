@@ -293,6 +293,7 @@ local function connect(rpc)
         title = "Approval",
         description = label,
         actions = actions(method, p),
+        data = type(p.itemId) == "string" and { item = p.itemId } or nil,
       })
     elseif method == "item/reasoning/summaryTextDelta" then
       local key = p.itemId

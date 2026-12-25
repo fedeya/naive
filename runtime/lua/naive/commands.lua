@@ -66,7 +66,7 @@ local function verbosity()
   local views = transcript.views
   local choices = {
     { id = "full", label = "Show every transcript item", render = views.full },
-    { id = "compact", label = "Group consecutive successful tool calls", render = views.compact },
+    { id = "compact", label = "Group tool calls between messages", render = views.compact },
     { id = "minimal", label = "Hide completed activity between messages", render = views.minimal },
   }
   local current = "custom"

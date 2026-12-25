@@ -53,27 +53,103 @@ local message = { id = "reply", kind = "message", status = "completed" }
 local running = { id = "c", kind = "command", status = "running" }
 local failed = { id = "d", kind = "tool", status = "failed" }
 
-t.it("compact folds adjacent successful calls and keeps the first call's key as the group grows", function()
-  local turn = { prompt = prompt, items = { command, tool } }
-  local children = { ui.item(command), ui.item(tool) }
-  t.eq({
-    ui.item(prompt),
-    ui.fold { key = "calls:a", summary = "2 tool calls", children = children },
-  }, views.compact(turn))
-  local extra = { id = "e", kind = "command", status = "completed" }
-  table.insert(turn.items, extra)
-  table.insert(children, ui.item(extra))
-  t.eq({
-    ui.item(prompt),
-    ui.fold { key = "calls:a", summary = "3 tool calls", children = children },
-  }, views.compact(turn))
-end)
+local view = { window = 1, width = 80 }
 
-t.it("compact keeps single calls separate across messages and unfinished or failed calls", function()
-  for _, separator in ipairs { message, running, failed } do
-    local turn = { prompt = prompt, items = { command, separator, tool } }
-    t.eq({ ui.item(prompt), ui.item(command), ui.item(separator), ui.item(tool) }, views.compact(turn))
-  end
+local function compact(items, fields)
+  local turn = { prompt = prompt, items = items, status = "done" }
+  for key, value in pairs(fields or {}) do turn[key] = value end
+  local blocks = views.compact(turn, view)
+  t.eq(ui.item(prompt), table.remove(blocks, 1))
+  return blocks
+end
+
+local function text(fold)
+  local parts = {}
+  for i, span in ipairs(fold.summary) do parts[i] = span.text end
+  return table.concat(parts)
+end
+
+local function call(id, status, title, kind)
+  return { id = id, kind = kind or "command", status = status, title = title or "Shell   " .. id }
+end
+
+t.describe("Compact transcript", function()
+  t.it("groups a call from the moment it starts and keeps one row as the group grows", function()
+    local items, expected = {}, {
+      { "running", "1 tool call  Shell a" },
+      { "completed", "1 tool call  Shell a" },
+      { "running", "2 tool calls  Shell b" },
+      { "failed", "2 tool calls · 1 failed  Shell b" },
+    }
+    for step, want in ipairs(expected) do
+      local index = (step + 1) // 2
+      items[index] = call(index == 1 and "a" or "b", want[1])
+      local blocks = compact(items, { status = "working" })
+      t.eq(1, #blocks)
+      t.eq("fold", blocks[1].kind)
+      t.eq("calls:a", blocks[1].key)
+      t.eq(want[2], text(blocks[1]))
+      t.eq(index, #blocks[1].children)
+    end
+    t.eq("2 tool calls · 1 failed", text(compact(items)[1]))
+  end)
+
+  t.it("names the call still running when a later one finishes first", function()
+    local fold = compact({ call("a", "running"), call("b", "completed") }, { status = "working" })[1]
+    t.eq("2 tool calls  Shell a", text(fold))
+  end)
+
+  t.it("only splits groups at messages and unknown kinds", function()
+    local thought = call("thought", "completed", "Thought for 2s", "thinking")
+    local edit = call("edit", "completed", "Edit    a.rs", "edit")
+    local report = call("report", "completed", "Coverage", "report")
+    local blocks = compact({
+      call("a", "completed"), thought, edit, call("b", "declined"), message, call("c", "completed"), report,
+    }, { status = "working" })
+    t.eq(4, #blocks)
+    t.eq("2 tool calls · 1 edit · 1 declined", text(blocks[1]))
+    t.eq(4, #blocks[1].children)
+    t.eq(ui.item(message), blocks[2])
+    t.eq("1 tool call", text(blocks[3]))
+    t.eq(ui.item(report), blocks[4])
+  end)
+
+  t.it("shows thinking in the group row and unwraps it when no call follows", function()
+    local thought = call("thought", "running", "Thinking…", "thinking")
+    t.eq("Thinking…", text(compact({ thought }, { status = "working" })[1]))
+    t.eq({ ui.item(thought), ui.item(message) }, compact({ thought, message }))
+  end)
+
+  t.it("keeps only the edit under review below its group", function()
+    local first, edit = call("a", "completed"), call("edit", "running", "Edit    a.rs", "edit")
+    local other = call("other", "running", "Edit    b.rs", "edit")
+    local function shown(items, request)
+      local ids = {}
+      for i, block in ipairs(compact(items, { status = "working", requests = { request } })) do
+        ids[i] = block.key or block.source.id
+      end
+      return ids
+    end
+    local approval = { kind = "approval", data = { item = "edit" } }
+    t.eq({ "calls:a", "edit" }, shown({ first, edit, other }, approval))
+    t.eq({ "calls:edit", "edit" }, shown({ edit, other }, approval))
+    t.eq({ "edit" }, shown({ edit }, approval))
+    -- A backend may not say which item it is asking about.
+    t.eq({ "calls:a", "edit", "other" }, shown({ first, edit, other }, { kind = "approval" }))
+    t.eq({ "calls:a" }, shown({ first, edit }, { kind = "approval", data = { item = "a" } }))
+    t.eq({ "calls:a" }, shown({ first, edit }, { kind = "question", data = {} }))
+    t.eq({ "calls:a" }, shown({ first, edit }))
+    edit.status = "completed"
+    t.eq({ "calls:a" }, shown({ first, edit }, approval))
+  end)
+
+  t.it("fits the latest call in a narrow window", function()
+    local turn = { prompt = prompt, status = "working", items = { call("a", "running", ("long "):rep(20)) } }
+    for _, width in ipairs { 12, 24, 40 } do
+      local fold = views.compact(turn, { window = 1, width = width })[2]
+      assert(naive.str.width(text(fold)) <= math.max(11, width - 6), text(fold))
+    end
+  end)
 end)
 
 t.it("minimal hides completed activity but keeps prompts, messages and non-completed calls", function()

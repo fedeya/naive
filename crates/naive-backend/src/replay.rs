@@ -394,7 +394,8 @@ fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
         "params":params(json!({"itemId":"patch","reason":"Outside the sandbox"}))}));
     assert!(
         matches!(&output[..], [Output::Event(AgentEvent::Turn { change: Change::Requested(r), .. })]
-        if r.description == "Edit app/src/main.rs +2 -1 · Outside the sandbox")
+        if r.description == "Edit app/src/main.rs +2 -1 · Outside the sandbox"
+            && r.data == json!({"item":"patch"}))
     );
     // The model can revise a patch while streaming it.
     let changes = json!([{"path":"/a","kind":{"type":"add"},"diff":"one\ntwo\n"},
