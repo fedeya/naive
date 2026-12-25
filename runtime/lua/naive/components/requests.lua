@@ -1,5 +1,74 @@
 local ui = require("naive.ui")
 local pickers = require("naive.pickers")
+local width = naive.str.width
+
+local function link(text, style, callback)
+  local span = ui.span(text, style)
+  span.on_click = callback
+  return span
+end
+
+-- Keep the draft focused. Only complete labels are direct answers.
+---@param ctx Naive.Context
+---@param item Naive.Request
+---@param hint? string
+local function question(ctx, item, hint)
+  local leader = naive.g.mapleader
+  local keys = hint and hint:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
+  local data = type(item.data) == "table" and item.data or {}
+  local progress = data.index and data.total and ("%s/%s"):format(data.index, data.total) or "?"
+  local prefix = "  " .. progress .. "  "
+  local indent = string.rep(" ", width(prefix))
+  local room = math.max(1, ctx.width - #indent - 2)
+  if #ctx.session.requests > 1 then
+    keys = "+" .. (#ctx.session.requests - 1) .. (keys and "  " .. keys or "")
+  end
+  local title = item.title:gsub("%s+", " ")
+  local lines = ui.markdown(title, room)
+  if #lines == 0 then lines = { { ui.span(naive.str.truncate(title, room)) } } end
+  local count = math.min(#lines, 2, math.max(1, ctx.height - 7))
+  local rows = {}
+  for i = 1, count do
+    local line = lines[i]
+    if i == count and count < #lines then
+      local parts = {}
+      for _, span in ipairs(line) do parts[#parts + 1] = span.text end
+      line = { ui.span(naive.str.truncate(table.concat(parts) .. "…", room)) }
+    end
+    table.insert(line, 1, ui.span(i == 1 and prefix or indent, "accent", true))
+    for _, span in ipairs(line) do span.on_click = pickers.requests end
+    rows[i] = line
+  end
+  if ctx.height <= 7 then return ui.text(rows, { height = 1 }) end
+
+  local choices = { ui.span(indent) }
+  local shortcut = keys and width(keys) + 2 or 0
+  local used = 0
+  for _, action in ipairs(item.actions) do
+    if action.id ~= "decline" then
+      local label = action.label:gsub("%s+", " ")
+      if used > 0 then
+        choices[#choices + 1] = ui.span(" · ", "muted")
+        used = used + 3
+      end
+      choices[#choices + 1] = link(label, "accent", function()
+        naive.requests.respond(item, action.id)
+      end)
+      used = used + width(label)
+    end
+  end
+  if used == 0 or used + shortcut > room or count < #lines then
+    local open = naive.str.truncate("View options →", room)
+    choices = { ui.span(indent), link(open, "accent", pickers.requests) }
+    used = width(open)
+  end
+  if keys and used + shortcut <= room then
+    choices[#choices + 1] = ui.span(string.rep(" ", room - used - width(keys)))
+    choices[#choices + 1] = link(keys, "muted", pickers.requests)
+  end
+  rows[#rows + 1] = choices
+  return ui.text(rows, { height = #rows + (ctx.height >= 12 and 1 or 0) })
+end
 
 -- One action list per session, shared by all of its transcript splits.
 ---@param ctx Naive.Context
@@ -10,6 +79,7 @@ return function(ctx)
 
   local item = requests[1]
   local hint = naive.keymap.hint(pickers.requests)
+  if item.kind == "question" and not item.responding then return question(ctx, item, hint) end
   local prefix = hint and ("  " .. hint .. " · ") or "  "
   if #requests > 1 then prefix = prefix .. "1/" .. #requests .. " · " end
   local title = item.title
@@ -18,26 +88,11 @@ return function(ctx)
     return ui.text(prefix .. "Responding · " .. title, { height = 1 })
   end
 
-  local room = math.max(1, ctx.height - 6)
-  local heading = prefix .. title
-  local question = item.kind == "question"
-  local label_width = 0
-  for _, action in ipairs(item.actions) do
-    if action.detail then label_width = math.max(label_width, naive.str.width(action.label)) end
-  end
-  local header
-  if question and room > 1 then
-    local lines = ui.markdown(heading, math.max(1, ctx.width - 4))
-    local count = math.min(#lines, 3, room - 1)
-    for i = 1, count do table.insert(lines[i], 1, ui.span("  ")) end
-    header = ui.text(lines, { height = count })
-    room = room - count
-  end
-  local height = math.min(room, question and #item.actions or math.min(1 + #item.actions, 4))
-  local list = ui.list {
+  local height = math.min(1 + #item.actions, 4, math.max(1, ctx.height - 7))
+  return ui.list {
     key = ("requests/%d/%d/%s"):format(ctx.session.id, item.turn, item.id),
     title = "Requests",
-    heading = not header and height > 1 and heading or nil,
+    heading = height > 1 and (prefix .. title) or nil,
     height = height,
     items = item.actions,
     ---@param action Naive.RequestAction
@@ -47,12 +102,11 @@ return function(ctx)
       local shortcut = ({ approve = naive.requests.approve, decline = naive.requests.decline })[action.id]
       local key = shortcut and naive.keymap.hint(shortcut)
       local label = (state.selected and "▸ " or "  ") .. (key and (key .. " ") or "") .. action.label
-      if not header and height == 1 then label = label .. " · " .. heading end
+      if height == 1 then label = label .. " · " .. title end
       local line = { ui.span(naive.str.truncate(label, state.width), "warning", state.selected) }
       if action.detail then
         local used = naive.str.width(label)
-        local padding = 2 + math.max(0, math.min(label_width, state.width // 3) + 2 - used)
-        local detail = string.rep(" ", padding) .. action.detail:gsub("%s+", " ")
+        local detail = "  " .. action.detail:gsub("%s+", " ")
         line[2] = ui.span(naive.str.truncate(detail, math.max(0, state.width - used - 1)), "muted")
       end
       return { line }
@@ -60,6 +114,4 @@ return function(ctx)
     ---@param action Naive.RequestAction
     on_activate = function(action) naive.requests.respond(item, action.id) end,
   }
-  if header then return ui.column { header, list, height = header.height + height } end
-  return list
 end

@@ -26,7 +26,13 @@ return function(questions, field, prefix)
       }
     end
     actions[#actions + 1] = { id = "decline", label = "Skip" }
-    specs[index] = { id = prefix .. ":" .. index, kind = "question", title = question.question, actions = actions }
+    specs[index] = {
+      id = prefix .. ":" .. index, kind = "question", title = question.question, actions = actions,
+      data = #questions > 1 and {
+        index = index, total = #questions,
+        next_request = index < #questions and prefix .. ":" .. (index + 1) or nil,
+      } or nil,
+    }
   end
   return specs
 end

@@ -51,6 +51,7 @@
 ---@field detail? string
 
 ---@class Naive.RequestSpec
+---@field data? table Optional JSON metadata for UI plugins.
 ---@field id string Unique for this run.
 ---@field kind string
 ---@field title string

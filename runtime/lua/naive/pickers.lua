@@ -155,37 +155,98 @@ function M.open()
   end)
 end
 
+---@return Naive.Session?
+local function current()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then return session end
+  end
+end
+
+---@param item Naive.Request
+local function choose_question(item)
+  local data = type(item.data) == "table" and item.data or {}
+  local header = data.index and data.total and ("Question %s of %s"):format(data.index, data.total)
+    or "Choose an answer"
+  naive.ui.select(item.actions, {
+    header = header, prompt = header, action = "answer", expanded = true,
+    format_item = function(action) return action.label, action.detail end,
+    preview = function(action, size)
+      local text = item.title
+      if item.description ~= "" then text = text .. "\n\n" .. item.description end
+      if naive.str.width(action.label) > size.width then text = text .. "\n\n" .. action.label end
+      if action.detail then text = text .. "\n\n" .. action.detail end
+      return text
+    end,
+    -- Keep the full question scrollable even on short, narrow screens.
+    layout = function(ctx, bounds)
+      if not bounds.preview and ctx.height >= 11 then
+        bounds.height = ctx.height
+        bounds.preview = "below"
+        bounds.preview_size = math.max(4, ctx.height // 2 - 1)
+      end
+      return bounds
+    end,
+  }, function(action)
+    if not action then return end
+    naive.requests.respond(item, action.id)
+    if not data.next_request then return end
+
+    -- Follow only the expected continuation, never an unrelated request or another session.
+    local session = naive.windows.session()
+    local stop
+    stop = naive.on("session.request", function(event)
+      if event.session.id ~= session or event.request_id ~= data.next_request then return end
+      stop()
+      local active = current()
+      if naive.ui.is_open() or not active or active.id ~= session then return end
+      for _, next_item in ipairs(active.requests or {}) do
+        if next_item.id == event.request_id and next_item.turn == item.turn and next_item.kind == "question" then
+          return choose_question(next_item)
+        end
+      end
+    end)
+    -- A cancellation or failed dispatch may leave no next question.
+    naive.defer(1500, stop)
+  end)
+end
+
 function M.requests()
-  ---@type {request: Naive.Request, action: Naive.RequestAction}[]
-  local choices, questions = {}, false
-  local requests = naive.requests.list()
-  for _, item in ipairs(requests) do
-    if item.kind == "question" then questions = true end
+  local pending, questions = {}, false
+  for _, item in ipairs(naive.requests.list()) do
     if not item.responding then
+      pending[#pending + 1] = item
+      if item.kind == "question" then questions = true end
+    end
+  end
+  if #pending == 0 then return naive.notify("No pending requests") end
+  if questions and #pending == 1 then return choose_question(pending[1]) end
+
+  -- A question occupies one row even if it has many possible answers.
+  local choices = {}
+  for _, item in ipairs(pending) do
+    if item.kind == "question" then
+      choices[#choices + 1] = { request = item }
+    else
       for _, action in ipairs(item.actions) do
         choices[#choices + 1] = { request = item, action = action }
       end
     end
   end
-  if #choices == 0 then return naive.notify("No pending requests") end
   naive.ui.select(choices, {
-    header = "Pending requests", prompt = "Choose a response", action = "respond", expanded = questions,
+    header = "Pending requests", prompt = "Choose a response", action = questions and "select" or "respond",
     format_item = function(choice)
       local item = choice.request
-      local label = choice.action.label
-      if #requests > 1 or item.kind ~= "question" then label = label .. " · " .. item.title end
-      return label, choice.action.detail or item.description
+      if not choice.action then return item.title, item.description end
+      return choice.action.label .. " · " .. item.title, choice.action.detail or item.description
     end,
     preview = function(choice)
       local item = choice.request
-      local text = item.title
-      if item.description ~= "" then text = text .. "\n\n" .. item.description end
-      if item.kind == "question" then text = text .. "\n\n" .. choice.action.label end
-      if choice.action.detail then text = text .. "\n" .. choice.action.detail end
-      return text
+      return item.title .. "\n\n" .. item.description
     end,
   }, function(choice)
-    if choice then naive.requests.respond(choice.request, choice.action.id) end
+    if not choice then return end
+    if not choice.action then return choose_question(choice.request) end
+    naive.requests.respond(choice.request, choice.action.id)
   end)
 end
 
@@ -200,13 +261,6 @@ local function choose_value(option)
   }, function(choice)
     if choice then naive.sessions.set_option(option.id, choice.id) end
   end)
-end
-
----@return Naive.Session?
-local function current()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then return session end
-  end
 end
 
 ---Choose who answers the next prompt.

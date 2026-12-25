@@ -189,6 +189,8 @@ Use nonempty strings for IDs, kind, title and labels. The request description an
 
 Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
 
+Use the optional `data` table for JSON metadata your UI can read on the request. For example, a review plugin can attach file locations. For a series of questions, set `kind = "question"` and `data = { index = 1, total = 5, next_request = "survey:2" }`. Supply the next request ID only when there is another question. Issue it from the response handler. The picker follows that ID in the same session and turn for up to 1.5 seconds, provided no other dialog has opened.
+
 Codex and Claude Code present one question at a time and send the answers together after the last choice. Both support a single selection per question. Codex uses the question ID and the original option label. **Skip** leaves that question unanswered. Claude Code cancels the batch on **Skip**.
 
 Naive enables `features.default_mode_request_user_input` when starting or resuming a Codex thread unless the Codex settings report it as disabled. This lets Codex ask questions outside plan mode. Secret and free-text-only questions are unsupported.

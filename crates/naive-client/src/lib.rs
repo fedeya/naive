@@ -2293,6 +2293,7 @@ mod async_tests {
                 &mut app,
                 a,
                 Change::Requested(Request {
+                    data: Default::default(),
                     id: "r".into(),
                     kind: "question".into(),
                     title: "Choose".into(),

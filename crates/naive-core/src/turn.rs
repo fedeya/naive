@@ -140,6 +140,7 @@ pub enum Change {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
+    pub data: serde_json::Value,
     pub id: String,
     pub kind: String,
     pub title: String,

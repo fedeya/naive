@@ -91,6 +91,7 @@ async fn a_lua_backend_and_the_default_picker_exchange_an_arbitrary_action() {
 
 fn pending_request(id: &str) -> Change {
     Change::Requested(naive_client::Request {
+        data: Default::default(),
         id: id.into(),
         kind: "review".into(),
         title: "Review".into(),

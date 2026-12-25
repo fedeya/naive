@@ -231,7 +231,7 @@ end
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
 - `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
-- Set `opts.expanded = true` to use most of the screen and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
+- Set `opts.expanded = true` to use most of the screen and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`. To adjust just one picker, return its bounds from `opts.layout(ctx, bounds)` after the shared layout runs.
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
@@ -521,7 +521,7 @@ A program has no terminal, so interactive ones belong in `naive.terminals.open`.
 
 UI plugins can use the same [JSON helpers](backends.md#processes) as backend workers. For example, use `naive.json.decode(result.stdout)` to read `gh pr list --json number,title` or decode individual lines in `on_stdout` for a JSON-RPC server. Invalid JSON returns nil and an error string. The [usage dialog](../runtime/lua/naive/usage.lua) shows both forms.
 
-The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen.
+The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen. Call `naive.ui.is_open()` without an argument to check for any open dialog.
 
 ## Text panels available today
 
@@ -700,9 +700,9 @@ end, { desc = "Careful mode" })
 
 ### Interactive requests
 
-The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt in the conversation pane. Click an action or focus the list and press `Enter`. In normal mode, `<leader>r` searches actions across all pending requests in the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the list and keep the picker.
+The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt. For approvals, click an action or focus the list and press `Enter`. In normal mode, `<leader>r` opens pending requests for the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the inline view and keep the picker.
 
-For questions, the list wraps the question above the choices and shows each action’s `detail` beside its label. Use `<leader>r` to filter the choices and read longer descriptions in the preview when space allows.
+Questions show up to two lines of text and one row of clickable answers. Click the question or **View options**, or press `<leader>r`, to read the full text, filter choices, see descriptions or skip. A batch shows progress such as **2/5**. Answering in the picker opens the next question in the same batch. Press `Ctrl-c` to return to the draft without answering. Independent pending questions each have their own row in the picker.
 
 Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
 

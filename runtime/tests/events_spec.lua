@@ -86,7 +86,10 @@ t.describe("Event listeners", function()
     naive.system = function(command) table.insert(commands, command) end
     sounds.request = { "player", "/my sounds/input.wav" }
     sounds.completed = false
-    naive.emit("session.request", { session = { id = 1 }, request_id = "approve" })
+    for i = 1, 5 do
+      local item = { id = tostring(i), kind = "question", data = { index = i, total = 5 } }
+      naive.emit("session.request", { session = { id = 1, requests = { item } }, request_id = item.id })
+    end
     naive.emit("session.finish", { session = { id = 1 }, outcome = "completed" })
     drain()
     t.eq({ { "player", "/my sounds/input.wav" } }, commands)

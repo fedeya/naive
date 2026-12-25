@@ -21,7 +21,12 @@ local function play(command)
 end
 
 local group = naive.group("sounds", { clear = true })
-group:on("session.request", function()
+group:on("session.request", function(event)
+  -- Advancing through an active questionnaire needs only the first alert.
+  for _, item in ipairs(event.session.requests or {}) do
+    if item.id == event.request_id and item.kind == "question" and type(item.data) == "table"
+        and type(item.data.index) == "number" and item.data.index > 1 then return end
+  end
   play(M.request)
 end, { desc = "Play input alert" })
 

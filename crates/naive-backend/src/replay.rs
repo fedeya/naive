@@ -315,6 +315,8 @@ fn codex_questions_collect_one_answer_per_id_and_expire_with_the_server_request(
         };
         assert_eq!(first.kind, "question");
         assert_eq!(first.title, "Which format?");
+        assert_eq!(first.data["index"], 1);
+        assert_eq!(first.data["total"], 2);
         assert_eq!(first.actions[1].detail.as_deref(), Some("Nested"));
         assert!(p.command(respond(&first.id, "approve")).is_empty());
         let out = p.command(respond(&first.id, "option-2"));
@@ -333,6 +335,9 @@ fn codex_questions_collect_one_answer_per_id_and_expire_with_the_server_request(
         };
         assert_eq!(done, &first.id);
         assert_ne!(first.id, next.id);
+        assert_eq!(first.data["next_request"], next.id);
+        assert_eq!(next.data["index"], 2);
+        assert!(next.data["next_request"].is_null());
         assert_eq!(next.title, "Which entries?");
         assert!(p.receive(ask(id.clone())).is_empty());
         assert!(p.command(respond(&first.id, "option-1")).is_empty());

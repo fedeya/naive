@@ -368,9 +368,9 @@ local questions = naive.headless.new({ width = 96, height = 21 })
 questions:open("/work/chat")
 questions:submit("Add an export")
 questions:lua('naive.sessions.set_draft(1, "keep my draft")')
-local function question(id)
+local function question(id, data, title)
   questions:notify("request", { session = 1, request = {
-    id = id, kind = "question", title = "Which export format should we use for the weekly activity report?",
+    id = id, data = data, kind = "question", title = title or "Which export format should we use for the weekly activity report?",
     actions = {
       { id = "a", label = "CSV", detail = "For spreadsheets" },
       { id = "b", label = "JSON", detail = "Nested data" },
@@ -380,22 +380,52 @@ local function question(id)
     },
   } })
 end
-question("first")
+question("first", { index = 1, total = 3, next_request = "second" })
 for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
   questions:resize(size[1], size[2])
   local text = questions:screen()
-  assert(text:find("report?", 1, true) and text:find("Markdown +Easy to edit") and text:find("Skip"), text)
+  assert(text:find("1/3") and text:find("report?", 1, true) and text:find("CSV · JSON · PDF · Markdown"), text)
+  assert(not text:find("Easy to edit") and not text:find("<leader>r"), text)
 end
-local options = pane(questions, "Requests").bounds
-questions:click(options[1] + 5, options[2] + 3)
-assert(not pane(questions, "Requests") and questions:screen():find("keep my draft"))
-question("second")
+-- Click the fourth label. An inline answer must not open a picker.
+questions:click(30, 9)
+assert(not questions:screen():find("1/3") and questions:screen():find("keep my draft"))
+question("second", { index = 2, total = 3, next_request = "third" },
+  "Which format should we use for entries with missing descriptions or invalid project codes?")
+questions:wait(20)
+assert(questions:inspect().mode == "Normal" and questions:screen():find("View options"), questions:screen())
+questions:click(8, 9)
+assert(questions:screen():find("Question 2 of 3") and questions:screen():find("project codes", 1, true), questions:screen())
 questions:resize(110, 24)
-questions:feed("<leader>r")
 questions:type("JSON")
 assert(questions:screen():find("Nested data") and not questions:screen():find("For spreadsheets"))
 questions:feed("<CR>")
-assert(not pane(questions, "Requests") and questions:screen():find("keep my draft"))
+question("third", { index = 3, total = 3 })
+eventually(questions, function() return questions:screen():find("Question 3 of 3") end)
+assert(questions:screen():find("For spreadsheets"), "filter leaked between questions")
+questions:feed("<C-c>")
+assert(questions:screen():find("3/3") and questions:screen():find("keep my draft"))
+
+-- Independent questions stay separate instead of interleaving all their options.
+question("other", nil, "Another format?")
+questions:feed("<leader>r")
+assert(questions:screen():find("Another format") and not questions:screen():find("Nested data"))
+questions:type("Another")
+questions:feed("<CR>")
+assert(questions:screen():find("Choose an answer"), questions:screen())
+questions:feed("<CR>")
+assert(questions:screen():find("3/3"))
+questions:feed("<leader>r<CR>")
+assert(not questions:screen():find("3/3") and questions:screen():find("keep my draft"))
+
+-- A late continuation cannot replace a dialog the user opened in the meantime.
+question("waiting", { index = 1, total = 2, next_request = "late" })
+questions:feed("<leader>r<CR><leader>s")
+question("late", { index = 2, total = 2 })
+questions:wait(20)
+assert(questions:screen():find("Sessions") and not questions:screen():find("Question 2 of 2"), questions:screen())
+questions:feed("<C-c>")
+assert(questions:screen():find("2/2"))
 
 local split = naive.headless.new({ width = 100, height = 24 })
 split:open("/work/chat")

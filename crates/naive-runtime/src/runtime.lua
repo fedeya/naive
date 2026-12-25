@@ -129,12 +129,12 @@ function naive.ui.close()
   pending.float = nil
   pending.close = true
 end
----@param spec Naive.Float
+---@param spec? Naive.Float
 ---@return boolean
 function naive.ui.is_open(spec)
   assert(pending, "call this function from an action callback")
-  if pending.float then return pending.float == spec end
-  return not pending.close and shown == spec
+  local dialog = pending.float or (not pending.close and shown)
+  return not not dialog and (spec == nil or dialog == spec)
 end
 
 ---@param spec table
