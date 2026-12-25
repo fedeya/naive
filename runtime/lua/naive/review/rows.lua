@@ -1,4 +1,5 @@
 local diff = require("naive.review.diff")
+local order = require("naive.review.order")
 local ui = require("naive.ui")
 local compact = require("naive.review.bots")
 local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
@@ -224,26 +225,20 @@ local function wrap(value, cells)
   return lines
 end
 
-local function guide_status(guide, add, cells)
-  local label, style = nil, "muted"
-  if guide.status == "loading" then label = "★ Asking " .. guide.agent .. " for key files…"
-  elseif guide.status == "failed" then label, style = "Key files · " .. guide.error, "warning"
-  else
-    label = "★ " .. (guide.count == 0 and "No" or guide.count) .. (guide.count == 1 and " key file" or " key files")
-    if guide.partial then label = label .. " · from part of the diff" end
-  end
+local function order_status(pr, add, cells)
+  local guide, label, style = pr.guide, nil, "muted"
+  if guide.status == "loading" then label = "Asking " .. guide.agent .. " for a reading order…"
+  elseif guide.status == "failed" then label, style = "Reading order · " .. guide.error, "warning"
+  elseif guide.partial and order.shown(pr) then label = "The agent saw only part of this diff" end
+  if not label then return end
   for i, line in ipairs(wrap((label:gsub("%c", " ")), math.max(1, cells - 3))) do
-    add("   " .. line, style, nil, "guide:" .. i)
+    add("   " .. line, style, nil, "order:" .. i)
   end
 end
 
 local function files(pr, add, cells, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
-  local reasons = {}
-  if pr.guide then
-    guide_status(pr.guide, add, cells)
-    reasons = pr.guide.reasons or reasons
-  end
+  if pr.guide then order_status(pr, add, cells) end
   local anchors = {}
   for _, thread in ipairs(pr.threads or {}) do
     if not thread.isOutdated then
@@ -254,35 +249,48 @@ local function files(pr, add, cells, buffer)
       table.insert(anchors[path][key], thread)
     end
   end
-  for position, file in ipairs(pr.files) do
+  local function file_rows(position)
+    local file = pr.files[position]
     local path = file.filename
     local expanded = buffer:open(file.key)
     local changes = stats(file)
     local room = math.max(1, cells - width(changes[1].text .. changes[2].text) - 7)
     local label = truncate(path:gsub("%c", " "), room, "start")
     local dir, name = label:match("^(.-)([^/]+)$")
-    local reason = reasons[path]
-    local function explain()
-      if not reason then return end
-      for i, line in ipairs(wrap(reason, math.max(1, cells - 6))) do
-        local row = add({ span("      " .. line, "muted") }, nil, nil, "reason:" .. i .. ":" .. path)
-        row.parent, row.file = file.key, position
-      end
-    end
     local header = buffer:fold(file.key, aligned(cells, {
-      span(reason and " ★ " or "   ", "warning"),
-      span(expanded and "▾  " or "▸  ", expanded and "accent" or "muted"),
+      span(expanded and "   ▾  " or "   ▸  ", expanded and "accent" or "muted"),
       span(dir or "", "muted"), span(name or label, expanded and "accent" or "text", expanded),
     }, changes), function()
-      explain()
       if #file.hunks == 0 then add("    No patch available · open on GitHub", "muted") end
       for _, hunk in ipairs(file.hunks) do
         patch_rows(file, hunk, add, cells, anchors[path], buffer)
       end
     end)
-    if not expanded then explain() end
     header.file = position
     attach(buffer, header, anchors[path] and anchors[path].file)
+  end
+  local steps = order.shown(pr)
+  for index, step in ipairs(steps or {}) do
+    local key = order.key(index)
+    local prefix = (buffer:open(key) and " ▾ " or " ▸ ") .. index .. "  "
+    local lines = wrap(step.title, math.max(1, cells - width(prefix)))
+    -- The file lets hunk motions start from the title.
+    local function title(row) row.step, row.file = index, step.files[1] end
+    local function rest()
+      for i = 2, #lines do
+        local row = add({ span(string.rep(" ", width(prefix))), span(lines[i], "info", true) }, nil, nil, key .. ":" .. i)
+        title(row)
+        row.parent = key
+      end
+    end
+    title(buffer:fold(key, { span(prefix, "accent"), span(lines[1], "info", true) }, function()
+      rest()
+      for _, position in ipairs(step.files) do file_rows(position) end
+    end))
+    if not buffer:open(key) then rest() end
+  end
+  if not steps then
+    for position in ipairs(pr.files) do file_rows(position) end
   end
   if #pr.files < pr.data.changedFiles then add("    More files on GitHub", "warning") end
 end

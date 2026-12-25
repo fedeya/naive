@@ -661,7 +661,7 @@ end
 naive.agent.defaults.agent = "llm"
 ```
 
-The [review panel](projects.md#find-the-key-files) uses `ask` to find the files to read first.
+The [review panel](projects.md#read-a-diff-in-order) uses `ask` to put the files of a diff in reading order.
 
 ## Text panels available today
 

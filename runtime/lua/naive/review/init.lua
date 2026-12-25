@@ -5,7 +5,7 @@ local rows = require("naive.review.rows")
 local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
-local key_files = require("naive.review.key_files")
+local order = require("naive.review.order")
 local M = {}
 local resources, windows = naive.resources, naive.windows
 local tabs = {
@@ -56,7 +56,7 @@ local function load(pr, resource)
         pr.open_threads = count
       end
     end
-    if resource == "files" and items then pr.changes = diff.index(items) end
+    if resource == "files" and items then diff.index(items) end
     pr[resource], pr.errors[resource] = items or pr[resource], err
     invalidate(pr)
   end)
@@ -78,12 +78,12 @@ local function refresh(pr)
       local old = pr.data
       local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
       if changed then
-        pr.files, pr.threads, pr.pending, pr.errors, pr.changes = nil, nil, {}, {}, nil
+        pr.files, pr.threads, pr.pending, pr.errors = nil, nil, {}, {}
         pr.open_threads, pr.guide = nil, nil
         for _, view in pairs(resources.states(pr.resource)) do
           if view.cursors then view.cursors.Diff, view.last_thread = nil, nil end
           for key in pairs(view.expanded or {}) do
-            if key:match("^hunk:") then view.expanded[key] = nil end
+            if key:match("^hunk:") or key:match("^step:") then view.expanded[key] = nil end
           end
         end
       end
@@ -279,28 +279,32 @@ local function cycle(pr, step)
 end
 
 -- Motions never ask. A question sends the diff and can consume quota.
-local function key_file(pr, item, step)
-  if not pr.guide or pr.guide.status ~= "ready" then
-    naive.notify("No key files yet · press gk to find them")
+local function jump_step(pr, item, step)
+  if not order.shown(pr) then
+    naive.notify("Press gk for a reading order")
     return
   end
-  local target = key_files.jump(pr, item and item.file, step)
-  if target then pr.expanded.Changes, pr.rows = true, nil end
-  return target
+  pr.expanded.Changes, pr.rows = true, nil
+  return order.jump(pr, item, step)
 end
 
--- Ask once per revision. Afterwards, return to the first marked file.
-local function find_key_files(pr)
+-- Ask once per revision. Afterwards, switch this view between both orders.
+local function reading_order(pr, item)
   local guide = pr.guide
   if not pr.files or not pr.data then
     if pr.data then load(pr.model, "files") end
     naive.notify(pr.errors.files or "Loading files · retry gk in a moment")
     return
   end
-  if guide and guide.status == "ready" then return key_file(pr, nil, 1) end
+  if guide and guide.status == "ready" then
+    pr.patch_order, pr.rows = not pr.patch_order, nil
+    -- Titles only exist in one of them.
+    return item and item.step and pr.files[item.file].key or nil
+  end
   if guide and guide.status == "loading" or #pr.files == 0 then return end
+  pr.patch_order = false
   local model = pr.model
-  key_files.find(model, function() invalidate(model) end)
+  order.find(model, function() invalidate(model) end)
 end
 
 function M.menu()
@@ -321,7 +325,9 @@ function M.menu()
   for _, tab in ipairs(tabs) do
     items[#items + 1] = { tab.name, function() select_tab(pr, tab.name) end, tab.key }
   end
-  if pr.tab == "Diff" and (not pr.guide or pr.guide.status == "failed") then items[#items + 1] = { "Find key files", find_key_files, "gk" } end
+  if pr.tab == "Diff" then
+    items[#items + 1] = { order.shown(pr) and "Patch order" or "Reading order", reading_order, "gk" }
+  end
   items[#items + 1] = { "Refresh", pr.refresh, "R" }
   items[#items + 1] = { "Open on GitHub", browser }
   items[#items + 1] = { "Close", close, "q" }
@@ -403,9 +409,9 @@ local function shortcuts(pr, buffer)
     a = function() write(pr, "reviews") end,
   }
   if pr.tab ~= "Diff" then return keys end
-  keys.gk = function() return find_key_files(pr) end
-  keys["]k"] = function(item) return key_file(pr, item, 1) end
-  keys["[k"] = function(item) return key_file(pr, item, -1) end
+  keys.gk = function(item) return reading_order(pr, item) end
+  keys["]k"] = function(item) return jump_step(pr, item, 1) end
+  keys["[k"] = function(item) return jump_step(pr, item, -1) end
   keys["]c"] = function(item) return diff.jump(pr, item, 1) end
   keys["[c"] = function(item) return diff.jump(pr, item, -1) end
   for level = 1, 4 do

@@ -21,7 +21,7 @@ t.it("places each discussion after its whole source line on the correct side of 
       patch = "@@ -12,2 +45,2 @@\n-" .. string.rep("x", 60) .. "\n+local result = 42\n return result" } },
     threads = { old, new, context, stale }, tab = "Diff", level = 4, expanded = { Changes = true },
   }
-  pr.changes = diff.index(pr.files)
+  diff.index(pr.files)
   local items = rows(pr, 40)
   local ids = {}
   for index, item in ipairs(items) do
@@ -327,32 +327,66 @@ t.it("places previews after wrapped captions and browses images in document orde
   t.eq(2, count)
 end)
 
-local key_files = require("naive.review.key_files")
+local order = require("naive.review.order")
 
-t.it("limits the diff in a question and keeps only known files from the answer", function()
-  local pr = { data = { title = "Test", changedFiles = 3 }, files = {
-    { filename = "a.lua", patch = string.rep("+línea\n", 1000) },
+t.it("limits the diff in a question without splitting characters", function()
+  local pr = { data = { title = "Test", body = "Why", changedFiles = 3 }, files = {
+    { filename = "a.lua", patch = string.rep("ñ", order.patch_bytes) .. "\n+x" },
     { filename = "b.png" }, { filename = "c.lua", patch = "+one" },
   } }
-  local input, partial = key_files.input(pr)
-  assert(partial and #input.files[1].patch <= key_files.patch_bytes and utf8.len(input.files[1].patch))
+  local input, partial = order.input(pr)
+  local patch = input.files[1].patch
+  assert(partial and #patch <= order.patch_bytes and #patch > order.patch_bytes - 4 and utf8.len(patch))
   assert(input.files[2].path == "b.png" and not input.files[2].patch)
-  t.eq("+one", input.files[3].patch)
-  pr.files[1].patch = "+short"
-  t.eq(false, select(2, key_files.input(pr)))
+  assert(input.files[3].patch == "+one" and input.files[3].id == 3 and input.description == "Why")
+  pr.files[1].patch, pr.data.body = "+short", naive.json.null
+  input, partial = order.input(pr)
+  assert(not partial and not input.description)
   pr.data.changedFiles = 4
-  t.eq(true, select(2, key_files.input(pr)))
-  for i, file in ipairs(pr.files) do file.key = i end
-  pr.guide = { reasons = { ["a.lua"] = "x", ["c.lua"] = "y" } }
-  for _, case in ipairs({ { nil, 1, 1 }, { 1, 1, 3 }, { 3, 1, 1 }, { nil, -1, 3 }, { 3, -1, 1 }, { 1, -1, 3 } }) do
-    t.eq(case[3], key_files.jump(pr, case[1], case[2]))
-  end
-  local reasons, count = key_files.reasons(pr, { files = {
-    { path = "/etc/passwd", reason = "x" }, "junk", { path = "c.lua", reason = "Check\n\27[31mthis" },
-    { path = "c.lua", reason = "again" }, { path = "a.lua" },
+  t.eq(true, select(2, order.input(pr)))
+end)
+
+t.it("shows every file exactly once whatever the agent answers", function()
+  local pr = { files = { {}, {}, {}, {} } }
+  local steps = order.parse(pr, { steps = {
+    { title = "First\n\27[31m step", files = { 3, 3, 99, "junk", 1.5 } }, "junk", { title = " ", files = { 1 } },
+    { title = "Second", files = { 3, 2.0 } }, { title = "Empty", files = { 3 } },
   } })
-  t.eq(1, count)
-  t.eq("Check [31mthis", reasons["c.lua"])
+  t.eq(3, #steps)
+  t.eq("First [31m step", steps[1].title)
+  t.eq("3", table.concat(steps[1].files, ","))
+  t.eq("2", table.concat(steps[2].files, ","))
+  t.eq(order.other, steps[3].title)
+  t.eq("1,4", table.concat(steps[3].files, ","))
+  t.eq(nil, order.parse(pr, { steps = {} }))
+  t.eq(nil, order.parse(pr, {}))
+end)
+
+t.it("moves by step and by hunk in the order on screen", function()
+  local pr = { level = 2, expanded = {}, files = {} }
+  for i, name in ipairs({ "a", "b", "c" }) do
+    pr.files[i] = { filename = name, patch = "@@ -1,0 +1 @@\n+x\n@@ -9,0 +9 @@\n+y" }
+  end
+  diff.index(pr.files)
+  pr.guide = { steps = { { title = "One", files = { 3, 1 } }, { title = "Two", files = { 2 } } } }
+  local function hunk(file, n) return pr.files[file].hunks[n] end
+  local function at(file, n) return { file = file, hunk = n and hunk(file, n).key } end
+  t.eq(hunk(3, 1).key, diff.jump(pr, nil, 1))
+  t.eq(hunk(1, 1).key, diff.jump(pr, at(3, 2), 1))
+  t.eq(hunk(3, 2).key, diff.jump(pr, at(1, 1), -1))
+  t.eq(hunk(1, 2).key, diff.jump(pr, at(2), -1))
+  t.eq(hunk(3, 1).key, diff.jump(pr, at(2, 2), 1))
+  pr.expanded["step:2"] = false
+  t.eq(hunk(2, 1).key, diff.jump(pr, at(1, 2), 1))
+  t.eq(true, pr.expanded["step:2"])
+  t.eq("step:1", order.jump(pr, nil, 1))
+  t.eq("step:2", order.jump(pr, nil, -1))
+  t.eq("step:1", order.jump(pr, at(1, 1), -1))
+  t.eq("step:2", order.jump(pr, at(1, 1), 1))
+  t.eq("step:2", order.jump(pr, { step = 1, file = 3 }, -1))
+  t.eq("step:1", order.jump(pr, { step = 2, file = 2 }, 1))
+  pr.patch_order = true
+  t.eq(hunk(2, 1).key, diff.jump(pr, at(1, 2), 1))
 end)
 
 -- Keymaps belong to the startup configuration. Each case supplies the actions.
@@ -361,7 +395,7 @@ for key, name in pairs({ P = "open", T = "answer", Q = "refresh", Z = "find" }) 
   naive.keymap.set("n", key, function() act[name]() end)
 end
 
-t.it("finds key files from the Diff tab, jumps between them and drops them with the revision", function(app)
+t.it("asks for a reading order once, switches back to the patch and drops it with the revision", function(app)
   local head, answers, asked = "a", {}, 0
   local files = {}
   for i, name in ipairs({ "one.lua", "two.lua", "three.lua" }) do
@@ -420,36 +454,45 @@ t.it("finds key files from the Diff tab, jumps between them and drops them with 
   assert(content():find("Asking test", 1, true), content())
   app:feed("gk")
   t.eq(1, asked)
-  answer = { files = { { path = "two.lua", reason = "Holds the lock" }, { path = "made/up.lua", reason = "No" } } }
+  answer = { steps = { { title = "Hold the lock", files = { 2 } }, { title = "Use it", files = { 3 } } } }
   app:feed("T")
-  local text = content()
-  assert(text:find("1 key file", 1, true) and text:find("★ ▸  two.lua", 1, true), text)
-  assert(text:find("Holds the lock", 1, true) and not text:find("made/up", 1, true), text)
-  t.eq("file:two.lua", key_files.jump(model, 2, 1))
-  t.eq("file:two.lua", key_files.jump(model, 3, -1))
+  local function expect(...)
+    local text, from = content(), 1
+    for _, value in ipairs({ ... }) do
+      local _, last = text:find(value, from, true)
+      from = assert(last, value .. "\n" .. text)
+    end
+  end
+  expect("▾ 1  Hold the lock", "two.lua", "▾ 2  Use it", "three.lua", "▾ 3  Other files", "one.lua")
   app:feed("]k")
   app:feed("\t")
-  assert(content():find("★ ▾  two.lua", 1, true), content())
+  expect("▸ 1  Hold the lock", "▾ 2  Use it")
+  assert(not content():find("two.lua", 1, true), content())
+  app:feed("gk")
+  expect("one.lua", "two.lua", "three.lua")
+  assert(not content():find("Hold the lock", 1, true), content())
+  app:feed("gk")
+  expect("▸ 1  Hold the lock")
   t.eq(1, asked)
   head = "c"
   app:feed("Q")
-  assert(not content():find("★", 1, true), content())
+  expect("one.lua", "two.lua", "three.lua")
+  assert(not content():find("Hold the lock", 1, true), content())
   -- An answer about the previous revision arrives late.
   app:feed("gk")
   t.eq(2, asked)
   head = "d"
   app:feed("Q")
   app:feed("T")
-  assert(not content():find("★", 1, true), content())
-  -- A failure stays visible and can be retried, even with a customized prompt.
-  key_files.prompt = key_files.prompt .. " Cover 100% of migrations."
+  assert(not content():find("Hold the lock", 1, true), content())
+  -- A failure stays visible and can be retried.
   naive.agent.providers.test = function() return nil, "Not signed in" end
   app:feed("gk")
-  assert(content():find("Key files · Not signed in", 1, true), content())
-  naive.agent.providers.test = function(question)
-    assert(question.text:find("at most 5, and", 1, true) and question.text:find("100%", 1, true))
-    return { files = {} }
-  end
+  expect("Reading order · Not signed in", "one.lua")
+  naive.agent.providers.test = function() return { steps = {} } end
   app:feed("gk")
-  assert(content():find("★ No key files", 1, true), content())
+  expect("Reading order · test gave no usable order", "one.lua")
+  naive.agent.providers.test = function() return answer end
+  app:feed("gk")
+  expect("▾ 1  Hold the lock", "two.lua")
 end)
