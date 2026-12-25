@@ -1573,7 +1573,7 @@ review:lua([[
   pr.bodyHTML = pr.bodyHTML .. screenshot .. '<img src="https://example.org/logo.png" alt="Logo">'
   pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
   downloads, lookups = 0, 0
-  reads, files, merges, approvals, posts, replies = 0, 0, 0, 0, 0, 0
+  reads, files, merges, approvals, posts, replies, stacks = 0, 0, 0, 0, 0, 0, 0
   naive.system = function(argv, opts, done)
     if argv[1] == "curl" then
       assert(not table.concat(argv):find("jwt") and argv[2] == "--disable")
@@ -1614,6 +1614,12 @@ review:lua([[
           pull.commits = { nodes = { { commit = { statusCheckRollup = { contexts = page(pr.statusCheckRollup[1]) } } } } }
         end
         reply = { data = { repository = { pullRequest = pull } } }
+      elseif input.query:find("ReviewStack") then
+        assert(vars.owner == "example" and vars.name == "repo" and vars.below == "main" and vars.above == "feature")
+        stacks = stacks + 1
+        reply = { data = { repository = { defaultBranchRef = { name = "main" }, below = { nodes = {} },
+          above = { nodes = stacked and { { number = 13, title = "Follow up", headRefName = "next",
+            baseRefName = "feature", mergeable = "CONFLICTING" } } or {} } } } }
       elseif input.query:find("addPullRequestReviewThreadReply") then
         assert(vars.id == "thread1" and vars.body == "Fixed!")
         replies = replies + 1
@@ -1729,7 +1735,7 @@ review:lua('assert(naive.ui.cursor().id == "inline:thread1")')
 assert(not review:screen():find("Question"), review:screen())
 review:lua("poll()")
 review:wait(20)
-review:lua("assert(reads == 2 and files == 1)")
+review:lua("assert(reads == 2 and files == 1 and stacks == 1)")
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(77, 3)
 assert(not review:screen():find("+new", 1, true), review:screen())

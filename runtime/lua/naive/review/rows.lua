@@ -143,6 +143,44 @@ local function review_status(pr)
   return summary
 end
 
+local function merge_status(data)
+  if data.state ~= "OPEN" then return end
+  local base = text(data.baseRefName, "the base")
+  if data.mergeable == "CONFLICTING" then return span("✗ Conflicts with " .. base, "removed") end
+  if data.mergeable == "MERGEABLE" then return span("✓ No conflicts with " .. base, "accent") end
+  -- GitHub works this out in the background after each push.
+  if data.mergeable == "UNKNOWN" then return span("◷ Checking conflicts with " .. base, "muted") end
+end
+
+-- List the stack in the order it can merge. Enter on a row opens that pull request.
+local function stack(pr, add, cells)
+  local entries = pr.stack and pr.stack.entries or {}
+  if #entries < 2 then return end
+  local position = 0
+  for index, entry in ipairs(entries) do
+    if entry.current then position = index end
+  end
+  add("")
+  add(aligned(cells, {
+    span("Stack", "info", true), span(" on " .. text(pr.stack.base, "the base"), "muted"),
+  }, { span(position .. " of " .. #entries .. (pr.stack.more and "+" or ""), "muted") }), nil, nil, "Stack")
+  for _, entry in ipairs(entries) do
+    local right = {}
+    if entry.mergeable == "CONFLICTING" then right[1] = span("  ✗ Conflicts", "removed")
+    elseif entry.isDraft then right[1] = span("  Draft", "muted") end
+    local label = "#" .. entry.number .. " "
+    local room = cells - width(label) - 3 - (right[1] and width(right[1].text) or 0)
+    local title = truncate(text(entry.title):gsub("%c", " "), math.max(1, room))
+    local row = add(aligned(cells, {
+      span(entry.current and "● " or "  ", "accent"),
+      span(label, entry.current and "accent" or "special", entry.current),
+      span(title, entry.current and "text" or "muted"),
+    }, right), nil, nil, "stack:" .. entry.number)
+    if not entry.current then row.url = "https://github.com/" .. pr.repo .. "/pull/" .. entry.number end
+  end
+  if pr.stack.more then add("  More on GitHub", "warning") end
+end
+
 local function comments(pr, add, cells, buffer)
   local pending, closed = {}, {}
   for _, thread in ipairs(pr.threads or {}) do
@@ -320,6 +358,9 @@ return function(pr, columns)
     local changes = stats(data)
     table.insert(changes, 1, span(data.changedFiles .. (data.changedFiles == 1 and " file  " or " files  "), "muted"))
     add(aligned(cells, changes, { review_status(pr) }))
+    local merge = merge_status(data)
+    if merge then add({ merge }) end
+    stack(pr, add, cells)
     add("")
     local lines = body_rows(data, cells)
     if #lines == 0 then add("No description.", "muted") end

@@ -91,7 +91,8 @@ return function(ctx, scope)
     add("activity", { ui.span("ctx " .. percent .. "%", percent >= 80 and "warning" or "muted") })
   end
   for _, entry in ipairs(github.pull_requests(s)) do
-    add("git", { link(entry.label, "special", function() require("naive.links").open(entry.url) end) })
+    local style = entry.conflicting and "warning" or "special"
+    add("git", { link(entry.label, style, function() require("naive.links").open(entry.url) end) })
   end
   if not next(sections) then return native end
 
