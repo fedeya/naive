@@ -11,7 +11,7 @@ use ghostty_vt::{
     kitty::graphics::{
         Compression, DecodePng, DecodedImage, Image, ImageFormat, RustPngDecoder, set_png_decoder,
     },
-    render::{ImageIterator, Snapshot},
+    render::{ImageIterator, ImageLayer, Snapshot},
 };
 use naive_ui::{Graphic, Pixels};
 
@@ -200,9 +200,8 @@ impl Mirror {
         } else {
             STANDARD.encode(self.rows(region).collect::<Vec<_>>().concat())
         };
-        // Stamps never repeat in this process, also across terminals. Keys sort
-        // by age, and each outer terminal draws the newest image over the rest.
-        let mut key = format!("terminal:{:020}", self.stamp);
+        // Stamps never repeat in this process, also across terminals.
+        let mut key = format!("terminal:{}", self.stamp);
         if region != self.whole() {
             key.push_str(":part");
         }
@@ -254,7 +253,7 @@ impl Images {
         while let Some(placement) = placements.next() {
             placed.push(placement?);
         }
-        placed.sort_by_key(|placement| (placement.layer, placement.z));
+        placed.sort_by_key(|placement| (placement.layer, placement.z, placement.image_id));
         // Parts only line up over an image that is drawn at its own size.
         let mut scaled = std::collections::HashSet::new();
         for placement in &placed {
@@ -264,9 +263,26 @@ impl Images {
             }
         }
         let mut images = Vec::new();
+        // Outer terminals number the images in the order they arrive, so the
+        // order of the program travels as a depth of its own for each image,
+        // with room over it for its parts.
+        let mut stacked: (Option<(ImageLayer, i32, u32)>, i32) = (None, 0);
         for placement in placed {
             let stamp = placement.image_generation;
             let id = placement.image_id;
+            let layer = (placement.layer, placement.z, id);
+            match stacked.0 {
+                Some(below) if below == layer => {}
+                Some((below, ..)) if below == placement.layer => stacked.1 += PARTS as i32 + 1,
+                _ => stacked.1 = 0,
+            }
+            stacked.0 = Some(layer);
+            let depth = stacked.1
+                + match placement.layer {
+                    ImageLayer::BelowBackground => i32::MIN,
+                    ImageLayer::BelowText => i32::MIN / 2,
+                    ImageLayer::AboveText => 0,
+                };
             let parts = self.parts && !scaled.contains(&id);
             if let std::collections::hash_map::Entry::Vacant(entry) = self.copies.entry(id) {
                 let mut copy = previous.remove(&id);
@@ -303,7 +319,7 @@ impl Images {
                     placement.source_height,
                 ],
                 cell: (width, height),
-                z: placement.z,
+                z: depth,
             };
             images.push((copy.base.clone(), whole));
             let source = Region {
@@ -312,7 +328,7 @@ impl Images {
                 width: placement.source_width,
                 height: placement.source_height,
             };
-            for (region, part) in &copy.parts {
+            for ((region, part), depth) in copy.parts.iter().zip(depth + 1..) {
                 let Some(shown) = source.intersection(region) else {
                     continue;
                 };
@@ -329,6 +345,7 @@ impl Images {
                         shown.width,
                         shown.height,
                     ],
+                    z: depth,
                     ..whole
                 };
                 images.push((part.clone(), placed));
@@ -665,6 +682,29 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_image_stays_under_the_one_drawn_over_it() {
+        let mut program = emulator(20, 6, (8, 16));
+        let mut outer = Outer::new((8, 16));
+        let pane = Rect::new(0, 0, 20, 6);
+        let corner = Region {
+            x: 0,
+            y: 0,
+            width: 16,
+            height: 16,
+        };
+        // Two images at the same depth. The later one covers a corner.
+        send(&mut program, "a=T,f=32,s=40,v=32,i=7,C=1", &rgba(40, 32));
+        let cover = [200, 200, 200, 255].repeat(16 * 16);
+        send(&mut program, "a=T,f=32,s=16,v=16,i=9,C=1", &cover);
+        // A small change under the cover, then one of the whole image.
+        for (at, size) in [((2, 2), (3, 3)), ((0, 0), (40, 32))] {
+            repaint(&mut program, at, size, 99);
+            let shown = outer.show(&program, pane);
+            assert_eq!(outer.colors(&shown, corner), [200; 16 * 16 * 3]);
+        }
+    }
+
+    #[test]
     fn parts_give_way_when_they_could_not_line_up_or_cover() {
         let pane = Rect::new(0, 0, 20, 6);
         let whole_again = |setup: &dyn Fn(&mut Terminal, &mut Outer)| {
@@ -837,7 +877,7 @@ mod tests {
             assert_eq!(cells(&shown[0]), (0, 1, 4, 2));
             // Four of six columns and two of three rows are in view.
             assert_eq!(source(&shown[0]), [0, 0, 3, 3]);
-            assert_eq!(shown[0].z, -1);
+            assert_eq!(shown[0].z, i32::MIN / 2);
         }
     }
 
