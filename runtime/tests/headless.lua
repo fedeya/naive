@@ -425,11 +425,30 @@ question("first", { index = 1, total = 3, next_request = "second" })
 for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
   questions:resize(size[1], size[2])
   local text = questions:screen()
-  assert(text:find("1/3") and text:find("report?", 1, true) and text:find("CSV · JSON · PDF · Markdown"), text)
+  assert(text:find("1/3") and text:find("report?", 1, true) and text:find("CSV +JSON +PDF +Markdown"), text)
   assert(not text:find("Easy to edit") and not text:find("<leader>r"), text)
 end
+-- Repaint a pending batch in place, including the clickable space around a choice.
+local function question_colors()
+  local cells = {}
+  for x, y, _, fg, bg in questions:cells() do
+    if y == 9 then cells[x] = bg end
+  end
+  assert(cells[0] ~= cells[2] and cells[2] ~= cells[3])
+  assert(cells[3] == cells[4] and cells[3] == cells[31])
+  return cells[2], cells[3]
+end
+local dark, dark_choice = question_colors()
+questions:feed(":colorscheme paper<CR>")
+local light, light_choice = question_colors()
+assert(light ~= dark and light_choice ~= dark_choice)
+questions:lua([[naive.colorscheme("naive", { overrides = {
+  question = { bg = "#123456" }, ["question.choice"] = { bg = "#654321" },
+} })]])
+local panel, choice = question_colors()
+assert(panel == "#123456" and choice == "#654321")
 -- Click the fourth label. An inline answer must not open a picker.
-questions:click(30, 9)
+questions:click(31, 9)
 assert(not questions:screen():find("1/3") and questions:screen():find("keep my draft"))
 question("second", { index = 2, total = 3, next_request = "third" },
   "Which format should we use for entries with missing descriptions or invalid project codes?")

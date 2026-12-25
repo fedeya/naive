@@ -13,6 +13,11 @@ return function(c, light)
   groups["transcript.new_messages"] = { link = "surface", bold = true }
   groups.prompt = { bg = "surface" }
   groups.composer = { bg = blend(c.accent, c.surface, 0.06) }
+  groups.question = { bg = blend(c.accent, c.base, light and 0.08 or 0.1) }
+  groups["question.border"] = { link = "accent" }
+  groups["question.progress"] = { fg = "accent", bold = true }
+  groups["question.choice"] = { fg = "text", bg = blend(c.accent, c.base, light and 0.2 or 0.24), bold = true }
+  groups["question.hint"] = { fg = "muted" }
   groups.code = { bg = blend(c.surface, c.base, 0.7) }
   groups["diff.added"] = { fg = "success", bg = blend(c.success, c.base, 0.12) }
   groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, 0.12) }

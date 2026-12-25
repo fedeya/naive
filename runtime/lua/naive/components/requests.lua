@@ -8,7 +8,41 @@ local function link(text, style, callback)
   return span
 end
 
--- Keep the draft focused. Only complete labels are direct answers.
+-- Only present direct answers when the whole question and all labels fit.
+---@param item Naive.Request
+---@param room integer
+---@param keys? string
+---@param clipped boolean
+local function answers(item, room, keys, clipped)
+  local choices = { ui.span(" ") }
+  local shortcut = keys and width(keys) + 2 or 0
+  local used = 0
+  for _, action in ipairs(item.actions) do
+    if action.id ~= "decline" then
+      local label = " " .. action.label:gsub("%s+", " ") .. " "
+      if used > 0 then
+        choices[#choices + 1] = ui.span(" ")
+        used = used + 1
+      end
+      choices[#choices + 1] = link(label, "question.choice", function()
+        naive.requests.respond(item, action.id)
+      end)
+      used = used + width(label)
+    end
+  end
+  if used == 0 or used + shortcut > room or clipped then
+    local open = naive.str.truncate(" View options → ", room)
+    choices = { ui.span(" "), link(open, "question.choice", pickers.requests) }
+    used = width(open)
+  end
+  if keys and used + shortcut <= room then
+    choices[#choices + 1] = ui.span(string.rep(" ", room - used - width(keys)))
+    choices[#choices + 1] = link(keys, "question.hint", pickers.requests)
+  end
+  return choices
+end
+
+-- The question stays above the draft without taking focus.
 ---@param ctx Naive.Context
 ---@param item Naive.Request
 ---@param hint? string
@@ -16,10 +50,10 @@ local function question(ctx, item, hint)
   local leader = naive.g.mapleader
   local keys = hint and hint:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
   local data = type(item.data) == "table" and item.data or {}
-  local progress = data.index and data.total and ("%s/%s"):format(data.index, data.total) or "?"
-  local prefix = "  " .. progress .. "  "
-  local indent = string.rep(" ", width(prefix))
-  local room = math.max(1, ctx.width - #indent - 2)
+  local progress = data.index and data.total and ("%s/%s"):format(data.index, data.total)
+  -- One cell outside and two inside on either side, including the accent bar.
+  local inner = math.max(1, ctx.width - 6)
+  local room = math.max(1, inner - (progress and width(progress) + 2 or 0))
   if #ctx.session.requests > 1 then
     keys = "+" .. (#ctx.session.requests - 1) .. (keys and "  " .. keys or "")
   end
@@ -35,39 +69,33 @@ local function question(ctx, item, hint)
       for _, span in ipairs(line) do parts[#parts + 1] = span.text end
       line = { ui.span(naive.str.truncate(table.concat(parts) .. "…", room)) }
     end
-    table.insert(line, 1, ui.span(i == 1 and prefix or indent, "accent", true))
+    if i == 1 and progress then
+      local used = 0
+      for _, span in ipairs(line) do used = used + width(span.text) end
+      local gap = math.max(0, inner - used - width(progress))
+      line[#line + 1] = ui.span(string.rep(" ", gap))
+      line[#line + 1] = ui.span(progress, "question.progress")
+    end
+    table.insert(line, 1, ui.span(" "))
     for _, span in ipairs(line) do span.on_click = pickers.requests end
     rows[i] = line
   end
-  if ctx.height <= 7 then return ui.text(rows, { height = 1 }) end
-
-  local choices = { ui.span(indent) }
-  local shortcut = keys and width(keys) + 2 or 0
-  local used = 0
-  for _, action in ipairs(item.actions) do
-    if action.id ~= "decline" then
-      local label = action.label:gsub("%s+", " ")
-      if used > 0 then
-        choices[#choices + 1] = ui.span(" · ", "muted")
-        used = used + 3
-      end
-      choices[#choices + 1] = link(label, "accent", function()
-        naive.requests.respond(item, action.id)
-      end)
-      used = used + width(label)
-    end
+  if ctx.height > 7 then
+    if ctx.height >= 18 then rows[#rows + 1] = {} end
+    rows[#rows + 1] = answers(item, inner, keys, count < #lines)
   end
-  if used == 0 or used + shortcut > room or count < #lines then
-    local open = naive.str.truncate("View options →", room)
-    choices = { ui.span(indent), link(open, "accent", pickers.requests) }
-    used = width(open)
+  if ctx.height >= 14 then
+    table.insert(rows, 1, {})
+    rows[#rows + 1] = {}
   end
-  if keys and used + shortcut <= room then
-    choices[#choices + 1] = ui.span(string.rep(" ", room - used - width(keys)))
-    choices[#choices + 1] = link(keys, "muted", pickers.requests)
+  for _, row in ipairs(rows) do
+    row.background = "question"
+    table.insert(row, 1, ui.span("▎", "question.border"))
   end
-  rows[#rows + 1] = choices
-  return ui.text(rows, { height = #rows + (ctx.height >= 12 and 1 or 0) })
+  return ui.row {
+    ui.text({}, { width = 1 }), ui.text(rows), ui.text({}, { width = 1 }),
+    height = #rows + (ctx.height >= 16 and 1 or 0),
+  }
 end
 
 -- One action list per session, shared by all of its transcript splits.

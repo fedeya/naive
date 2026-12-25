@@ -704,6 +704,8 @@ The [default component](../runtime/lua/naive/components/requests.lua) shows the 
 
 Questions show up to two lines of text and one row of clickable answers. Click the question or **View options**, or press `<leader>r`, to read the full text, filter choices, see descriptions or skip. A batch shows progress such as **2/5**. Answering in the picker opens the next question in the same batch. Press `Ctrl-c` to return to the draft without answering. Independent pending questions each have their own row in the picker.
 
+The inline question uses the active colorscheme’s accent to tint its background and choices. Override `question` and `question.choice` to change those backgrounds. The left edge, batch counter and shortcut use `question.border`, `question.progress` and `question.hint`.
+
 Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
 
 ```lua
