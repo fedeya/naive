@@ -33,7 +33,8 @@ impl Clients {
     }
 }
 
-fn client(redirect: bool) -> reqwest::Result<Client> {
+/// Relays use it too, so both reach the network in the same way.
+pub(super) fn client(redirect: bool) -> reqwest::Result<Client> {
     let policy = Policy::custom(|attempt| {
         let from = attempt.previous().last().map(|url| url.scheme());
         if from == Some("https") && attempt.url().scheme() != "https" {
@@ -54,7 +55,7 @@ fn client(redirect: bool) -> reqwest::Result<Client> {
 }
 
 /// Every cause, without the address, since a notice could show its secrets.
-fn describe(error: reqwest::Error) -> String {
+pub(super) fn describe(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut text = error.to_string();
     let mut cause = error.source();

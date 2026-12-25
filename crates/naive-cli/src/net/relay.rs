@@ -10,7 +10,6 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, Weak},
     task::{Context, Poll},
-    time::Duration,
 };
 
 use http_body_util::{BodyExt, Either, Full, Limited};
@@ -23,20 +22,21 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use naive_client::{NetEvent, Relay, RelayEntry, RelayResult, RelaySpec};
-use reqwest::{Client, Url, redirect::Policy};
+use reqwest::{Client, Url};
 use tokio::{
     net::TcpListener,
     sync::{OnceCell, Semaphore, mpsc, oneshot, watch},
 };
 
-use super::{Report, Reports};
+use super::{
+    Report, Reports,
+    http::{client, describe},
+};
 
 /// A caller that opens more connections than this waits for one to close.
 const CONNECTIONS: usize = 256;
 /// The values kept for each claimed header. An older one has to start again.
 const CLAIMS: usize = 64;
-/// A host that never answers should not hold a request for minutes.
-const CONNECT: Duration = Duration::from_secs(10);
 /// These describe one connection or belong to the relay itself.
 const NEVER: [&str; 10] = [
     "authorization",
@@ -364,7 +364,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     let client = shared
         .client
         .get_or_init(|| async {
-            match tokio::task::spawn_blocking(client).await {
+            match tokio::task::spawn_blocking(|| client(false)).await {
                 Ok(client) => client.map_err(describe),
                 Err(error) => Err(error.to_string()),
             }
@@ -461,31 +461,6 @@ impl Body for Piped {
     fn size_hint(&self) -> SizeHint {
         self.body.size_hint()
     }
-}
-
-fn client() -> reqwest::Result<Client> {
-    Client::builder()
-        .user_agent(concat!("naive/", env!("CARGO_PKG_VERSION")))
-        // The address can hold a secret.
-        .referer(false)
-        .connect_timeout(CONNECT)
-        .redirect(Policy::none())
-        .build()
-}
-
-/// Every cause, without the address, since a notice could show its secrets.
-fn describe(error: reqwest::Error) -> String {
-    let error = error.without_url();
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        let more = error.to_string();
-        if !text.contains(&more) {
-            text = format!("{text} · {more}");
-        }
-        cause = error.source();
-    }
-    text
 }
 
 #[cfg(test)]

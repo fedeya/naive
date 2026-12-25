@@ -1,5 +1,6 @@
 use super::*;
 use crate::net::Net;
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
