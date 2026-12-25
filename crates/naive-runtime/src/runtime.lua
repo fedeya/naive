@@ -287,11 +287,13 @@ local function open_socket(action, address, handlers)
   else
     check_port(address)
   end
+  assert(handlers.tls == nil or type(handlers.tls) == "boolean", "expected tls to be true or false")
+  assert(not handlers.tls or action == "connect" and address.port, "only a connection to a host and port can use TLS")
   opened_sockets = opened_sockets + 1
   local socket = setmetatable({ id = opened_sockets, listening = action == "listen" or nil }, Socket)
   net({
     id = socket.id, action = action, path = address.path, host = address.host or "127.0.0.1", port = address.port,
-    timeout = handlers.timeout or 10000, keep_alive = handlers.keep_alive == true,
+    timeout = handlers.timeout or 10000, tls = handlers.tls == true, keep_alive = handlers.keep_alive == true,
   })
   naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
   return socket

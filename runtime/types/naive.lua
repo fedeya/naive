@@ -434,6 +434,7 @@
 ---@class Naive.ConnectOptions: Naive.SocketHandlers
 ---@field on_open? fun(address: Naive.Address)
 ---@field timeout? integer Milliseconds to connect. Defaults to 10000.
+---@field tls? boolean Encrypt the connection and check the server's certificate. Needs a host and a port.
 ---@field keep_alive? boolean Keep a detached workspace running while it is open.
 
 ---@class Naive.ListenOptions

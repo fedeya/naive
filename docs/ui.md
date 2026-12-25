@@ -819,6 +819,7 @@ naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
 - `naive.net.connect(address, handlers)` returns a socket at once. You can write before `on_open(address)` runs. A failed connection only calls `on_close(reason)`.
 - `naive.net.listen(address, handlers)` calls `on_open(address)` with the actual address, such as the port chosen for `port = 0`. Return handlers from `on_connection(socket)` to accept a connection, or nothing to refuse it. Closing the listener keeps accepted connections open.
 - An address has a `port` and an optional `host`, which defaults to `127.0.0.1`, or an absolute `path` for a Unix socket.
+- Set `tls = true` to encrypt a connection to a `host` and `port`. Naive checks the server's certificate against the ones that your system trusts, and sends nothing to a server that fails. A listener cannot use TLS.
 - `on_data(data)` receives bytes split anywhere. Join them until you have a full message, as above. If a handler suspends, the next event can run before it resumes.
 - `on_end()` means that the other side sends nothing more but may wait for an answer. Without this handler the socket closes after its queued writes.
 - `socket:close()` sends what is queued, for up to five seconds. `on_close(reason)` always runs once and is the last event. The reason is nil after a normal close.
@@ -844,7 +845,7 @@ metrics:send("deploys:1|c", { port = 8125 })
 
 **Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP or UDP port, and a web page can reach a TCP port through your browser. A datagram can also lie about who sent it. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
 
-Sockets carry plain bytes, without TLS. Use `naive.net.request` for HTTP and HTTPS.
+Use `naive.net.request` for HTTP and HTTPS, and [`naive.websocket`](#use-websockets) for a server that sends events.
 
 ### Send HTTP requests
 
@@ -868,6 +869,32 @@ end, { desc = "Show a line of GitHub wisdom" })
 - [Agent tools](agent-tools.md#register-a-tool) must schedule a request with `naive.defer(0, callback)`.
 
 **Protect credentials.** Naive follows up to 10 redirects and refuses one from HTTPS to HTTP. On a redirect to another host it drops standard headers such as `Authorization` and `Cookie`, but keeps custom ones such as `X-Api-Key`. Set `redirect = false` when you send a secret in a custom header, or to check each address yourself. Error text never includes the address.
+
+### Use WebSockets
+
+A chat service, a browser's debugger and most APIs that send events use WebSockets. [`naive.websocket`](../runtime/lua/naive/websocket.lua) is a Lua module on top of `naive.net.connect`. This [example](../examples/websocket.lua) adds `:echo`, which sends text to a public server and shows what comes back.
+
+```lua
+local websocket = require("naive.websocket")
+
+naive.keymap.set("n", "<leader>z", function()
+  local socket
+  socket = websocket.connect("wss://chat.example.com/events", {
+    headers = { Authorization = "Bearer " .. os.getenv("CHAT_TOKEN") },
+    on_message = function(data) naive.notify(naive.json.decode(data).text) end,
+    on_close = function(code, reason) naive.notify("Chat closed · " .. code .. " " .. reason) end,
+  })
+  socket:send(naive.json.encode({ type = "subscribe", channel = "builds" }))
+end, { desc = "Follow the builds channel" })
+```
+
+- The address starts with `wss://` for TLS or `ws://` without it. `headers` and `protocols` go with the request, and `on_open(protocol)` runs once the server accepts. `timeout` and `keep_alive` work as in `naive.net.connect`.
+- `socket:send(data)` sends text. Add `{ binary = true }` for bytes. A message sent before the server accepts waits for it.
+- `on_message(data, binary)` receives each message whole. Text is valid UTF-8. A message above 16 MiB closes the connection. Change `websocket.max_message` to allow more.
+- `socket:close(code, reason)` says goodbye and gives the server five seconds to answer. `on_close(code, reason)` always runs once and is the last event. The code 1006 means that no goodbye arrived, and the reason says why, such as a refused connection or a server that answered `403`.
+- Pings from the server are answered for you. `socket:ping()` sends one, which keeps an idle connection open. Nothing reports its answer, so send a message of your own to learn whether the server is still there.
+- The module does not reconnect, compress messages or use the system's proxy. Connect again from `on_close`.
+- Call it from an action, like the sockets. In `init.lua`, wrap it in `naive.defer(0, callback)`.
 
 ## Text panels available today
 

@@ -23,6 +23,8 @@ pub struct NetSpec {
     pub address: NetAddress,
     /// For the connection attempt. A listener ignores it.
     pub timeout: Duration,
+    /// Encrypt a connection to a host and check its certificate.
+    pub tls: bool,
     /// Keep a detached workspace running while this is open.
     pub keep_alive: bool,
 }

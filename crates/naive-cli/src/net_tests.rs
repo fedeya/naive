@@ -1,11 +1,12 @@
 use super::*;
-use naive_client::{NetSpec, UdpSpec};
+use naive_client::UdpSpec;
 use std::os::unix::fs::PermissionsExt;
 
 fn spec(address: NetAddress) -> NetSpec {
     NetSpec {
         address,
         timeout: Duration::from_secs(5),
+        tls: false,
         keep_alive: false,
     }
 }
@@ -280,4 +281,38 @@ async fn a_udp_socket_sends_what_is_queued_before_closing() {
     net.apply(NetRequest::Close(2));
     assert_eq!(next(&mut net).await, (2, NetEvent::Closed(None)));
     assert!(net.live.is_empty());
+}
+
+#[tokio::test]
+async fn tls_refuses_a_server_that_cannot_prove_who_it_is() {
+    // One server answers in plain text and the other never answers.
+    let plain = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ports = [
+        plain.local_addr().unwrap().port(),
+        silent.local_addr().unwrap().port(),
+    ];
+    let servers = tokio::spawn(async move {
+        let (mut client, _) = plain.accept().await.unwrap();
+        client.write_all(b"220 plain text\r\n").await.unwrap();
+        let _held = silent.accept().await.unwrap();
+        sleep(Duration::from_secs(10)).await;
+    });
+    let mut net = Net::new();
+    for (id, port) in [(1, ports[0]), (2, ports[1])] {
+        let mut secure = spec(NetAddress::Inet("localhost".into(), port));
+        (secure.tls, secure.timeout) = (true, Duration::from_millis(300));
+        net.apply(NetRequest::Connect(id, secure));
+        net.apply(NetRequest::Write(id, b"secret".to_vec()));
+        // It never opens, so nothing the plugin queued leaves in the clear.
+        let (from, NetEvent::Closed(Some(reason))) = next(&mut net).await else {
+            panic!("expected a failure")
+        };
+        assert_eq!(from, id);
+        assert!(
+            reason.starts_with(&format!("localhost:{port} · ")),
+            "{reason}"
+        );
+    }
+    servers.abort();
 }

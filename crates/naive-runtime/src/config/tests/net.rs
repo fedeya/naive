@@ -40,6 +40,7 @@ fn a_plugin_connects_and_talks_in_bytes() {
     };
     let address = NetAddress::Inet("127.0.0.1".into(), 4711);
     assert_eq!((&spec.address, spec.keep_alive), (&address, false));
+    assert!(!spec.tls);
     assert_eq!(
         (spec.timeout.as_millis(), id, &hello[..]),
         (250, to, &b"hello"[..])
@@ -160,6 +161,23 @@ fn a_plugin_exchanges_datagrams_with_any_peer() {
 }
 
 #[test]
+fn a_connection_can_ask_for_tls() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.net.connect({ host = "example.com", port = 443 }, { tls = true })
+        end)"#,
+    );
+    run(&mut rt, &mut app, key);
+    let requests = rt.net_requests();
+    let [NetRequest::Connect(_, spec)] = &requests[..] else {
+        panic!("{requests:?}")
+    };
+    assert_eq!(spec.address, NetAddress::Inet("example.com".into(), 443));
+    assert!(spec.tls);
+}
+
+#[test]
 fn a_failed_action_opens_nothing_and_bad_addresses_raise() {
     let (mut rt, mut app, key) = setup(
         r#"
@@ -169,6 +187,10 @@ fn a_failed_action_opens_nothing_and_bad_addresses_raise() {
           end
           assert(not pcall(naive.net.connect, { port = 1 }, { on_data = "text" }))
           assert(not pcall(naive.net.listen, { port = 0 }, {}))
+          local accept = function() end
+          assert(not pcall(naive.net.listen, { port = 0 }, { tls = true, on_connection = accept }))
+          assert(not pcall(naive.net.connect, { path = "/s" }, { tls = true }))
+          assert(not pcall(naive.net.connect, { port = 1 }, { tls = "yes" }))
           assert(not pcall(naive.net.udp, { path = "/s" }, {}) and not pcall(naive.net.udp, {}, {}))
           assert(not pcall(naive.net.udp, { port = 0 }, { on_message = "text" }))
           naive.net.connect({ port = 1 }, {})
