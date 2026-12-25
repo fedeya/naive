@@ -117,17 +117,43 @@ t.it("renders GitHub HTML in comments and reviews without leaking tags or hidden
   assert(not rendered:find("instructions") and not rendered:find("ignore") and not rendered:find("fallback"), rendered)
 end)
 
-t.it("falls back to Markdown when HTML is missing or fails to render", function()
+t.it("falls back to Markdown when HTML is missing", function()
   local item = { body = "Use **Vec** and `<br>`" }
   local data = { comments = { item } }
   local expected = conversation(data)
   assert(expected:find("Use Vec and <br>", 1, true), expected)
-  item.bodyHTML = "<p>unavailable</p>"
-  local render = naive.ui.html
-  naive.ui.html = function() error("too narrow") end
-  local result = conversation(data)
-  naive.ui.html = render
-  t.eq(expected, result)
+  item.bodyHTML = "<p>Use <strong>Vec</strong> and <code>&lt;br&gt;</code></p>"
+  t.eq(expected, conversation(data))
+end)
+
+t.it("marks the sections of a description and the background of its code", function()
+  local data = {
+    title = "Example", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
+    additions = 1, deletions = 0, changedFiles = 1, body = "## Why\n\nText\n\n### Detail\n\n```lua\nreturn 1\n```",
+  }
+  local function read()
+    local found = {}
+    for _, item in ipairs(rows({ tab = "Overview", data = data }, 30)) do
+      local line, cells = item.line, 0
+      for _, part in ipairs(line) do cells = cells + naive.str.width(part.text) end
+      local name = line[2] and line[2].text
+      if name == "Why" then
+        t.eq("review.heading", line.background)
+        t.eq(27, cells)
+      elseif line.background then
+        t.eq("review.code", line.background)
+        t.eq("syntax.keyword", line[3].style)
+      end
+      if name == "Detail" then t.eq(3, line.heading) end
+      found[#found + 1] = name
+    end
+    return table.concat(found, "\n")
+  end
+  local markdown = read()
+  assert(markdown:find("Why") and markdown:find("Detail") and not markdown:find("#"), markdown)
+  data.bodyHTML = [[<h2>Why</h2><p>Text</p><h3>Detail</h3>
+    <div class="highlight highlight-source-lua"><pre>return 1</pre></div>]]
+  t.eq(markdown, read())
 end)
 
 t.it("handles PR descriptions containing only template instructions", function()

@@ -64,6 +64,8 @@ pub struct TextRow {
     /// Upper and lower RGBA samples per cell for raster rows.
     pub pixels: Option<Box<PixelRow>>,
     pub background: Option<&'static str>,
+    /// The level of the heading this row belongs to.
+    pub heading: Option<u8>,
     /// Leading columns added by the layout, such as line numbers.
     pub inset: usize,
     /// Columns where a tab of the source became `TAB`.

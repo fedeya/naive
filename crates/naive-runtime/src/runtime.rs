@@ -234,7 +234,7 @@ impl Runtime {
         ui.set(
             "html",
             lua.create_function(|lua, (html, width): (String, usize)| {
-                let rows = naive_ui::html_rows(&html, width).map_err(mlua::Error::external)?;
+                let rows = naive_ui::html_rows(&html, width);
                 let lines = styled_rows(lua, rows.rows, width)?;
                 for (index, images) in rows.images {
                     lines.raw_get::<Table>(index + 1)?.set("images", images)?;
