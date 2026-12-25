@@ -97,9 +97,10 @@ local function code(path)
 end
 
 local function image(thumbnail, view)
+  if not (view.expanded or view.live_preview) then return nil end
   return {
     format = "image", thumbnail = thumbnail, value = images.action(thumbnail),
-    columns = view.expanded and 128 or 48, rows = view.expanded and 40 or 10,
+    columns = 48, rows = 10,
   }
 end
 

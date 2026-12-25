@@ -9,7 +9,7 @@ use naive_client::{
 };
 use naive_ui::{
     Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, TextFormat,
-    ToolBody, View, Workspace,
+    ToolBody, ToolMode, View, Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -493,11 +493,11 @@ impl Workspace for Runtime {
     fn transcript_summary(
         &self,
         item: &naive_client::Item,
-        expanded: bool,
+        mode: ToolMode,
         width: u16,
     ) -> Option<Vec<Span>> {
         let render = || -> Result<Vec<Span>> {
-            let result = render_tool(&self.lua, "renderers", item, expanded, width.into())?;
+            let result = render_tool(&self.lua, "renderers", item, mode, width.into())?;
             list::line(result.get("summary")?)
         };
         render()
@@ -546,10 +546,10 @@ impl Workspace for Runtime {
             .unwrap_or_default()
     }
 
-    fn transcript_body(&self, item: &Item, expanded: bool, width: usize) -> ToolBody {
+    fn transcript_body(&self, item: &Item, mode: ToolMode, width: usize) -> ToolBody {
         let kind = item.info.kind.as_str();
         let select = || -> Result<ToolBody> {
-            let result = render_tool(&self.lua, "bodies", item, expanded, width)?;
+            let result = render_tool(&self.lua, "bodies", item, mode, width)?;
             Ok(match result.get::<String>("format")?.as_str() {
                 "image" => ToolBody::Image(thumbnail(&result, &result)?),
                 "markdown" if result.contains_key("images")? => {
@@ -848,7 +848,7 @@ fn render_tool(
     lua: &Lua,
     registry: &str,
     item: &Item,
-    expanded: bool,
+    mode: ToolMode,
     width: usize,
 ) -> Result<Table> {
     let api: Table = lua.globals().get::<Table>("naive")?.get("transcript")?;
@@ -856,7 +856,8 @@ fn render_tool(
         .get::<Table>(registry)?
         .get::<Function>(item.info.kind.as_str())?;
     let view = lua.create_table()?;
-    view.set("expanded", expanded)?;
+    view.set("expanded", mode == ToolMode::Expanded)?;
+    view.set("live_preview", mode == ToolMode::LivePreview)?;
     view.set("width", width)?;
     renderer.call((transcript_item(lua, item)?, view))
 }

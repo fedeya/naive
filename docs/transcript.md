@@ -6,6 +6,8 @@ Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to
 
 Use `Ctrl-d` and `Ctrl-u` to scroll down and up a quarter of a page, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
 
+If a reply arrives or grows while you read earlier messages, the default footer shows **↓ New messages** in that window. Click the notice or scroll to the end to resume following. Other splits keep their own positions.
+
 Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
 
 ```text
@@ -152,7 +154,7 @@ run:item({ id = "a", kind = "command", status = "completed",
   title = "cargo test", text = "running 2 tests\n2 passed\n" })
 ```
 
-In `init.lua`, register a renderer by kind. It receives `id`, `kind`, `title`, `status`, `foldable` and optional `data`. The view supplies `width` and `expanded`. Return a summary string or a line of spans. The host formats messages and tool output according to their [text format](#text-formats). Registration returns the previous function so extensions can wrap it.
+In `init.lua`, register a renderer by kind. It receives `id`, `kind`, `title`, `status`, `foldable` and optional `data`. The view supplies `width`, `expanded` and `live_preview`. The last flag is true only for a folded tool that is the last source item in an active turn. A new item or the end of the turn refreshes that preview even if the tool itself hasn't changed. Custom projections preserve source order for this check. Return a summary string or a line of spans. The host formats messages and tool output according to their [text format](#text-formats). Registration returns the previous function so extensions can wrap it.
 
 ```lua
 naive.transcript.register("command", function(item, view)
@@ -202,7 +204,7 @@ When an assistant finishes a reply, Naive displays local images below their Mark
 
 For local MP4, M4V, MOV, MKV and WebM links such as `[Demo](demo.mp4)`, Naive shows the first video frame with a play button. Click the frame or link to open the file in the default app on the workspace host. Video previews stay out of `:images`. They require `ffmpeg` with support for the `fd` input protocol on the backend host. If conversion fails or FFmpeg is unavailable, the link still works.
 
-Tool previews appear independently. When Codex opens an image, Naive shows a thumbnail under the tool header. Claude Code, OpenCode and Codex MCP calls also show the first decodable image in a result. Click the header to enlarge it and see the path or tool output.
+When Codex opens an image, a thumbnail appears under the tool header until the next item arrives or the turn ends. Claude Code, OpenCode and Codex MCP calls use the same behavior for the first decodable image in a result. Click the header to keep the thumbnail and the path or tool output open, or to reopen them in history. Click the thumbnail to see the image full screen.
 
 On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
 
@@ -230,7 +232,7 @@ A custom body renderer can also show an image for another kind of item, such as 
 
 ```lua
 naive.transcript.bodies.report = function(item, view)
-  if item.data and item.data.chart then
+  if (view.live_preview or view.expanded) and item.data and item.data.chart then
     return {
       format = "image", thumbnail = item.data.chart,
       columns = 80, rows = view.expanded and 30 or 8,

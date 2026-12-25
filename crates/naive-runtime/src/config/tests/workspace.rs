@@ -1,6 +1,6 @@
 use super::*;
 use naive_client::{Action, AgentEvent, Change, ItemId};
-use naive_ui::{Bounds, Workspace};
+use naive_ui::{Bounds, ToolMode, Workspace};
 
 #[test]
 fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
@@ -953,6 +953,62 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
 }
 
 #[test]
+fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
+    let config = parse(
+        r#"
+        naive.ui.root(function(ctx)
+          return naive.ui.windows { key = "history", resource = ctx.session.conversation, follow = false }
+        end)
+        local follow
+        naive.transcript.footer = function(ctx)
+          follow = ctx.follow
+          local turn, id, bytes = ctx.latest_item("message")
+          local _, tool = ctx.latest_item("command")
+          assert(not tool)
+          return { ("%s %s %s"):format(follow and "paused" or "live", id, bytes) }
+        end
+        naive.keymap.set("n", "<leader>r", function() follow() end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let session = app.current().unwrap().id;
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "hello".into(),
+        },
+    );
+    let Effect::Agent(Action::Submit(submission)) = run(&mut rt, &mut app, Command::Submit) else {
+        panic!("expected submission")
+    };
+    let window = rt.compose(&mut app, 100, 20)[0].id;
+    let footer = |rt: &mut Runtime, app: &App| {
+        rt.transcript_footer(app, window, 50, 10).lines[0].spans[0]
+            .text
+            .clone()
+    };
+    assert_eq!(footer(&mut rt, &app), "paused nil nil");
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: submission.run,
+            change: Change::Delta {
+                item: "answer".into(),
+                text: "sí".into(),
+            },
+        }),
+    );
+    assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+    assert_eq!(footer(&mut rt, &app), "live answer 3");
+}
+
+#[test]
 fn transcript_renderers_receive_only_metadata_and_fail_locally() {
     use naive_client::{Item, ItemInfo, ItemStatus};
     let runtime = parse(
@@ -978,11 +1034,21 @@ fn transcript_renderers_receive_only_metadata_and_fail_locally() {
             data: Default::default(),
         },
     };
-    let summary = runtime.transcript_summary(&item, false, 70).unwrap();
+    let summary = runtime
+        .transcript_summary(&item, ToolMode::Folded, 70)
+        .unwrap();
     assert_eq!(summary[0].text, "Building");
     assert_eq!(summary[0].style, "info");
-    assert!(runtime.transcript_summary(&item, true, 70).is_none());
-    assert!(runtime.transcript_summary(&item, false, 70).is_some());
+    assert!(
+        runtime
+            .transcript_summary(&item, ToolMode::Expanded, 70)
+            .is_none()
+    );
+    assert!(
+        runtime
+            .transcript_summary(&item, ToolMode::Folded, 70)
+            .is_some()
+    );
 }
 
 #[test]
@@ -1050,17 +1116,23 @@ fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
         },
     };
     assert_eq!(
-        runtime.transcript_body(&item, false, 40),
+        runtime.transcript_body(&item, ToolMode::Folded, 40),
         ToolBody::Text(TextFormat::Markdown)
     );
     assert_eq!(
-        runtime.transcript_body(&item, true, 40),
+        runtime.transcript_body(&item, ToolMode::Expanded, 40),
         ToolBody::Code("json".into())
     );
     item.info.kind = "command".into();
-    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Shell);
+    assert_eq!(
+        runtime.transcript_body(&item, ToolMode::Expanded, 40),
+        ToolBody::Shell
+    );
     item.info.data = r#"{"actions":[{"type":"search"}]}"#.parse().unwrap();
-    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Search);
+    assert_eq!(
+        runtime.transcript_body(&item, ToolMode::Expanded, 40),
+        ToolBody::Search
+    );
 }
 
 #[test]

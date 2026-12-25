@@ -66,6 +66,37 @@ ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
 eventually(ui, function() return ui:screen():find("• split", 1, true) end)
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
+-- A reply below the viewport stays flagged until the reader returns to live output.
+local history = naive.headless.new({ width = 132, height = 16 })
+history:open("/work/history")
+history:submit("Review the changes")
+history:notify("reply", { session = 1, text = ("Earlier line\n"):rep(26) })
+history:submit("Run the tests")
+history:lua("naive.windows.split('right')")
+local focused = history:inspect().focused
+history:scroll(45, 5, "up")
+history:scroll(45, 5, "up")
+assert(not history:screen():find("New messages"))
+history:notify("reply", { session = 1, text = "All tests passed" })
+assert(select(2, history:screen():gsub("New messages", "")) == 1)
+assert(select(2, history:screen():gsub("All tests passed", "")) == 1)
+history:feed("<Esc>:colorscheme paper<CR>")
+assert(history:screen():find("New messages"))
+local previous, padding, outside
+for x, y, symbol, fg, bg in history:cells() do
+  if symbol == "↓" then
+    assert(bg and bg ~= fg and previous == bg and padding == bg and outside ~= bg)
+    history:click(x - 2, y)
+    break
+  end
+  outside, padding, previous = padding, previous, bg
+end
+assert(history:inspect().focused == focused)
+assert(select(2, history:screen():gsub("All tests passed", "")) == 2)
+assert(not history:screen():find("New messages"))
+history:scroll(45, 5, "up")
+assert(not history:screen():find("New messages"))
+
 -- Interrupt from the composer without losing the draft or touching another session.
 local stop = naive.headless.new()
 stop:open("/work/background")
@@ -113,6 +144,9 @@ pending:lua([[
   local turns = naive.sessions.turns(1)
   assert(#turns == 1 and turns[1].status == "working" and turns[1].prompt == "First prompt")
 ]])
+pending:notify("reply", { session = 1, text = "First reply" })
+screen = pending:screen()
+assert(screen:find("First reply") and screen:find("Next draft"), screen)
 
 -- Click the actual cells of a rendered reply, including the continuation of a
 -- long URL. Capture process arguments instead of launching desktop apps.
@@ -320,7 +354,6 @@ images:notify("image", {
   session = 1, name = "sample.png",
   base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==",
 })
-images:notify("reply", { session = 1, text = "Done" })
 local left, top, red, blue
 for x, y, symbol, fg, bg in images:cells() do
   if symbol == "▀" then
@@ -330,10 +363,15 @@ for x, y, symbol, fg, bg in images:cells() do
   end
 end
 assert(red and blue and images:screen():find("1×2"))
+local function thumbnail_visible()
+  local screen = images:screen()
+  return screen:find(string.rep("▀", 10)) and not screen:find(string.rep("▀", 11))
+end
+assert(thumbnail_visible())
+images:notify("reply", { session = 1, text = "Done" })
+assert(images:screen():find("sample.png") and not images:screen():find("▀"), images:screen())
 images:click(left, top - 1)
-assert(images:screen():find(string.rep("▀", 40)))
-images:click(left, top - 1)
-assert(not images:screen():find(string.rep("▀", 11)))
+assert(thumbnail_visible(), images:screen())
 images:resize(36, 20)
 assert(images:screen():find("▀"))
 
@@ -351,6 +389,9 @@ images:feed(":images<CR>")
 assert(images:screen():find("Esc close"), images:screen())
 images:feed("q")
 assert(images:screen() == before)
+
+images:click(left, top - 1)
+assert(not images:screen():find("▀"))
 
 -- The prompt and approval belong to the chat, including while the shell has focus.
 local function pane(app, title)

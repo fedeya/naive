@@ -32,7 +32,7 @@ local lent = ...
 ---@field redraw? boolean
 ---@field edit? boolean
 ---@field release? string
----@field window? {action: string, amount?: integer, cursor?: integer, selection?: integer}
+---@field window? {action: string, amount?: integer, cursor?: integer, selection?: integer, target?: userdata}
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
@@ -57,6 +57,10 @@ end
 -- Capture the run that was drawn, even if a new turn starts before a click.
 function lent.interrupt(id, index)
   return function() request("interrupt", { id = id, index = index }) end
+end
+
+function lent.follow(target)
+  return function() request("window", { action = "follow", target = target }) end
 end
 
 function naive.quit()
