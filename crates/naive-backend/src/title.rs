@@ -147,6 +147,7 @@ mod tests {
             name: "claude".into(),
             module: "naive.backends.claude".into(),
             path: String::new(),
+            dirs: Vec::new(),
         };
         let mut job = provider
             .title_job("gpt-6-luna".into(), "proj".into(), "first message".into())
@@ -199,6 +200,7 @@ mod tests {
             name: "codex".into(),
             module: "naive.backends.codex".into(),
             path: String::new(),
+            dirs: Vec::new(),
         };
         let job = provider
             .title_job("test-model".into(), "proj".into(), "message\ntext".into())
