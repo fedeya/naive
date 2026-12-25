@@ -70,13 +70,16 @@ register("send_message", "Send a message to one of your tasks or to another sess
 register("create_session", "Start an independent session for the user, outside this conversation. It does not report to you. Use it only when the user asks for separate sessions, and delegate_task otherwise.",
   target("prompt", "The first prompt. The session does not see this conversation."), { "prompt" }, delegation.create)
 
-register("schedule_prompt", "Send a prompt to this session later or repeatedly. Use it only when the user asks. Pass exactly one of every_minutes, time or run_at.", {
+register("schedule_prompt", "Send a prompt to this session later, repeatedly, or once a pull request merges or another session finishes a turn. Returns at once. Pass exactly one of every_minutes, time, run_at, pull_request or session_id.", {
   prompt = text("What to do on each run."),
   every_minutes = { type = "integer", minimum = 1, description = "Interval in minutes." },
   time = text("Local time as HH:MM, every day or on the given days."),
   days = { type = "array", items = { type = "integer", minimum = 1, maximum = 7 }, description = "1 is Monday and 7 is Sunday. Requires time." },
   run_at = text("Run once at a local time, as YYYY-MM-DD HH:MM."),
-}, { "prompt" }, schedules.add)
+  pull_request = text("Run once when this pull request merges or closes. Full https://github.com/owner/repo/pull/number URL."),
+  session_id = text("Run once when this session finishes a turn. From list_sessions or an @ mention."),
+}, { "prompt" }, schedules.add,
+  [[Use schedule_prompt with every_minutes, time or run_at only when the user asks. When the work cannot continue until a pull request merges or another session finishes, pass pull_request or session_id with what to do next, then end your turn. Naive wakes you with that prompt. Do not poll or sleep.]])
 
 register("list_schedules", "List this session's scheduled prompts and the current local time.", {}, nil, schedules.show)
 

@@ -453,6 +453,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
+| `schedules` | Resuming [scheduled prompts](agent-tools.md#scheduled-prompts) when you open Naive, and running those that wait for a turn or a merged PR. |
 
 Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
 

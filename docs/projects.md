@@ -141,7 +141,7 @@ In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatic
 
 The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. It then checks each linked PR from another branch or repository by its URL. If you remove the directory, the sidebar can retain the last known state.
 
-A session moves to **Settled** when a linked PR changes from open to merged and no linked PR remains open. Closing without merging leaves the session active. So do a pending draft and a custom stage. Naive waits for the turn to finish, including any requests for approval. Opening an old branch with a merged PR or reopening a settled session cannot trigger the same merge again. Focus stays where it is.
+A session moves to **Settled** when a linked PR changes from open to merged and no linked PR remains open. Closing without merging leaves the session active. So do a pending draft, a custom stage and a prompt that [waited for that merge](agent-tools.md#wait-for-a-pull-request-or-another-session). Naive waits for the turn to finish, including any requests for approval. Opening an old branch with a merged PR or reopening a settled session cannot trigger the same merge again. Focus stays where it is.
 
 An open link keeps the [shared workspace](server.md) checking even after you detach. After three consecutive lookup failures, that session stops keeping the server up. Checks resume when you open Naive. Run `naive stop` to stop a detached workspace between checks.
 

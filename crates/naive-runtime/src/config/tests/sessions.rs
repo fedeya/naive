@@ -1105,6 +1105,24 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
 }
 
 #[test]
+fn a_prompt_that_waits_for_the_merge_keeps_its_session_open() {
+    let (mut runtime, mut app) = worktree();
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    let id = app.sessions()[0].id;
+    let wait = format!(r#"{{"prompt":"Deploy","pr":"{PR}"}}"#);
+    app.set_link(id, "naive:schedule:1".into(), Some(wait));
+    let merged = open.replace("OPEN", "MERGED");
+    assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
+    let session = &app.sessions()[0];
+    assert_eq!(session.links[PR], "merged");
+    assert!(session.stage.is_none());
+    // The merge is recorded for the prompt without another lookup.
+    assert!(session.links["naive:schedule:1"].contains("was merged."));
+    assert!(runtime.process_requests().is_empty());
+}
+
+#[test]
 fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
     let (mut runtime, mut app) = worktree();
     let open = format!("feature\t{PR}\tOPEN\n");

@@ -146,7 +146,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 
 In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `Ctrl-n` / `Ctrl-p` or `↓` / `↑`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
 
-You can also ask an agent to [delegate tasks to other agents and models](docs/agent-tools.md#delegate-tasks). Try "have Claude Opus review this diff" from a Codex session. The result comes back to the same chat, and `Enter` on the task's row opens its session. An agent can also give a task its own worktree, message other sessions and [schedule prompts](docs/agent-tools.md#scheduled-prompts).
+You can also ask an agent to [delegate tasks to other agents and models](docs/agent-tools.md#delegate-tasks). Try "have Claude Opus review this diff" from a Codex session. The result comes back to the same chat, and `Enter` on the task's row opens its session. An agent can also give a task its own worktree, message other sessions and [schedule prompts](docs/agent-tools.md#scheduled-prompts). When work depends on a PR or on another session, tell the agent to [wait for it](docs/agent-tools.md#wait-for-a-pull-request-or-another-session). Naive wakes it when the PR merges or the other turn ends.
 
 | Normal mode | Action |
 |---|---|
