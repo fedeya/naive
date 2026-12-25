@@ -123,9 +123,9 @@ impl App {
             (ResourceId::Conversation(session), None) => self.anchors.get(&session).copied(),
             _ => None,
         };
-        let id = self
-            .panels
-            .add_window(String::new(), ViewState::new(resource, anchor));
+        let mut view = ViewState::new(resource, anchor);
+        view.pinned = follow == Some(false);
+        let id = self.panels.add_window(String::new(), view);
         self.windows.tabs.insert(
             key,
             Tabpage {
