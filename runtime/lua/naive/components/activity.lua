@@ -21,9 +21,36 @@ local function interrupt_label(ctx)
   return hint .. " " .. label
 end
 
----@type Naive.TranscriptFooter
-return function(ctx)
-  if ctx.height == 0 or (ctx.status ~= "sending" and ctx.status ~= "working") then return end
+-- Remember the message visible when this view stopped following. Tool updates
+-- and a status-only transition to completed should not light up the footer.
+local paused = {}
+
+---@param ctx Naive.TranscriptFooterContext
+local function new_messages(ctx)
+  if not ctx.follow then
+    if ctx.window then paused[ctx.window] = nil end
+    return
+  end
+  local seen = paused[ctx.window]
+  if not seen or seen.session ~= ctx.session then
+    local turn, id, bytes = ctx.latest_item("message")
+    paused[ctx.window] = { session = ctx.session, turn = turn, id = id, bytes = bytes }
+    return
+  end
+  if not seen.unread then
+    local turn, id, bytes = ctx.latest_item("message")
+    seen.unread = bytes and bytes > 0 and (turn ~= seen.turn or id ~= seen.id or bytes ~= seen.bytes)
+  end
+  if not seen.unread then return end
+  local text = ctx.width >= 16 and "↓ New messages" or ctx.width >= 7 and "↓ New" or "↓"
+  local jump = ui.span(text, "accent", true)
+  jump.on_click = ctx.follow
+  return { ui.span(string.rep(" ", math.max(0, (ctx.width - width(text)) // 2))), jump }
+end
+
+---@param ctx Naive.TranscriptFooterContext
+local function activity(ctx)
+  if ctx.status ~= "sending" and ctx.status ~= "working" then return end
   local config = naive.transcript
   local spinner = not ctx.waiting and config.spinner
   local progress = config.progress[ctx.progress]
@@ -59,7 +86,19 @@ return function(ctx)
     line[#line + 1] = stop
   end
 
-  -- Keep at least one history row in short splits.
+  return line, delay
+end
+
+---@type Naive.TranscriptFooter
+return function(ctx)
+  local notice = new_messages(ctx)
+  if ctx.height == 0 then return end
+  local line, delay = activity(ctx)
+  if not line then
+    if notice and ctx.height > 1 then return { notice } end
+    return
+  end
+  -- Reuse the gap above the activity row and keep room for history.
   if ctx.height < 3 then return { line }, delay end
-  return { "", line }, delay
+  return { notice or "", line }, delay
 end

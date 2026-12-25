@@ -40,6 +40,14 @@ impl Runtime {
         status(&ctx, turn)?;
         ctx.set("window", window.get())?;
         ctx.set("session", turn.id.session.index() + 1)?;
+        if app.view_anchor(window, turn.id.session).is_some() {
+            let target = self.lua.create_any_userdata((window, turn.id.session))?;
+            let follow = self
+                .lent
+                .get::<Function>("follow")?
+                .call::<Function>(target)?;
+            ctx.set("follow", follow)?;
+        }
         ctx.set("width", width)?;
         ctx.set("height", height)?;
         ctx.set("waiting", !turn.requests.is_empty())?;
@@ -68,7 +76,19 @@ impl Runtime {
                 .call::<Function>((run.session.index() + 1, run.index))?;
             ctx.set("interrupt", interrupt)?;
         }
-        let (rows, delay): (Option<Table>, Option<u32>) = render.call(ctx)?;
+        let (rows, delay): (Option<Table>, Option<u32>) = self.lua.scope(|scope| {
+            // Inspect streaming output without copying item bodies into every frame.
+            let latest = scope.create_function(|_, kind: String| {
+                let item = turn.items.iter().rev().find(|item| item.info.kind == kind);
+                Ok((
+                    turn.id.index,
+                    item.map(|i| i.id.clone()),
+                    item.map(|i| i.text.len()),
+                ))
+            })?;
+            ctx.set("latest_item", latest)?;
+            render.call(ctx)
+        })?;
         let Some(rows) = rows else {
             return Ok(Default::default());
         };

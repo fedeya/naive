@@ -48,6 +48,32 @@ ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
 eventually(ui, function() return ui:screen():find("• split", 1, true) end)
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
+-- A reply below the viewport stays flagged until the reader returns to live output.
+local history = naive.headless.new({ width = 132, height = 16 })
+history:open("/work/history")
+history:submit("Review the changes")
+history:notify("reply", { session = 1, text = ("Earlier line\n"):rep(26) })
+history:submit("Run the tests")
+history:lua("naive.windows.split('right')")
+local focused = history:inspect().focused
+history:scroll(45, 5, "up")
+history:scroll(45, 5, "up")
+assert(not history:screen():find("New messages"))
+history:notify("reply", { session = 1, text = "All tests passed" })
+assert(select(2, history:screen():gsub("New messages", "")) == 1)
+assert(select(2, history:screen():gsub("All tests passed", "")) == 1)
+for x, y, symbol in history:cells() do
+  if symbol == "↓" then
+    history:click(x, y)
+    break
+  end
+end
+assert(history:inspect().focused == focused)
+assert(select(2, history:screen():gsub("All tests passed", "")) == 2)
+assert(not history:screen():find("New messages"))
+history:scroll(45, 5, "up")
+assert(not history:screen():find("New messages"))
+
 -- Interrupt from the composer without losing the draft or touching another session.
 local stop = naive.headless.new()
 stop:open("/work/background")

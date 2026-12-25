@@ -953,6 +953,62 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
 }
 
 #[test]
+fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
+    let config = parse(
+        r#"
+        naive.ui.root(function(ctx)
+          return naive.ui.windows { key = "history", resource = ctx.session.conversation, follow = false }
+        end)
+        local follow
+        naive.transcript.footer = function(ctx)
+          follow = ctx.follow
+          local turn, id, bytes = ctx.latest_item("message")
+          local _, tool = ctx.latest_item("command")
+          assert(not tool)
+          return { ("%s %s %s"):format(follow and "paused" or "live", id, bytes) }
+        end
+        naive.keymap.set("n", "<leader>r", function() follow() end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let session = app.current().unwrap().id;
+    run(
+        &mut rt,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: "hello".into(),
+        },
+    );
+    let Effect::Agent(Action::Submit(submission)) = run(&mut rt, &mut app, Command::Submit) else {
+        panic!("expected submission")
+    };
+    let window = rt.compose(&mut app, 100, 20)[0].id;
+    let footer = |rt: &mut Runtime, app: &App| {
+        rt.transcript_footer(app, window, 50, 10).lines[0].spans[0]
+            .text
+            .clone()
+    };
+    assert_eq!(footer(&mut rt, &app), "paused nil nil");
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: submission.run,
+            change: Change::Delta {
+                item: "answer".into(),
+                text: "sí".into(),
+            },
+        }),
+    );
+    assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+    assert_eq!(footer(&mut rt, &app), "live answer 3");
+}
+
+#[test]
 fn transcript_renderers_receive_only_metadata_and_fail_locally() {
     use naive_client::{Item, ItemInfo, ItemStatus};
     let runtime = parse(

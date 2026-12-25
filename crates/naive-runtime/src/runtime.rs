@@ -1136,23 +1136,35 @@ impl Runtime {
             {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
             }
-            let action = match spec.get::<String>("action")?.as_str() {
-                "right" => WindowAction::SplitRight,
-                "down" => WindowAction::SplitDown,
-                "close" => WindowAction::Close,
-                "zoom" => WindowAction::Zoom,
-                "swap" => WindowAction::Swap,
-                "resize" => WindowAction::Resize(spec.get("amount")?),
-                "previous_turn" => WindowAction::PreviousTurn,
-                "next_turn" => WindowAction::NextTurn,
-                "select_turn" => WindowAction::SelectTurn,
-                "set_turn" => WindowAction::SetTurn {
-                    cursor: spec.get("cursor")?,
-                    selection: spec.get("selection")?,
-                },
-                _ => return Err(mlua::Error::runtime("Unknown window action")),
+            let command = match spec.get::<String>("action")?.as_str() {
+                "follow" => {
+                    let target = spec.get::<mlua::AnyUserData>("target")?;
+                    let (window, session) =
+                        *target.borrow::<(naive_client::PanelId, SessionId)>()?;
+                    Command::Read {
+                        window,
+                        session,
+                        anchor: None,
+                    }
+                }
+                action => Command::Window(match action {
+                    "right" => WindowAction::SplitRight,
+                    "down" => WindowAction::SplitDown,
+                    "close" => WindowAction::Close,
+                    "zoom" => WindowAction::Zoom,
+                    "swap" => WindowAction::Swap,
+                    "resize" => WindowAction::Resize(spec.get("amount")?),
+                    "previous_turn" => WindowAction::PreviousTurn,
+                    "next_turn" => WindowAction::NextTurn,
+                    "select_turn" => WindowAction::SelectTurn,
+                    "set_turn" => WindowAction::SetTurn {
+                        cursor: spec.get("cursor")?,
+                        selection: spec.get("selection")?,
+                    },
+                    _ => return Err(mlua::Error::runtime("Unknown window action")),
+                }),
             };
-            app.dispatch(Command::Window(action))
+            app.dispatch(command)
         } else if let Some(draft) = draft {
             if focus.is_some() || open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
