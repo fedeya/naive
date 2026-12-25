@@ -258,3 +258,70 @@ async fn one_reply_can_be_painted_as_pixels_and_as_text() {
         assert!(!frame.contains("a=t,") && !frame.contains('▀'));
     }
 }
+
+#[tokio::test]
+async fn the_image_viewer_shows_original_pixels_and_zooms_without_sending_them_again() {
+    let host = Host {
+        source: Source::Bundled,
+        plugin: None,
+    };
+    let lua = host.controller(None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    // Wider than any preview.
+    image::RgbImage::from_fn(2000, 1000, |x, _| image::Rgb([(x / 8) as u8, 0, 255]))
+        .save(dir.path().join("wide.png"))
+        .unwrap();
+    lua.globals().set("root", dir.path()).unwrap();
+    let app: AnyUserData = lua
+        .load(
+            r#"
+        local app = naive.headless.new({width=102, height=42, cell={10, 20}})
+        app:open(root)
+        app:submit("Review")
+        app:notify("reply", {session=1, text="![Wide](wide.png)"})
+        app:feed(":images<CR>")
+        return app
+    "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    lua.globals().set("app", &app).unwrap();
+    let mut painter = Painter::new(Some((10, 20)));
+    let mut paint = || {
+        let picture = app.borrow::<driver::Preview>().unwrap().picture();
+        let size = picture.buffer().area.as_size();
+        String::from_utf8(painter.paint(&picture, size).unwrap()).unwrap()
+    };
+    let run = async |code: &str| lua.load(code).exec_async().await.unwrap();
+
+    // The preview covers the same cells until the original replaces it.
+    let preview = paint();
+    assert!(preview.contains("x=0,y=0,w=1440,h=720,c=100,r=25"));
+    let mut original = String::new();
+    for _ in 0..100 {
+        run("app:wait(50)").await;
+        original = paint();
+        if !original.is_empty() {
+            break;
+        }
+    }
+    assert!(original.contains("a=t,") && original.contains("x=0,y=0,w=2000,h=1000,c=100,r=25"));
+    run("assert(app:screen():find('2000×1000 · 50%', 1, true), app:screen())").await;
+
+    // Actual size needs no scaling. Only the placement changes from here on.
+    run("app:feed('1')").await;
+    let actual = paint();
+    assert!(actual.contains("x=500,y=100,w=1000,h=800\x1b") && !actual.contains("a=t,"));
+    run("app:feed('0') app:feed('2') app:drag(50, 20, 60, 15)").await;
+    let moved = paint();
+    assert!(moved.contains("x=700,y=350,w=500,h=400,c=100,r=40"));
+    // The point under the pointer stays in the corner.
+    run("app:feed('0') for _ = 1, 8 do app:scroll(1, 1, 'up') end").await;
+    run("assert(app:screen():find('· 100%%'), app:screen())").await;
+    let corner = paint();
+    assert!(!corner.contains("a=t,"));
+
+    run("app:feed('<Esc>')").await;
+    assert!(paint().contains("a=d,d=I"));
+}

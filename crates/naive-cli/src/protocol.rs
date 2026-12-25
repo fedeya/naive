@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Increase this after any change to the messages below.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 // Large enough for any paste or frame, small enough to reject garbage.
 const LIMIT: u32 = 64 << 20;
 const JSON: u8 = 0;
@@ -17,8 +17,12 @@ const PAINT: u8 = 1;
 pub enum Request {
     Attach(Hello),
     Event(Event),
+    /// Pixels per cell after the font may have changed.
+    Cell(Option<(u16, u16)>),
     // Other versions must still understand this one.
-    Stop { force: bool },
+    Stop {
+        force: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ mod title;
 mod transport;
 
 pub use protocol::InMemory;
-pub use thumbnail::{decode_image, graphic};
+pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
 pub use transport::{Event, Host};
 
 use std::collections::HashMap;

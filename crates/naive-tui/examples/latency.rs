@@ -119,6 +119,7 @@ impl Bench {
         let (close, _closed) = oneshot::channel();
         let view = View {
             size: SIZE,
+            cell: None,
             directory: "/".into(),
             notice: None,
             clipboard: mpsc::channel(1).0,

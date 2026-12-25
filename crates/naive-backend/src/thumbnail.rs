@@ -1,5 +1,6 @@
 //! Decode near the provider, so a remote client never needs access to its files.
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     fs::File,
     hash::{BuildHasher, RandomState},
@@ -11,10 +12,12 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageReader, Limits};
-use mlua::{Lua, Result, Table};
+use mlua::{Lua, Result, Table, UserData, UserDataMethods, Value};
 use std::sync::mpsc;
 
 const MAX_BYTES: u64 = 16 << 20;
+// Encoded originals must fit in one frame of a client, next to other images.
+const MAX_ORIGINAL: usize = 24 << 20;
 
 fn read(path: &Path) -> Option<Vec<u8>> {
     let meta = path.metadata().ok()?;
@@ -79,34 +82,134 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
 
 // One bounded queue per workspace. Reuse the same cache for provider
 // thumbnails and bytes from Lua, and keep the Lua VM on its owning thread.
-type Job = (Vec<u8>, mpsc::Sender<Option<Arc<Entry>>>);
+type Job = Box<dyn FnOnce() + Send>;
 
-pub fn decode_image(lua: &Lua, bytes: mlua::LuaString) -> Result<mlua::Function> {
-    if bytes.as_bytes().len() > MAX_BYTES as usize {
-        return lua.create_function(|_, ()| Ok(true));
-    }
+/// Return a function that reports whether the work is done and its result.
+fn enqueue<T: Send + 'static>(
+    lua: &Lua,
+    work: impl FnOnce() -> Option<T> + Send + 'static,
+    finish: impl Fn(&Lua, T) -> Result<Table> + 'static,
+) -> Result<mlua::Function> {
     if lua.app_data_ref::<mpsc::SyncSender<Job>>().is_none() {
         let (send, jobs) = mpsc::sync_channel::<Job>(4);
         std::thread::Builder::new()
             .name("image-decoder".into())
-            .spawn(move || {
-                for (data, reply) in jobs {
-                    let _ = reply.send(preview(&data));
-                }
-            })
+            .spawn(move || jobs.into_iter().for_each(|job| job()))
             .map_err(mlua::Error::external)?;
         lua.set_app_data(send);
     }
     let (tx, rx) = mpsc::channel();
     let queue = lua.app_data_ref::<mpsc::SyncSender<Job>>().unwrap();
-    if queue.try_send((bytes.as_bytes().to_vec(), tx)).is_err() {
+    let job = Box::new(move || {
+        let _ = tx.send(work());
+    });
+    if queue.try_send(job).is_err() {
         return lua.create_function(|_, ()| Ok(true));
     }
     lua.create_function(move |lua, ()| match rx.try_recv() {
-        Ok(Some(entry)) => Ok((true, Some(preview_table(lua, &entry)?))),
+        Ok(Some(value)) => Ok((true, Some(finish(lua, value)?))),
         Err(mpsc::TryRecvError::Empty) => Ok((false, None)),
         _ => Ok((true, None)),
     })
+}
+
+pub fn decode_image(lua: &Lua, bytes: mlua::LuaString) -> Result<mlua::Function> {
+    if bytes.as_bytes().len() > MAX_BYTES as usize {
+        return lua.create_function(|_, ()| Ok(true));
+    }
+    let bytes = bytes.as_bytes().to_vec();
+    enqueue(
+        lua,
+        move || preview(&bytes),
+        |lua, entry| preview_table(lua, &entry),
+    )
+}
+
+/// Decode the source of a thumbnail again without the size limit of previews.
+/// The result owns its pixels, so they never displace previews from the cache.
+pub fn original_image(lua: &Lua, thumbnail: Table) -> Result<mlua::Function> {
+    let Value::String(key) = thumbnail.get("graphic")? else {
+        return lua.create_function(|_, ()| Ok(true));
+    };
+    let key = key.to_string_lossy();
+    enqueue(
+        lua,
+        move || original(&key),
+        move |lua, image| {
+            let result = lua.create_table()?;
+            for name in ["width", "height", "columns", "rows", "rgba"] {
+                result.set(name, thumbnail.get::<Value>(name)?)?;
+            }
+            result.set("graphic", OriginalImage(RefCell::new(Some(image))))?;
+            Ok(result)
+        },
+    )
+}
+
+/// Pixels held by Lua until it releases them or drops the handle.
+pub struct OriginalImage(RefCell<Option<(String, Graphic)>>);
+
+impl OriginalImage {
+    pub fn get(&self) -> Option<(String, Graphic)> {
+        self.0.borrow().clone()
+    }
+}
+
+impl UserData for OriginalImage {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("release", |_, image, ()| {
+            image.0.take();
+            Ok(())
+        });
+    }
+}
+
+fn original(key: &str) -> Option<(String, Graphic)> {
+    let source = SOURCES.lock().ok().and_then(|sources| {
+        let (_, bytes) = sources.iter().find(|(other, _)| other == key)?;
+        Some(bytes.clone())
+    });
+    let Some(source) = source else {
+        // A small image was never scaled down, so its preview is complete.
+        let cache = CACHE.lock().ok()?;
+        let entry = cache.iter().find(|entry| entry.key == key)?;
+        let image = entry.graphic.clone()?;
+        return (entry.original == (image.width, image.height)).then(|| (key.into(), image));
+    };
+    Some((
+        format!("{key}:original"),
+        bounded(decode(&source)?, MAX_ORIGINAL)?,
+    ))
+}
+
+/// Keep every pixel unless the encoded image is too large to send.
+fn bounded(mut image: DynamicImage, limit: usize) -> Option<Graphic> {
+    for _ in 0..4 {
+        let graphic = encode(&image)?;
+        if graphic.png.len() <= limit {
+            return Some(graphic);
+        }
+        let scale = (limit as f64 / graphic.png.len() as f64).sqrt() * 0.95;
+        let scaled = |n: u32| ((f64::from(n) * scale) as u32).max(1);
+        image = downsample(&image, scaled(image.width()), scaled(image.height()))?;
+    }
+    None
+}
+
+/// Keep the compressed file of each image whose preview lost detail.
+fn remember(key: &str, bytes: &[u8]) {
+    let Ok(mut sources) = SOURCES.lock() else {
+        return;
+    };
+    let index = sources.iter().position(|(other, _)| other == key);
+    let source = index
+        .and_then(|index| sources.remove(index))
+        .unwrap_or_else(|| (key.into(), bytes.into()));
+    sources.push_back(source);
+    let mut size = sources.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+    while size > 64 << 20 {
+        size -= sources.pop_front().unwrap().1.len();
+    }
 }
 
 fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
@@ -142,6 +245,10 @@ fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
             entry
         }
     };
+    let complete = |g: &Graphic| (g.width, g.height) == entry.original;
+    if !entry.graphic.as_ref().is_some_and(complete) {
+        remember(&entry.key, bytes);
+    }
     Some(entry)
 }
 
@@ -182,6 +289,7 @@ pub struct Graphic {
 }
 
 static CACHE: Mutex<VecDeque<Arc<Entry>>> = Mutex::new(VecDeque::new());
+static SOURCES: Mutex<VecDeque<(String, Arc<[u8]>)>> = Mutex::new(VecDeque::new());
 static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 pub fn graphic(key: &str) -> Option<Graphic> {
@@ -282,6 +390,42 @@ mod tests {
         for Rgba([red, _, blue, alpha]) in pixels.pixels() {
             assert!(*red >= 254 && *blue == 0 && (1..255).contains(alpha));
         }
+    }
+
+    #[test]
+    fn the_original_keeps_the_pixels_that_the_preview_lost() {
+        let png = |width, height| {
+            // Noise does not compress, like a photo.
+            let mut seed = 1u32;
+            let image = DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |_, _| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                image::Rgb([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8])
+            }));
+            (
+                STANDARD.decode(&*encode(&image).unwrap().png).unwrap(),
+                image,
+            )
+        };
+        let (large, pixels) = png(1600, 20);
+        let entry = preview(&large).unwrap();
+        assert_eq!(entry.graphic.as_ref().unwrap().width, 1440);
+        let (key, image) = original(&entry.key).unwrap();
+        assert_ne!(key, entry.key);
+        assert_eq!((image.width, image.height), (1600, 20));
+        let bytes = STANDARD.decode(&*image.png).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(decoded.as_bytes(), pixels.as_bytes());
+
+        // A complete preview already has them. Terminals keep the same copy.
+        let (small, _) = png(30, 20);
+        let entry = preview(&small).unwrap();
+        let (key, image) = original(&entry.key).unwrap();
+        assert_eq!((key, image.width), (entry.key.clone(), 30));
+        assert!(original("missing").is_none());
+
+        let limit = 40_000;
+        let image = bounded(pixels, limit).unwrap();
+        assert!(image.png.len() <= limit && image.width < 1600);
     }
 
     #[test]

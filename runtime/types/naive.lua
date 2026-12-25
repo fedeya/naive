@@ -515,7 +515,7 @@
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
----@field image {decode: fun(bytes: string): Naive.Thumbnail?} Suspends the calling action while decoding.
+---@field image {decode: (fun(bytes: string): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Suspends the calling action while decoding.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
@@ -530,12 +530,15 @@
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 
 ---@class Naive.Thumbnail
----@field graphic? string Opaque handle to the full preview in the workspace cache.
+---@field graphic? string|Naive.OriginalImage Opaque handle to the preview in the workspace cache, or to pixels from `naive.image.original`.
 ---@field width integer Original width.
 ---@field height integer Original height.
 ---@field columns integer Sample width.
 ---@field rows integer Sample height.
 ---@field rgba string Base64-encoded RGBA8 samples in row order.
+
+---@class Naive.OriginalImage
+---@field release fun(self: Naive.OriginalImage) Free the pixels without waiting for the garbage collector.
 
 ---@class Naive.FileStat
 ---@field type "file"|"directory"|"other"

@@ -193,16 +193,18 @@ impl Shared {
             build,
             size,
             directory,
+            kitty_cell,
             ..
         } = hello;
         let (close, closed) = oneshot::channel();
         let (clipboard, copied) = mpsc::channel(8);
-        let (resized, size) = watch::channel(area(size));
+        let (resized, terminal) = watch::channel((area(size), kitty_cell));
         let mut pictures = self.pictures.clone();
         // Whatever was drawn before now may belong to another layout.
         pictures.mark_unchanged();
         let view = View {
-            size: *size.borrow(),
+            size: terminal.borrow().0,
+            cell: kitty_cell,
             directory,
             notice: (build != self.build).then(|| {
                 "Naive was rebuilt · `naive stop` ends the older one still running".into()
@@ -215,7 +217,7 @@ impl Shared {
         }
         let result = tokio::select! {
             result = self.read(id, &mut input, resized) => result,
-            result = write(&mut out, pictures, size, (copied, closed), hello.kitty_cell) => result,
+            result = write(&mut out, pictures, terminal, (copied, closed)) => result,
         };
         let _ = self.inputs.send(Input::Detach(id)).await;
         result
@@ -225,17 +227,25 @@ impl Shared {
         &self,
         id: ClientId,
         input: &mut (impl AsyncRead + Unpin),
-        resized: watch::Sender<Size>,
+        resized: watch::Sender<Terminal>,
     ) -> io::Result<()> {
         use crossterm::event::Event;
         while let Some(request) = protocol::request(input).await? {
-            let Request::Event(mut event) = request else {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            let mut event = match request {
+                Request::Event(event) => event,
+                Request::Cell(cell) => {
+                    resized.send_modify(|terminal| terminal.1 = cell);
+                    if self.inputs.send(Input::Cell(id, cell)).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                _ => return Err(io::Error::from(io::ErrorKind::InvalidData)),
             };
             if let Event::Resize(width, height) = event {
                 let size = area((width, height));
                 event = Event::Resize(size.width, size.height);
-                resized.send_replace(size);
+                resized.send_modify(|terminal| terminal.0 = size);
             }
             if self.inputs.send(Input::Event(id, event)).await.is_err() {
                 break;
@@ -245,6 +255,9 @@ impl Shared {
     }
 }
 
+/// The grid of a terminal and its pixels per cell, if it draws images.
+type Terminal = (Size, Option<(u16, u16)>);
+
 /// A terminal can report no size at all while it opens.
 fn area((width, height): (u16, u16)) -> Size {
     Size::new(width.clamp(1, 1000), height.clamp(1, 1000))
@@ -253,11 +266,10 @@ fn area((width, height): (u16, u16)) -> Size {
 async fn write(
     out: &mut (impl AsyncWrite + Unpin),
     mut pictures: watch::Receiver<Arc<Picture>>,
-    mut size: watch::Receiver<Size>,
+    mut terminal: watch::Receiver<Terminal>,
     (mut copied, mut closed): (mpsc::Receiver<String>, oneshot::Receiver<Farewell>),
-    kitty_cell: Option<(u16, u16)>,
 ) -> io::Result<()> {
-    let mut painter = Painter::new(kitty_cell);
+    let mut painter = Painter::new(terminal.borrow().1);
     let mut keys = false;
     let mut started = false;
     loop {
@@ -276,10 +288,12 @@ async fn write(
                 continue;
             }
             Ok(()) = pictures.changed() => started = true,
-            Ok(()) = size.changed(), if started => {}
+            Ok(()) = terminal.changed(), if started => {}
         }
         let picture = pictures.borrow_and_update().clone();
-        let bytes = painter.paint(&picture, *size.borrow_and_update())?;
+        let (size, cell) = *terminal.borrow_and_update();
+        painter.set_cell(cell);
+        let bytes = painter.paint(&picture, size)?;
         if !bytes.is_empty() {
             protocol::paint(out, &bytes).await?;
         }
