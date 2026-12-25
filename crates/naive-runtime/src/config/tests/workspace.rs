@@ -175,9 +175,10 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         runtime.compose(&mut app, 100, 14);
     }
     assert_eq!(runtime.lua.globals().get::<usize>("builds").unwrap(), 1);
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 5);
+    // The heading and button share a row, leaving twelve rows for six sessions.
+    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 6);
     runtime.compose(&mut app, 100, 16);
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 11);
+    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 13);
 }
 
 #[test]

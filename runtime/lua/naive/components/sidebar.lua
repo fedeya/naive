@@ -57,7 +57,7 @@ return function(ctx)
     key = "sessions",
     title = "Sessions",
     heading = "  Sessions  " .. open,
-    button = "  + New session  " .. (naive.keymap.hint(pickers.new_session) or ""),
+    button = " + ",
     on_button = pickers.new_session,
     items = items,
     active = ctx.active,

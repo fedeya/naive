@@ -57,6 +57,16 @@ assert(#a:inspect().windows == before + 1)
 a:lua("naive.projects.open('/work/other')")
 assert(a:lua("=naive.projects.current()") == '"/work/other"')
 
+-- Only the heading button opens the new-session picker.
+local sidebar = naive.headless.new()
+sidebar:open("/work/first")
+local original = sidebar:inspect()
+sidebar:input({ Mouse = { kind = { Down = "Right" }, column = 5, row = 1, modifiers = "" } })
+local after = sidebar:inspect()
+assert(after.dialog == original.dialog and after.focused == original.focused)
+sidebar:click(28, 0)
+assert(sidebar:screen():find("Choose project"))
+
 local ui = naive.headless.new()
 ui:open("/work/example")
 assert(ui:screen():find("Sessions"))

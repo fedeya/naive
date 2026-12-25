@@ -91,7 +91,7 @@ impl ListSpec {
                 if gone { next() } else { Some(key) }
             })
             .or(self.active.as_ref());
-        let header = u16::from(self.heading.is_some()) + u16::from(self.button.is_some());
+        let header = u16::from(self.heading.is_some() || self.button.is_some());
         let capacity = bounds.height.saturating_sub(header) / self.row_height;
         let mut list = List {
             heading: self.heading.clone(),
