@@ -804,6 +804,43 @@ assert(expr:lua("=seen"):find("sh terminal://", 1, true), expr:lua("=seen"))
 assert(expr:inspect().focused == editor)
 expr:feed("<C-g>")
 assert(expr:screen():find("chosen"), expr:screen())
+-- Lua moves by direction with the geometry that shortcuts use.
+local move = naive.headless.new({ width = 100, height = 24 })
+move:open("/work/chat")
+move:submit("Inspect")
+move:feed("<prefix>%")
+local transcript, program = pane(move, "Transcript").id, pane(move, "Terminal").id
+assert(move:inspect().focused == program)
+assert(move:lua('=naive.panels.neighbor("left")') == "true")
+assert(move:lua('=naive.panels.neighbor("right")') == "false")
+assert(move:lua('=naive.panels.focus("right")') == "false")
+assert(move:inspect().focused == program)
+assert(move:lua('=naive.panels.focus("left")') == "true")
+assert(move:inspect().focused == transcript and move:inspect().mode == "Normal")
+move:lua('naive.panels.focus("down")')
+assert(move:inspect().focused == pane(move, "Prompt").id)
+move:lua('naive.panels.focus("up"); naive.panels.neighbor("up")')
+move:lua('naive.panels.focus("left")')
+assert(move:inspect().focused == pane(move, "Sessions").id)
+move:lua('naive.panels.focus("right")')
+-- The command line covers the panels and still acts on the ones below it.
+move:feed(":")
+move:type('lua if naive.panels.focus("right") then naive.windows.zoom() end')
+move:feed("<CR>")
+assert(move:inspect().focused == program and move:inspect().mode == "Terminal")
+assert(not pane(move, "Transcript"), move:screen())
+move:feed("<prefix>wz")
+-- An expression can look around, but only the function it returns can move.
+move:lua([[
+  naive.keymap.set("t", "<C-g>", function()
+    if naive.panels.neighbor("left") then return function() naive.panels.focus("left") end end
+  end, { expr = true })
+]])
+move:feed("<C-g>")
+assert(move:inspect().focused == transcript)
+local ok, err = pcall(move.lua, move, 'naive.panels.focus("north")')
+assert(not ok and tostring(err):find("expected left, down, up or right", 1, true), tostring(err))
+
 -- A broken expression reports the problem and never types the key.
 for body, message in pairs({
   ['return "missing.command"'] = "Unknown command · missing.command",

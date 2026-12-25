@@ -353,6 +353,13 @@
 ---@field has_draft boolean
 ---@field backend? string
 
+---@alias Naive.Direction "left"|"down"|"up"|"right"
+
+---What the user sees in the last frame, including the sidebar and the prompt.
+---@class Naive.Panels
+---@field focus fun(direction: Naive.Direction): boolean Move to the closest panel, before other changes in the same action. Returns false and stays without one.
+---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
+
 ---@class Naive.Windows
 ---@field open fun(resource: Naive.WindowResource, opts?: Naive.OpenWindow)
 ---@field set_resource fun(id: integer, resource: Naive.WindowResource) Rebind a window without changing its ID or taking focus.
@@ -540,6 +547,7 @@
 ---@field sessions Naive.Sessions
 ---@field resources Naive.Resources
 ---@field windows Naive.Windows
+---@field panels Naive.Panels
 ---@field terminals Naive.Terminals
 ---@field try_action fun(callback: function): boolean, unknown, boolean
 ---@field after_action fun(callback: fun())
