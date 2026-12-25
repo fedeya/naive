@@ -5,6 +5,7 @@ local rows = require("naive.review.rows")
 local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
+local key_files = require("naive.review.key_files")
 local M = {}
 local resources, windows = naive.resources, naive.windows
 local tabs = {
@@ -78,7 +79,7 @@ local function refresh(pr)
       local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
       if changed then
         pr.files, pr.threads, pr.pending, pr.errors, pr.changes = nil, nil, {}, {}, nil
-        pr.open_threads = nil
+        pr.open_threads, pr.guide = nil, nil
         for _, view in pairs(resources.states(pr.resource)) do
           if view.cursors then view.cursors.Diff, view.last_thread = nil, nil end
           for key in pairs(view.expanded or {}) do
@@ -277,6 +278,23 @@ local function cycle(pr, step)
   end
 end
 
+-- Ask once per revision, then move between the marked files.
+local function key_file(pr, item)
+  local model, guide = pr.model, pr.guide
+  if not pr.files or not pr.data then
+    if pr.data then load(model, "files") end
+    naive.notify(pr.errors.files or "Loading files · retry K in a moment")
+    return
+  end
+  if guide and guide.status == "loading" then return end
+  if guide and guide.status == "ready" then
+    local target = key_files.next(pr, item and item.file or 0)
+    if target then pr.expanded.Changes, pr.rows = true, nil end
+    return target
+  end
+  if #pr.files > 0 then key_files.find(model, function() invalidate(model) end) end
+end
+
 function M.menu()
   local pr = current()
   if not pr or not active(pr) then
@@ -295,6 +313,7 @@ function M.menu()
   for _, tab in ipairs(tabs) do
     items[#items + 1] = { tab.name, function() select_tab(pr, tab.name) end, tab.key }
   end
+  if pr.tab == "Diff" and (not pr.guide or pr.guide.status == "failed") then items[#items + 1] = { "Find key files", key_file, "K" } end
   items[#items + 1] = { "Refresh", pr.refresh, "R" }
   items[#items + 1] = { "Open on GitHub", browser }
   items[#items + 1] = { "Close", close, "q" }
@@ -376,6 +395,7 @@ local function shortcuts(pr, buffer)
     a = function() write(pr, "reviews") end,
   }
   if pr.tab ~= "Diff" then return keys end
+  keys.K = function(item) return key_file(pr, item) end
   keys["]c"] = function(item) return diff.jump(pr, item, 1) end
   keys["[c"] = function(item) return diff.jump(pr, item, -1) end
   for level = 1, 4 do

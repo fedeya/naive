@@ -622,6 +622,47 @@ UI plugins can use the same [JSON helpers](backends.md#processes) as backend wor
 
 The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen.
 
+## Ask an agent
+
+`naive.agent.ask` sends one question to an agent CLI you already use and waits for its answer in a [suspendable action](#async-actions). A plugin can use it to rank, classify or summarize something. The answer never appears as a session.
+
+```lua
+naive.keymap.set("n", "<leader>gm", function()
+  local diff = naive.system({ "git", "diff", "--staged", "--stat" })
+  local answer, err = naive.agent.ask {
+    prompt = "Suggest a Conventional Commit subject for this change.",
+    input = { files = diff.stdout },
+    schema = {
+      type = "object", required = { "subject" }, additionalProperties = false,
+      properties = { subject = { type = "string" } },
+    },
+  }
+  naive.notify(answer and answer.subject or err)
+end, { desc = "Suggest a commit subject" })
+```
+
+- `prompt` holds your instructions. `input` takes any JSON-compatible value and is marked as data for the agent. This makes instructions hidden in a diff or a comment less effective, but it cannot rule them out. Check the answer before acting on it.
+- With `schema`, the answer is a decoded table. Codex needs `additionalProperties = false` and every property in `required`. Without a schema, the answer is text. On failure, `ask` returns nil and a reason you can show.
+- `agent` defaults to `naive.agent.defaults.agent`, or `naive.g.backend` when that is unset. `model` needs an explicit `agent`. `timeout` defaults to 60 seconds.
+- The bundled providers run `claude --print` with Haiku and `codex exec` with `gpt-6-luna`, without a project, built-in tools or a saved conversation. Change the models in `naive.agent.defaults.models`. Each question uses your account and can consume quota.
+- OpenCode has no provider yet. `ask` fails instead of sending the input to a different agent. If OpenCode is your default, set `naive.agent.defaults.agent = "claude"`.
+
+For work that needs tools or files, create a session with `naive.sessions.create` instead.
+
+A provider is a function that receives `{ text, schema, model, timeout }`, with the schema as JSON text. It can wait like any action and returns the answer, or nil and a reason. Replace a bundled one or add your own.
+
+```lua
+naive.agent.providers.llm = function(question)
+  local result = naive.system({ "llm", "--no-stream" }, { stdin = question.text, timeout = question.timeout })
+  if result.code ~= 0 then return nil, result.error or result.stderr end
+  if question.schema then return (naive.json.decode(result.stdout)) end
+  return result.stdout
+end
+naive.agent.defaults.agent = "llm"
+```
+
+The [review panel](projects.md#find-the-key-files) uses `ask` to find the files to read first.
+
 ## Text panels available today
 
 Add a panel to [your startup configuration](../README.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.

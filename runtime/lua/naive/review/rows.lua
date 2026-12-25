@@ -213,8 +213,37 @@ local function patch_rows(file, hunk, add, cells, anchors, buffer)
   end
 end
 
+-- Agent text is literal. Markdown could turn it into links.
+local function wrap(value, cells)
+  local lines = {}
+  for word in value:gmatch("%S+") do
+    local joined = lines[1] and lines[#lines] .. " " .. word
+    if joined and width(joined) <= cells then lines[#lines] = joined
+    else lines[#lines + 1] = truncate(word, cells) end
+  end
+  return lines
+end
+
+local function guide_status(guide, add, cells)
+  local label, style = nil, "muted"
+  if guide.status == "loading" then label = "★ Asking " .. guide.agent .. " for key files…"
+  elseif guide.status == "failed" then label, style = "Key files · " .. guide.error, "warning"
+  else
+    label = "★ " .. (guide.count == 0 and "No" or guide.count) .. (guide.count == 1 and " key file" or " key files")
+    if guide.partial then label = label .. " · from part of the diff" end
+  end
+  for i, line in ipairs(wrap((label:gsub("%c", " ")), math.max(1, cells - 3))) do
+    add("   " .. line, style, nil, "guide:" .. i)
+  end
+end
+
 local function files(pr, add, cells, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
+  local reasons = {}
+  if pr.guide then
+    guide_status(pr.guide, add, cells)
+    reasons = pr.guide.reasons or reasons
+  end
   local anchors = {}
   for _, thread in ipairs(pr.threads or {}) do
     if not thread.isOutdated then
@@ -232,15 +261,26 @@ local function files(pr, add, cells, buffer)
     local room = math.max(1, cells - width(changes[1].text .. changes[2].text) - 7)
     local label = truncate(path:gsub("%c", " "), room, "start")
     local dir, name = label:match("^(.-)([^/]+)$")
+    local reason = reasons[path]
+    local function explain()
+      if not reason then return end
+      for i, line in ipairs(wrap(reason, math.max(1, cells - 6))) do
+        local row = add({ span("      " .. line, "muted") }, nil, nil, "reason:" .. i .. ":" .. path)
+        row.parent, row.file = file.key, position
+      end
+    end
     local header = buffer:fold(file.key, aligned(cells, {
-      span(expanded and "   ▾  " or "   ▸  ", expanded and "accent" or "muted"),
+      span(reason and " ★ " or "   ", "warning"),
+      span(expanded and "▾  " or "▸  ", expanded and "accent" or "muted"),
       span(dir or "", "muted"), span(name or label, expanded and "accent" or "text", expanded),
     }, changes), function()
+      explain()
       if #file.hunks == 0 then add("    No patch available · open on GitHub", "muted") end
       for _, hunk in ipairs(file.hunks) do
         patch_rows(file, hunk, add, cells, anchors[path], buffer)
       end
     end)
+    if not expanded then explain() end
     header.file = position
     attach(buffer, header, anchors[path] and anchors[path].file)
   end

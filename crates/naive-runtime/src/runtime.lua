@@ -137,6 +137,7 @@ naive.tools = require("naive.tools")
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = require("naive.commands")
+naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
 -- Each passive float has an independent lifetime. Dialogs still own the input field.

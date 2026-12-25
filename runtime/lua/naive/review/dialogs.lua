@@ -118,6 +118,7 @@ function M.help()
     row("gc", "Comments · follow code to thread"),
     row("gs", "Checks"), row("gb", "Overview"),
     row("1–4", "Diff · fold all / files / hunks / patch"),
+    row("K", "Diff · find or visit key files"),
     row("[c", "Previous hunk"), row("]c", "Next hunk"), "",
     row("c", "Post a comment…"), row("r", "Reply to thread…"), row("a", "Approve…"), row("m", "Merge…"),
     row("R", "Refresh"), row("q", "Close panel"), row(":review", "Action menu"),

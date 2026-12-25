@@ -326,3 +326,121 @@ t.it("places previews after wrapped captions and browses images in document orde
   end
   t.eq(2, count)
 end)
+
+local key_files = require("naive.review.key_files")
+
+t.it("limits the diff in a question and keeps only known files from the answer", function()
+  local pr = { data = { title = "Test", changedFiles = 3 }, files = {
+    { filename = "a.lua", patch = string.rep("+línea\n", 1000) },
+    { filename = "b.png" }, { filename = "c.lua", patch = "+one" },
+  } }
+  local input, partial = key_files.input(pr)
+  assert(partial and #input.files[1].patch <= key_files.patch_bytes and utf8.len(input.files[1].patch))
+  assert(input.files[2].path == "b.png" and not input.files[2].patch)
+  t.eq("+one", input.files[3].patch)
+  pr.files[1].patch = "+short"
+  t.eq(false, select(2, key_files.input(pr)))
+  pr.data.changedFiles = 4
+  t.eq(true, select(2, key_files.input(pr)))
+  local reasons, count = key_files.reasons(pr, { files = {
+    { path = "/etc/passwd", reason = "x" }, "junk", { path = "c.lua", reason = "Check\n\27[31mthis" },
+    { path = "c.lua", reason = "again" }, { path = "a.lua" },
+  } })
+  t.eq(1, count)
+  t.eq("Check [31mthis", reasons["c.lua"])
+end)
+
+-- Keymaps belong to the startup configuration. Each case supplies the actions.
+local act = {}
+for key, name in pairs({ P = "open", T = "answer", Q = "refresh", Z = "find" }) do
+  naive.keymap.set("n", key, function() act[name]() end)
+end
+
+t.it("finds key files from the Diff tab, jumps between them and drops them with the revision", function(app)
+  local head, answers, asked = "a", {}, 0
+  local files = {}
+  for i, name in ipairs({ "one.lua", "two.lua", "three.lua" }) do
+    files[i] = { filename = name, additions = 1, deletions = 0, patch = "@@ -1,0 +1 @@\n+local x = " .. i }
+  end
+  local function connection(nodes) return { pageInfo = { hasNextPage = false }, nodes = nodes } end
+  naive.agent.defaults.agent = "test"
+  naive.agent.providers.test = function()
+    asked = asked + 1
+    return naive.task.wait(function(done) answers[#answers + 1] = done end)
+  end
+  naive.system = function(argv, opts, done)
+    local reply = { files }
+    if argv[3] == "graphql" then
+      local threads = naive.json.decode(opts.stdin).query:find("reviewThreads", 1, true)
+      local empty = naive.json.decode("[]")
+      reply = { data = { repository = { pullRequest = threads
+        and { headRefOid = head, reviewThreads = connection(empty) }
+        or { title = "Test", state = "OPEN", isDraft = false, headRefOid = head, baseRefOid = "b",
+          headRefName = "test", baseRefName = "main", additions = 3, deletions = 0, changedFiles = 3,
+          comments = connection(empty), reviews = connection(empty), commits = { nodes = empty } } } } }
+    end
+    if done then done({ code = 0, stdout = naive.json.encode(reply), stderr = "" }) end
+  end
+  app:open("/work/demo")
+  local review = require("naive.review")
+  local answer, model
+  act.open = function() review.open("https://github.com/demo/app/pull/1") end
+  act.answer = function() table.remove(answers, 1)(answer) end
+  act.refresh = function() model.refresh() end
+  app:feed("P")
+  app:panes(120, 40)
+  local view
+  act.find = function()
+    for _, win in ipairs(naive.windows.list()) do
+      if win.state and win.state.model then view, model = win.state, win.state.model end
+    end
+  end
+  app:feed("Z")
+  local function content()
+    app:panes(120, 40)
+    local lines = {}
+    for i, row in ipairs(view.rows) do
+      lines[i] = ""
+      for _, part in ipairs(row.line) do lines[i] = lines[i] .. part.text end
+    end
+    return table.concat(lines, "\n")
+  end
+  app:feed("Q")
+  app:panes(120, 40)
+  app:feed("gd")
+  assert(content():find("two.lua", 1, true), content())
+  app:feed("K")
+  assert(content():find("Asking test", 1, true), content())
+  app:feed("K")
+  t.eq(1, asked)
+  answer = { files = { { path = "two.lua", reason = "Holds the lock" }, { path = "made/up.lua", reason = "No" } } }
+  app:feed("T")
+  local text = content()
+  assert(text:find("1 key file", 1, true) and text:find("★ ▸  two.lua", 1, true), text)
+  assert(text:find("Holds the lock", 1, true) and not text:find("made/up", 1, true), text)
+  app:feed("K")
+  app:feed("\t")
+  assert(content():find("★ ▾  two.lua", 1, true), content())
+  t.eq(1, asked)
+  head = "c"
+  app:feed("Q")
+  assert(not content():find("★", 1, true), content())
+  -- An answer about the previous revision arrives late.
+  app:feed("K")
+  t.eq(2, asked)
+  head = "d"
+  app:feed("Q")
+  app:feed("T")
+  assert(not content():find("★", 1, true), content())
+  -- A failure stays visible and can be retried, even with a customized prompt.
+  key_files.prompt = key_files.prompt .. " Cover 100% of migrations."
+  naive.agent.providers.test = function() return nil, "Not signed in" end
+  app:feed("K")
+  assert(content():find("Key files · Not signed in", 1, true), content())
+  naive.agent.providers.test = function(question)
+    assert(question.text:find("at most 5, and", 1, true) and question.text:find("100%", 1, true))
+    return { files = {} }
+  end
+  app:feed("K")
+  assert(content():find("★ No key files", 1, true), content())
+end)

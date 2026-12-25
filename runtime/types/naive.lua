@@ -418,6 +418,14 @@
 ---@field width fun(text: string): integer Terminal cells.
 ---@field truncate fun(text: string, width: integer, from?: "start"|"end"): string Cut the end by default.
 
+---@class Naive.AskOptions
+---@field prompt string
+---@field input? unknown JSON-compatible data, kept apart from the instructions.
+---@field schema? table JSON Schema of an object. Without one, the answer is text.
+---@field agent? string Defaults to `naive.agent.default()`.
+---@field model? string Needs `agent`.
+---@field timeout? integer Milliseconds.
+
 ---@class Naive.AgentContext
 ---@field session Naive.SessionId
 ---@field cwd string
@@ -554,6 +562,7 @@
 ---@field tabs Naive.Tabs
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
+---@field agent {ask: (fun(opts: Naive.AskOptions): unknown, string?), default: (fun(): string), defaults: {agent?: string, models: table<string, string>, timeout: integer}, providers: table<string, fun(question: Naive.Question): unknown, string?>} Ask an installed agent one question from a suspendable action.
 ---@field str Naive.Strings
 ---@field clipboard {write: fun(text: string)} Copy to the clipboard of the terminal in use when the action succeeds.
 ---@field fs {index: fun(path: string): fun(query: string, limit: integer): string[]} Search relative paths from a suspendable action.
