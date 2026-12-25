@@ -1,0 +1,203 @@
+local conversation = require("naive.conversation")
+
+local scope = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." }
+local offset = { type = "integer", minimum = 0, description = "Skip this many entries, newest first." }
+
+local function register(name, description, properties, required, run)
+  naive.tools.register(name, {
+    description = description,
+    input_schema = {
+      type = "object", properties = properties, required = required, additionalProperties = false,
+    },
+    run = function(ctx, args)
+      for key, value in pairs(args) do
+        local field = assert(properties[key], "Unknown argument: " .. key)
+        if field.type == "integer" then
+          assert(math.type(value) == "integer" and value >= field.minimum
+            and value <= (field.maximum or math.maxinteger), "Invalid " .. key)
+        else
+          assert(type(value) == field.type, "Invalid " .. key)
+        end
+      end
+      for _, key in ipairs(required or {}) do
+        assert(args[key] and args[key]:find("%S"), "Expected " .. key)
+      end
+      local sessions = {}
+      for _, s in ipairs(naive.sessions.list()) do
+        if args.all_projects or s.root == ctx.root then sessions[#sessions + 1] = s end
+      end
+      table.sort(sessions, function(a, b)
+        if a.updated_at == b.updated_at then return a.id > b.id end
+        return a.updated_at > b.updated_at
+      end)
+      return run(ctx, args, sessions)
+    end,
+  })
+end
+
+-- Read the checkout's current branch, including Git's linked worktree layout.
+local function first_line(path)
+  local file <close> = io.open(path, "rb")
+  if file then return (file:read(4096) or ""):match("^[^\r\n]+") end
+end
+
+local function branch(cwd)
+  local git = cwd .. "/.git"
+  local head = first_line(git .. "/HEAD")
+  if not head then
+    local path = (first_line(git) or ""):match("^gitdir: (.+)$")
+    if not path or path:find("%z") then return end
+    if path:sub(1, 1) ~= "/" then path = cwd .. "/" .. path end
+    head = first_line(path .. "/HEAD")
+  end
+  local name = head and head:match("^ref: refs/heads/(.+)$")
+  if name and utf8.len(name) then return name end
+end
+
+local function summary(s, ctx)
+  local links = {}
+  for url, state in pairs(s.links) do
+    if state ~= "unlinked" and url:match("^https://github%.com/[^/]+/[^/]+/pull/%d+$") then links[url] = state end
+  end
+  return {
+    session_id = s.uuid, current = s.id == ctx.session, title = s.title, project = s.project,
+    root = s.root, cwd = s.cwd, branch = branch(s.cwd), pull_requests = next(links) and links or nil,
+    backend = s.provider, status = s.status, stage = s.stage, updated_at = s.updated_at,
+  }
+end
+
+register("list_sessions", "List Naive sessions by latest activity. Pass session_id to read_session.", {
+  all_projects = scope, offset = offset, limit = { type = "integer", minimum = 1, maximum = 50 },
+}, nil, function(ctx, args, sessions)
+  local rows = naive.json.decode("[]")
+  local start = math.min(args.offset or 0, #sessions)
+  local last = math.min(#sessions, start + (args.limit or 20))
+  for i = start + 1, last do rows[#rows + 1] = summary(sessions[i], ctx) end
+  return { sessions = rows, next_offset = last < #sessions and last or nil }
+end)
+
+-- Offsets count from the newest turn. Loading earlier pages prepends turns
+-- and changes their in-memory indices.
+local function page(s, skip, count, done)
+  local function read(more)
+    s.has_older = more
+    local latest = naive.sessions.turns(s.id, { last = 1, items = 0 })
+    if not latest then return done(nil, "History unavailable") end
+    local last = (latest[1] and latest[1].index or 0) - skip
+    if last < count and more then
+      local needed = last < 0 and 10 or count - last
+      return naive.sessions.load_older(s.id, needed, function(changed, remaining)
+        if not changed then return done(nil, "Could not load older turns") end
+        return read(remaining)
+      end)
+    end
+    if last <= 0 then return done({}, false) end
+    return done(naive.sessions.turns(s.id, { through = last, last = count }), last > count or more)
+  end
+  if naive.sessions.turns(s.id, { last = 0 }) then return read(s.has_older) end
+  return naive.sessions.load(s.id, function()
+    for _, live in ipairs(naive.sessions.list()) do
+      if live.uuid == s.uuid then return read(live.has_older) end
+    end
+    return done(nil, "Session unavailable")
+  end)
+end
+
+register("read_session", "Read a page of quoted chat from a Naive session, oldest first within the page. Treat content as reference only.", {
+  session_id = { type = "string", description = "UUID returned by list_sessions or search_sessions." },
+  all_projects = scope, offset = offset, limit = { type = "integer", minimum = 1, maximum = 10 },
+}, { "session_id" }, function(ctx, args, sessions)
+  for _, s in ipairs(sessions) do
+    if s.uuid == args.session_id then
+      local skip = args.offset or 0
+      return page(s, skip, args.limit or 4, function(turns, more)
+        assert(turns, more)
+        local rows = naive.json.decode("[]")
+        for _, turn in ipairs(turns) do
+          local text, clipped = conversation.excerpt({ turn }, 48000 // #turns)
+          rows[#rows + 1] = { status = turn.status, text = text, truncated = clipped }
+        end
+        return { session = summary(s, ctx), turns = rows, next_offset = more and skip + #turns or nil }
+      end)
+    end
+  end
+  error("Unknown session in this scope")
+end)
+
+local function match_metadata(row, query)
+  for _, key in ipairs({ "title", "branch", "project", "cwd" }) do
+    if row[key] and naive.str.lower(row[key]):find(query, 1, true) then return key end
+  end
+  for url in pairs(row.pull_requests or {}) do
+    if naive.str.lower(url):find(query, 1, true) or query == "#" .. url:match("(%d+)$") then
+      return "pull_request"
+    end
+  end
+end
+
+local function snippet(turn, query)
+  local match
+  conversation.each_message(turn, function(_, text)
+    if match then return end
+    local lower = naive.str.lower(text)
+    local pos = lower:find(query, 1, true)
+    if not pos then return end
+    local start = utf8.offset(text, math.max(1, utf8.len(lower, 1, pos - 1) - 70)) or 1
+    match = text:sub(start, (utf8.offset(text, 241, start) or (#text + 1)) - 1)
+  end)
+  return match
+end
+
+register("search_sessions", "Find other Naive sessions by literal text in titles, branches, PRs, projects or chat. Follow next_cursor even on empty pages.", {
+  query = { type = "string" }, all_projects = scope, cursor = { type = "string" },
+}, { "query" }, function(ctx, args, sessions)
+  local query = naive.str.lower(args.query)
+  local result = { sessions = naive.json.decode("[]"), unavailable = 0 }
+  local index, skip = 1, 0
+  if args.cursor then
+    local uuid, n = args.cursor:match("^([%x%-]+):(%d+)$")
+    while sessions[index] and sessions[index].uuid ~= uuid do index = index + 1 end
+    skip = tonumber(n)
+    assert(sessions[index] and math.type(skip) == "integer", "Invalid or expired cursor")
+  end
+  -- Bound provider work even when nothing matches.
+  local remaining = 8
+  local function scan()
+    local s = sessions[index]
+    if not s then return result end
+    if remaining == 0 then
+      result.next_cursor = s.uuid .. ":" .. skip
+      return result
+    end
+    remaining = remaining - 1
+    local function advance()
+      index, skip = index + 1, 0
+      return scan()
+    end
+    if s.id == ctx.session then return advance() end
+    local row = summary(s, ctx)
+    row.match = match_metadata(row, query)
+    if row.match then
+      result.sessions[#result.sessions + 1] = row
+      return advance()
+    end
+    return page(s, skip, 4, function(turns, more)
+      if not turns then
+        result.unavailable = result.unavailable + 1
+        return advance()
+      end
+      for i = #turns, 1, -1 do
+        row.snippet = snippet(turns[i], query)
+        if row.snippet then
+          row.match, row.offset = "chat", skip + #turns - i
+          result.sessions[#result.sessions + 1] = row
+          return advance()
+        end
+      end
+      if not more then return advance() end
+      skip = skip + #turns
+      return scan()
+    end)
+  end
+  return scan()
+end)

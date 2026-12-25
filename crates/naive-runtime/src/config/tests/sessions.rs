@@ -1419,3 +1419,79 @@ fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() 
         assert_eq!(session.draft, "draft");
     }
 }
+
+#[test]
+fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
+    let (mut rt, mut app, _) = restored(2);
+    let caller = app.current().unwrap().id;
+    let target = app.sessions()[0].id;
+    let uuid = app.sessions()[0].uuid.to_string();
+    app.dispatch(Command::SetDraft {
+        session: caller,
+        text: "look up".into(),
+    });
+    assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
+    let args = serde_json::json!({"session_id":uuid,"all_projects":true,"offset":1,"limit":1});
+    let crate::ToolReply::History(read) = rt
+        .call_tool(&mut app, caller, "read_session", args)
+        .unwrap()
+    else {
+        panic!("expected a history request");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    let next = rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::History {
+            session: target,
+            conversation: conversation(1),
+            older: Some("page".into()),
+            result: Ok(vec![HistoricalTurn {
+                prompt: "recent".into(),
+                items: vec![],
+                outcome: Outcome::Completed,
+            }]),
+        }),
+    );
+    assert!(
+        matches!(next.effect,Effect::Agent(Action::LoadHistory {cursor:Some(c), ..}) if c == "page")
+    );
+    history(&mut rt, &mut app, 1, "old", "answer");
+    let reply = rx.try_recv().unwrap().unwrap();
+    assert_eq!(reply["turns"][0]["text"], "User: old\nAssistant: answer");
+    assert_eq!(app.current().unwrap().id, caller);
+    assert!(!reply.to_string().contains("a long output"));
+}
+
+#[test]
+fn pending_history_tools_expire_with_their_callers_turn() {
+    let (mut rt, mut app, _) = restored(2);
+    let caller = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session: caller,
+        text: "search".into(),
+    });
+    let Effect::Agent(Action::Submit(submit)) = app.dispatch(Command::Submit) else {
+        panic!()
+    };
+    let args = serde_json::json!({"query":"old prompt","all_projects":true});
+    let crate::ToolReply::History(read) = rt
+        .call_tool(&mut app, caller, "search_sessions", args)
+        .unwrap()
+    else {
+        panic!("expected a history request");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: submit.run,
+            change: Change::Finished(Outcome::Interrupted),
+        }),
+    );
+    assert!(rx.try_recv().unwrap().is_err());
+    history(&mut rt, &mut app, 1, "old prompt", "late response");
+}

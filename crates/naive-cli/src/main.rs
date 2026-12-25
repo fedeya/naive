@@ -486,6 +486,10 @@ async fn event_loop(
                             frames.request(Instant::now(), true);
                         }
                         match result {
+                            Ok(naive_runtime::ToolReply::History(read)) => {
+                                runtime.wait_tool(app, read, move |result| { let _ = call.reply.send(result); });
+                                break Msg::Wake;
+                            }
                             Ok(naive_runtime::ToolReply::Program(spec)) => {
                                 tokio::spawn(process::tool(spec, call.reply));
                             }

@@ -28,7 +28,24 @@ struct ProcessCallbacks {
     exit: Option<Function>,
 }
 
+struct ToolReader {
+    run: naive_client::RunId,
+    deadline: Instant,
+    reply: Box<dyn FnOnce(Result<serde_json::Value, String>)>,
+}
+
+impl ToolReader {
+    fn expired(&self, app: &App) -> bool {
+        let caller = &app.sessions()[self.run.session.index()];
+        caller.deleted
+            || app.read_only(caller.id)
+            || caller.active_turn().is_none_or(|turn| turn.id != self.run)
+            || Instant::now() >= self.deadline
+    }
+}
+
 struct HistoryLoad {
+    tool: Option<ToolReader>,
     session: SessionId,
     done: Function,
     /// For pagination, only a new history page counts as progress.
@@ -641,25 +658,109 @@ impl Runtime {
         self.call(app, callback, (id.index() + 1, project))
     }
 
+    /// Queue a read on the same provider path as a session preview.
+    pub fn wait_tool(
+        &mut self,
+        app: &mut App,
+        read: crate::agent::ToolHistory,
+        reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
+    ) {
+        let tool = ToolReader {
+            run: read.run,
+            deadline: Instant::now() + Duration::from_secs(25),
+            reply: Box::new(reply),
+        };
+        let effect = self.read_for_tool(app, read, tool);
+        if effect != Effect::None {
+            self.deferred.push_back(effect);
+        }
+    }
+
+    fn read_for_tool(
+        &mut self,
+        app: &mut App,
+        read: crate::agent::ToolHistory,
+        tool: ToolReader,
+    ) -> Effect {
+        self.queue_history(
+            app,
+            (read.session, read.done, read.older),
+            Some(tool),
+            Effect::None,
+        )
+    }
+
+    fn queue_history(
+        &mut self,
+        app: &mut App,
+        (session, done, older): (SessionId, Function, Option<usize>),
+        tool: Option<ToolReader>,
+        effect: Effect,
+    ) -> Effect {
+        self.loads.push(HistoryLoad {
+            session,
+            done,
+            tool,
+            older_revision: older.map(|_| app.sessions()[session.index()].history_revision),
+        });
+        if effect != Effect::None {
+            return effect;
+        }
+        match older {
+            Some(limit) => app.load_older(session, limit),
+            None => app.load_history(session),
+        }
+    }
+
     /// Resume one history reader at a time. Each callback can request another page.
     fn loaded(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
         let index = self.loads.iter().position(|load| {
             let session = &app.sessions()[load.session.index()];
+            if load
+                .tool
+                .as_ref()
+                .is_some_and(|t| session.deleted || t.expired(app))
+            {
+                return true;
+            }
             if load.older_revision.is_some() {
                 !session.loading_older
             } else {
                 session.history != History::Loading
             }
         })?;
-        let load = self.loads.remove(index);
-        Some(match load.older_revision {
-            Some(before) => {
-                let session = &app.sessions()[load.session.index()];
-                let changed = session.history_revision != before && !session.older_failed;
-                self.call(app, load.done, (changed, session.has_older()))
+        let mut load = self.loads.remove(index);
+        let session = &app.sessions()[load.session.index()];
+        let args = load.older_revision.map(|before| {
+            (
+                session.history_revision != before && !session.older_failed,
+                session.has_older(),
+            )
+        });
+        if let Some(tool) = load
+            .tool
+            .take_if(|tool| session.deleted || tool.expired(app))
+        {
+            (tool.reply)(Err("Session history request expired".into()));
+            return Some(Ok(Effect::None));
+        }
+        let pending = match args {
+            Some(args) => self.invoke(app, load.done, load.tool.is_some(), args),
+            None => self.invoke(app, load.done, load.tool.is_some(), ()),
+        };
+        let Some(tool) = load.tool else {
+            return Some(pending.and_then(|pending| self.apply(app, pending)));
+        };
+        let result = pending.and_then(|pending| self.history_reply(app, tool.run, pending));
+        match result {
+            Ok(crate::ToolReply::History(read)) => {
+                return Some(Ok(self.read_for_tool(app, read, tool)));
             }
-            None => self.call(app, load.done, ()),
-        })
+            Ok(crate::ToolReply::Value(value)) => (tool.reply)(Ok(value)),
+            Ok(crate::ToolReply::Program(_)) => unreachable!(),
+            Err(error) => (tool.reply)(Err(error.to_string())),
+        }
+        Some(Ok(Effect::None))
     }
 
     fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
@@ -678,7 +779,7 @@ impl Runtime {
                 let Some(session) = app.current().filter(|s| s.id == id) else {
                     return Ok(Effect::None);
                 };
-                let pending = self.invoke(app, handler, session.draft.clone())?;
+                let pending = self.invoke(app, handler, false, session.draft.clone())?;
                 // Clear only after the callback succeeds, before its action can change focus.
                 if action == naive_client::InputAction::Submit
                     && let mlua::Value::String(result) = pending.get("value")?
@@ -786,6 +887,7 @@ impl Runtime {
         &self,
         app: &mut App,
         callback: Function,
+        tool: bool,
         args: impl IntoLuaMulti,
     ) -> mlua::Result<Table> {
         if let Some(current) = app.current() {
@@ -803,7 +905,7 @@ impl Runtime {
         let float = float.map(|float| float.spec.clone());
         let result = lend(&self.lua, &self.lent, app, || {
             let requests = self.scene.requests.clone();
-            self.run.call((callback, requests, float, args))
+            self.run.call((callback, requests, float, tool, args))
         });
         self.lua.remove_app_data::<PathBuf>();
         self.lua.remove_app_data::<SessionOptions>();
@@ -818,7 +920,7 @@ impl Runtime {
         callback: Function,
         args: impl IntoLuaMulti,
     ) -> mlua::Result<Effect> {
-        let pending = self.invoke(app, callback, args)?;
+        let pending = self.invoke(app, callback, false, args)?;
         self.apply(app, pending)
     }
 
@@ -1193,22 +1295,7 @@ impl Runtime {
                 app.discover()
             }
             None => match load {
-                Some((session, done, older)) => {
-                    self.loads.push(HistoryLoad {
-                        session,
-                        done,
-                        older_revision: older
-                            .map(|_| app.sessions()[session.index()].history_revision),
-                    });
-                    if matches!(effect, Effect::None) {
-                        match older {
-                            Some(limit) => app.load_older(session, limit),
-                            None => app.load_history(session),
-                        }
-                    } else {
-                        effect
-                    }
-                }
+                Some(load) => self.queue_history(app, load, None, effect),
                 None => effect,
             },
         };

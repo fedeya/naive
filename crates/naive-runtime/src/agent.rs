@@ -2,13 +2,22 @@
 //! instructions cross to the backend. Tool calls are scoped to the caller.
 use crate::{Runtime, runtime::session_id, workspace::session_item};
 use mlua::{Error, Function, LuaSerdeExt, Result, Table};
-use naive_client::{App, SessionId};
+use naive_client::{App, RunId, SessionId};
 use serde_json::Value;
 
 #[derive(Debug, PartialEq)]
 pub enum ToolReply {
     Value(Value),
+    History(ToolHistory),
     Program(naive_client::ProcessSpec),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ToolHistory {
+    pub(crate) run: RunId,
+    pub(crate) session: SessionId,
+    pub(crate) older: Option<usize>,
+    pub(crate) done: Function,
 }
 
 impl Runtime {
@@ -45,15 +54,25 @@ impl Runtime {
         args: Value,
     ) -> Result<ToolReply> {
         let (session, model) = self.tool_context(app, id)?;
-        if app.sessions()[id.index()].active_turn().is_none() || app.read_only(id) {
+        let Some(turn) = app.sessions()[id.index()]
+            .active_turn()
+            .filter(|_| !app.read_only(id))
+        else {
             return Err(Error::runtime("No active turn in the calling session"));
-        }
+        };
+        let run = turn.id;
         let callback = self.tools()?.get("call")?;
         let pending = self.invoke(
             app,
             callback,
+            true,
             (session, model, name, self.lua.to_value(&args)?),
         )?;
+        let program: Function = self.tools()?.get("program")?;
+        let path = program.call::<Option<String>>(name)?;
+        if pending.contains_key("load")? && path.is_none() {
+            return self.history_reply(app, run, pending);
+        }
         // Unlike a keyboard callback a tool must never act on whichever
         // session or dialog the user happens to have focused.
         for key in pending.clone().pairs::<String, mlua::Value>() {
@@ -63,8 +82,7 @@ impl Runtime {
                 ));
             }
         }
-        let program: Function = self.tools()?.get("program")?;
-        if let Some(path) = program.call::<Option<String>>(name)? {
+        if let Some(path) = path {
             if pending.contains_key("links")? {
                 return Err(Error::runtime("Program tools cannot change links"));
             }
@@ -98,6 +116,26 @@ impl Runtime {
             self.scene.refresh();
         }
         Ok(ToolReply::Value(value))
+    }
+
+    // History continuations are strictly read-only, including the last one.
+    pub(crate) fn history_reply(&self, app: &App, run: RunId, pending: Table) -> Result<ToolReply> {
+        for key in pending.clone().pairs::<String, mlua::Value>() {
+            if !matches!(key?.0.as_str(), "load" | "value") {
+                return Err(Error::runtime("History tools may only read sessions"));
+            }
+        }
+        if let Some(load) = pending.get::<Option<Table>>("load")? {
+            return Ok(ToolReply::History(ToolHistory {
+                run,
+                session: session_id(app, load.get("id")?)?,
+                older: load.get("older")?,
+                done: load.get("done")?,
+            }));
+        }
+        Ok(ToolReply::Value(
+            self.lua.from_value(pending.get("value")?)?,
+        ))
     }
 }
 
@@ -159,6 +197,38 @@ mod tests {
             rt.call_tool(&mut app, id, "link_pull_request", json!({}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_history_callback_cannot_stage_a_write() {
+        let mut rt = runtime(
+            r#"
+            naive.tools.register("bad", {
+              description = "Attempt a write after reading history",
+              run = function(ctx)
+                return naive.sessions.load(ctx.session, function()
+                  naive.sessions.set_link(ctx.session, "bad", "open")
+                end)
+              end,
+            })
+        "#,
+        );
+        let mut app = App::default();
+        app.open("/one".into());
+        let id = app.current().unwrap().id;
+        app.dispatch(Command::SetDraft {
+            session: id,
+            text: "work".into(),
+        });
+        app.dispatch(Command::Submit);
+        let ToolReply::History(read) = rt.call_tool(&mut app, id, "bad", json!({})).unwrap() else {
+            panic!("expected a history request");
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+        rt.update(&mut app, naive_client::Msg::Wake);
+        assert!(rx.try_recv().unwrap().unwrap_err().contains("only read"));
+        assert!(app.current().unwrap().links.is_empty());
     }
 
     #[test]

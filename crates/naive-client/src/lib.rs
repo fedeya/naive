@@ -233,6 +233,8 @@ pub enum Effect {
 }
 
 pub enum Msg {
+    /// Drain work queued by a host callback.
+    Wake,
     Command(Command),
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
@@ -460,6 +462,7 @@ impl App {
                 self.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
+            Msg::Wake => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Resolved(id, result) if self.placing.contains_key(&id) => {

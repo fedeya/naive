@@ -69,7 +69,7 @@ async fn exercise() {
                     let result = runtime.call_tool(&mut app,call.session,&call.name,call.args);
                     call.reply.send(result.map(|reply| match reply {
                         naive_runtime::ToolReply::Value(value) => value,
-                        naive_runtime::ToolReply::Program(_) => panic!("unexpected tool program"),
+                        _ => panic!("expected immediate tool reply"),
                     }).map_err(|e| e.to_string())).unwrap();
                 }
                 line = lines.next_line() => {
@@ -88,7 +88,7 @@ async fn exercise() {
     let info = request(1,"initialize",json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})).await;
     assert_eq!(info["serverInfo"]["name"], "naive");
     let list = request(2, "tools/list", json!({})).await;
-    assert_eq!(list["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 6);
     assert_eq!(list["tools"][0]["inputSchema"]["required"], json!(["url"]));
     let link = json!({"name":"link_pull_request","arguments":{"url":url}});
     let bad = request(
@@ -115,6 +115,32 @@ async fn exercise() {
         json!({})
     );
     request(8, "tools/call", link).await;
+    let listed = request(
+        9,
+        "tools/call",
+        json!({"name":"list_sessions","arguments":{}}),
+    )
+    .await;
+    let rows = listed["structuredContent"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["root"], "/work/one");
+    let read = request(
+        10,
+        "tools/call",
+        json!({"name":"read_session","arguments":{"session_id":rows[0]["session_id"]}}),
+    )
+    .await;
+    assert_eq!(read["structuredContent"]["turns"][0]["text"], "User: work");
+    let search = request(
+        11,
+        "tools/call",
+        json!({"name":"search_sessions","arguments":{"query":"two","all_projects":true}}),
+    )
+    .await;
+    assert_eq!(
+        search["structuredContent"]["sessions"][0]["root"],
+        "/work/two"
+    );
     assert_eq!(app.sessions()[0].links[url], "linked");
     assert!(app.current().unwrap().links.is_empty());
     assert_eq!(app.current().unwrap().id, other);
