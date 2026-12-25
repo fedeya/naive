@@ -4,6 +4,7 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 
 - Type `:tools` to inspect the tools Naive offers.
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
+- Type `:skills` to see the [skills](#share-skills) that you configured once for every agent.
 - To try the connection without changing anything, ask the agent to list this session's links with `list_links`.
 
 ## Session history
@@ -137,6 +138,47 @@ When you ask an agent to create or push to a GitHub PR, Naive instructs it to ca
 The sidebar shows `linked` immediately. Naive then checks its state with your signed-in GitHub CLI, even if the PR belongs to another branch or repository. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A PR merged before the first successful open check cannot settle the session.
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
+
+## Share skills
+
+A [skill](https://agentskills.io) is a folder with a `SKILL.md` that teaches an agent one kind of task. Its front matter has a `name` and a `description` that says when to use it. Put the folder in `skills/` beside `init.lua` and every agent can use it. A [plugin directory](ui.md#plugin-directories) can bring skills the same way. Their descriptions become part of the instructions, so add only plugins you trust.
+
+```text
+~/.config/naive/
+  init.lua
+  skills/
+    release-notes/
+      SKILL.md          name, description and the instructions
+      template.md       anything else the instructions refer to
+```
+
+Naive adds one line per skill to the [instructions](#configure-the-agent-in-lua), with its name, description and path. The agent reads the file with its own tools when a task matches or when you name the skill, so the body costs no context until then. This works the same in every provider, including [a backend of your own](backends.md) that passes the instructions on. The provider's permissions apply to that read. Skills that you keep in a provider's own folders still work there and are not listed twice by Naive.
+
+Type `:skills` to see the skills of the current session and preview each file. `Enter` opens it in your editor. A skill without a description is shown with the problem and left out of the instructions. A new skill needs no restart. It applies with the next conversation that the provider starts or resumes.
+
+Add a skill that lives elsewhere, or decide per session with a function. `remove` hides a skill, including one from a plugin. The first skill with a name wins, in this order: the ones you add, then `skills/` beside `init.lua`, then plugin directories.
+
+```lua
+naive.skills.add("deploy", "~/work/ops/skills/deploy")
+
+naive.skills.add("migrations", function(ctx)
+  if ctx.project == "shop" then return ctx.root .. "/docs/skills/migrations" end
+end)
+
+naive.skills.remove("release-notes")
+```
+
+`naive.skills.resolve(ctx)` returns the skills of a session as `name`, `description`, `path` and `dir`. To change the wording, set `naive.skills.intro` or replace the instruction called `skills`. Remove that instruction to stop listing them.
+
+```lua
+naive.instructions.add("skills", function(ctx)
+  local lines = {}
+  for _, skill in ipairs(naive.skills.resolve(ctx)) do
+    if not skill.problem then lines[#lines + 1] = skill.name .. " · " .. skill.path end
+  end
+  if #lines > 0 then return "Read the matching guide first:\n" .. table.concat(lines, "\n") end
+end)
+```
 
 ## Configure the agent in Lua
 
