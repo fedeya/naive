@@ -1,6 +1,7 @@
 local checkouts = require("naive.checkouts")
 local projects = require("naive.projects")
 local conversation = require("naive.conversation")
+local editor = require("naive.editor")
 local organize = require("naive.sessions")
 
 ---@class Naive.Pickers
@@ -122,7 +123,7 @@ end
 
 ---@param cwd? string
 function M.editor(cwd)
-  naive.terminals.open({ cwd = cwd, command = { "nvim", "." } })
+  editor.project(cwd)
 end
 
 function M.open()
@@ -134,7 +135,8 @@ function M.open()
       local entries, editors = {}, {}
       for _, term in ipairs(live) do
         local program = term.command[1] or "shell"
-        if program == "nvim" and term.command[2] == "." and #term.command == 2 then
+        if editor.shared(term) then
+          program = "nvim"
           editors[term.cwd] = true
         end
         local name = term.cwd:match("([^/]+)$") or term.cwd

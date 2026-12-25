@@ -222,8 +222,13 @@ assert(screen:find("First reply") and screen:find("Next draft"), screen)
 local links = naive.headless.new({ width = 80, height = 20 })
 links:open("/work/links")
 links:lua([[
+  require("naive.editor").open = function(path, position)
+    opened = path .. ":" .. position.line
+    return true
+  end
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    if argv[1] == "sh" then return { code = 0, stdout = "text\n" } end
     assert(argv[1] == "open" and #argv == 2)
     opened = argv[2]
     return { code = 0 }
@@ -243,9 +248,9 @@ local function click_glyph(symbol, expected, offset)
   end
   error(links:screen())
 end
-click_glyph("G", '"/work/links/docs/start.md"')
+click_glyph("G", '"/work/links/docs/start.md:4"')
 click_glyph("G", "nil", -1)
-click_glyph("F", '"/work/links/src/File.rs"')
+click_glyph("F", '"/work/links/src/File.rs:3"')
 click_glyph("Z", '"' .. url .. '"')
 click_glyph("Z", "nil", 1)
 click_glyph("W", '"https://example.org/Q"')
@@ -770,6 +775,85 @@ mapped:feed("<C-b>")
 assert(mapped:inspect().focused == pane(mapped, "Transcript").id)
 mapped:feed("<C-h>")
 assert(mapped:inspect().focused == pane(mapped, "Sessions").id)
+
+-- An expression picks the action from the program in front. Without one, the
+-- program receives the key. Nothing runs here, so the pane leaves typing instead.
+local expr = naive.headless.new({ width = 100, height = 24 })
+expr:open("/work/chat")
+expr:lua([[
+  assert(naive.terminals.current() == nil)
+  naive.keymap.set("t", "<C-h>", function()
+    local term = naive.terminals.current()
+    seen = term.process .. " " .. term.resource.uri
+    if term.process ~= "nvim" then return "panels.left" end
+  end, { expr = true })
+  naive.keymap.set("t", "<C-g>", function()
+    return function() naive.notify("chosen") end
+  end, { expr = true })
+  naive.terminals.open({ command = { "/usr/bin/nvim", "." }, split = "right" })
+]])
+local editor = expr:inspect().focused
+assert(expr:inspect().mode == "Terminal")
+expr:feed("<C-h>")
+assert(expr:lua("=seen"):find("nvim terminal://", 1, true), expr:lua("=seen"))
+assert(expr:inspect().focused == editor and expr:inspect().mode == "Normal")
+assert(expr:lua("=naive.terminals.current().process") == '"nvim"')
+expr:lua('naive.terminals.open({ split = "right", fresh = true })')
+expr:feed("<C-h>")
+assert(expr:lua("=seen"):find("sh terminal://", 1, true), expr:lua("=seen"))
+assert(expr:inspect().focused == editor)
+expr:feed("<C-g>")
+assert(expr:screen():find("chosen"), expr:screen())
+-- Lua moves by direction with the geometry that shortcuts use.
+local move = naive.headless.new({ width = 100, height = 24 })
+move:open("/work/chat")
+move:submit("Inspect")
+move:feed("<prefix>%")
+local transcript, program = pane(move, "Transcript").id, pane(move, "Terminal").id
+assert(move:inspect().focused == program)
+assert(move:lua('=naive.panels.neighbor("left")') == "true")
+assert(move:lua('=naive.panels.neighbor("right")') == "false")
+assert(move:lua('=naive.panels.focus("right")') == "false")
+assert(move:inspect().focused == program)
+assert(move:lua('=naive.panels.focus("left")') == "true")
+assert(move:inspect().focused == transcript and move:inspect().mode == "Normal")
+move:lua('naive.panels.focus("down")')
+assert(move:inspect().focused == pane(move, "Prompt").id)
+move:lua('naive.panels.focus("up"); naive.panels.neighbor("up")')
+move:lua('naive.panels.focus("left")')
+assert(move:inspect().focused == pane(move, "Sessions").id)
+move:lua('naive.panels.focus("right")')
+-- The command line covers the panels and still acts on the ones below it.
+move:feed(":")
+move:type('lua if naive.panels.focus("right") then naive.windows.zoom() end')
+move:feed("<CR>")
+assert(move:inspect().focused == program and move:inspect().mode == "Terminal")
+assert(not pane(move, "Transcript"), move:screen())
+move:feed("<prefix>wz")
+-- An expression can look around, but only the function it returns can move.
+move:lua([[
+  naive.keymap.set("t", "<C-g>", function()
+    if naive.panels.neighbor("left") then return function() naive.panels.focus("left") end end
+  end, { expr = true })
+]])
+move:feed("<C-g>")
+assert(move:inspect().focused == transcript)
+local ok, err = pcall(move.lua, move, 'naive.panels.focus("north")')
+assert(not ok and tostring(err):find("expected left, down, up or right", 1, true), tostring(err))
+
+-- A broken expression reports the problem and never types the key.
+for body, message in pairs({
+  ['return "missing.command"'] = "Unknown command · missing.command",
+  ["return 42"] = "to return an action or nil, got integer",
+  ["naive.windows.close()"] = "from an action callback",
+}) do
+  local broken = naive.headless.new({ width = 100, height = 24 })
+  broken:open("/work/chat")
+  broken:lua(('naive.keymap.set("t", "<C-e>", function() %s end, { expr = true })'):format(body))
+  broken:feed("<prefix>%")
+  local ok, err = pcall(broken.feed, broken, "<C-e>")
+  assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+end
 
 -- Two views of the same stream share one draft, attached to the last focused view.
 local views = naive.headless.new({ width = 60, height = 18 })

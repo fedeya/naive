@@ -7,6 +7,8 @@
 ---@alias Naive.SessionId integer One-based UI session ID.
 ---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
 ---@alias Naive.Mapping (fun())|Naive.Command
+---Chooses the action for a key before the program receives it. Return nil to pass the key through.
+---@alias Naive.KeyExpression fun(): Naive.Mapping?
 
 ---@class Naive.Settings
 ---@field mcp? boolean Expose Naive tools to agent sessions.
@@ -76,7 +78,7 @@
 ---@field operator fun(key: string, run: fun(value: Naive.Object, name?: string), opts?: {default?: string})
 
 ---@class Naive.Keymap
----@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
 ---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: "draft"|"conversation"})
 ---@field hint fun(action: Naive.Mapping): string?
 
@@ -279,11 +281,13 @@
 ---@field cwd string
 ---@field command string[]
 ---@field resource Naive.TerminalResource
+---@field process? string Name of the foreground program, or nil if the host cannot tell. Reading a new record refreshes it.
 
 ---@class Naive.Terminals
 ---@field on_toggle fun(callback: fun(id: integer)): function?
 ---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
+---@field current fun(): Naive.Terminal? The full-screen terminal, or the one in the focused window.
 ---@field open fun(opts?: Naive.TerminalOptions)
 
 ---@class Naive.ResourceSpec
@@ -348,6 +352,13 @@
 ---@field turns integer
 ---@field has_draft boolean
 ---@field backend? string
+
+---@alias Naive.Direction "left"|"down"|"up"|"right"
+
+---What the user sees in the last frame, including the sidebar and the prompt.
+---@class Naive.Panels
+---@field focus fun(direction: Naive.Direction): boolean Move to the closest panel, before other changes in the same action. Returns false and stays without one.
+---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
 ---@class Naive.Windows
 ---@field open fun(resource: Naive.WindowResource, opts?: Naive.OpenWindow)
@@ -571,6 +582,7 @@
 ---@field sessions Naive.Sessions
 ---@field resources Naive.Resources
 ---@field windows Naive.Windows
+---@field panels Naive.Panels
 ---@field terminals Naive.Terminals
 ---@field try_action fun(callback: function): boolean, unknown, boolean
 ---@field after_action fun(callback: fun())

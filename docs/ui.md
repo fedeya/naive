@@ -900,7 +900,9 @@ end)
 
 During `naive.restart`, including updates, `save(state)` returns a small JSON value per window. Return nil to skip a view. **The URI and saved value travel in process arguments. Keep secrets out of both.** If the combined payload exceeds 64 KiB, Naive preserves the caller’s restart data and skips the views. When the same session UUID is next displayed, `restore(uri, saved)` returns placement options and optional initial state, or nil to skip. The provider rebuilds the content. Ordinary quit, exact split geometry and running processes are outside this handoff.
 
-To open a resource from a link, use `local remove = require("naive.links").register(function(url) ... end)`. Handlers run newest first. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
+<a id="open-a-resource-from-a-link"></a>
+
+To open a resource from a link, use `local remove = require("naive.links").register(function(link, position) ... end)`. Local files arrive as an absolute path or as `./` followed by a path in the session directory. `position.line` and `position.column` are set when the reply cites them. Handlers run newest first. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
 
 ### Terminal windows
 
