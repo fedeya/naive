@@ -37,7 +37,7 @@ T3 Code runs other agents, so its threads continue with Codex, Claude Code or Op
 
 The list leaves out conversations that Naive already has, subagents, archived sessions and scripted `claude -p` runs. A session you deleted from Naive can appear again, because the agent keeps its history. The formats of Claude Code and T3 Code are undocumented and can change with a release.
 
-Add a program from `init.lua`. Each source calls `done` once with its conversations, or with nil and a reason.
+Add a program from `init.lua`. Each source calls `done` once with its conversations, or with nil and a reason. Naive waits up to 30 seconds and ignores entries without an ID or directory.
 
 ```lua
 local import = require("naive.import")

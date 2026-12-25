@@ -1,20 +1,24 @@
 local import = require("naive.import")
 
--- A tool cannot start programs or attach a conversation itself. Do that in an
--- action of its own and wait for the result.
----@param work fun(done: fun(result: table))
----@param finish fun(result: table): table
-local function deferred(work, finish)
+-- A tool cannot start programs or attach a conversation itself, so do that in an
+-- action of its own. `after` only runs while the call is alive, so a cancelled
+-- call starts nothing else. It receives nothing if the time runs out.
+---@param deadline integer
+---@param work fun(done: fun(...))
+---@param after fun(...): table
+local function step(deadline, work, after)
   local result
-  local deadline = os.time() + 40
-  naive.defer(0, function() work(function(value) result = value end) end, true)
+  naive.defer(0, function() work(function(...) result = table.pack(...) end) end, true)
   local function check()
-    if result then return finish(result) end
-    assert(os.time() < deadline, "Other programs took too long to answer")
+    if result then return after(table.unpack(result, 1, result.n)) end
+    if os.time() >= deadline then return after() end
     return naive.tools.wait(50, check)
   end
   return check()
 end
+
+-- Shorter than the host's limit for a tool, to answer with what is done.
+local function deadline() return os.time() + 40 end
 
 local function check_text(args, name)
   assert(args[name] == nil or type(args[name]) == "string" and args[name]:find("%S"), "Invalid " .. name)
@@ -62,11 +66,10 @@ naive.tools.register("find_external_sessions", {
     assert(args.all_projects == nil or type(args.all_projects) == "boolean", "Invalid all_projects")
     assert(not (args.project and args.all_projects), "Choose project or all_projects")
     local query = args.query and naive.str.lower(args.query)
-    return deferred(function(done)
-      import.list(function(items, failed) done({ items = items, failed = failed }) end)
-    end, function(result)
+    return step(deadline(), import.list, function(items, unavailable)
+      assert(items, "Other programs took too long to answer")
       local matches = {}
-      for _, item in ipairs(result.items) do
+      for _, item in ipairs(items) do
         local text = naive.str.lower((item.title or "") .. "\n" .. item.cwd .. "\n" .. (item.project or ""))
         if (not args.source or item.source == args.source)
             and (args.all_projects or belongs(item, args.project or ctx.root))
@@ -89,7 +92,7 @@ naive.tools.register("find_external_sessions", {
       end
       return {
         sessions = rows, total = #matches, next_offset = last < #matches and last or nil,
-        unavailable = #result.failed > 0 and result.failed or nil,
+        unavailable = #unavailable > 0 and unavailable or nil,
       }
     end)
   end,
@@ -114,34 +117,49 @@ naive.tools.register("import_sessions", {
       assert(type(value) == "string", "Invalid ids")
       wanted[value] = true
     end
-    return deferred(function(done)
-      import.list(function(items)
-        local chosen = {}
-        for _, item in ipairs(items) do
-          if wanted[id(item)] then
-            wanted[id(item)] = nil
-            -- The last one created leads the sidebar, so finish with the most recent.
-            table.insert(chosen, 1, item)
-          end
-        end
-        import.attach_all(chosen, { background = true }, done)
-      end)
-    end, function(results)
-      local imported, failed = naive.json.decode("[]"), naive.json.decode("[]")
-      for _, result in ipairs(results) do
-        if result.session then
-          imported[#imported + 1] = {
-            id = id(result.item), session_id = result.session.uuid, title = result.session.title,
-            project = result.session.project, recently_active = result.active,
-          }
-        else
-          failed[#failed + 1] = { id = id(result.item), reason = result.reason }
+    local limit = deadline()
+    return step(limit, import.list, function(items, unavailable)
+      assert(items, "Other programs took too long to answer")
+      local chosen = {}
+      for _, item in ipairs(items) do
+        if wanted[id(item)] then
+          wanted[id(item)] = nil
+          -- The last one created leads the sidebar, so finish with the most recent.
+          table.insert(chosen, 1, item)
         end
       end
+      local imported, failed = naive.json.decode("[]"), naive.json.decode("[]")
       for value in pairs(wanted) do
         failed[#failed + 1] = { id = value, reason = "Not found, or already in Naive" }
       end
-      return { imported = imported, failed = failed }
+      local function attach(index)
+        local item = chosen[index]
+        if not item then
+          return {
+            imported = imported, failed = failed,
+            unavailable = #unavailable > 0 and unavailable or nil,
+          }
+        end
+        if os.time() >= limit then
+          failed[#failed + 1] = { id = id(item), reason = "Ran out of time" }
+          return attach(index + 1)
+        end
+        return step(limit, function(done)
+          import.attach_all({ item }, { background = true }, done)
+        end, function(results)
+          local result = results and results[1] or { reason = "Still opening. Check list_sessions before trying again" }
+          if result.session then
+            imported[#imported + 1] = {
+              id = id(item), session_id = result.session.uuid, title = result.session.title,
+              project = result.session.project, stage = result.session.stage, recently_active = result.active,
+            }
+          else
+            failed[#failed + 1] = { id = id(item), reason = result.reason }
+          end
+          return attach(index + 1)
+        end)
+      end
+      return attach(1)
     end)
   end,
 })

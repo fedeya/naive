@@ -39,7 +39,7 @@ Ask an agent to bring in work from another program, such as "import my T3 Code s
 | Tool | Arguments and results |
 | --- | --- |
 | `find_external_sessions` | Lists conversations from Codex, Claude Code, OpenCode and T3 Code that are not in Naive yet, most recent first and settled ones last. Filter by `query`, matched against the title and directory, or by `source`. `stage` is the [session stage](ui.md#session-stages) that an import would keep. Defaults to the calling session's project. Pass `project` with a name or an absolute path, or `all_projects = true`. The default `limit` is 20 and the maximum is 50. Pass `next_offset` as `offset` to continue. `unavailable` names programs that could not be read. |
-| `import_sessions` | Requires `ids`, up to 20 from `find_external_sessions`. Adds them to the sidebar without changing focus or sending a prompt. Returns a `session_id` for each one, to use with `read_session`, and the reason for each failure. `recently_active` means that another program may still be writing. |
+| `import_sessions` | Requires `ids`, up to 20 from `find_external_sessions`. Adds them to the sidebar without changing focus or sending a prompt. Returns a `session_id` for each one, to use with `read_session`, and the reason for each failure. If you interrupt the agent, it starts no more imports. `recently_active` means that another program may still be writing. |
 
 To keep `:import` and stop agents from importing, remove both tools in `init.lua`.
 

@@ -882,6 +882,10 @@ impl App {
 
     /// A thread belongs to one session, even after a backend switch.
     fn unowned(&self, reference: &ConversationRef) -> Result<(), String> {
+        let id = &reference.native_id;
+        if id.trim().is_empty() || id.contains(char::is_control) {
+            return Err("Expected a conversation ID".into());
+        }
         let owned = self.live_sessions().any(|s| {
             s.conversation.as_ref() == Some(reference)
                 || s.previous_conversations
@@ -897,9 +901,6 @@ impl App {
     /// Continue a conversation in its own directory. The result arrives through
     /// `take_attached` under the returned token.
     pub fn attach(&mut self, path: PathBuf, attach: Attach) -> Result<(u64, Effect), String> {
-        if attach.conversation.native_id.trim().is_empty() {
-            return Err("Expected a conversation ID".into());
-        }
         self.unowned(&attach.conversation)?;
         self.serial += 1;
         self.attaching.insert(self.serial, attach);
@@ -947,11 +948,7 @@ impl App {
             native_id,
         });
         if let Some(reference) = &conversation {
-            if reference.native_id.trim().is_empty()
-                || opts.prompt.is_some()
-                || opts.consume.is_some()
-                || opts.prepare
-            {
+            if opts.prompt.is_some() || opts.consume.is_some() || opts.prepare {
                 return Err("Open an existing conversation without a new prompt".into());
             }
             self.unowned(reference)?;
@@ -2212,6 +2209,11 @@ mod async_tests {
         app.update(Msg::Resolved(second, Ok("/tree".into())));
         assert!(app.take_attached()[0].1.is_err());
         assert!(app.attach("/tree".into(), attach(false)).is_err());
+        for id in [" ", "\0thread"] {
+            let mut invalid = attach(false);
+            invalid.conversation.native_id = id.into();
+            assert!(app.attach("/tree".into(), invalid).is_err());
+        }
         assert_eq!(app.sessions().len(), 2);
     }
 

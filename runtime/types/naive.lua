@@ -110,6 +110,7 @@
 ---@field cwd string Where the agent runs.
 ---@field provider string
 ---@field conversation_provider? string Agent that accepted the latest prompt.
+---@field previous_conversations? {provider: string, native_id: string}[] Conversations it used before switching agents. It still owns them.
 ---@field send_failed boolean The last submission failed before acknowledgement.
 ---@field has_older boolean Earlier history is available.
 ---@field older_failed boolean Reading an earlier page failed.

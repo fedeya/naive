@@ -1216,6 +1216,16 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
         "native_id",
         s.conversation.as_ref().map(|r| r.native_id.as_str()),
     )?;
+    if !s.previous_conversations.is_empty() {
+        let previous = s.previous_conversations.iter().map(|segment| {
+            lua.create_table_from([
+                ("provider", segment.conversation.provider.as_str()),
+                ("native_id", segment.conversation.native_id.as_str()),
+            ])
+        });
+        let previous = previous.collect::<Result<Vec<_>>>()?;
+        item.set("previous_conversations", previous)?;
+    }
     item.set("active", active)?;
     item.set("visited", app.visited(s.id))?;
     item.set("updated_at", s.updated_at)?;

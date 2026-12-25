@@ -862,6 +862,15 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     };
     assert_eq!(follow.conversation, Some(next));
     assert_eq!(follow.text, "more");
+
+    let source = r#"require("naive.import").sources = { { name = "Test", list = function(done)
+        previous = naive.sessions.list()[1].previous_conversations[1].native_id
+        done({})
+    end } }"#;
+    rt.lua.load(source).exec().unwrap();
+    command_line(&mut rt, &mut app, "import");
+    let previous: String = rt.lua.globals().get("previous").unwrap();
+    assert_eq!(previous, "1");
 }
 
 #[test]

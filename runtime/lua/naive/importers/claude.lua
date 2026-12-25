@@ -42,7 +42,8 @@ return {
         for _, line in ipairs(lines) do
           local id = line:match("^session\t(.+)$")
           if id then
-            item = { backend = "claude", id = id }
+            -- Naive can only read files named after a session ID.
+            item = id:find("^[%w-]+$") and { backend = "claude", id = id } or nil
             items[#items + 1] = item
           elseif item and line:find("^time\t") then
             item.updated = timestamp(line:sub(6))

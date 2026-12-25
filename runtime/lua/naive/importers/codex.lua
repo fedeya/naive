@@ -6,7 +6,7 @@ local json = naive.json
 return {
   name = "Codex",
   list = function(done)
-    local items, process, failure, finished = {}, nil, nil, false
+    local items, seen, process, failure, finished = {}, {}, nil, nil, false
     local function page(cursor)
       process:write(json.encode({
         method = "thread/list", id = 2,
@@ -15,23 +15,34 @@ return {
     end
     local function receive(message)
       if type(message) ~= "table" or finished then return end
-      if message.error and message.id then
-        failure, finished = "Codex rejected the request", true
-        return process:close_stdin()
+      local function fail(reason)
+        failure, finished = reason, true
+        process:close_stdin()
       end
+      if message.error and message.id then return fail("Codex rejected the request") end
       if message.id == 1 then
         process:write('{"method":"initialized","params":{}}\n')
         page()
       elseif message.id == 2 then
-        for _, thread in ipairs(message.result.data) do
-          items[#items + 1] = {
-            backend = "codex", id = thread.id, cwd = thread.cwd, updated = thread.updatedAt,
-            title = type(thread.name) == "string" and thread.name or thread.preview,
-            hidden = type(thread.parentThreadId) == "string",
-          }
+        local result = message.result
+        if type(result) ~= "table" or not json.is_array(result.data) then
+          return fail("Codex returned an invalid list")
         end
-        local cursor = message.result.nextCursor
-        if type(cursor) == "string" then return page(cursor) end
+        for _, thread in ipairs(result.data) do
+          if type(thread) == "table" then
+            items[#items + 1] = {
+              backend = "codex", id = thread.id, cwd = thread.cwd, updated = thread.updatedAt,
+              title = type(thread.name) == "string" and thread.name or thread.preview,
+              hidden = type(thread.parentThreadId) == "string",
+            }
+          end
+        end
+        local cursor = result.nextCursor
+        if type(cursor) == "string" then
+          if seen[cursor] then return fail("Codex repeated a page") end
+          seen[cursor] = true
+          return page(cursor)
+        end
         finished = true
         process:close_stdin()
       end

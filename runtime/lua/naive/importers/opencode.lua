@@ -20,11 +20,15 @@ return {
           return done(nil, result.error or "OpenCode could not list its sessions")
         end
         for _, session in ipairs(response.data) do
-          items[#items + 1] = {
-            backend = "opencode", id = session.id, title = session.title,
-            cwd = session.location.directory, updated = session.time.updated // 1000,
-            hidden = type(session.parentID) == "string" or type(session.time.archived) == "number",
-          }
+          if type(session) == "table" then
+            local location = type(session.location) == "table" and session.location or {}
+            local time = type(session.time) == "table" and session.time or {}
+            items[#items + 1] = {
+              backend = "opencode", id = session.id, title = session.title, cwd = location.directory,
+              updated = type(time.updated) == "number" and time.updated // 1000 or nil,
+              hidden = type(session.parentID) == "string" or type(time.archived) == "number",
+            }
+          end
         end
         local next_cursor = type(response.cursor) == "table" and response.cursor.next
         if type(next_cursor) ~= "string" or seen[next_cursor] or #response.data == 0 then return done(items) end

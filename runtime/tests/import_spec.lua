@@ -23,6 +23,14 @@ local function open(app)
   app:feed("<CR>")
 end
 
+-- Sessions are only available to actions.
+local action
+naive.keymap.set("n", "<F9>", function() action() end)
+local function act(app, run)
+  action = run
+  app:feed("<F9>")
+end
+
 -- Replace the host call, so each case decides how the attachment ends.
 local function attaching(run)
   local create, calls = naive.sessions.create, {}
@@ -69,6 +77,53 @@ t.describe("Import", function()
     restore()
     naive.sessions.set_stage = set_stage
     t.eq({ { "check", "review" }, { "done", "settled" } }, stages)
+  end)
+
+  t.it("survives malformed entries and lets a later source place a conversation", function(app)
+    local null = naive.json.decode("[null]")[1]
+    import.sources = {
+      source("T3 Code", {
+        null, "text", {}, { backend = "codex", id = null }, item("a\0b"), item("unplaced", { cwd = null }),
+        item("odd", { updated = null, title = null, project = 5, stage = null }),
+      }),
+      source("Broken", "nothing"),
+      { name = "Crashed", list = function() error("bad data") end },
+      source("Codex", { item("unplaced", { updated = 7 }) }),
+    }
+    local items, failed
+    act(app, function() import.list(function(...) items, failed = ... end) end)
+    t.eq({ "unplaced", "odd" }, { items[1].id, items[2].id })
+    t.eq("Codex", items[1].source)
+    t.eq({ backend = "codex", id = "odd", cwd = "/work/odd", hidden = false, source = "T3 Code" }, items[2])
+    t.eq({ "Broken", "Crashed" }, failed)
+  end)
+
+  t.it("leaves out what a session used before it switched agents", function(app)
+    import.sources = { source("Codex", { item("before"), item("new") }) }
+    local list, items = naive.sessions.list, nil
+    naive.sessions.list = function()
+      return { { previous_conversations = { { provider = "codex", native_id = "before" } } } }
+    end
+    act(app, function() import.list(function(found) items = found end) end)
+    naive.sessions.list = list
+    t.eq({ 1, "new" }, { #items, items[1].id })
+  end)
+
+  t.it("stops waiting for a source that never answers", function(app)
+    local late
+    import.sources = {
+      source("Codex", { item("a") }),
+      { name = "Slow", list = function(done) late = done end },
+    }
+    local defer, expire, calls, failed = naive.defer, nil, 0, nil
+    naive.defer = function(_, callback) expire = callback end
+    act(app, function() import.list(function(items, names) calls, failed = calls + #items, names end) end)
+    naive.defer = defer
+    t.eq(0, calls)
+    act(app, expire)
+    late({ item("b") })
+    t.eq(1, calls)
+    t.eq({ "Slow" }, failed)
   end)
 
   t.it("reports a source that failed and ignores one that is not installed", function(app)
@@ -153,6 +208,20 @@ t.describe("Import sources", function()
     }, result.items)
   end)
 
+  t.it("stops when Codex repeats a page or answers something else", function()
+    for _, reply in ipairs({
+      { '{"id":2,"result":{"nextCursor":"same","data":[]}}', '{"id":2,"result":{"nextCursor":"same","data":[]}}' },
+      { '{"id":2,"result":null}' },
+    }) do
+      local call, result = run("codex")
+      call().opts.on_stdout({ '{"id":1,"result":{}}' })
+      call().opts.on_stdout(reply)
+      assert(call().closed)
+      call().finish({ code = 0 })
+      assert(not result.items and result.reason)
+    end
+  end)
+
   t.it("reads Claude Code titles and hides scripted sessions", function()
     local call, result = run("claude")
     call().opts.on_stdout({
@@ -163,8 +232,11 @@ t.describe("Import sources", function()
       "time\t1970-01-01T00:01:00.000Z",
       "session\tb",
       [[{"type":"user","cwd":"/b","entrypoint":"sdk-cli","message":{"content":"Script"}}]],
+      "session\tbad_name",
+      [[{"type":"user","cwd":"/c","message":{"content":"Not a session"}}]],
     })
     call().finish({ code = 0 })
+    t.eq(2, #result.items)
     local a, b = table.unpack(result.items)
     t.eq({ "a", "/a", "Chosen", false }, { a.id, a.cwd, a.title, a.hidden })
     t.eq(60, a.updated // 1)
@@ -178,12 +250,13 @@ t.describe("Import sources", function()
         id, time or "", extra or "")
     end
     call().finish({ code = 0, stdout = '{"data":[' .. session("a") .. ',' .. session("b", ',"parentID":"a"')
-      .. '],"cursor":{"next":"x="}}' })
+      .. ',null,{"id":"odd","location":null}],"cursor":{"next":"x="}}' })
     assert(call().argv[4]:find("cursor=x%%3D"))
     call().finish({ code = 0, stdout = '{"data":[' .. session("c", nil, ',"archived":1') .. '],"cursor":{}}' })
     local hidden = {}
     for i, entry in ipairs(result.items) do hidden[i] = entry.hidden end
-    t.eq({ false, true, true }, hidden)
+    t.eq({ false, true, false, true }, hidden)
+    t.eq("odd", result.items[3].id)
     t.eq(5, result.items[1].updated)
   end)
 

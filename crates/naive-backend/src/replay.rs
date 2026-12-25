@@ -1223,6 +1223,42 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
 }
 
 #[test]
+fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
+    let mut p = Protocol::default();
+    let mut ws = Workspace::default();
+    let first = ws.open("/app".into());
+    let (_, _) = submit(&mut ws, first, &mut p);
+    let started = p.receive(json!({"id":1,"result":{"thread":{"id":"native"}}}));
+    assert!(matches!(&started[..], [Output::Send(r)] if r["method"]=="turn/start"));
+    let out = p.receive(json!({"id":2,"result":{"turn":{"id":"turn"}}}));
+    apply(&mut ws, out);
+    let out = p.receive(
+        json!({"method":"turn/completed","params":{"threadId":"native",
+        "turn":{"id":"turn","status":"completed","items":[]}}}),
+    );
+    apply(&mut ws, out);
+
+    // The first session is deleted and its conversation imported again.
+    let second = ws.restore(
+        "/app".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "codex".into(),
+                native_id: "native".into(),
+            }),
+            ..Record::new()
+        },
+    );
+    p.command(ws.load_history(second).unwrap());
+    let out = p.receive(json!({"id":3,"result":{"data":[]}}));
+    apply(&mut ws, out);
+    let (_, resume) = submit(&mut ws, second, &mut p);
+    assert_eq!(resume["method"], "thread/resume");
+    let out = p.receive(json!({"id":4,"result":{"thread":{"id":"native"}}}));
+    assert!(matches!(&out[..], [Output::Send(r)] if r["method"]=="turn/start"));
+}
+
+#[test]
 fn image_previews_match_in_live_and_saved_turns() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let dir = tempfile::tempdir().unwrap();

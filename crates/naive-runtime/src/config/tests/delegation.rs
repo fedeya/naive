@@ -242,6 +242,41 @@ fn an_agent_finds_and_imports_conversations_without_changing_focus() {
 }
 
 #[test]
+fn a_cancelled_import_attaches_nothing_else() {
+    let mut team = Team::new(
+        r#"
+        require("naive.import").sources = { { name = "Codex", list = function(done)
+          done({
+            { backend = "codex", id = "a", cwd = "/a", updated = 2 },
+            { backend = "codex", id = "b", cwd = "/b", updated = 1 },
+          })
+        end } }
+        "#,
+    );
+    let args = json!({"ids":["codex:a","codex:b"]});
+    let reply = team.call(team.lead, "import_sessions", args).unwrap();
+    let mut opened = vec![];
+    for _ in 0..20 {
+        let mut effects = team.settle();
+        while let Some(effect) = effects.pop() {
+            let (id, path) = match effect {
+                Effect::Open(id, path) => (id, path),
+                Effect::None => continue,
+                effect => panic!("{effect:?}"),
+            };
+            opened.push(path.clone());
+            // The user interrupts while the first directory resolves.
+            team.change(team.turn, Change::Finished(Outcome::Interrupted));
+            let resolved = Msg::Resolved(id, Ok(path));
+            effects.push(team.rt.update(&mut team.app, resolved).effect);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(opened, [Path::new("/b")]);
+    assert!(reply.try_recv().unwrap().is_err());
+}
+
+#[test]
 fn an_isolated_task_waits_for_its_own_worktree() {
     let mut team = Team::new(
         "require('naive.checkouts').branch = function() return 'naive/one' end

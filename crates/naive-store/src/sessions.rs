@@ -301,7 +301,7 @@ impl Store {
                         let thread = &segment.conversation;
                         ensure_conversation(&mut tx, id, thread).await?;
                         sqlx::query("INSERT INTO conversation_segments(session_id, position, conversation_id, end_activity)
-                            VALUES (?1,?2,(SELECT id FROM conversations WHERE provider=?3 AND native_id=?4),?5)")
+                            SELECT ?1,?2,id,?5 FROM conversations WHERE session_id=?1 AND provider=?3 AND native_id=?4")
                             .bind(id).bind(integer(i)?).bind(&thread.provider).bind(&thread.native_id)
                             .bind(integer(segment.end)?).execute(&mut *tx).await?;
                     }
@@ -414,11 +414,11 @@ async fn set_conversation(
     if let Some(reference) = reference {
         ensure_conversation(connection, id, reference).await?;
     }
-    // A missing reference clears the link. The composite FK rejects a link
-    // owned by another session.
+    // A missing reference clears the link, and so does one that another client
+    // saved first. Failing instead would stop every later save of this client.
     sqlx::query(
         "UPDATE sessions SET active_conversation_id =
-         (SELECT id FROM conversations WHERE provider=?2 AND native_id=?3) WHERE id=?1",
+         (SELECT id FROM conversations WHERE session_id=?1 AND provider=?2 AND native_id=?3) WHERE id=?1",
     )
     .bind(id)
     .bind(reference.map(|r| &r.provider))
