@@ -529,6 +529,19 @@ function naive.sessions.set_stage(id, name)
 end
 
 ---@param id Naive.SessionId
+---@param title string
+function naive.sessions.set_title(id, title)
+  assert(type(title) == "string", "expected a title")
+  title = title:match("^%s*(.-)%s*$")
+  local length = utf8.len(title)
+  assert(length and length > 0 and length <= 80 and not title:find("%c"),
+    "expected a single line of up to 80 characters")
+  assert(pending, "call this function from an action callback")
+  pending.titles = pending.titles or {}
+  table.insert(pending.titles, { id = session_id(id), title = title })
+end
+
+---@param id Naive.SessionId
 ---@param key string
 ---@param state? string
 function naive.sessions.set_link(id, key, state)
@@ -755,5 +768,6 @@ local fields = { ["session.backend_changed"] = "from", ["session.request"] = "re
 return invoke, function(name, session, value)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
+  if name == "session.start" then event.untitled = value == "untitled" end
   naive.emit(name, event)
 end, hooks

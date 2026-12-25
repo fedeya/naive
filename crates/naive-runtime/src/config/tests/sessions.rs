@@ -714,7 +714,6 @@ fn interrupt_command_observes_the_current_run_and_provider_capabilities() {
                 naive_client::Capabilities {
                     interrupt,
                     history: true,
-                    title_job: false,
                     steer: false,
                     respond: false,
                 },

@@ -29,6 +29,11 @@ t.describe("Agent questions", function()
     t.eq("x", naive.json.decode(call.opts.stdin:match("[^\n]+$")).name)
     t.eq("text", (agent.ask { agent = "claude", prompt = "Explain." }))
     assert(not has(call.command, "--json-schema"))
+    -- JSON text keeps the order of the properties.
+    local text = '{"type":"object","properties":{"b":{"type":"string"},"a":{"type":"string"}}}'
+    agent.ask { agent = "claude", prompt = "Decide.", schema = text }
+    assert(has(call.command, "--json-schema", text))
+    assert(not pcall(agent.ask, { agent = "claude", prompt = "Decide.", schema = 7 }))
   end)
 
   t.it("gives Codex a schema file and removes it when the question ends or is cancelled", function()

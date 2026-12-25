@@ -384,12 +384,18 @@ Naive saves a local title from the first accepted prompt and replaces it when th
 - Claude Code uses Haiku even when the conversation uses Opus.
 - OpenCode generates its own title in the background. Configure `small_model` in OpenCode to choose a lightweight model. Naive uses the title OpenCode sends over ACP without making a second title request.
 
-Each new Codex or Claude Code conversation makes an [extra request](docs/persistence.md#session-titles) with the project name and up to 8,000 characters of the first prompt. This can consume account quota. Codex skips user configuration, including custom provider settings.
+Each new Codex or Claude Code conversation [asks its agent](docs/ui.md#ask-an-agent) once, with the project name and up to 8,000 characters of the first prompt. This can consume account quota. Codex skips user configuration, including custom provider settings.
 
-To change the Codex title model, set `naive.g.title_model` to a model ID in `init.lua`. To keep the local titles in Naive for all agents, use this setting. OpenCode can still generate its own titles and consume quota.
+The [titles plugin](runtime/lua/naive/titles.lua) holds the prompt. The models are the ones for every question to an agent. Change them in `init.lua`.
 
 ```lua
-naive.g.title_model = nil
+naive.agent.defaults.models.codex = "another-model"
+```
+
+To keep the local titles in Naive for all agents, turn titles off. OpenCode can still generate its own titles and consume quota.
+
+```lua
+naive.g.titles = false
 ```
 
 ## Development
