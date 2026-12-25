@@ -498,7 +498,6 @@ local backend = {
   connect = connect,
   command = { "codex", "app-server", "--stdio" },
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
-  title = require("naive.backends.codex.title"),
 }
 
 return backend
