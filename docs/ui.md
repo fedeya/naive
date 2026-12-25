@@ -22,6 +22,38 @@ The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Contex
 
 Run `lua-language-server --check=. --checklevel=Hint` from the repository root to check the Lua files. Rust still validates plugin input at runtime.
 
+## Plugin directories
+
+A plugin is a directory. Add it in `init.lua` and require its module.
+
+```lua
+naive.runtimepath.add("~/pro/my-plugin")
+require("my-plugin").setup()
+```
+
+```text
+~/pro/my-plugin/
+  lua/my-plugin/init.lua    require("my-plugin")
+  lua/my-plugin/view.lua    require("my-plugin.view")
+```
+
+`add` takes the absolute path of an existing directory, or one starting with `~/`. It never runs anything in it. Only `require` does, so `init.lua` decides what loads and when. [Backends](backends.md#module-contract) search the directories added while `init.lua` runs, so a plugin can also bring its own agent.
+
+Naive uses the first match for a module.
+
+1. The directory of `init.lua`, which is always in the list.
+2. Directories in the order you added them. Adding one again does not move it.
+3. The modules bundled with Naive.
+4. Lua's own `package.path`.
+
+`naive.runtimepath.list()` returns the first two groups. `naive.runtimepath.find("themes/*.json")` returns every existing path that matches in them, in the same order. A plugin can use it to read files that other plugins provide. `*` matches any text within one name and skips hidden files. The calls read the disk on the workspace thread, so keep the result instead of searching on each render.
+
+### Replace a bundled module
+
+A file with the name of a bundled module takes its place. For example, `~/.config/naive/lua/naive/components/statusline.lua` replaces the [bundled statusline](../runtime/lua/naive/components/statusline.lua). Prefer the options and callbacks of a module when they are enough, because your copy does not receive later fixes. Run `naive doctor` to list the modules that you replaced.
+
+Naive loads many of its modules before `init.lua`. A directory added there can no longer replace those, and `naive doctor` says so. Put the replacement beside `init.lua` instead. If a replacement prevents Naive from starting, run `naive --clean`.
+
 ## Key preview
 
 Pause after a partial normal-mode mapping or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
@@ -282,7 +314,8 @@ end)
 - `naive.sessions.promote(id)` detaches a child from its parent.
 - `naive.sessions.create({ parent = id, prompt = text, background = true }, function(child, reason) ... end)` tells the callback which child it created, or why it was refused. Call it once per action.
 - `naive.sessions.create({ parent = id, backend = name, native_id = thread })` attaches an unowned provider conversation to a new child without submitting anything. Creation fails without changing focus if the thread already belongs to a session, including its earlier history. Omit `prompt` and `consume`. Set `background = true` to attach the thread while keeping the current session focused. For inherited sessions you can supply an initial `title` and a string map of `links`.
-- `naive.sessions.create({ cwd = path, backend = name, native_id = thread }, function(session, reason) ... end)` does the same for an independent session in its own directory. It accepts `title`, `links`, `background` and an absolute `project`. The path resolves asynchronously and further input does not cancel it. The callback receives the session, or nil and why it was refused. Make one call per action. To attach several, start the next one from the callback, as the [import picker](projects.md#import-sessions) does.
+- `naive.sessions.create({ cwd = path, prompt = text, background = true }, function(session, reason) ... end)` starts an agent in any directory while the user keeps working. See [Start agents from a plugin](#start-agents-from-a-plugin).
+- `naive.sessions.create({ cwd = path, backend = name, native_id = thread }, function(session, reason) ... end)` attaches a conversation to an independent session in its own directory. It accepts `title`, `links`, `background` and an absolute `project`. To attach several, start the next one from the callback, as the [import picker](projects.md#import-sessions) does.
 - `naive.sessions.focus(id)` switches to a session using its cached history when available. To reconnect to an external task or a subagent, use `naive.sessions.focus(id, { follow = true })`. This asks the provider for a fresh snapshot and can join a running turn without resending the prompt. Sessions with active or queued work, multiple conversation segments, a different selected backend, or another writer keep ordinary focus behavior. Use `conversation_provider` and `native_id` from `naive.sessions.list()` to find the owner before deciding whether to create or focus. A session also owns its `previous_conversations`, a list of `{ provider, native_id }` from before it switched agents.
 - `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The optional `native_id` belongs to `conversation_provider`. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. `prompt_item` holds the delivery status and origin of the prompt. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
@@ -624,7 +657,7 @@ The [run example](../examples/run.lua) asks for a command and follows its output
 
 ## Connect to other programs
 
-`naive.net` opens TCP and Unix sockets. A plugin can talk to a debugger or a local service, or let another program send it work. This [example](../examples/net.lua) shows a notification for each line that it receives.
+`naive.net` opens TCP, UDP and Unix sockets. A plugin can talk to a debugger or a local service, or let another program send it work. This [example](../examples/net.lua) shows a notification for each line that it receives.
 
 ```lua
 naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
@@ -657,7 +690,23 @@ naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
 - Set `keep_alive = true` to keep a detached workspace running while the socket is open. Sockets never block quitting, and a restart closes them. [Previews](preview.md) disable them.
 - [Agent tools](agent-tools.md#register-a-tool) cannot open a socket directly. Schedule it with `naive.defer(0, callback)`.
 
-**Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP port, and so can a web page through your browser. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
+**Datagrams.** `naive.net.udp(address, handlers)` opens a UDP socket. It has no connection, so it sends to any peer and hears from any. This action counts a deploy in a StatsD server on your machine.
+
+```lua
+local metrics = naive.net.udp({ port = 0 }, {
+  on_error = function(reason) naive.notify(reason) end,
+})
+metrics:send("deploys:1|c", { port = 8125 })
+```
+
+- `socket:send(data, address)` queues one datagram for a `host` and `port`, even before `on_open(address)` reports the port that the system chose.
+- `on_message(data, from)` receives each datagram whole, with the `host` and `port` that sent it. Answer with `socket:send(reply, from)`.
+- `on_error(reason)` reports a datagram that could not be sent, such as one for an unknown host or one that is too large. The socket stays open. Nothing reports a datagram that the network loses.
+- With the default host, the socket only reaches your machine. Set `host = "0.0.0.0"` to reach others, which also lets them send to it. Add `broadcast = true` to send to a broadcast address.
+- To find devices with SSDP or mDNS, send the query to its multicast address. The answers come back to the socket. It cannot join a multicast group to hear what others ask.
+- `close`, `keep_alive` and the 16 MiB limit work as they do for the other sockets.
+
+**Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP or UDP port, and a web page can reach a TCP port through your browser. A datagram can also lie about who sent it. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
 
 Sockets carry plain bytes, without TLS. Use `naive.net.request` for HTTP and HTTPS.
 
@@ -684,6 +733,38 @@ end, { desc = "Show a line of GitHub wisdom" })
 
 **Protect credentials.** Naive follows up to 10 redirects and refuses one from HTTPS to HTTP. On a redirect to another host it drops standard headers such as `Authorization` and `Cookie`, but keeps custom ones such as `X-Api-Key`. Set `redirect = false` when you send a secret in a custom header, or to check each address yourself. Error text never includes the address.
 
+## Start agents from a plugin
+
+A task board, an issue tracker and a scheduler all need agents to start without the user opening a session first. This action starts one for each task.
+
+```lua
+local tasks = {
+  { path = "/work/api", text = "Fix the login test" },
+  { path = "/work/web", text = "Update the logo" },
+}
+
+local function launch(index)
+  local task = tasks[index]
+  if not task then return end
+  naive.sessions.create({
+    cwd = task.path, prompt = task.text, backend = "claude",
+    background = true, prepare = true, links = { ["board:task"] = tostring(index) },
+  }, function(session, reason)
+    if not session then naive.notify(reason) end
+    launch(index + 1)
+  end)
+end
+
+naive.keymap.set("n", "<leader>b", function() launch(1) end, { desc = "Start the tasks on the board" })
+```
+
+- The callback receives the session once its directory exists, or nil and why it was refused. Without a callback, Naive shows the reason. Make one call per action and start the next one from the callback.
+- `prepare = true` lets [naive.checkouts](projects.md#where-new-sessions-run) choose the directory, such as a new worktree. The callback runs before that. The prompt waits, and if preparing fails it returns to the session's draft.
+- Set `title` and `links` to recognize the session later in `naive.sessions.list()`. Listen with `naive.sessions.on_finish` to learn when its agent stops.
+- A choice in `options` must be one that the backend has already listed. Call `naive.sessions.connect(name)` first if no session has used that backend yet.
+- Typing cancels a new session while its directory resolves, but not if you set `prompt`, `background` or a callback.
+- [Agent tools](agent-tools.md#create-a-child-from-a-tool) can only create children of their own session.
+
 ## Text panels available today
 
 Add a panel to [your startup configuration](../README.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.
@@ -704,7 +785,7 @@ At 98 columns or wider, the default layout stacks text panels to the right of th
 
 Press `Ctrl-l` from the transcript to focus the first panel, then `Ctrl-j` or `Ctrl-k` to move between panels. Use `j` and `k` to scroll the focused panel and `G` to jump to the end. Clicking focuses a panel. The wheel scrolls the panel under the pointer.
 
-The TUI uses the same panel rectangles for navigation and [focus dimming](../README.md#panel-focus). The prompt and current transcript stay bright together when either has focus. The TUI dims other inactive panels after drawing their contents, so plugins can use their normal colors regardless of focus. Alerts, the current session highlight, the header, and the status line keep their original colors.
+The TUI uses the same panel rectangles for navigation and [focus dimming](../README.md#panel-focus). The prompt and current transcript keep their background together when either has focus. The TUI darkens the background of other inactive panels after drawing their contents, so plugins can use their normal colors regardless of focus. It blends the `base` and `panel` backgrounds toward the background of the `dim` highlight. Text colors, highlights with their own background such as the current session, the header, and the status line stay unchanged.
 
 The [registry](../crates/naive-client/src/panels.rs) allocates a `PanelId` for each instance, including Sessions, Transcript, and Prompt. An ID lasts for the instance's lifetime in this client. Titles may repeat. Removing a panel retires its ID, so a late focus command cannot select its replacement. IDs are local to the running client and stay out of SQLite.
 
@@ -760,7 +841,7 @@ require("naive.defaults").setup {
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn until the user moves, even while the whole conversation fits, and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each leaf needs at least 12 columns and four rows. A split reserves one additional column or row between its children. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects)` to draw custom separators. It receives the visible dividers of one group as zero-based screen rectangles with `x`, `y`, `width` and `height`. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines. A single visible window has no separator.
+- The `window.separator` highlight defaults to `border`. Override `ui.window_separators(rects, focused)` to draw custom separators. It receives the visible dividers of one group as zero-based screen rectangles with `x`, `y`, `width` and `height`. `focused` is the rectangle of the focused window in the same coordinates, or `nil` while focus is outside the group. Return one array of styled lines per rectangle in the same order. The [default renderer](../runtime/lua/naive/ui/separators.lua) joins intersecting lines and draws the cells that touch the focused window with `window.separator.active`, which defaults to `accent`. A single visible window has no separator.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 Use `ui.windows` for a group where Lua composes each visible split. This example puts the same heading above conversations, terminals and plugin views.

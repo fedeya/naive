@@ -1,5 +1,5 @@
 use super::*;
-use naive_client::NetSpec;
+use naive_client::{NetSpec, UdpSpec};
 use std::os::unix::fs::PermissionsExt;
 
 fn spec(address: NetAddress) -> NetSpec {
@@ -11,7 +11,7 @@ fn spec(address: NetAddress) -> NetSpec {
 }
 
 fn local(port: u16) -> NetAddress {
-    NetAddress::Tcp("127.0.0.1".into(), port)
+    NetAddress::Inet("127.0.0.1".into(), port)
 }
 
 async fn next(net: &mut Net) -> (u64, NetEvent) {
@@ -72,7 +72,7 @@ async fn both_kinds_of_socket_carry_bytes_and_flush_before_closing() {
 async fn a_socket_can_answer_after_the_other_side_ends() {
     let mut net = Net::new();
     net.apply(NetRequest::Listen(1, spec(local(0))));
-    let (_, NetEvent::Opened(NetAddress::Tcp(_, port))) = next(&mut net).await else {
+    let (_, NetEvent::Opened(NetAddress::Inet(_, port))) = next(&mut net).await else {
         panic!()
     };
     let client = tokio::spawn(async move {
@@ -177,4 +177,107 @@ async fn only_some_sockets_keep_a_detached_workspace() {
     net.apply(NetRequest::Close(3));
     drain(&mut net, 3).await;
     assert!(!net.keep_alive());
+}
+
+fn udp(port: u16) -> UdpSpec {
+    UdpSpec {
+        host: "127.0.0.1".into(),
+        port,
+        broadcast: false,
+        keep_alive: false,
+    }
+}
+
+/// Open a UDP socket and return its port.
+async fn bound(net: &mut Net, id: u64) -> u16 {
+    net.apply(NetRequest::Bind(id, udp(0)));
+    match next(net).await {
+        (from, NetEvent::Opened(NetAddress::Inet(_, port))) if from == id => port,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn datagrams_arrive_whole_and_say_who_sent_them() {
+    let mut net = Net::new();
+    let (one, two) = (bound(&mut net, 1).await, bound(&mut net, 2).await);
+    let to = |port: u16| ("127.0.0.1".to_owned(), port);
+    net.apply(NetRequest::Send(1, to(two), b"\0\xff".to_vec()));
+    let heard = NetEvent::Datagram(vec![0, 255], "127.0.0.1".into(), one);
+    assert_eq!(next(&mut net).await, (2, heard));
+    // macOS refuses datagrams above 9216 bytes by default.
+    let large = vec![7; 9000];
+    // A name with both kinds of address must reach this IPv4 socket.
+    net.apply(NetRequest::Send(
+        2,
+        ("localhost".into(), one),
+        large.clone(),
+    ));
+    net.apply(NetRequest::Send(2, to(one), vec![]));
+    let from = |data| NetEvent::Datagram(data, "127.0.0.1".into(), two);
+    assert_eq!(next(&mut net).await, (1, from(large)));
+    assert_eq!(next(&mut net).await, (1, from(vec![])));
+}
+
+#[tokio::test]
+async fn a_datagram_that_fails_leaves_the_socket_open() {
+    let mut net = Net::new();
+    let (one, two) = (bound(&mut net, 1).await, bound(&mut net, 2).await);
+    let to = |host: &str| (host.to_owned(), two);
+    net.apply(NetRequest::Send(1, to("127.0.0.1"), vec![0; 70_000]));
+    let (1, NetEvent::Failed(reason)) = next(&mut net).await else {
+        panic!()
+    };
+    assert!(
+        reason.starts_with(&format!("127.0.0.1:{two} · ")),
+        "{reason}"
+    );
+    net.apply(NetRequest::Send(1, to("::1"), b"lost".to_vec()));
+    let (1, NetEvent::Failed(reason)) = next(&mut net).await else {
+        panic!()
+    };
+    assert_eq!(
+        reason,
+        format!("[::1]:{two} · No address that this socket can reach")
+    );
+    net.apply(NetRequest::Send(1, to("127.0.0.1"), b"kept".to_vec()));
+    let heard = NetEvent::Datagram(b"kept".to_vec(), "127.0.0.1".into(), one);
+    assert_eq!(next(&mut net).await, (2, heard));
+}
+
+#[tokio::test]
+async fn a_udp_socket_sends_what_is_queued_before_closing() {
+    let mut net = Net::new();
+    let (_, two) = (bound(&mut net, 1).await, bound(&mut net, 2).await);
+    for index in 0..20 {
+        let peer = ("127.0.0.1".to_owned(), two);
+        net.apply(NetRequest::Send(1, peer, vec![index]));
+    }
+    net.apply(NetRequest::Close(1));
+    net.apply(NetRequest::Send(
+        1,
+        ("127.0.0.1".into(), two),
+        b"late".to_vec(),
+    ));
+    let (mut heard, mut closed) = (vec![], false);
+    while heard.len() < 20 || !closed {
+        match next(&mut net).await {
+            (2, NetEvent::Datagram(data, ..)) => heard.push(data[0]),
+            (1, NetEvent::Closed(None)) => closed = true,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(heard, (0..20).collect::<Vec<u8>>());
+    // The port of a live socket is taken, and the reason names it.
+    net.apply(NetRequest::Bind(3, udp(two)));
+    let (3, NetEvent::Closed(Some(reason))) = next(&mut net).await else {
+        panic!()
+    };
+    assert!(
+        reason.starts_with(&format!("127.0.0.1:{two} · ")),
+        "{reason}"
+    );
+    net.apply(NetRequest::Close(2));
+    assert_eq!(next(&mut net).await, (2, NetEvent::Closed(None)));
+    assert!(net.live.is_empty());
 }

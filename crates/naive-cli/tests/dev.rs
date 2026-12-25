@@ -79,6 +79,9 @@ fn simulations_never_start_providers_processes_or_connections() {
         naive.keymap.set("n", "Z", function()
           naive.net.connect({ port = PORT }, { on_close = function(e) naive.notify("Socket. " .. e) end })
         end)
+        naive.keymap.set("n", "U", function()
+          naive.net.udp({ port = 0 }, { on_close = function(e) naive.notify("Datagrams. " .. e) end })
+        end)
     "#
         .replace("PORT", &port),
     )
@@ -89,7 +92,7 @@ fn simulations_never_start_providers_processes_or_connections() {
     let output = run(&["--config", "config.lua", "keys", "X"]);
     assert!(output.contains("Processes are disabled"), "{output}");
     assert!(!dir.path().join("leaked").exists());
-    for (key, kind) in [("Y", "Request."), ("Z", "Socket.")] {
+    for (key, kind) in [("Y", "Request."), ("Z", "Socket."), ("U", "Datagrams.")] {
         let output = run(&["--config", "config.lua", "keys", key]);
         let notice = format!("{kind} The network is disabled in previews");
         assert!(output.contains(&notice), "{output}");

@@ -259,6 +259,49 @@ click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
 
+-- A plugin can hand out work in any project without disturbing the user.
+local board = naive.headless.new({ width = 100, height = 24 })
+board:open("/work/project")
+board:feed("i")
+board:type("unfinished")
+board:lua([[
+  require("naive.checkouts").create = function(path, done) done({ cwd = path .. "-tree" }) end
+  results = {}
+  local tasks = { { "/work/api", "Fix the login" }, { "/work/web", "Update the logo" } }
+  local function launch(index)
+    local task = tasks[index]
+    if not task then return end
+    naive.sessions.create({
+      cwd = task[1], prompt = task[2], title = "Task " .. index, links = { ["board:task"] = tostring(index) },
+      background = true, prepare = index == 2,
+    }, function(session, reason)
+      results[index] = assert(session, reason).uuid
+      launch(index + 1)
+    end)
+  end
+  launch(1)
+]])
+board:type(" draft")
+board:lua([[
+  local sessions = naive.sessions.list()
+  assert(#sessions == 3 and sessions[1].active)
+  for index, cwd in ipairs({ "/work/api", "/work/web-tree" }) do
+    local session = sessions[index + 1]
+    assert(session.uuid == results[index] and session.cwd == cwd and not session.parent)
+    assert(session.title == "Task " .. index and session.links["board:task"] == tostring(index))
+    assert(naive.sessions.turns(session.id)[1].status == "working")
+  end
+  assert(sessions[3].root == "/work/web")
+  assert(naive.sessions.turns(sessions[3].id)[1].prompt == "Update the logo")
+  assert(naive.sessions.draft(1) == "unfinished draft")
+  for _, field in ipairs({ "consume", "detached" }) do
+    assert(not pcall(naive.sessions.create, { cwd = "/work/api", [field] = "x" }))
+  end
+]])
+-- Without background it takes focus and still sends the prompt.
+board:lua([[naive.sessions.create({ cwd = "/work/api", prompt = "Look at this" })]])
+assert(board:inspect().session == 4 and board:screen():find("Look at this", 1, true), board:screen())
+
 -- Open delegated sessions from their rows in the parent's transcript.
 local lead = naive.headless.new({ width = 160, height = 30 })
 lead:open("/work/project")
@@ -870,6 +913,20 @@ assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
 -- The divider is shared by both windows and joins splits on either side.
 views:feed("<leader>ws")
 assert(views:screen():find("─┤"), views:screen())
+
+-- Only the divider cells that touch the focused window use the active color.
+local function dividers(app)
+  local names, colors = { ["#6be5bb"] = "active", ["#3f4352"] = "idle" }, {}
+  for x, y, symbol, fg in app:cells() do
+    if symbol == "│" or symbol == "─" then colors[x .. "," .. y] = names[fg] or fg end
+  end
+  return colors
+end
+-- The lower left window has focus. Its top and right edges are active.
+local focus, marks = pane(views, "Prompt").bounds, dividers(views)
+local edge = focus[1] + focus[3]
+assert(marks[edge .. "," .. focus[2]] == "active", views:screen())
+assert(marks["0,8"] == "active" and marks[edge .. ",0"] == "idle", views:screen())
 views:feed("<C-l><leader>ws")
 assert(views:screen():find("─┼─"), views:screen())
 views:feed("<leader>wz")

@@ -82,6 +82,12 @@
 ---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: "draft"|"conversation"})
 ---@field hint fun(action: Naive.Mapping): string?
 
+---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
+---@class Naive.RuntimePath
+---@field add fun(path: string) Append an existing directory. Accepts an absolute path or one starting with `~/`. Backends only see directories added while init.lua runs.
+---@field list fun(): string[] Directories in search order. Bundled modules come after them and have no directory.
+---@field find fun(pattern: string): string[] Existing paths that match in every directory, in search order. `*` matches within one name, as in `doc/*.md`.
+
 ---@class Naive.Project
 ---@field name string
 ---@field path string
@@ -166,18 +172,18 @@
 
 ---@class Naive.CreateSession
 ---@field native_id? string Attach an unowned backend conversation to a new child, or to an independent session with cwd and backend.
----@field title? string Initial title for an inherited session or an attached conversation.
----@field links? table<string,string> Initial links for an inherited session or an attached conversation.
+---@field title? string Initial title.
+---@field links? table<string,string> Initial links.
 ---@field cwd? string Omit with parent to inherit its checkout, agent and options.
 ---@field parent? Naive.SessionId
 ---@field project? string
 ---@field backend? string
 ---@field options? table<string,string> Initial backend choices. They replace the inherited ones without cwd.
 ---@field prepare? boolean Let `naive.checkouts` choose the directory instead of sharing the parent's.
----@field detached? boolean Inherit from parent without becoming its child.
----@field background? boolean Keep focus when creating a child in an inherited checkout or attaching a conversation.
----@field prompt? string Send on creation in an inherited checkout.
----@field consume? string Clear this exact active parent draft on creation.
+---@field detached? boolean Inherit from parent without becoming its child. Not with cwd.
+---@field background? boolean Leave focus where it is.
+---@field prompt? string Send as the first message.
+---@field consume? string Clear this exact active parent draft on creation. Not with cwd.
 
 ---@class Naive.Sessions
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
@@ -191,7 +197,7 @@
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
 ---@field promote fun(id: Naive.SessionId) Remove the link to the parent.
----@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Without cwd or with native_id, done receives the new session or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
+---@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Calls done with the new session or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
 ---@field prepare fun(id: Naive.SessionId) Start the checkout source for a waiting session. Does nothing if already running or ready.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
@@ -416,7 +422,7 @@
 ---Set either `path` or `port`.
 ---@class Naive.Address
 ---@field host? string Name or IP. Defaults to 127.0.0.1.
----@field port? integer Zero lets the system choose when listening.
+---@field port? integer Zero lets the system choose when listening or opening a UDP socket.
 ---@field path? string Absolute path of a Unix socket.
 
 ---@class Naive.SocketHandlers
@@ -465,10 +471,24 @@
 ---@field id integer
 ---@field cancel fun(self: Naive.HttpRequest) Stop it. `done` still runs, with an error.
 
+---@class Naive.UdpOptions
+---@field on_open? fun(address: Naive.Address) Ready, with the port that the system chose.
+---@field on_message? fun(data: string, from: Naive.Address) One whole datagram and who sent it.
+---@field on_error? fun(reason: string) A datagram could not be sent or received. The socket stays open.
+---@field on_close? fun(reason?: string)
+---@field broadcast? boolean Allow sending to a broadcast address.
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.Datagrams
+---@field id integer
+---@field send fun(self: Naive.Datagrams, data: string, to: Naive.Address) Queue one datagram, even before it opens.
+---@field close fun(self: Naive.Datagrams) Send what is queued, then close.
+
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
 ---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
 ---@field request fun(url: string, opts?: Naive.RequestOptions, done?: fun(response: Naive.Response)): Naive.Response|Naive.HttpRequest Wait for the response, or return at once with `done`.
+---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string
@@ -600,6 +620,7 @@
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
+---@field runtimepath Naive.RuntimePath
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
 ---@field resources Naive.Resources

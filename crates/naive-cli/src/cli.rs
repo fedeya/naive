@@ -190,6 +190,8 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
             writeln!(out, "[ok] Config · {}", path.display())?;
         }
     }
+    let lua_error = |e: mlua::Error| io::Error::other(e.to_string());
+    let mut replaced = config.runtime.replacements().map_err(lua_error)?;
     for name in config.backends.names() {
         let backend = config.backends.get(name).expect("registered backend");
         let program = backend
@@ -198,6 +200,24 @@ fn doctor(source: Source, out: &mut impl Write) -> io::Result<()> {
         match program {
             Some(program) => check_program(out, &format!("Backend {name}"), &program)?,
             None => writeln!(out, "[ok] Backend {name} · Lua only")?,
+        }
+        for (module, file) in backend.replacements().map_err(lua_error)? {
+            // The UI and the workers share some modules.
+            replaced
+                .entry(module)
+                .and_modify(|shared| shared.used |= file.used)
+                .or_insert(file);
+        }
+    }
+    for (module, file) in replaced {
+        let path = file.path.display();
+        if file.used {
+            writeln!(out, "[warn] Module {module} · replaced by {path}")?;
+        } else {
+            writeln!(
+                out,
+                "[warn] Module {module} · already loaded before init.lua added {path}"
+            )?;
         }
     }
     let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());

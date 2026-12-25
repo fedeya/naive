@@ -3,15 +3,16 @@ use std::{fmt, path::PathBuf, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetAddress {
-    Tcp(String, u16),
+    /// A host name or IP with a port.
+    Inet(String, u16),
     Unix(PathBuf),
 }
 
 impl fmt::Display for NetAddress {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::Tcp(host, port) if host.contains(':') => write!(f, "[{host}]:{port}"),
-            Self::Tcp(host, port) => write!(f, "{host}:{port}"),
+            Self::Inet(host, port) if host.contains(':') => write!(f, "[{host}]:{port}"),
+            Self::Inet(host, port) => write!(f, "{host}:{port}"),
             Self::Unix(path) => write!(f, "{}", path.display()),
         }
     }
@@ -60,14 +61,27 @@ pub struct HttpResult {
     pub error: Option<String>,
 }
 
+/// A UDP socket has no connection. Each datagram names its peer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UdpSpec {
+    pub host: String,
+    pub port: u16,
+    /// Allow sending to a broadcast address.
+    pub broadcast: bool,
+    pub keep_alive: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum NetRequest {
     Http(u64, HttpSpec),
     Connect(u64, NetSpec),
     Listen(u64, NetSpec),
+    Bind(u64, UdpSpec),
     /// An accepted connection reads nothing until its handlers exist.
     Read(u64),
     Write(u64, Vec<u8>),
+    /// One datagram from a UDP socket to a host and port.
+    Send(u64, (String, u16), Vec<u8>),
     /// Send what is queued first. Cancels an HTTP request.
     Close(u64),
 }
@@ -79,6 +93,10 @@ pub enum NetEvent {
     /// The ID of a new connection to this listener.
     Accepted(u64),
     Data(Vec<u8>),
+    /// One whole datagram, with the IP and port that sent it.
+    Datagram(Vec<u8>, String, u16),
+    /// A datagram could not be sent or received. The socket stays open.
+    Failed(String),
     /// The other side sends nothing more. It may still read.
     Ended,
     /// The start of a streamed HTTP response.

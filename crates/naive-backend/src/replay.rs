@@ -15,6 +15,7 @@ impl Default for Protocol {
             name: "codex".into(),
             module: "naive.backends.codex".into(),
             path: String::new(),
+            dirs: Vec::new(),
         })
         .unwrap();
         assert!(!conn.ready());
@@ -707,6 +708,7 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
             name: "example".into(),
             module: "example".into(),
             path: dir.path().join("?.lua").to_str().unwrap().into(),
+            dirs: Vec::new(),
         })
         .unwrap(),
     );

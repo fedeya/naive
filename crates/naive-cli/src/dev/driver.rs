@@ -123,7 +123,9 @@ impl Preview {
             for request in self.runtime.net_requests() {
                 let reason = Some("The network is disabled in previews".to_owned());
                 match request {
-                    NetRequest::Connect(id, _) | NetRequest::Listen(id, _) => {
+                    NetRequest::Connect(id, _)
+                    | NetRequest::Listen(id, _)
+                    | NetRequest::Bind(id, _) => {
                         queue.push_back(Msg::Net(id, NetEvent::Closed(reason)));
                     }
                     NetRequest::Http(id, _) => {

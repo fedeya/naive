@@ -270,6 +270,12 @@ local function check_handlers(handlers, names)
   return handlers
 end
 
+---@param address Naive.Address
+local function check_port(address)
+  assert(math.type(address.port) == "integer" and address.port >= 0 and address.port <= 65535,
+    "expected a port between 0 and 65535")
+end
+
 ---@param action "connect"|"listen"
 local function open_socket(action, address, handlers)
   assert(type(address) == "table" and (address.path == nil) ~= (address.port == nil),
@@ -277,8 +283,7 @@ local function open_socket(action, address, handlers)
   if address.path then
     assert(type(address.path) == "string" and address.path:sub(1, 1) == "/", "expected an absolute socket path")
   else
-    assert(math.type(address.port) == "integer" and address.port >= 0 and address.port <= 65535,
-      "expected a port between 0 and 65535")
+    check_port(address)
   end
   opened_sockets = opened_sockets + 1
   local socket = setmetatable({ id = opened_sockets, listening = action == "listen" or nil }, Socket)
@@ -362,6 +367,37 @@ local function respond(id, entry, kind, value)
     sockets[id], entry.request.finished = nil, true
     return entry.done(value)
   end
+end
+
+-- A UDP socket has no connection, so each datagram names where it goes.
+local Datagrams = { close = Socket.close }
+Datagrams.__index = Datagrams
+---@param self Naive.Datagrams
+---@param data string
+---@param to Naive.Address
+function Datagrams.send(self, data, to)
+  assert(type(data) == "string", "expected data to send")
+  assert(type(to) == "table" and to.path == nil, "expected an address with a port")
+  check_port(to)
+  if self.closed then return end
+  net({ id = self.id, action = "send", data = data, host = to.host or "127.0.0.1", port = to.port })
+end
+
+---@param address Naive.Address
+---@param handlers Naive.UdpOptions
+---@return Naive.Datagrams
+function naive.net.udp(address, handlers)
+  check_handlers(handlers, { on_open = true, on_message = true, on_error = true, on_close = true })
+  assert(type(address) == "table" and address.path == nil, "expected an address with a port")
+  check_port(address)
+  opened_sockets = opened_sockets + 1
+  local socket = setmetatable({ id = opened_sockets }, Datagrams)
+  net({
+    id = socket.id, action = "udp", host = address.host or "127.0.0.1", port = address.port,
+    broadcast = handlers.broadcast == true, keep_alive = handlers.keep_alive == true,
+  })
+  naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
+  return socket
 end
 
 local function accept(listener, id)
@@ -476,7 +512,7 @@ function hooks.restart(data)
   local payload = naive.resources._unpack(data)
   if payload and hooks.restart_data then hooks.restart_data(payload) end
 end
-function hooks.net(id, kind, value)
+function hooks.net(id, kind, value, peer)
   local entry = sockets[id]
   if kind == "close" then sockets[id] = nil end
   if not entry then return end
@@ -494,7 +530,7 @@ function hooks.net(id, kind, value)
     return socket:close()
   end
   local handler = handlers["on_" .. kind]
-  if handler then return handler(value) end
+  if handler then return handler(value, peer) end
 end
 
 -- Keep the synchronous layout policy separate from asynchronous observers.
@@ -756,21 +792,18 @@ function naive.sessions.create(opts, done)
       prepare = opts.prepare, detached = opts.detached,
     })
   end
+  assert(not (opts.consume or opts.detached), "consume and detached require an inherited directory")
   if opts.native_id then
     assert(type(opts.native_id) == "string" and opts.backend, "expected a conversation ID and its backend")
-    assert(not (parent or opts.prompt or opts.consume or opts.options or opts.prepare or opts.detached),
+    assert(not (parent or opts.prompt or opts.options or opts.prepare),
       "an existing conversation only takes a title, links, project and background")
-    return request("open", {
-      path = opts.cwd, native_id = opts.native_id, backend = opts.backend, project = opts.project,
-      title = opts.title, links = opts.links, background = opts.background, done = done,
-    })
   end
-  assert(not done, "a creation callback requires an inherited directory")
-  assert(not opts.detached, "a detached session requires an inherited directory")
-  assert(not (opts.prompt or opts.consume or opts.background or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", {
-    path = opts.cwd, create = true, parent = parent, project = opts.project,
-    backend = opts.backend, prepare = opts.prepare, options = opts.options or {},
+    path = opts.cwd, create = true, parent = parent, project = opts.project, native_id = opts.native_id,
+    backend = opts.backend, prepare = opts.prepare, options = opts.options, title = opts.title,
+    links = opts.links, prompt = opts.prompt, background = opts.background, done = done,
+    -- Typing while the path resolves cancels an empty session, but not work.
+    launch = (opts.native_id or opts.prompt or opts.background or done) and true or false,
   })
 end
 

@@ -1,8 +1,9 @@
 local ui = naive.ui
 
 -- A child divider ends one cell before the divider it meets. Two ends
--- pointing at the same cell make a four-way intersection.
-return function(rects)
+-- pointing at the same cell make a four-way intersection. The cells that
+-- touch the focused window, corners included, use the active highlight.
+return function(rects, focused)
   local joins = {}
   local function join(x, y, glyph)
     local row = joins[y] or {}
@@ -18,16 +19,29 @@ return function(rects)
       join(r.x + r.width, r.y, "┤")
     end
   end
+  local function highlight(x, y)
+    local f = focused
+    local active = f and x >= f.x - 1 and x <= f.x + f.width
+      and y >= f.y - 1 and y <= f.y + f.height
+    return active and "window.separator.active" or "window.separator"
+  end
 
   local result = {}
   for i, r in ipairs(rects) do
     local lines = {}
     for y = r.y, r.y + r.height - 1 do
-      local row, chars = joins[y] or {}, {}
+      local row, spans, chars, current = joins[y] or {}, {}, {}, nil
       for x = r.x, r.x + r.width - 1 do
+        local group = highlight(x, y)
+        if current and group ~= current then
+          spans[#spans + 1] = ui.span(table.concat(chars), current)
+          chars = {}
+        end
+        current = group
         chars[#chars + 1] = row[x] or (r.width == 1 and "│" or "─")
       end
-      lines[#lines + 1] = { ui.span(table.concat(chars), "window.separator") }
+      spans[#spans + 1] = ui.span(table.concat(chars), current)
+      lines[#lines + 1] = spans
     end
     result[i] = lines
   end
