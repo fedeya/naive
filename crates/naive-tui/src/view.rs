@@ -110,51 +110,13 @@ fn draw_dialog(
     // Lua can fail to draw the dialog, which closes it.
     let float = app.float()?;
     dim_background(palette, frame.buffer_mut(), area, appearance.inactive_dim);
-    Some(crate::float::draw(frame, float, &view, editors, palette))
-}
-
-/// Paint above the finished frame without adding a focus target or resizing a PTY.
-pub(super) fn key_preview(
-    frame: &mut Frame,
-    app: &App,
-    workspace: &impl Workspace,
-    prefix: &str,
-    global: bool,
-) -> Option<Rect> {
-    let area = frame.area();
-    if area.width < 24 || area.height < 7 {
-        return None;
-    }
-    let palette = &Palette(workspace.theme());
-    let view = workspace.key_preview(app, prefix, global, area.width - 4, area.height - 4)?;
-    let rows: Vec<_> = view.lines.iter().map(|row| palette.line(row)).collect();
-    let title = Line::from(format!(" {} ", view.title))
-        .fg(palette.fg("info"))
-        .bold();
-    let width = rows
-        .iter()
-        .map(Line::width)
-        .max()
-        .unwrap_or(0)
-        .max(title.width())
-        .saturating_add(4)
-        .min(area.width.into()) as u16;
-    let height = (rows.len() + 2).min(usize::from(area.height - 1)) as u16;
-    let rect = Rect::new(
-        area.right() - width,
-        area.bottom() - height - 1,
-        width,
-        height,
-    );
-    let block = Block::bordered()
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .border_style(palette.fg("line"))
-        .bg(palette.bg("panel"))
-        .title(title);
-    frame.render_widget(ratatui::widgets::Clear, rect);
-    frame.render_widget(block, rect);
-    frame.render_widget(Paragraph::new(rows), rect.inner(Margin::new(2, 1)));
-    Some(rect)
+    Some(crate::float::draw(
+        frame,
+        Some(float),
+        &view,
+        editors,
+        palette,
+    ))
 }
 
 fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
@@ -312,8 +274,7 @@ fn styled_text(
     text: &naive_ui::StyledText,
 ) {
     if let Some(delay) = text.redraw_after {
-        let next = tokio::time::Instant::now() + delay;
-        hits.redraw_at = Some(hits.redraw_at.map_or(next, |old| old.min(next)));
+        hits.redraw_after(delay);
     }
     let mut index = 0;
     for (line, row) in text.lines.iter().zip(area.rows()) {
@@ -881,6 +842,17 @@ pub(super) mod tests {
             runtime,
             &mut Default::default(),
         )
+    }
+
+    fn passive_text(runtime: &Runtime, app: &mut App) -> String {
+        let (views, _) = runtime.passive_floats(app, 90, 24, None);
+        let mut text = String::new();
+        for (_, node) in views.into_iter().flat_map(|v| v.views) {
+            if let naive_ui::FloatNode::Text { lines, .. } = node {
+                text.extend(lines.into_iter().flat_map(|l| l.spans).map(|s| s.text));
+            }
+        }
+        text
     }
 
     /// A picker with this many items, opened by a Lua callback.
@@ -1532,7 +1504,22 @@ pub(super) mod tests {
                 term.draw(|frame| {
                     hits = draw(frame, &mut app, Appearance::default(), &mut config.runtime);
                     if !prefix.is_empty() {
-                        hits.overlay = key_preview(frame, &app, &config.runtime, prefix, false);
+                        let (views, _) = config.runtime.passive_floats(
+                            &mut app,
+                            width,
+                            height,
+                            Some((prefix, false)),
+                        );
+                        for view in views {
+                            let layer = crate::float::draw(
+                                frame,
+                                None,
+                                &view,
+                                &mut Editors::default(),
+                                &Palette(config.runtime.theme()),
+                            );
+                            hits.passive.push(layer.area);
+                        }
                     }
                 })
                 .unwrap();
@@ -1553,7 +1540,7 @@ pub(super) mod tests {
             let (base, _) = screen("");
             let (preview, text) = screen(" ");
             assert_eq!(preview.panels, base.panels);
-            assert_eq!(preview.overlay.unwrap().bottom(), height - 1);
+            assert_eq!(preview.passive[0].bottom(), height - 1);
             match width {
                 110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
                 54 => assert!(
@@ -1696,7 +1683,7 @@ pub(super) mod tests {
             &hits,
             click,
         );
-        assert_eq!(app.notice(), Some("chose Item 40"));
+        assert!(passive_text(&runtime, &mut app).contains("chose Item 40"));
         assert!(app.float().is_none());
     }
 
@@ -1739,7 +1726,7 @@ pub(super) mod tests {
         send(&mut app, "ddp");
         assert_eq!(app.float().unwrap().text, "🍊test🍊test");
         send(&mut app, "ddggjj\r");
-        assert_eq!(app.notice(), Some("chose Item 3"));
+        assert!(passive_text(&runtime, &mut app).contains("chose Item 3"));
     }
 
     #[test]

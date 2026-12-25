@@ -74,7 +74,7 @@ fn pickers_set_options_for_one_session_and_the_next_prompt_uses_them() {
     assert_eq!(app.backend(first), "codex");
     let model = window_key(&config.keymap, " am");
     run(&mut rt, &mut app, model.clone());
-    assert!(app.float().is_none() && app.notice().unwrap().contains("not listed"));
+    assert!(app.float().is_none() && notification(&rt).unwrap().contains("not listed"));
 
     rt.update(&mut app, Msg::BackendOptions("codex".into(), catalog()));
     // The large model has no "high" level, so its own default applies.
@@ -334,7 +334,12 @@ fn agent_selection_is_locked_during_a_turn() {
     };
     rt.update(&mut app, Msg::Agent(event));
     run(&mut rt, &mut app, agent);
-    assert!(app.float().is_none() && app.notice().unwrap().contains("Wait for the current turn"));
+    assert!(
+        app.float().is_none()
+            && notification(&rt)
+                .unwrap()
+                .contains("Wait for the current turn")
+    );
     app.dispatch(Command::SetBackend {
         remember: true,
         session,

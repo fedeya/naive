@@ -110,7 +110,7 @@ fn a_plugin_can_write_at_start_and_again_after_a_reply() {
         ]
     );
     runtime.update(&mut app, exit(*id, "finished", None));
-    assert_eq!(app.notice(), Some("finished"));
+    assert_eq!(notification(&runtime).as_deref(), Some("finished"));
 }
 
 #[test]
@@ -145,7 +145,10 @@ fn process_failures_are_reported_without_closing_the_dialog_in_use() {
         &mut app,
         exit(started[0].0, "", Some("missing · not found")),
     );
-    assert_eq!(app.notice(), Some("missing · not found"));
+    assert_eq!(
+        notification(&runtime).as_deref(),
+        Some("missing · not found")
+    );
     runtime.update(&mut app, exit(started[1].0, "", None));
     assert!(app.notice().unwrap().contains("bad callback"));
     assert!(app.float().is_some());
@@ -249,12 +252,12 @@ fn sequential_actions_resume_with_fresh_state_after_sleep_and_process_exit() {
     assert_eq!(second[0].1.argv, ["second", "argument"]);
     assert_eq!(second[0].1.cwd.as_deref(), Some(Path::new("/different")));
     runtime.update(&mut app, exit(second[0].0, "", Some("timed out")));
-    assert_eq!(app.notice(), Some("timed out"));
+    assert_eq!(notification(&runtime).as_deref(), Some("timed out"));
     let Some(Binding::Callback(id)) = app.keymap.control('e') else {
         panic!("missing shortcut after resume")
     };
     run(&mut runtime, &mut app, Command::Callback(id));
-    assert_eq!(app.notice(), Some("argument"));
+    assert_eq!(notification(&runtime).as_deref(), Some("argument"));
 }
 
 #[test]
@@ -275,7 +278,7 @@ fn concurrent_processes_return_in_input_order() {
     runtime.update(&mut app, exit(jobs[1].0, "b", None));
     assert!(app.notice().is_none());
     runtime.update(&mut app, exit(jobs[0].0, "a", None));
-    assert_eq!(app.notice(), Some("ab"));
+    assert_eq!(notification(&runtime).as_deref(), Some("ab"));
 }
 
 #[test]
@@ -297,9 +300,9 @@ fn racing_processes_kills_the_loser_and_ignores_its_exit() {
         runtime.process_requests(),
         [ProcessRequest::Kill(jobs[0].0)]
     );
-    assert_eq!(app.notice(), Some("winner"));
+    assert_eq!(notification(&runtime).as_deref(), Some("winner"));
     runtime.update(&mut app, exit(jobs[0].0, "late", None));
-    assert_eq!(app.notice(), Some("winner"));
+    assert_eq!(notification(&runtime).as_deref(), Some("winner"));
 }
 
 #[test]
@@ -339,7 +342,7 @@ fn discovery_and_history_can_be_awaited_from_an_action() {
     run(&mut runtime, &mut app, key);
     discovered(&mut runtime, &mut app, 1, "/frequent\n", &[]);
     discovered(&mut runtime, &mut app, 2, "", &["/root"]);
-    assert_eq!(app.notice(), Some("/frequent/root"));
+    assert_eq!(notification(&runtime).as_deref(), Some("/frequent/root"));
 }
 
 #[test]
@@ -363,7 +366,7 @@ fn process_completion_can_install_a_shortcut() {
         panic!("missing shortcut")
     };
     run(&mut runtime, &mut app, Command::Callback(id));
-    assert_eq!(app.notice(), Some("Loaded"));
+    assert_eq!(notification(&runtime).as_deref(), Some("Loaded"));
 }
 
 #[test]

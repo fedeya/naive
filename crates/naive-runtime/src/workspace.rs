@@ -8,8 +8,8 @@ use naive_client::{
     Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
 };
 use naive_ui::{
-    Activity, Bounds, Extent, FloatView, InputView, Node, Overlay, Pane, Span, TextFormat,
-    ToolBody, View, Workspace,
+    Activity, Bounds, Extent, FloatView, InputView, Node, Pane, Span, TextFormat, ToolBody, View,
+    Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -398,19 +398,8 @@ impl Scene {
     }
 }
 
-fn key_preview(
-    runtime: &Runtime,
-    app: &App,
-    prefix: &str,
-    global: bool,
-    width: u16,
-    height: u16,
-) -> Result<Option<Overlay>> {
+fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Result<Table> {
     let lua = &runtime.lua;
-    let ui = lua.globals().get::<Table>("naive")?.get::<Table>("ui")?;
-    let Some(render) = ui.get::<Option<Function>>("key_preview")? else {
-        return Ok(None);
-    };
     let matches = lua.create_table()?;
     for (keys, desc) in app.keymap.continuations(prefix, global) {
         let entry = lua.create_table()?;
@@ -424,19 +413,7 @@ fn key_preview(
     ctx.set("visual", app.visual_selection())?;
     ctx.set("matches", matches)?;
     runtime.modal.preview(&ctx)?;
-    ctx.set("width", width)?;
-    ctx.set("height", height)?;
-    let Some(view) = render.call::<Option<Table>>(ctx)? else {
-        return Ok(None);
-    };
-    let lines = list::lines(view.get("lines")?, height)?;
-    Ok((!lines.is_empty()).then_some(Overlay {
-        title: view
-            .get::<Option<String>>("title")?
-            .unwrap_or_default()
-            .replace(char::is_control, " "),
-        lines,
-    }))
+    Ok(ctx)
 }
 
 impl Workspace for Runtime {
@@ -598,24 +575,49 @@ impl Workspace for Runtime {
             })
     }
 
-    fn key_preview(
+    fn passive_floats(
         &self,
-        app: &App,
-        prefix: &str,
-        global: bool,
+        app: &mut App,
         width: u16,
         height: u16,
-    ) -> Option<Overlay> {
-        key_preview(self, app, prefix, global, width, height).unwrap_or_else(|error| {
-            Some(Overlay {
-                title: "Lua".into(),
-                lines: vec![vec![Span {
-                    text: error.to_string().replace(char::is_control, " "),
-                    style: "warning".into(),
-                    ..Default::default()
-                }]],
-            })
-        })
+        prefix: Option<(&str, bool)>,
+    ) -> (Vec<FloatView>, Option<std::time::Duration>) {
+        let mut views = Vec::new();
+        let mut delay: Option<u32> = None;
+        let mut failure = None;
+        let result = lend(&self.lua, &self.lent, app, || {
+            let ctx = self.lua.create_table()?;
+            ctx.set("width", width)?;
+            ctx.set("height", height)?;
+            ctx.set("elapsed_ms", self.started.elapsed().as_millis() as u64)?;
+            ctx.set("dialog", app.float().is_some())?;
+            if let Some((prefix, global)) = prefix {
+                let keys = key_context(self, app, prefix, global)?;
+                keys.set("width", width)?;
+                keys.set("height", height)?;
+                ctx.set("keys", keys)?;
+            }
+            let renderers: Vec<Function> = self.lent.get("passive")?;
+            for render in renderers {
+                match crate::float::passive(render, &ctx, width, height) {
+                    Ok((view, ms)) => {
+                        views.extend(view);
+                        if let Some(ms) = ms {
+                            delay = Some(delay.map_or(ms, |old| old.min(ms)));
+                        }
+                    }
+                    Err(error) => failure = Some(error),
+                }
+            }
+            Ok(())
+        });
+        if let Some(error) = result.err().or(failure) {
+            app.notify(format!("Lua · {error}"));
+        }
+        (
+            views,
+            delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into())),
+        )
     }
 
     fn compose_with_titles(

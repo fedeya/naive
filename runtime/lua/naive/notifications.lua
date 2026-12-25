@@ -1,0 +1,127 @@
+local ui = require("naive.ui")
+local active, slots = {}, {}
+local limit = 3
+local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local marks = {
+  info = ui.span(" • ", "info"),
+  success = ui.span(" ✓ ", "accent"),
+  error = ui.span(" ! ", "warning", true),
+}
+
+local Toast = {}
+Toast.__index = Toast
+
+local function remove(self)
+  for i, toast in ipairs(active) do
+    if toast == self then table.remove(active, i) return end
+  end
+end
+
+function Toast:close()
+  if self.closed then return end
+  self.closed = true
+  self.expire = nil
+  remove(self)
+  if #slots > #active then table.remove(slots)() end
+end
+
+local function render(ctx, index)
+  if ctx.dialog or ctx.keys or ctx.width < 24 or ctx.height < 7 then return end
+  local toast = active[index]
+  if not toast then return end
+  local function rows(item) return math.max(1, ui.cells(item.height, ctx.height)) end
+  local y = 1
+  for i = 1, index - 1 do y = y + rows(active[i]) + 1 end
+  local height = math.min(rows(toast), ctx.height - y - 2)
+  if height < 1 then return end
+  local width = math.min(math.max(1, ui.cells(toast.width, ctx.width)), ctx.width - 6)
+  local content = toast.content
+  if type(content) == "string" then
+    width = math.min(width, 48)
+    local line = content:gsub("%c", " ")
+    content = height > 1 and ui.text(line, { wrap = true }) or ui.text(naive.str.truncate(line, width))
+  end
+  local mark, delay = marks[toast.kind], nil
+  if toast.kind == "loading" then
+    local frame = frames[1 + (ctx.elapsed_ms // 90) % #frames]
+    mark = ui.span(" " .. frame .. " ", "info")
+    delay = 90 - ctx.elapsed_ms % 90
+  end
+  -- Start the lifetime on first display, even if a dialog covered the notification.
+  if toast.duration > 0 and not toast.expire then
+    local function expire()
+      if toast.expire == expire then toast:close() end
+    end
+    toast.expire = expire
+    naive.defer(toast.duration, expire)
+  end
+  return {
+    anchor = "top-right", x = 1, y = y, width = width + 4, height = height,
+    view = ui.row { ui.text({ { mark } }, { width = 3 }), content, ui.text("", { width = 1 }) },
+  }, delay
+end
+
+function Toast:update(content, opts)
+  if self.closed then return end
+  opts = opts or {}
+  local kind = opts.kind or "info"
+  assert(marks[kind] or kind == "loading", "Unknown toast kind")
+  local duration = opts.duration or (kind == "loading" and 0 or 3500)
+  assert(math.type(duration) == "integer" and duration >= 0 and duration <= 0xffffffff, "Invalid toast duration")
+  assert(type(content) == "string" or (type(content) == "table" and content.kind),
+    "Expected text or a UI node")
+  local width, height
+  if type(content) == "string" then
+    local cells = naive.str.width(content)
+    width = math.max(1, math.min(48, cells))
+    height = kind == "error" and cells > width and 3 or 1
+  else
+    width, height = content.width or 32, content.height or 1
+    -- The row already reserves the requested size. Avoid applying fractions twice.
+    local body = {}
+    for key, value in pairs(content) do
+      if key ~= "width" and key ~= "height" then body[key] = value end
+    end
+    content = body
+  end
+  width, height = opts.width or width, opts.height or height
+  assert(width > 0 and height > 0, "Invalid toast size")
+  ui.cells(width, 1)
+  ui.cells(height, 1)
+  naive.after_action(function()
+    if self.closed then return end
+    self.kind, self.content = kind, content
+    self.width, self.height = width, height
+    self.duration, self.expire = duration, nil
+    remove(self)
+    table.insert(active, 1, self)
+    if #slots < math.min(limit, #active) then
+      local index = #slots + 1
+      slots[index] = ui.float {
+        focusable = false,
+        render = function(ctx) return render(ctx, index) end,
+      }
+    end
+  end)
+end
+
+function naive.notify(content, opts)
+  local toast = setmetatable({}, Toast)
+  toast:update(content, opts)
+  return toast
+end
+
+naive.group("notifications", { clear = true }):on("session.finish", function(event)
+  if event.outcome ~= "completed" then return end
+  local session = event.session
+  local message = "Agent finished"
+  if not session.active then
+    message = message .. " · " .. (session.title or session.project or ("Session " .. session.id))
+  end
+  naive.notify(message, { kind = "success" })
+end, { desc = "Show completed agent turns" })
+
+return {
+  render = render,
+  latest = function() return active[1] and active[1].content end,
+}

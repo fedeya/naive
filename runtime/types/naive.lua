@@ -171,7 +171,7 @@
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string) Choose who answers the next prompt between turns.
----@field load_older fun(id: Naive.SessionId, limit: integer): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
+---@field load_older fun(id: Naive.SessionId, limit: integer, done?: fun(changed: boolean, more: boolean)): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
 ---@field focus fun(id: Naive.SessionId)
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
@@ -416,7 +416,7 @@
 ---@field on_restart fun(callback: fun(data: string)): function? Handle data passed across a restart.
 ---@field restart fun(opts?: {force?: boolean, data?: string}) Restart the workspace. Force ends active turns, programs and terminals.
 ---@field quit fun() Leave the workspace as with the normal quit key.
----@field notify fun(message: string)
+---@field notify fun(content: string|Naive.Node, opts?: Naive.NotificationOptions): Naive.Notification? Replaceable notification provider.
 ---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 

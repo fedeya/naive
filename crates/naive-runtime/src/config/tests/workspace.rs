@@ -59,7 +59,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
         Bounds {
             x: 0,
             y: 0,
-            width: 35,
+            width: 30,
             height: 23
         }
     );
@@ -119,7 +119,7 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
         Some(ItemId::Integer(1))
     );
     run(&mut runtime, &mut app, Command::Activate(one, Some(key)));
-    assert_eq!(app.notice(), Some("one string"));
+    assert_eq!(notification(&runtime).as_deref(), Some("one string"));
 }
 
 #[test]
@@ -599,7 +599,7 @@ fn lua_can_inspect_the_focused_window_and_reject_too_small_a_split() {
     assert_eq!(panes.len(), 1);
     assert_eq!(panes[0].id, id);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
-    assert_eq!(app.notice().unwrap(), id.get().to_string());
+    assert_eq!(notification(&rt).unwrap(), id.get().to_string());
 }
 
 #[test]
@@ -1190,4 +1190,57 @@ fn shell_first_respects_saved_drafts_and_side_chats() {
         Effect::Connect(_)
     ));
     assert_eq!(app.mode(), Mode::Insert);
+}
+
+#[test]
+fn passive_views_fit_the_screen_without_opening_an_editor() {
+    let mut config = parse(
+        r#"
+        local ui = naive.ui
+        close_hint = ui.float { focusable = false, render = function(ctx)
+          assert(ctx.width == 40 and ctx.height == 10 and ctx.elapsed_ms >= 0)
+          assert(#naive.sessions.list() == 1)
+          return { x = 50, y = 20, width = 8, height = 1, view = ui.text("Hint") }, 42
+        end }
+    "#,
+    )
+    .unwrap();
+    let mut app = App::default();
+    let runtime = &mut config.runtime;
+    app.open("/work".into());
+    let (views, delay) = runtime.passive_floats(&mut app, 40, 10, None);
+    assert_eq!(
+        views[0].bounds,
+        Bounds {
+            x: 32,
+            y: 9,
+            width: 8,
+            height: 1
+        }
+    );
+    assert_eq!(delay, Some(std::time::Duration::from_millis(42)));
+    runtime
+        .lua
+        .load(
+            r#"
+        naive.ui.float { focusable = false, width = 8, height = 1, view = naive.ui.field {} }
+        naive.ui.float { focusable = false, anchor = "bottom-right", x = 2, y = 1,
+          width = 12, height = 1, view = naive.ui.text("Visible") }
+    "#,
+        )
+        .exec()
+        .unwrap();
+    let (views, _) = runtime.passive_floats(&mut app, 40, 10, None);
+    assert_eq!(views.len(), 2);
+    assert_eq!((views[1].bounds.x, views[1].bounds.y), (26, 8));
+    runtime
+        .lua
+        .load("close_hint(); close_hint()")
+        .exec()
+        .unwrap();
+    let (views, delay) = runtime.passive_floats(&mut app, 40, 10, None);
+    assert_eq!(views.len(), 1);
+    assert_eq!(delay, None);
+    assert!(app.notice().unwrap().contains("input fields"));
+    assert!(app.float().is_none());
 }

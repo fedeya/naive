@@ -312,7 +312,7 @@ fn the_revision_advances_only_with_the_conversation() {
     let mut runtime = config.runtime;
     let mut read = |app: &mut App| {
         run(&mut runtime, app, key.clone());
-        app.notice().unwrap().to_owned()
+        notification(&runtime).unwrap()
     };
     let first = read(&mut app);
     assert!(first.ends_with("|1reply"), "{first}");
@@ -355,7 +355,10 @@ fn turns_leave_out_tool_output_unless_requested() {
     let (_, mut app, _) = restored(1);
     let mut runtime = config.runtime;
     run(&mut runtime, &mut app, key);
-    assert_eq!(app.notice(), Some("2|nil|a long output|hi"));
+    assert_eq!(
+        notification(&runtime).as_deref(),
+        Some("2|nil|a long output|hi")
+    );
 }
 
 fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
@@ -402,7 +405,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     assert!(update.persist);
     // The next session in the sidebar takes over.
     assert_eq!(loading(update.effect), 1);
-    assert_eq!(app.notice(), Some("Settled · task 2"));
+    assert_eq!(notification(&runtime).as_deref(), Some("Settled · task 2"));
     assert_eq!(active(&app), 1);
     let rows = sidebar(&mut runtime, &mut app);
     assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [4, 3, 1, 0]);
@@ -432,7 +435,7 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
 
     // The same key brings it back, and so does a prompt, but not a draft.
     run(&mut runtime, &mut app, settle.clone());
-    assert_eq!(app.notice(), Some("Reopened · task 2"));
+    assert_eq!(notification(&runtime).as_deref(), Some("Reopened · task 2"));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 2, 1]);
     run(&mut runtime, &mut app, settle);
     run(&mut runtime, &mut app, Command::Focus(second));
@@ -471,7 +474,7 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
     let update = runtime.update(&mut app, Msg::Command(enter));
     assert!(update.persist);
     assert_eq!(loading(update.effect), 1);
-    assert_eq!(app.notice(), Some("Deleted · task 2"));
+    assert_eq!(notification(&runtime).as_deref(), Some("Deleted · task 2"));
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1]);
     assert!(app.saved_state().sessions[1].deleted);
     // It leaves no trace, and there is still a way back.
@@ -490,7 +493,7 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
     };
     for action in [&settle, &delete] {
         run(&mut runtime, &mut app, action.clone());
-        assert!(app.notice().unwrap().contains("in progress"));
+        assert!(notification(&runtime).unwrap().contains("in progress"));
         assert!(app.float().is_none());
     }
     assert!(!app.delete(submission.run.session));
@@ -513,7 +516,10 @@ fn deleting_asks_first_and_keeps_the_other_ids() {
         runtime.compose(&mut app, 100, 24);
     }
     run(&mut runtime, &mut app, delete);
-    assert_eq!(app.notice(), Some("Open a session first"));
+    assert_eq!(
+        notification(&runtime).as_deref(),
+        Some("Open a session first")
+    );
 }
 
 #[test]
@@ -888,9 +894,15 @@ fn worktree() -> (Runtime, App) {
     state.sessions[0].project = Some("/work/project".into());
     let (mut app, first) = App::restore(state);
     // This fixture drives the GitHub timer and its process requests in order.
-    let mut runtime = parse("naive.g.statusline_git = false; naive.g.sounds = false")
-        .unwrap()
-        .runtime;
+    let mut runtime = parse(
+        r#"
+        naive.g.statusline_git = false
+        naive.g.sounds = false
+        naive.group("notifications"):clear()
+    "#,
+    )
+    .unwrap()
+    .runtime;
     run(&mut runtime, &mut app, first);
     history(&mut runtime, &mut app, 1, "hello", "hi");
     (runtime, app)
@@ -1108,7 +1120,7 @@ fn shared_checkout_requires_an_explicit_pr_command() {
     press(&mut runtime, &mut app, "<CR>");
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(finish_lookup(&mut runtime, &mut app, &open, "feature"));
-    assert_eq!(app.notice(), Some("#42 open"));
+    assert_eq!(notification(&runtime).as_deref(), Some("#42 open"));
     assert!(runtime.keep_alive());
     let other = open.replace("/42", "/43");
     assert!(!lookup(&mut runtime, &mut app, &other, "feature"));
@@ -1448,4 +1460,80 @@ fn a_cancelled_or_failed_listener_never_sends_and_restores_the_original_draft() 
         assert!(session.active_turn().is_none());
         assert_eq!(session.draft, "draft");
     }
+}
+
+#[test]
+fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
+    let (mut rt, mut app, _) = restored(2);
+    let caller = app.current().unwrap().id;
+    let target = app.sessions()[0].id;
+    let uuid = app.sessions()[0].uuid.to_string();
+    app.dispatch(Command::SetDraft {
+        session: caller,
+        text: "look up".into(),
+    });
+    assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
+    let args = serde_json::json!({"session_id":uuid,"all_projects":true,"offset":1,"limit":1});
+    let crate::ToolReply::History(read) = rt
+        .call_tool(&mut app, caller, "read_session", args)
+        .unwrap()
+    else {
+        panic!("expected a history request");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    let next = rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::History {
+            session: target,
+            conversation: conversation(1),
+            older: Some("page".into()),
+            result: Ok(vec![HistoricalTurn {
+                prompt: "recent".into(),
+                items: vec![],
+                outcome: Outcome::Completed,
+            }]),
+        }),
+    );
+    assert!(
+        matches!(next.effect,Effect::Agent(Action::LoadHistory {cursor:Some(c), ..}) if c == "page")
+    );
+    history(&mut rt, &mut app, 1, "old", "answer");
+    let reply = rx.try_recv().unwrap().unwrap();
+    assert_eq!(reply["turns"][0]["text"], "User: old\nAssistant: answer");
+    assert_eq!(app.current().unwrap().id, caller);
+    assert!(!reply.to_string().contains("a long output"));
+}
+
+#[test]
+fn pending_history_tools_expire_with_their_callers_turn() {
+    let (mut rt, mut app, _) = restored(2);
+    let caller = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session: caller,
+        text: "search".into(),
+    });
+    let Effect::Agent(Action::Submit(submit)) = app.dispatch(Command::Submit) else {
+        panic!()
+    };
+    let args = serde_json::json!({"query":"old prompt","all_projects":true});
+    let crate::ToolReply::History(read) = rt
+        .call_tool(&mut app, caller, "search_sessions", args)
+        .unwrap()
+    else {
+        panic!("expected a history request");
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: submit.run,
+            change: Change::Finished(Outcome::Interrupted),
+        }),
+    );
+    assert!(rx.try_recv().unwrap().is_err());
+    history(&mut rt, &mut app, 1, "old prompt", "late response");
 }

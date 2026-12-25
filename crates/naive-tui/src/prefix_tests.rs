@@ -97,7 +97,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
     prefix(&tx);
     assert_eq!(next(&mut tui, &mut app).await, None);
     tui.draw(&mut app, &mut runtime);
-    assert!(tui.hits.overlay.is_some());
+    assert!(tui.hits.prefix_visible);
     assert!(tui.pictures().borrow().terminal_keys);
     key(&tx, KeyCode::Char('s'));
     let open = next(&mut tui, &mut app).await.unwrap();
@@ -421,12 +421,20 @@ async fn insert_sequences_preserve_literal_input_and_use_vim_escape() {
         let cmd = next(&mut tui, &mut app).await.unwrap();
         runtime.update(&mut app, Msg::Command(cmd));
         assert_eq!(app.mode(), Mode::Insert);
+        tui.draw(&mut app, &mut runtime);
         if expected == "matched" {
-            assert_eq!(app.notice(), Some("matched"));
+            let screen: String = tui
+                .pictures()
+                .borrow()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(screen.contains("matched"));
         } else {
             assert_eq!(app.current().unwrap().draft, expected);
         }
-        tui.draw(&mut app, &mut runtime);
     }
     assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
     app.dispatch(Command::Normal);

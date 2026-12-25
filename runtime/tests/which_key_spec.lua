@@ -47,7 +47,9 @@ t.it("allows replacing and disabling the key preview", function(app)
     which_key = function(ctx)
       t.eq(40, ctx.width)
       t.eq(6, ctx.height)
-      return { title = "Custom", lines = { ctx.prefix .. ctx.matches[1].keys } }
+      return { width = 20, height = 3, view = naive.ui.frame {
+        title = "Custom", naive.ui.text(ctx.prefix .. ctx.matches[1].keys),
+      } }
     end,
   }
   t.eq({ title = "Custom", text = "[i" }, app:key_preview("[", false, 40, 6))

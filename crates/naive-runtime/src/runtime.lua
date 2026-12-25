@@ -6,6 +6,7 @@
 ---@field session? integer
 ---@field interrupt_index? integer
 ---@field title? fun(resource: Naive.TerminalResource): string?
+---@field passive function[]
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
@@ -26,7 +27,7 @@ local lent = ...
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
----@field commit? function
+---@field commit? function[]
 ---@field redraw? boolean
 ---@field edit? boolean
 ---@field release? string
@@ -40,12 +41,11 @@ local lent = ...
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
----@field notice? string
 ---@field value? unknown
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"commit"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"notice"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -86,9 +86,25 @@ naive.tools = require("naive.tools")
 naive.commands = require("naive.commands")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
----@param spec Naive.Float
+-- Each passive float has an independent lifetime. Dialogs still own the input field.
+lent.passive = {}
 function naive.ui.float(spec)
-  assert(type(spec) == "table" and type(spec.render) == "function", "ui.float needs a render function")
+  assert(type(spec) == "table", "ui.float needs a view or renderer")
+  local render = spec.render
+  if not render and spec.view then render = function() return spec end end
+  assert(type(render) == "function", "ui.float needs a view or renderer")
+  if spec.focusable == false then
+    assert(not (spec.keys or spec.on_change or spec.on_close or spec.text or spec.mode),
+      "Passive floats cannot own dialog input")
+    local function draw(ctx) return render(ctx) end
+    table.insert(lent.passive, draw)
+    return function()
+      for i, entry in ipairs(lent.passive) do
+        if entry == draw then table.remove(lent.passive, i) return end
+      end
+    end
+  end
+  if not spec.render then spec.render = render end
   request("float", spec)
 end
 function naive.ui.close()
@@ -214,7 +230,11 @@ function naive.windows.session()
 end
 
 -- Keep plugin state changes local until an action has returned successfully.
-function naive.after_action(callback) request("commit", callback) end
+function naive.after_action(callback)
+  if not pending then return callback() end
+  pending.commit = pending.commit or {}
+  table.insert(pending.commit, callback)
+end
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
 
@@ -334,11 +354,14 @@ end
 
 ---@param id Naive.SessionId
 ---@param limit integer
+---@param done? fun(changed: boolean, more: boolean)
 ---@return boolean changed
 ---@return boolean has_older
-function naive.sessions.load_older(id, limit)
+function naive.sessions.load_older(id, limit, done)
   assert(math.type(limit) == "integer" and limit > 0, "expected a positive page size")
-  return tasks.wait(function(done) request("load", { id = session_id(id), older = limit, done = done }) end)
+  local function load(resume) request("load", { id = session_id(id), older = limit, done = resume }) end
+  if done then return load(done) end
+  return tasks.wait(load)
 end
 
 ---@param id Naive.SessionId?
@@ -483,11 +506,6 @@ function naive.sessions.set_backend(name)
   error("Open a session first")
 end
 
----@param message string
-function naive.notify(message)
-  request("notice", tostring(message))
-end
-
 -- Run a plugin action before choosing a fallback UI. A failed action
 -- discards its requests. A successful one may already own the next view.
 function naive.try_action(callback)
@@ -509,13 +527,14 @@ end
 ---@param callback function
 ---@param requests Naive.Request[]?
 ---@param float Naive.Float?
+---@param tool boolean
 ---@param ... unknown
 ---@return Naive.Pending
-local function invoke(callback, requests, float, ...)
+local function invoke(callback, requests, float, tool, ...)
   pending, displayed, shown = {}, requests, float
-  -- Tools must produce their reply synchronously for the calling session.
+  -- Tools use explicit history callbacks. Never suspend a tool on arbitrary tasks.
   local ok, value
-  if callback == naive.tools.call then
+  if tool then
     ok, value = pcall(callback, ...)
   else
     ok, value = pcall(tasks._invoke, callback, ...)
@@ -531,7 +550,7 @@ local function invoke(callback, requests, float, ...)
     error(value, 0)
   end
   if result.edits then lent.resolve_keys(result.edits) end
-  if result.commit then result.commit() end
+  for _, commit in ipairs(result.commit or {}) do commit() end
   result.value = value
   return result
 end

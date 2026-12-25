@@ -29,3 +29,5 @@ naive.tools.register("list_links", {
     return { links = links }
   end,
 })
+
+require("naive.defaults.session_tools")

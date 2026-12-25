@@ -45,7 +45,7 @@ assert(ui:screen():find("Sessions"))
 ui:feed("<Esc>:lua naive.g.hide_sidebar = true<CR>")
 assert(not ui:screen():find("Sessions"))
 ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
-eventually(ui, function() return ui:inspect().notice == "split" end)
+eventually(ui, function() return ui:screen():find("• split", 1, true) end)
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
 -- Interrupt from the composer without losing the draft or touching another session.
@@ -138,7 +138,7 @@ local chat = naive.headless.new()
 chat:open("/work/project")
 chat:submit("Review the parser")
 chat:feed("<Esc><leader>ag")
-assert(chat:inspect().notice:find("Wait for the current turn"))
+assert(chat:screen():find("Wait for the current turn"))
 chat:notify("reply", { session = 1, text = "Check unicode 🍊" })
 chat:lua([[
   calls, submissions, switches = 0, 0, {}
@@ -223,12 +223,13 @@ assert(sounds:lua("=#played") == "1")
 sounds:notify("reply", { session = 1, text = "Done" })
 sounds:wait(20)
 assert(sounds:lua("=#played == 2 and played[1] ~= played[2]") == "true")
+assert(sounds:screen():find("Agent finished · review", 1, true), sounds:screen())
 sounds:submit("fail")
 sounds:notify("error", { session = 2, text = "Failed" })
 sounds:wait(20)
 assert(sounds:lua("=#played") == "2")
 sounds:feed("<Esc>:sounds<CR>")
-assert(sounds:inspect().notice == "Agent sounds off")
+assert(sounds:screen():find("Agent sounds off"))
 sounds:submit("silent")
 sounds:notify("approval", { session = 2, text = "Run tests?" })
 sounds:notify("reply", { session = 2, text = "Done" })
@@ -400,6 +401,61 @@ assert(custom:screen():find("Active 30x19 / 2"), custom:screen())
 assert(not pane(custom, "Prompt") and pane(custom, "Terminal").bounds[2] == 1)
 custom:feed("<prefix>wz")
 assert(custom:screen():find("Active 60x19 / 1"), custom:screen())
+
+-- Passive notifications leave the editor focused.
+local alerts = naive.headless.new({ width = 80, height = 20 })
+alerts:open("/work/alpha")
+alerts:submit("Review")
+alerts:notify("reply", { session = 1, text = "Ready" })
+alerts:wait(30)
+assert(alerts:screen():find("✓ Agent finished", 1, true), alerts:screen())
+alerts:feed("<Esc>i")
+local focus = alerts:inspect().focused
+alerts:lua([[
+  local ui = naive.ui
+  progress = naive.notify(ui.column {
+    height = 2, ui.text("Indexing"), ui.text({ { ui.span("3 files", "muted") } }),
+  }, { width = 15, kind = "loading" })
+]])
+assert(alerts:screen():find("Indexing") and alerts:screen():find("3 files"))
+alerts:type("draft")
+assert(alerts:inspect().focused == focus and alerts:screen():find("draft"))
+alerts:resize(32, 10)
+assert(alerts:screen():find("Indexing"))
+alerts:lua('progress:update("Indexed", { kind = "success", duration = 100 })')
+assert(alerts:screen():find("✓ Indexed", 1, true))
+alerts:wait(150)
+assert(not alerts:screen():find("Indexed"))
+
+-- A notification received while picking a session gets its full lifetime on first display.
+local floats = naive.headless.new({ width = 80, height = 24 })
+floats:open("/work/pickers")
+floats:feed("<Esc><leader>s")
+assert(floats:inspect().dialog)
+floats:lua('naive.notify("Build finished", { duration = 100 })')
+floats:wait(150)
+assert(not floats:screen():find("Build finished"))
+floats:feed("<Esc><Esc>")
+assert(floats:screen():find("Build finished"), floats:screen())
+floats:wait(150)
+assert(not floats:screen():find("Build finished"))
+
+-- Independent plugins can pin hints without displacing the bundled key preview.
+floats:lua([[
+  local ui = naive.ui
+  unpin = ui.float {
+    focusable = false, anchor = "top-right", x = 1, width = 12, height = 1,
+    view = ui.text("Pinned hint"),
+  }
+]])
+floats:feed("<leader>")
+floats:wait(350)
+assert(floats:screen():find("Pinned hint") and floats:screen():find("+ Windows", 1, true), floats:screen())
+floats:resize(54, 10)
+assert(floats:screen():find("Pinned hint"))
+floats:feed("<Esc>")
+floats:lua("unpin()")
+assert(not floats:screen():find("Pinned hint"))
 
 -- Completing a reference in a task must leave the parent turn running.
 local tasks = naive.headless.new()

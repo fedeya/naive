@@ -13,7 +13,7 @@ use ratatui::{buffer::Buffer, layout::Rect};
 #[derive(Debug)]
 pub(crate) struct Strip {
     image: Arc<Graphic>,
-    area: Rect,
+    pub(crate) area: Rect,
     first: u16,
     total: u16,
 }
