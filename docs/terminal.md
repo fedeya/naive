@@ -160,9 +160,27 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 
 Use `<prefix>` in a split or full-screen terminal to run a [global shortcut](../README.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 
-The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix, `F12` and the two-key return sequence. In a full-screen overlay, click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history and dragging [copies text](ui.md#copy-text). The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
+The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix, `F12` and the two-key return sequence. In a full-screen overlay, click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history and dragging [copies text](ui.md#copy-text). The PTY advertises `xterm-256color`. Programs can [show images](#show-images-in-a-terminal). Clipboard forwarding is outside this implementation.
 
 Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [detaches this window](server.md) and leaves every process running. Run `naive` again to return to it. `naive stop` refuses to end live terminals unless you add `--force`. **Save files first.** With `naive --standalone`, there is no server to detach from. With live terminals, repeat `:quit`, `:qa` or `<prefix>d` within three seconds to confirm exit and stop them. SQLite holds agent workspace data only.
+
+## Show images in a terminal
+
+On Kitty, Ghostty and WezTerm, a program in a split, a tab or a full-screen terminal can draw images with the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). Try `kitten icat photo.png` in a shell tab, or browse a folder of pictures with `yazi`. An image scrolls with the output, stops at the edges of its pane and goes away when the program clears it. Animations play while the terminal is visible.
+
+A plugin needs nothing else to show a tool that draws pixels. This mapping opens a file manager with image previews next to the conversation.
+
+```lua
+naive.keymap.set("n", "<leader>y", function()
+  naive.terminals.open({ command = { "yazi" }, split = "right" })
+end, { desc = "files" })
+```
+
+- **Detection.** Programs that ask the terminal find the support by themselves. `TERM` stays `xterm-256color`, so a program that only reads the environment needs its own option, such as `chafa -f kitty`.
+- **Outer terminal.** Images need an outer terminal that reports its size in pixels. A program started from one without graphics, or inside tmux, gets no answer to its query. Start it again after attaching from a terminal that draws images. Set `NAIVE_GRAPHICS=text` to keep images off.
+- **Transfers.** Programs send the pixels inline, as PNG, RGB or RGBA, compressed or not. Naive refuses to read files or shared memory for them, and programs that probe for those fall back to inline data. Each screen of a terminal keeps up to 64 MiB of pixels and drops the oldest images first.
+- **Updates.** When a program changes part of an image, Naive sends the whole image to the outer terminal again. A page that repaints many times per second costs more here than in the terminal itself, and more again over SSH.
+- **Overlays.** A dialog or a popup over the pane hides its images until it closes. A second terminal attached with another font shows each image over the same cells. One without graphics shows the cells empty.
 
 ## How the terminal works today
 
@@ -174,7 +192,8 @@ Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [d
 - **Synchronized output.** While a program draws a frame between the marks of mode 2026, the pane keeps showing the previous one, for up to a second.
 - **Alerts.** Bells and notifications (OSC 9 and OSC 777) become the [Lua events](ui.md#event-listeners) `terminal.bell` and `terminal.notification`. The bundled listeners play a sound or show a message unless you are typing in that program.
 - **Decorations.** Curly, double, dotted and dashed underlines, underline colors and hyperlinks (OSC 8) reach the outer terminal. How to open a link while Naive captures the mouse depends on that terminal.
-- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
+- **Images.** With an outer terminal that draws them, the PTY and the emulator learn the size of a cell in pixels, and Ghostty stores the images a program sends inline. Each frame, the [image reader](../crates/naive-tui/src/terminal/images.rs) copies the placements in view and the [painter](../crates/naive-tui/src/graphics.rs) of each attached terminal draws them as its own images. See [how the pixels travel](#images-and-the-kitty-graphics-protocol).
+- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image transfers from files and shared memory and host clipboard writes. It reports pixel sizes only with an outer terminal that draws images. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
 
 The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
 
@@ -276,7 +295,7 @@ A [PTY](https://man7.org/linux/man-pages/man7/pty.7.html) connects the program t
 
 The backend caches up to 128 previews within 32 MiB. It also keeps up to 64 MiB of compressed sources for images that the previews scaled down. The [image viewer](transcript.md#image-previews) decodes one of them at a time and sends up to 24 MiB of encoded pixels, scaling down only beyond that. This takes longer over a remote connection, so the preview stays visible until then. Zooming and moving only change the placement. Each attached terminal has its own image IDs. The [painter](../crates/naive-tui/src/graphics.rs) transmits each visible PNG in chunks, repositions or crops it while scrolling, and frees it when it disappears. A resize that clears the screen triggers a fresh transmission. Text clients and evicted previews keep their cell-based rendition. A dialog replaces transcript placements with its own images. Popups temporarily suppress native placements.
 
-Embedded programs still run with graphics disabled. Supporting graphics in a child PTY would require handling its own capability queries, placements and deletes inside the pane. The [terminal engine evaluation](../spikes/terminal-engine/README.md) tested `kitten icat` in isolation.
+[Images of embedded programs](#show-images-in-a-terminal) take the same path. Ghostty answers the program's queries, stores its images and resolves placements, Unicode placeholders, scrolling and deletes inside the pane. No control sequence of the program reaches the outer terminal. The [image reader](../crates/naive-tui/src/terminal/images.rs) copies the pixels of each visible image once per change and gives the painter the geometry of every placement. The painter cuts it at the edges of the pane and keeps the order the program chose. A terminal with the cells the program measured shows the pixels unscaled. One with another font fills the same cells, as far as whole cells allow. Hiding the terminal frees its images in the outer terminal, and showing it sends them again. The size of a cell comes from the terminal that sets the layout, and a font change reaches the program as a resize.
 
 ## Tests that inform the design
 
@@ -293,4 +312,4 @@ The [runnable experiment](../spikes/html/README.md) covers the first graphics us
 
 ## What we've verified
 
-On macOS, a shell in a local PTY kept its PID and directory while resizing to 83 × 22, 140 × 38, and 52 × 12 columns and rows. The test ran `stty size` inside the shell. A separate macOS PTY test drove the Naive binary with both libghostty-vt 1.0.1 and 1.1.0. It made an unsaved Unicode edit in a clean Neovim session, switched to a shell, resized to 68 × 22 usable cells, returned to the editor, verified its dimensions, saved the file and quit. Image composition in a desktop terminal and Linux builds still need testing.
+On macOS, a shell in a local PTY kept its PID and directory while resizing to 83 × 22, 140 × 38, and 52 × 12 columns and rows. The test ran `stty size` inside the shell. A separate macOS PTY test drove the Naive binary with both libghostty-vt 1.0.1 and 1.1.0. It made an unsaved Unicode edit in a clean Neovim session, switched to a shell, resized to 68 × 22 usable cells, returned to the editor, verified its dimensions, saved the file and quit. A macOS PTY test of embedded images drove the Naive binary from a terminal that claimed 8 × 16 pixel cells and replayed its output into libghostty-vt 1.0.1 as the outer terminal. A script standing in for `icat` saw the pixel size of its pane and an answer to its query, and its image reached the outer terminal at the cell where it was drawn and left it after `clear`. `yazi` 26.9.1 showed a preview through Unicode placeholders and removed it on exit. A second script used the sequences of terminal-browser, with compressed inline frames and a partial update of one frame. Image composition in the window of a desktop terminal, terminal-browser itself and Linux builds still need testing.

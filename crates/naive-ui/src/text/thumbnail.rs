@@ -4,12 +4,25 @@ use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::RgbaImage;
 use std::sync::Arc;
 
+/// How the pixels of a graphic are stored before the base64 encoding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pixels {
+    #[default]
+    Png,
+    /// Three bytes per pixel, row by row.
+    Rgb,
+    /// Four bytes per pixel, row by row.
+    Rgba,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Graphic {
     pub key: String,
     pub width: u32,
     pub height: u32,
-    pub png: Arc<str>,
+    pub pixels: Pixels,
+    /// The pixels in base64, ready for the outer terminal.
+    pub data: Arc<str>,
 }
 
 #[derive(Debug)]
