@@ -246,7 +246,12 @@ pub struct Navigation {
     pub selected: ItemId,
     pub up: ItemId,
     pub down: ItemId,
+    pub first: ItemId,
     pub last: ItemId,
+    pub half_page_up: ItemId,
+    pub half_page_down: ItemId,
+    pub page_up: ItemId,
+    pub page_down: ItemId,
 }
 
 impl Navigation {
@@ -261,16 +266,23 @@ impl Navigation {
         let index = selected
             .and_then(|key| keys.iter().position(|k| k == key))
             .unwrap_or(0);
-        let last = keys.len() - 1;
+        let up = |step| keys[index.saturating_sub(step)].clone();
+        let down = |step| keys[index.saturating_add(step).min(keys.len() - 1)].clone();
+        let half = (capacity / 2).max(1);
         let start = index
             .saturating_sub(capacity / 2)
             .min(keys.len().saturating_sub(capacity));
         Some((
             Self {
                 selected: keys[index].clone(),
-                up: keys[index.saturating_sub(1)].clone(),
-                down: keys[(index + 1).min(last)].clone(),
-                last: keys[last].clone(),
+                up: up(1),
+                down: down(1),
+                first: keys[0].clone(),
+                last: keys[keys.len() - 1].clone(),
+                half_page_up: up(half),
+                half_page_down: down(half),
+                page_up: up(capacity),
+                page_down: down(capacity),
             },
             start..(start + capacity).min(keys.len()),
         ))
@@ -303,4 +315,28 @@ pub fn draft_rows(text: &str, columns: u16) -> impl Iterator<Item = (usize, &str
         }
         Some((start, &text[start..]))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_jumps_use_display_order_and_clamp_to_the_ends() {
+        let keys = ["z", "a", "y", "b", "x", "c"].map(|s| ItemId::Text(s.into()));
+        let (nav, visible) = Navigation::window(&keys, Some(&keys[2]), 4).unwrap();
+        assert_eq!(visible, 0..4);
+        assert_eq!(nav.first, keys[0]);
+        assert_eq!(nav.last, keys[5]);
+        assert_eq!(nav.half_page_up, keys[0]);
+        assert_eq!(nav.half_page_down, keys[4]);
+        assert_eq!(nav.page_up, keys[0]);
+        assert_eq!(nav.page_down, keys[5]);
+
+        let (nav, _) = Navigation::window(&keys, Some(&keys[2]), 1).unwrap();
+        assert_eq!(nav.half_page_up, nav.up);
+        assert_eq!(nav.half_page_down, nav.down);
+        assert!(Navigation::window(&keys, None, 0).is_none());
+        assert!(Navigation::window(&[], None, 4).is_none());
+    }
 }

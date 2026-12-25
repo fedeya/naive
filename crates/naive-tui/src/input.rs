@@ -20,7 +20,7 @@ pub struct Hits {
     pub targets: Vec<(Rect, Command)>,
     pub scrolls: Vec<(PanelId, Scroll)>,
     pub enter: Vec<(PanelId, Command)>,
-    pub transcript: Vec<(PanelId, Binding, Command)>,
+    pub bindings: Vec<(PanelId, Binding, Command)>,
     pub controls: Vec<(PanelId, char)>,
     pub vim: Option<PanelId>,
     pub completion: Option<crate::completion::Menu>,
@@ -266,16 +266,6 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
                     .unwrap_or(Command::FocusPanel(app.panel())),
             )
         }
-        Binding::Up | Binding::Down
-            if !hits.transcript.iter().any(|(id, _, _)| *id == app.panel()) =>
-        {
-            let scroll = hits.scroll(app.panel())?;
-            Some(if action == Binding::Up {
-                scroll.up.clone()
-            } else {
-                scroll.down.clone()
-            })
-        }
         Binding::ToggleFold
         | Binding::FirstBlock
         | Binding::PreviousTool
@@ -286,7 +276,7 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
         | Binding::PageDown
         | Binding::Up
         | Binding::Down => hits
-            .transcript
+            .bindings
             .iter()
             .find(|(id, b, _)| *id == app.panel() && *b == action)
             .map(|(_, _, cmd)| cmd.clone()),

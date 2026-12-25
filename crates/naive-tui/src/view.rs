@@ -20,7 +20,7 @@ use crate::{
     transcript::Transcripts,
 };
 use naive_client::{
-    App, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status, ViewState,
+    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status, ViewState,
 };
 
 pub fn render(
@@ -428,6 +428,8 @@ fn workspace(
             } else {
                 let scroll = text_panel(palette, frame, id, panel, app.panel(), area);
                 if panel.scrollable {
+                    hits.bindings.push((id, Binding::Up, scroll.up.clone()));
+                    hits.bindings.push((id, Binding::Down, scroll.down.clone()));
                     hits.scrolls.push((id, scroll));
                 }
             }

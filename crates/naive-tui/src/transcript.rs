@@ -785,16 +785,15 @@ impl Transcripts {
         };
         let step = ((page + 2) / 4).max(1);
         if top > 0 || has_older {
-            hits.transcript
+            hits.bindings
                 .push((window, Binding::ScrollUp, read_up(step)));
         }
         if top < bottom {
-            hits.transcript
+            hits.bindings
                 .push((window, Binding::ScrollDown, read(top + step)));
         }
-        hits.transcript
-            .push((window, Binding::PageUp, read_up(page)));
-        hits.transcript
+        hits.bindings.push((window, Binding::PageUp, read_up(page)));
+        hits.bindings
             .push((window, Binding::PageDown, read(top + page)));
 
         let selected = state
@@ -853,7 +852,7 @@ impl Transcripts {
             } else {
                 read(rows.position(target))
             };
-            hits.transcript.push((window, binding, command));
+            hits.bindings.push((window, binding, command));
         }
         for (index, rect) in area.rows().enumerate() {
             if top + index >= rows.len {
@@ -957,14 +956,14 @@ impl Transcripts {
         if state.is_some() {
             use std::ops::Bound::{Excluded, Unbounded};
             if tools.contains(&selected) {
-                hits.transcript
+                hits.bindings
                     .push((window, Binding::ToggleFold, block(selected, true)));
             }
             let previous = tools.range(..selected).next_back();
             let next = tools.range((Excluded(selected), Unbounded)).next();
             for (binding, at) in [(Binding::PreviousTool, previous), (Binding::NextTool, next)] {
                 if let Some(&at) = at {
-                    hits.transcript.push((window, binding, block(at, false)));
+                    hits.bindings.push((window, binding, block(at, false)));
                 }
             }
         }
@@ -1106,7 +1105,7 @@ mod tests {
             let cached = &layouts.layouts[&(session, 80)].turns;
             assert!(cached.len() < 20);
             let command = hits
-                .transcript
+                .bindings
                 .into_iter()
                 .find(|(_, b, _)| *b == binding)
                 .unwrap()
@@ -1161,7 +1160,7 @@ mod tests {
         assert!(matches!(scroll.end, Command::Read { anchor: None, .. }));
         for binding in [Binding::ScrollUp, Binding::PageUp] {
             assert!(
-                hits.transcript
+                hits.bindings
                     .iter()
                     .any(|(_, b, cmd)| *b == binding && *cmd == scroll.up)
             );

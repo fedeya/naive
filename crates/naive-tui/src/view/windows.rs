@@ -1205,7 +1205,7 @@ fn thinking_blocks_can_be_selected_before_the_summary_arrives() {
         let view = screen.app.panels.window(screen.app.panel()).unwrap();
         assert_eq!(view.block.unwrap().item, 1);
         assert_eq!(
-            hits.transcript
+            hits.bindings
                 .iter()
                 .any(|(_, key, _)| *key == Binding::ToggleFold),
             !text.is_empty()
