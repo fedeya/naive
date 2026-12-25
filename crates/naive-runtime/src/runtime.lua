@@ -41,7 +41,7 @@ local lent = ...
 ---@field options? {id: string, value: string}[]
 ---@field backend? {id: integer, from: string, name: string, remember: boolean, options: table<string,string>}
 ---@field connect? string
----@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
+---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string, steer?: string, origin?: Naive.Origin}
 ---@field focus? integer
 ---@field follow? boolean
 ---@field list_cursor? {list: string, id: Naive.Id}
@@ -451,6 +451,14 @@ function naive.sessions.prefetch(id)
   request("prefetch", id and session_id(id) or 0)
 end
 
+---@param opts? {origin?: Naive.Origin}
+---@return Naive.Origin?
+local function origin(opts)
+  local value = opts and opts.origin
+  assert(value == nil or type(value) == "table" and type(value.kind) == "string", "expected an origin with a kind")
+  return value
+end
+
 ---@param id Naive.SessionId
 function naive.sessions.submit(id)
   request("draft", { id = session_id(id), submit = true })
@@ -458,16 +466,18 @@ end
 
 ---@param id Naive.SessionId
 ---@param text string
-function naive.sessions.follow_up(id, text)
+---@param opts? {origin?: Naive.Origin}
+function naive.sessions.follow_up(id, text, opts)
   assert(type(text) == "string" and text:find("%S"), "expected a follow-up prompt")
-  request("draft", { id = session_id(id), follow_up = text })
+  request("draft", { id = session_id(id), follow_up = text, origin = origin(opts) })
 end
 
 ---@param id Naive.SessionId
 ---@param text string
-function naive.sessions.steer(id, text)
+---@param opts? {origin?: Naive.Origin}
+function naive.sessions.steer(id, text, opts)
   assert(type(text) == "string" and text:find("%S"), "expected a message")
-  request("draft", { id = session_id(id), steer = text })
+  request("draft", { id = session_id(id), steer = text, origin = origin(opts) })
 end
 
 ---@param id Naive.SessionId

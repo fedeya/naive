@@ -995,6 +995,61 @@ tasks:lua([[
   assert(child.parent == parent.id and naive.sessions.turns(child.id)[1].prompt == "Check tests")
 ]])
 
+-- A finished task leaves the sidebar. Its result is one row that opens it.
+do
+  local app = naive.headless.new({ width = 130, height = 30 })
+  app:open("/work/project")
+  app:submit("Delegate")
+  app:lua([[
+    naive.sessions.create({ parent = 1, background = true, prompt = "Work", title = "Subtask",
+      links = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" } })
+  ]])
+  app:notify("reply", { session = 1, text = "Waiting" })
+  assert(app:screen():find("↳ ● Subtask", 1, true), app:screen())
+  app:notify("reply", { session = 2, text = "**Result**" })
+  eventually(app, function() return app:lua("=naive.sessions.list()[1].busy") == "true" end)
+  app:notify("reply", { session = 1, text = "Merged" })
+  local screen = app:screen()
+  assert(not screen:find("Agent finished · Subtask", 1, true), screen)
+  assert(not screen:find("↳", 1, true) and not screen:find("session_id", 1, true), screen)
+  assert(screen:find("▸ ✓ Subtask  Codex · completed", 1, true) and not screen:find("Result", 1, true), screen)
+  app:feed("<Esc><C-k>ggjjza")
+  assert(app:screen():find("Result", 1, true) and not app:screen():find("**", 1, true), app:screen())
+  app:feed("<CR>")
+  assert(app:inspect().session == 2 and app:screen():find("↳", 1, true), app:screen())
+end
+
+-- Each result of a report is a row that folds and opens by itself.
+do
+  local app = naive.headless.new({ width = 130, height = 30 })
+  app:open("/work/project")
+  app:submit("Delegate")
+  for i = 1, 3 do
+    app:lua(([[
+      naive.sessions.create({ parent = 1, background = true, prompt = "Work", title = "Subtask %d",
+        links = { ["naive:subagent"] = "spawn" } })
+    ]]):format(i))
+  end
+  app:notify("reply", { session = 1, text = "Waiting" })
+  app:lua([[
+    local tasks = {}
+    for i = 1, 2 do
+      tasks[i] = { title = "Subtask " .. i, agent = "codex", session = naive.sessions.list()[i + 1].uuid,
+        status = "completed", text = "Finding " .. i }
+    end
+    local prompt = require("naive.reports").results(tasks)
+    naive.sessions.follow_up(1, prompt.text, { origin = prompt.origin })
+  ]])
+  app:notify("reply", { session = 1, text = "Merged" })
+  app:feed("<Esc><C-k>ggjjjza")
+  local screen = app:screen()
+  assert(screen:find("▸ ✓ Subtask 1", 1, true) and screen:find("▾ ✓ Subtask 2", 1, true), screen)
+  assert(screen:find("╰ Finding 2", 1, true) and not screen:find("Finding 1", 1, true), screen)
+  -- The body belongs to the same task as its row.
+  app:feed("j<CR>")
+  assert(app:inspect().session == 3, app:screen())
+end
+
 -- Split shortcuts are local to the subagent plugin.
 tasks:lua([[
   local keys = require("naive.subagents").keys

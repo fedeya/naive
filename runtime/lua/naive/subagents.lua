@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
+local reports = require("naive.reports")
 local M = {}
 M.keys = { right = "<C-v>", below = "<C-s>", tab = "<C-t>" }
 local link = "naive:subagent"
@@ -159,12 +160,14 @@ end
 
 function M.enter(direction)
   local win = naive.windows.current()
-  if not win or not win.anchor_turn or not win.anchor_item or win.anchor_item == 0 then return end
+  if not win or not win.anchor_turn or not win.anchor_item then return end
   local parent = naive.windows.session()
   if parent == 0 then return end
   local turns = naive.sessions.turns(parent, { through = win.anchor_turn, last = 1 })
-  local item = turns and turns[1] and turns[1].items[win.anchor_item]
-  local entry = item and describe(item)
+  local turn = turns and turns[1]
+  local item = turn and (win.anchor_item == 0 and turn.prompt_item or turn.items[win.anchor_item])
+  local agent = item and reports.agent(item, win.anchor_key)
+  local entry = agent and describe({ data = { agent = agent } }) or item and describe(item)
   if entry and entry.id and not entry.spawn then
     for _, candidate in ipairs(M.list(parent)) do
       if candidate.key == entry.key then entry = candidate break end

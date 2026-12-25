@@ -78,6 +78,9 @@
 ---@class Naive.TextOptions: Naive.Size
 ---@field key? string
 ---@field title? string
+---@field format? Naive.TextFormat|"shell"|"search"|"code" Transcripts only. Plain text by default.
+---@field language? string With `code`, a language or file extension.
+---@field guide? Naive.Style Transcripts only. Draw a line of this color beside the text.
 ---@field scroll? boolean
 ---@field wrap? boolean Floats only.
 ---@field offset? integer Rows hidden above the view. Floats only.
@@ -449,6 +452,14 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.BodyRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): Naive.ToolBody?
 
+---@class Naive.ItemView
+---@field width integer
+---@field session Naive.SessionId
+---@field text fun(): string Copy the text of the item.
+
+---Blocks that take the place of an item. `nil` draws it as usual.
+---@alias Naive.ItemRenderer fun(item: Naive.TranscriptItem, view: Naive.ItemView): Naive.Node[]?
+
 ---@class Naive.MessageStyle
 ---@field background? Naive.Background
 ---@field prefix? Naive.Span First line only. Continuations align with the text.
@@ -517,5 +528,7 @@ function ui.select(items, opts, choose) end
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>
+---@field items table<string, Naive.ItemRenderer> Compose the items of a kind from blocks.
+---@field origins table<string, Naive.ItemRenderer> Compose the prompts that plugins send, by the kind of their origin.
 ---@field bodies table<string, Naive.BodyRenderer> Select a tool body format by kind.
 ---@field formats table<string, Naive.TextFormat> By kind. Prompts use `prompt`.

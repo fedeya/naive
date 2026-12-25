@@ -112,12 +112,12 @@ end
 Return an array in display order. Leaving out a source hides it. An empty array hides the turn. The conversation and backend history stay intact.
 
 - `ui.item(item)` keeps the original formatting, previews and expansion behavior. Use each reference at most once within its turn, including inside folds.
-- `ui.text("Review complete", { key = "note" })` adds wrapped plain text. Only the string and key are used in the transcript.
+- `ui.text("Review complete", { key = "note" })` adds wrapped text. `format` accepts `"markdown"`, `"diff"`, `"shell"`, `"search"`, `"code"` (with a `language`) or `"text"`, the default. `guide = "muted"` draws a line of that color on its left, like the one beside the output of a tool.
 - `ui.fold { key = "activity", summary = "Activity", children = blocks }` adds a collapsed header. The summary accepts a string or a line of spans. Children can include folds, up to 32 levels deep. Click the header or press `za` to toggle it. Use `[i` and `]i` to jump between visible folds and expandable items.
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.
 
-Keep the function stable across layout renders. Naive caches completed turns per window and width. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
+Keep the function stable across layout renders. Naive only runs it for turns near the screen and caches completed ones per window and width. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
 
 ## What the clients do
 
@@ -169,6 +169,53 @@ naive.transcript.register("command", function(item, view)
   }
 end)
 ```
+
+## Compose an item from blocks
+
+Set `naive.transcript.items[kind]` in `init.lua` to draw the items of a kind with your own [blocks](#choosing-which-blocks-to-show). The function receives the item and a view with `width`, `session` and `text()`, which copies the text of the item. Return an array of blocks, or `nil` to draw the item as usual. It works in every verbosity and in projections of your own. For example, this folds long prompts.
+
+```lua
+local ui = naive.ui
+local default = naive.transcript.items.prompt
+
+function naive.transcript.items.prompt(item, view)
+  local text = view.text()
+  if item.status ~= "completed" or #text < 2000 then return default(item, view) end
+  return { ui.fold {
+    key = "prompt",
+    summary = { ui.span("Long prompt  ", "muted"), ui.span(naive.str.truncate(text:match("[^\n]*"), 40)) },
+    children = { ui.text(text, { key = "text", guide = "accent" }) },
+  } }
+end
+```
+
+A key only has to be unique within its item. `ui.item(item)` places the original among your blocks. The host caches the result until the item changes, so call `naive.transcript.invalidate()` if it depends on anything else. An error shows a diagnostic above the original item.
+
+At a block that you added, `anchor_key` in the [window snapshot](ui.md#opening-and-finding-windows) is its key and `anchor_item` the item it came from. A keybinding can use both to act on the selected row.
+
+### Prompts from plugins
+
+A plugin that wakes an agent with `naive.sessions.follow_up` or `steer` sends a prompt, which looks like something the user typed. Pass an `origin` to say what it is, and set `naive.transcript.origins[kind]` to draw the prompts of that kind.
+
+```lua
+local function build_failed(session, target, log)
+  naive.sessions.follow_up(session, "The build of " .. target .. " failed.\n\n" .. log, {
+    origin = { kind = "my-plugin.build", data = { target = target, bytes = #log } },
+  })
+end
+
+naive.transcript.origins["my-plugin.build"] = function(item, view)
+  local ui, build = naive.ui, item.data.origin.data
+  return { ui.fold {
+    key = "log", summary = { ui.span("Build failed  " .. build.target, "warning") },
+    children = { ui.text(view.text():sub(-build.bytes), { key = "text", format = "shell", guide = "muted" }) },
+  } }
+end
+```
+
+Prefix the kind with the name of your plugin. The data can be any JSON value. The agent keeps the history, so the origin is sent as a short frame before the prompt and comes back when the conversation loads. The agent can read it. Naive leaves it out of the transcript, `naive.sessions.turns` and copied text. A prompt whose origin has no function is shown in full, and so is one that could not be delivered.
+
+The bundled [reports](../runtime/lua/naive/reports.lua) and [schedules](../runtime/lua/naive/schedules.lua) use this. To see the results of [delegated tasks](agent-tools.md#delegate-tasks) as they were sent, set `naive.transcript.origins["naive.results"] = nil`.
 
 ## Tool bodies
 
@@ -283,6 +330,6 @@ Every changed file becomes an item of kind `edit`, such as `Edit    app/src/main
 The [offline replay](../crates/naive-backend/src/replay.rs) covers interleaved commands, a final-only result, null and empty bodies, interruption and full history. A separate terminal check used the real App Server with a local model stub. Reading one existing file and one missing file produced the same command headers, exit code and error preview before and after restarting Naive.
 
 - If a process [finishes after another turn starts](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L770-L780), keep its original identity. The [current router](../runtime/lua/naive/backends/codex/init.lua) only tracks the active turn. Reconcile unresolved calls from history before supporting live background updates.
-- The [split test](../crates/naive-tui/src/view/windows.rs) checks keyboard and mouse folds in two windows. They share wrapped content at equal widths. Each window keeps its own expanded items, selection and anchor. Folds last for the life of the window.
+- The [split test](../crates/naive-tui/src/view/windows.rs) checks keyboard and mouse folds in two windows. Each window keeps its own expanded items, selection and anchor. Folds last for the life of the window.
 - The [anchor tests](../crates/naive-client/src/state.rs) cover older message-only ordinals and ID-based restoration with a positional fallback for [legacy synthesized IDs](https://github.com/openai/codex/blob/ef6216a67c7c0000212cb69fecbd47eb86973b52/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L551-L561).
 - Run the [100,000-item workload](ui.md#tests-before-stabilizing-the-api). Count bytes copied into UI Lua, items measured and input latency separately for append, expand and resize. A folded log growing off screen should need no body transfer to UI Lua. Measure this before choosing a more elaborate layout index or adding automatic grouping.

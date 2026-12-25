@@ -30,6 +30,52 @@ t.describe("Session navigation", function()
   end)
 end)
 
+t.describe("Subagents in the sidebar", function()
+  local organize = require("naive.sessions")
+  local delegated = { ["naive:subagent"] = "spawn", ["naive:report"] = "sent" }
+  local spawned = { ["naive:subagent"] = "spawn" }
+
+  local function lists(sessions)
+    local result = {}
+    for i, session in ipairs(sessions) do
+      session.id, session.updated_at, session.links = i, -i, session.links or {}
+      session.status = session.status or "done"
+    end
+    for i, list in ipairs({ organize.split(sessions) }) do
+      result[i] = {}
+      for _, session in ipairs(list) do table.insert(result[i], session.id) end
+    end
+    return result
+  end
+
+  t.it("leave when they are done and stay while they need attention", function()
+    t.eq({ { 1, 3 }, {}, { 2 } }, lists { {}, { parent = 1, links = delegated }, { parent = 1 } })
+    for _, state in ipairs({ { status = "working" }, { status = "needs_input" }, { active = true },
+      { has_draft = true }, { queued = true }, { background = 1 } }) do
+      state.parent, state.links = 1, delegated
+      t.eq({ { 1, 2 }, {}, {} }, lists { {}, state })
+    end
+    -- Without a parent there is nowhere else to find it.
+    t.eq({ { 1 }, {}, {} }, lists { { links = delegated } })
+  end)
+
+  t.it("keep a task of the user until its result is read", function()
+    t.eq({ { 1, 2 }, {}, {} }, lists { {}, { parent = 1, links = spawned, unread = true } })
+    t.eq({ { 1 }, {}, { 2 } }, lists { {}, { parent = 1, links = spawned } })
+    t.eq({ { 1 }, {}, { 2 } }, lists { {}, { parent = 1, links = delegated, unread = true } })
+  end)
+
+  t.it("stay while a task below them is running", function()
+    t.eq({ { 1, 2, 3 }, {}, {} }, lists { {}, { parent = 1, links = delegated },
+      { parent = 2, links = delegated, status = "working" } })
+  end)
+
+  t.it("follow a rule that a plugin can replace", function()
+    organize.listed = function() return true end
+    t.eq({ { 1, 2 }, {}, {} }, lists { {}, { parent = 1, links = delegated } })
+  end)
+end)
+
 local function projects(count)
   local sessions = {}
   for i = 1, count do sessions[i] = { title = "task " .. i } end

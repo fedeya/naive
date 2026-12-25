@@ -695,13 +695,27 @@ impl Workspace {
         self.sessions.get_mut(id.0)?.submit(None)
     }
 
-    pub fn follow_up(&mut self, id: SessionId, text: String) -> Option<Submission> {
-        self.sessions.get_mut(id.0)?.submit(Some(text))
+    pub fn follow_up(
+        &mut self,
+        id: SessionId,
+        text: String,
+        origin: Option<Origin>,
+    ) -> Option<Submission> {
+        let session = self.sessions.get_mut(id.0)?;
+        let mut submission = session.submit(Some(text))?;
+        session.turns.last_mut()?.origin.clone_from(&origin);
+        submission.origin = origin;
+        Some(submission)
     }
 
     /// Send the draft, or a prompt that leaves it alone, to the running turn.
-    pub fn steer(&mut self, id: SessionId, prompt: Option<String>) -> Option<Action> {
-        self.sessions.get_mut(id.0)?.steer(prompt)
+    pub fn steer(
+        &mut self,
+        id: SessionId,
+        prompt: Option<String>,
+        origin: Option<Origin>,
+    ) -> Option<Action> {
+        self.sessions.get_mut(id.0)?.steer(prompt, origin)
     }
 
     /// Reserve a single reply until the provider resolves it or dispatch fails.
@@ -967,7 +981,7 @@ mod tests {
             matches!(ws.load_older(session), Some(Action::LoadHistory { conversation, cursor: Some(token), .. }) if conversation == previous && token == "more")
         );
         assert_eq!(
-            ws.follow_up(session, "continue".into())
+            ws.follow_up(session, "continue".into(), None)
                 .unwrap()
                 .conversation,
             Some(current)
@@ -1033,6 +1047,84 @@ mod tests {
             turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
             ["1", "2", "3", "4", "5"]
         );
+    }
+
+    #[test]
+    fn an_origin_travels_with_its_prompt_and_comes_back_from_history() {
+        let conversation = ConversationRef {
+            provider: "a".into(),
+            native_id: "1".into(),
+        };
+        let load = |prompt: String, items| {
+            let mut ws = Workspace::default();
+            let record = Record {
+                conversation: Some(conversation.clone()),
+                ..Record::default()
+            };
+            let session = ws.restore("/work".into(), record);
+            ws.load_recent(session, 1).unwrap();
+            ws.apply(AgentEvent::History {
+                session,
+                conversation: conversation.clone(),
+                older: None,
+                result: Ok(vec![HistoricalTurn {
+                    prompt,
+                    items,
+                    outcome: Outcome::Completed,
+                }]),
+            });
+            (ws, session)
+        };
+        let origin =
+            |kind: &str| Origin(serde_json::json!({ "kind": kind, "data": "</naive-origin>" }));
+
+        let (mut ws, session) = load("first".into(), vec![]);
+        let submission = ws
+            .follow_up(session, "Finished".into(), Some(origin("report")))
+            .unwrap();
+        assert_eq!(submission.origin, Some(origin("report")));
+        let started = Change::Started(conversation.clone());
+        ws.apply(AgentEvent::Turn {
+            run: submission.run,
+            change: started,
+        });
+        let Some(Action::Steer { text, .. }) =
+            ws.steer(session, Some("Also this".into()), Some(origin("message")))
+        else {
+            panic!("expected a steer")
+        };
+        let live = &ws.get(session).unwrap().turns[1];
+        assert_eq!(live.prompt, "Finished");
+        assert_eq!(live.items[0].text, "Also this");
+
+        // The provider returns what it was sent, with the context on the inside.
+        let steered = ItemSnapshot {
+            id: "s".into(),
+            info: ItemInfo {
+                kind: "prompt".into(),
+                title: String::new(),
+                status: ItemStatus::Completed,
+                data: serde_json::Value::Null,
+            },
+            text: Some(text),
+        };
+        let context = "<naive-context bytes=2>\nhi\n</naive-context>\n\nFinished";
+        let (saved, id) = load(origin("report").attach(context), vec![steered]);
+        let turn = &saved.get(id).unwrap().turns[0];
+        assert_eq!((&turn.prompt, &turn.origin), (&live.prompt, &live.origin));
+        assert_eq!(turn.items[0].text, "Also this");
+        assert_eq!(turn.items[0].info.data, live.items[0].info.data);
+
+        for text in [
+            "<naive-origin bytes=9>\n{}\n</naive-origin>\n\nHi",
+            "<naive-origin bytes=2>\n[]\n</naive-origin>\n\nHi",
+            "<naive-origin bytes=1>\né\n</naive-origin>\n\nHi",
+            "See <naive-origin bytes=2>\n{}\n</naive-origin>\n\nHi",
+        ] {
+            let (saved, id) = load(text.into(), vec![]);
+            let turn = &saved.get(id).unwrap().turns[0];
+            assert_eq!((turn.prompt.as_str(), &turn.origin), (text, &None));
+        }
     }
 
     #[test]

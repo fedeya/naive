@@ -145,6 +145,22 @@ function bodies.tool(item, view)
   if data.tool == "Grep" then return { format = "search" } end
 end
 
+-- Compose an item from blocks instead of drawing it as usual. The key is the
+-- kind of the item. Return nil to leave one alone.
+---@type table<string, Naive.ItemRenderer>
+local items = {}
+
+-- A prompt that a plugin sent says where it comes from. The key is that kind.
+---@type table<string, Naive.ItemRenderer>
+local origins = {}
+
+function items.prompt(item, view)
+  local origin = type(item.data) == "table" and item.data.origin
+  local render = origin and origins[origin.kind]
+  -- Never hide the text of a prompt that did not arrive.
+  if render and (item.status == "running" or item.status == "completed") then return render(item, view) end
+end
+
 -- Adjacent gaps collapse to the larger of the two.
 local blocks = {
   prompt = {
@@ -168,20 +184,19 @@ local function render(turn)
   return blocks
 end
 
--- The native identity layout can skip building Lua metadata altogether.
 local versions = setmetatable({}, { __mode = "k" })
 local serial = 0
 local function invalidate()
   versions = setmetatable({}, { __mode = "k" })
 end
 
+-- Also returns whether to ask the function. Skip the one that changes nothing.
 local function version(fn)
-  if fn == render then return nil end
   if not versions[fn] then
     serial = serial + 1
     versions[fn] = serial
   end
-  return versions[fn]
+  return versions[fn], fn ~= render
 end
 
 local views = require("naive.defaults.verbosity")
@@ -191,7 +206,7 @@ return {
   views = views, actions = links.actions, on_click = on_click,
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
-  blocks = blocks, gutter = 2,
+  items = items, origins = origins, blocks = blocks, gutter = 2,
   _validate = function()
     local spinner = naive.transcript.spinner
     if spinner then

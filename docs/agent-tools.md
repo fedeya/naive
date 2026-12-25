@@ -51,7 +51,9 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 - A report says if the task left commands running in the background. It does not wait for them, because some never end.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
 
-Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. The sidebar, `:children` and `<leader>as` also list it with its current status.
+Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. `:children` and `<leader>as` also list it with its current status, and the sidebar shows it [until it is done](projects.md#subagents-in-the-sidebar).
+
+Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts and [draws them](transcript.md#prompts-from-plugins) in Lua.
 
 ### Give a task its own worktree
 
@@ -98,7 +100,7 @@ Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on we
 
 Run `:schedules` to see the schedules of every session. Press `Enter` on one to delete it.
 
-- Each run is a normal turn in the session and uses its options. A run that is due during a turn starts when the turn ends.
+- Each run is a normal turn in the session and uses its options. Its prompt takes one row in the transcript. Press `za` to read it. A run that is due during a turn starts when the turn ends.
 - Schedules survive a restart. They keep a detached workspace running, but nothing runs while Naive is stopped. Afterwards a missed schedule runs once.
 - [Settling a session](projects.md#clean-up-the-sidebar) pauses its schedules. Deleting it removes them.
 

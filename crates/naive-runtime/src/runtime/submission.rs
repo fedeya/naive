@@ -33,6 +33,9 @@ impl Pending {
         {
             self.submit.attach_context(&context);
         }
+        if let Some(origin) = &self.submit.origin {
+            self.submit.text = origin.attach(&self.submit.text);
+        }
         if self.event.get::<bool>("resume")? && self.submit.conversation.is_none() {
             let session = &app.sessions()[self.submit.run.session.index()];
             let segment = session

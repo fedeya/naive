@@ -159,9 +159,9 @@ A command name can end in `!` to offer a separate action such as `:update!`. Pas
 
 Call `naive.sessions.interrupt()` from an action such as a command or a custom stop button. Pass a session ID to stop a session in the background. It returns `true` when it requests interruption of the active turn and `false` when there is no active turn or the provider lacks interrupt support. Listen for `session.finish` to learn the outcome.
 
-Use `naive.sessions.steer(id, text)` to add a message to a running turn without changing focus or the draft. Check `session.steerable` first, because the provider may not support it or may still be reading an earlier message.
+Use `naive.sessions.steer(id, text, opts)` to add a message to a running turn without changing focus or the draft. Check `session.steerable` first, because the provider may not support it or may still be reading an earlier message.
 
-After `naive.sessions.load(id, done)`, check the history in `done` before calling `naive.sessions.follow_up(id, text)`. This starts a new turn in a loaded, writable, idle conversation without focusing it or changing its draft. It can continue interrupted work or send a review request to another session.
+After `naive.sessions.load(id, done)`, check the history in `done` before calling `naive.sessions.follow_up(id, text, opts)`. This starts a new turn in a loaded, writable, idle conversation without focusing it or changing its draft. It can continue interrupted work or send a review request to another session. In both calls, `opts.origin` says [what the prompt is](transcript.md#prompts-from-plugins), so that a plugin can draw it in its own way.
 
 To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
@@ -284,7 +284,7 @@ end)
 - `naive.sessions.create({ parent = id, backend = name, native_id = thread })` attaches an unowned provider conversation to a new child without submitting anything. Creation fails without changing focus if the thread already belongs to a session, including its earlier history. Omit `prompt` and `consume`. Set `background = true` to attach the thread while keeping the current session focused. For inherited sessions you can supply an initial `title` and a string map of `links`.
 - `naive.sessions.focus(id)` switches to a session using its cached history when available. To reconnect to an external task or a subagent, use `naive.sessions.focus(id, { follow = true })`. This asks the provider for a fresh snapshot and can join a running turn without resending the prompt. Sessions with active or queued work, multiple conversation segments, a different selected backend, or another writer keep ordinary focus behavior. Use `conversation_provider` and `native_id` from `naive.sessions.list()` to find the owner before deciding whether to create or focus.
 - `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The optional `native_id` belongs to `conversation_provider`. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
-- `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
+- `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. `prompt_item` holds the delivery status and origin of the prompt. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
 - `naive.sessions.revision(id)` returns a number that changes with those turns. A dialog renders in every frame, so compare it before reading and formatting a long conversation again.
 - `naive.sessions.prefetch(id)` schedules a preview after 150 ms in the current dialog. Pass nil to cancel a pending preview.
 - `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
@@ -296,7 +296,7 @@ end)
 
 ### Notifications
 
-Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. One that ended its turn with work still running says that it is waiting. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
+Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. One that ended its turn with work still running says that it is waiting. A [delegated task](agent-tools.md#delegate-tasks) shows neither, because its parent hears about it. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
 
 The default provider accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
 
@@ -420,7 +420,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
-| `session.idle` | `session`, `outcome` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back. |
+| `session.idle` | `session`, `outcome`, `delegated` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back, unless `delegated` is true. In that case the parent session was waiting for the turn. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
 | `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |
@@ -728,7 +728,7 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 
 | Function | Result |
 |---|---|
-| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item index, zero for the prompt and absent for synthetic blocks. |
+| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item index, and zero for the prompt. `anchor_key` is the key of a [block that a plugin added](transcript.md#compose-an-item-from-blocks). A block that belongs to the turn rather than to an item has no `anchor_item`. |
 | `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin view or open a new view of the group’s conversation. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |

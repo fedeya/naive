@@ -1,5 +1,6 @@
 //! Frontend-independent workspace layout and visible list rows.
 use naive_client::{App, ItemId, PanelId};
+use std::rc::Rc;
 
 mod activity;
 mod conceal;
@@ -34,15 +35,30 @@ impl Default for Appearance {
 /// One turn in display order. Source zero refers to the original prompt.
 pub enum TranscriptBlock {
     Item(usize),
-    Text {
-        id: usize,
-        text: String,
-    },
+    Text(Rc<TranscriptText>),
     Fold {
         id: usize,
-        summary: Vec<Span>,
+        summary: Rc<[Span]>,
         children: Vec<TranscriptBlock>,
     },
+}
+
+/// Text that Lua adds to a turn.
+pub struct TranscriptText {
+    pub id: usize,
+    pub text: String,
+    pub format: ToolBody,
+    /// Color of a line on the left, if any.
+    pub guide: Option<String>,
+}
+
+/// Which blocks a window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TranscriptView {
+    /// Changes with the function that chooses the blocks.
+    pub version: u64,
+    /// Whether to ask Lua. Otherwise every item shows in its original order.
+    pub custom: bool,
 }
 
 /// A folded tool can preview the latest result while its turn is active.
@@ -87,8 +103,8 @@ pub trait Workspace {
         prefix: Option<(&str, bool)>,
     ) -> (Vec<FloatView>, Option<std::time::Duration>);
 
-    /// None selects the shared identity layout. A new token invalidates cached turns.
-    fn transcript_view(&self, window: PanelId) -> Option<u64>;
+    /// The blocks that a window shows. A new version invalidates cached turns.
+    fn transcript_view(&self, window: PanelId) -> TranscriptView;
 
     /// Fixed, interactive lines below each conversation viewport.
     fn transcript_footer(
@@ -106,6 +122,14 @@ pub trait Workspace {
         index: usize,
         width: u16,
     ) -> Vec<TranscriptBlock>;
+
+    /// The blocks that Lua shows in place of an item, or none to draw it as usual.
+    fn transcript_item(
+        &self,
+        turn: &naive_client::Turn,
+        source: usize,
+        width: u16,
+    ) -> Option<Vec<TranscriptBlock>>;
 
     /// Describe a visible tool header. Bodies stay in the native text layout.
     fn transcript_summary(

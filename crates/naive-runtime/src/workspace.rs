@@ -539,13 +539,13 @@ impl Workspace for Runtime {
         self.theme.borrow().clone()
     }
 
-    fn transcript_view(&self, window: PanelId) -> Option<u64> {
-        let (api, render) = self.projection(window).ok()?;
-        api.get::<Function>("_version")
-            .ok()?
-            .call(render)
-            .ok()
-            .flatten()
+    fn transcript_view(&self, window: PanelId) -> naive_ui::TranscriptView {
+        let version = || -> Result<(u64, bool)> {
+            let (api, render) = self.projection(window)?;
+            api.get::<Function>("_version")?.call(render)
+        };
+        let (version, custom) = version().unwrap_or_default();
+        naive_ui::TranscriptView { version, custom }
     }
 
     fn transcript_footer(
@@ -580,21 +580,20 @@ impl Workspace for Runtime {
     ) -> Vec<naive_ui::TranscriptBlock> {
         self.project_turn(window, turn, index, width)
             .unwrap_or_else(|error| {
-                use naive_ui::TranscriptBlock;
-                let warning = TranscriptBlock::Text {
-                    id: naive_client::Anchor::display_item("projection-error"),
-                    text: format!(
-                        "Lua · {}",
-                        error
-                            .to_string()
-                            .lines()
-                            .next()
-                            .unwrap_or("Invalid transcript")
-                    ),
-                };
-                std::iter::once(warning)
-                    .chain((0..=turn.items.len()).map(TranscriptBlock::Item))
-                    .collect()
+                transcript::fallback("projection-error", &error, 0..=turn.items.len())
+            })
+    }
+
+    fn transcript_item(
+        &self,
+        turn: &Turn,
+        source: usize,
+        width: u16,
+    ) -> Option<Vec<naive_ui::TranscriptBlock>> {
+        self.compose_item(turn, source, width)
+            .unwrap_or_else(|error| {
+                let key = format!("item-error-{source}");
+                Some(transcript::fallback(&key, &error, source..=source))
             })
     }
 
@@ -669,16 +668,7 @@ impl Workspace for Runtime {
                     images.sort_by_key(|entry| entry.0);
                     ToolBody::Illustrated(images)
                 }
-                "shell" => ToolBody::Shell,
-                "search" => ToolBody::Search,
-                "code" => ToolBody::Code(
-                    result
-                        .get::<Option<String>>("language")?
-                        .unwrap_or_default(),
-                ),
-                name => ToolBody::Text(
-                    TextFormat::parse(name).ok_or_else(|| Error::runtime("Unknown body format"))?,
-                ),
+                name => text_body(name, &result)?,
             })
         };
         select().unwrap_or_else(|_| ToolBody::Text(self.transcript_format(kind)))
@@ -997,6 +987,18 @@ fn render_tool(
     renderer.call((transcript_item(lua, item)?, view))
 }
 
+/// Formats that need nothing besides the text.
+fn text_body(name: &str, spec: &Table) -> Result<ToolBody> {
+    Ok(match name {
+        "shell" => ToolBody::Shell,
+        "search" => ToolBody::Search,
+        "code" => ToolBody::Code(spec.get::<Option<String>>("language")?.unwrap_or_default()),
+        name => ToolBody::Text(
+            TextFormat::parse(name).ok_or_else(|| Error::runtime("Unknown body format"))?,
+        ),
+    })
+}
+
 fn transcript_item(lua: &Lua, item: &Item) -> Result<Table> {
     let spec = lua.create_table()?;
     spec.set("id", item.id.as_str())?;
@@ -1086,13 +1088,12 @@ pub(super) fn lend<R>(
                         "anchor_turn",
                         view.block.or(view.anchor).map(|a| a.turn + 1),
                     )?;
-                    snapshot.set(
-                        "anchor_item",
-                        view.block
-                            .or(view.anchor)
-                            .filter(|a| !a.is_display())
-                            .map(|a| a.item),
-                    )?;
+                    let (item, key) = match view.block.or(view.anchor) {
+                        Some(anchor) => transcript::anchor(lua, anchor),
+                        None => (None, None),
+                    };
+                    snapshot.set("anchor_item", item)?;
+                    snapshot.set("anchor_key", key)?;
                     snapshot.set("group", leaf.group)?;
                     snapshot.set("independent", leaf.independent)?;
                     snapshot.set("visible", leaf.visible)?;
@@ -1180,6 +1181,7 @@ fn turns(
         let spec = lua.create_table()?;
         spec.set("index", end - latest.len() + index + 1)?;
         spec.set("prompt", turn.prompt.as_str())?;
+        spec.set("prompt_item", transcript::prompt(lua, turn)?)?;
         spec.set("accepted", turn.prompt_status == ItemStatus::Completed)?;
         transcript::status(&spec, turn)?;
         let items = lua.create_table()?;

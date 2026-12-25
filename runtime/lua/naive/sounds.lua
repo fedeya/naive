@@ -101,7 +101,7 @@ group:on("session.request", function()
 end, { desc = "Play input alert" })
 
 group:on("session.idle", function(event)
-  if event.outcome == "completed" then play("completed", M.completed) end
+  if event.outcome == "completed" and not event.delegated then play("completed", M.completed) end
 end, { desc = "Play completion alert" })
 
 -- Shells ring on every failed completion. Only a program that the user is not

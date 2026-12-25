@@ -1,13 +1,14 @@
 //! Terminal rows are disposable. The client remembers a position inside an
 //! item, so wrapping at a different width never changes what the user selected.
 mod projection;
-use projection::Projection;
+use projection::{Content, Plan, Projection, View, measure_block};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use naive_client::{
-    Anchor, App, Binding, Command, History, Item, ItemStatus, Session, SessionId, WindowId,
+    Anchor, App, Binding, Command, History, Item, ItemStatus, Session, SessionId, Turn, WindowId,
 };
-use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, ToolMode, Workspace};
+use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, ToolMode, TranscriptView, Workspace};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
@@ -23,44 +24,48 @@ use crate::{
 
 #[derive(Default)]
 pub struct Transcripts {
-    layouts: HashMap<(SessionId, u16), Transcript>,
-    custom: HashMap<LayoutKey, (Layout, Projection)>,
+    layouts: HashMap<LayoutKey, Transcript>,
 }
 
+// Each window opens its own folds, which decide what a layout contains.
 #[derive(Hash, PartialEq, Eq)]
 struct LayoutKey {
     session: SessionId,
     width: u16,
     window: WindowId,
-    version: u64,
+    version: TranscriptView,
 }
 
 #[derive(Default)]
 struct Transcript {
     history: u64,
+    projection: Projection,
     turns: BTreeMap<usize, Layout>,
-    // Tool jumps can cross turns outside the formatted range.
-    tools: BTreeSet<Anchor>,
-    indexed: usize,
 }
 
 // A queued turn has no active provider run yet, but its rows can still change.
-fn finished(turn: &naive_client::Turn) -> bool {
+fn finished(turn: &Turn) -> bool {
     matches!(turn.status, naive_client::Status::Finished(_))
 }
 
+/// The formatted rows of one turn.
 #[derive(Default)]
 struct Layout {
-    // Custom projections track visual slots across all loaded turns.
-    tools: BTreeSet<Anchor>,
-    history: u64,
     used: bool,
+    /// The plan and leading gap that the rows match.
+    measured: Option<(u64, usize)>,
+    slots: Vec<Measured>,
     rows: Vec<Row>,
-    finished: bool,
-    prompt: Option<(ItemStatus, usize)>,
-    // Cache key and row count per active item.
-    active: Vec<((u64, ToolMode), usize)>,
     bodies: HashMap<Anchor, Body>,
+}
+
+/// What the rows of a slot depend on, and how many there are.
+struct Measured {
+    id: usize,
+    revision: Option<u64>,
+    mode: ToolMode,
+    gap: usize,
+    rows: usize,
 }
 
 struct Row {
@@ -101,9 +106,22 @@ fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
     })
 }
 
+/// Columns of the guide beside the output of a tool.
+const GUIDE: usize = 3;
+const GUIDE_MIN: usize = 10;
+
+fn frame_rows(rows: &mut [Row]) {
+    let count = rows.len();
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.part = Part::Output {
+            last: index + 1 == count,
+        };
+    }
+}
+
 fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool) -> Vec<Row> {
-    let framed = width >= 10 && !matches!(format, ToolBody::Text(_));
-    let width = if framed { width - 3 } else { width };
+    let framed = width >= GUIDE_MIN && !matches!(format, ToolBody::Text(_));
+    let width = if framed { width - GUIDE } else { width };
     let image = matches!(format, ToolBody::Image(_));
     let lines = format.rows(if image && preview { "" } else { text }, width);
     let skip = if preview && !image {
@@ -113,18 +131,13 @@ fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool)
     };
     let mut rows: Vec<_> = body(at, lines).skip(skip).collect();
     if framed {
-        let count = rows.len();
-        for (index, row) in rows.iter_mut().enumerate() {
-            row.part = Part::Output {
-                last: index + 1 == count,
-            };
-        }
+        frame_rows(&mut rows);
     }
     rows
 }
 
 // Use source order even when a projection hides or reorders items.
-fn folded_mode(turn: &naive_client::Turn, source: usize) -> ToolMode {
+fn folded_mode(turn: &Turn, source: usize) -> ToolMode {
     if turn.active()
         && source == turn.items.len()
         && turn.items.last().is_some_and(|item| item.info.is_tool())
@@ -136,80 +149,68 @@ fn folded_mode(turn: &naive_client::Turn, source: usize) -> ToolMode {
 }
 
 impl Layout {
-    fn refresh(&mut self, session: &Session, turn_index: usize, width: u16, ui: &impl Workspace) {
+    /// Format what changed. `lead` is the gap that the previous turn leaves.
+    fn refresh(
+        &mut self,
+        plan: &Plan,
+        turn: &Turn,
+        index: usize,
+        lead: usize,
+        width: u16,
+        ui: &impl Workspace,
+    ) {
         self.used = true;
-        if self.finished {
+        if self.measured == Some((plan.serial, lead)) {
             return;
         }
-        let turn = &session.turns[turn_index];
-        if let Some((status, _)) = self.prompt
-            && status != turn.prompt_status
-        {
-            self.rows.clear();
-            self.active.clear();
-            self.prompt = None;
-        }
-        let (_, count) = self.prompt.get_or_insert_with(|| {
+        self.measured = Some((plan.serial, lead));
+        let mut start = 0;
+        for (item, slot) in plan.visible.iter().enumerate() {
             let anchor = Anchor {
-                turn: turn_index,
-                item: 0,
+                turn: index,
+                item,
                 offset: 0,
             };
-            // Match adjacent message spacing without formatting the previous turn.
-            let gap = if turn_index == 0 {
-                usize::MAX
+            let gap = if start == 0 {
+                lead
             } else {
-                match session.turns[turn_index - 1].items.last() {
-                    Some(item) if item.info.is_tool() => 0,
-                    Some(item) if item.info.kind == "message" => ui.theme().message.after.into(),
-                    _ => ui.theme().prompt.after.into(),
-                }
+                trailing_gap(&self.rows[..start])
             };
-            message(
-                &mut self.rows,
-                anchor,
-                Message::Prompt(&turn.prompt, turn.prompt_status),
-                gap,
-                width,
-                ui,
-            );
-            (turn.prompt_status, self.rows.len())
-        });
-        let mut start = *count;
-        for (index, item) in turn.items.iter().enumerate() {
-            let anchor = Anchor {
-                turn: turn_index,
-                item: index + 1,
-                offset: 0,
-            };
-            let mode = folded_mode(turn, anchor.item);
-            let key = (item.revision, mode);
-            if index == self.active.len() {
-                let gap = trailing_gap(&self.rows);
-                append_item(&mut self.rows, anchor, item, mode, gap, width, ui);
-                self.active.push((key, self.rows.len() - start));
-            } else if self.active[index].0 != key {
-                let mut replacement = Vec::new();
-                let gap = trailing_gap(&self.rows[..start]);
-                append_item(&mut replacement, anchor, item, mode, gap, width, ui);
-                let end = start + self.active[index].1;
-                self.active[index] = (key, replacement.len());
-                self.rows.splice(start..end, replacement);
+            let mode = folded_mode(turn, slot.id);
+            let old = self.slots.get(item);
+            // A delta to one source must not reformat earlier Markdown or logs.
+            if let Some(old) = old
+                && slot.revision.is_some()
+                && (old.id, old.revision, old.mode, old.gap) == (slot.id, slot.revision, mode, gap)
+            {
+                start += old.rows;
+                continue;
             }
-            start += self.active[index].1;
+            let end = start + old.map_or(0, |old| old.rows);
+            self.bodies.remove(&anchor);
+            let rows = measure_block(slot, turn, anchor, mode, gap, width, ui);
+            let measured = Measured {
+                id: slot.id,
+                revision: slot.revision,
+                mode,
+                gap,
+                rows: rows.len(),
+            };
+            self.rows.splice(start..end, rows);
+            start += measured.rows;
+            if item == self.slots.len() {
+                self.slots.push(measured);
+            } else {
+                self.slots[item] = measured;
+            }
         }
-        if finished(turn) {
-            self.finished = true;
-            self.prompt = None;
-            self.active.clear();
-        }
+        self.slots.truncate(plan.visible.len());
+        self.rows.truncate(start);
+        self.bodies.retain(|at, _| at.item < plan.visible.len());
     }
 }
 
 fn trailing_gap(rows: &[Row]) -> usize {
-    if rows.is_empty() {
-        return usize::MAX; // No leading gap before the first block.
-    }
     rows.iter()
         .rev()
         .take_while(|r| matches!(r.part, Part::Gap))
@@ -461,6 +462,18 @@ impl<'a> Rows<'a> {
         &chunk[index - start]
     }
 
+    /// Keep the gap cached for the next block, but don't draw it above the composer.
+    fn trim(&mut self) {
+        while let Some((start, chunk)) = self.chunks.last_mut() {
+            *chunk = &chunk[..chunk.len() - trailing_gap(chunk)];
+            self.len = *start + chunk.len();
+            if !chunk.is_empty() {
+                return;
+            }
+            self.chunks.pop();
+        }
+    }
+
     // Every block has at least one content row after its optional spacing.
     fn first_content(&self, mut index: usize) -> usize {
         while matches!(self.get(index).part, Part::Padding | Part::Gap) {
@@ -470,6 +483,9 @@ impl<'a> Rows<'a> {
     }
 
     fn position(&self, at: Anchor) -> usize {
+        if self.chunks.is_empty() {
+            return 0;
+        }
         let index = self
             .chunks
             .partition_point(|(_, rows)| rows[0].anchor <= at);
@@ -479,36 +495,27 @@ impl<'a> Rows<'a> {
 }
 
 impl Layout {
-    // Keep the gap cached for the next block, but don't draw it above the composer.
-    fn visible_rows(&self) -> &[Row] {
-        let end = self.rows.len().saturating_sub(trailing_gap(&self.rows));
-        &self.rows[..end]
-    }
-
+    /// Add the rows of this turn, with the bodies of its open tools.
     fn project<'a>(
         &'a mut self,
         rows: &mut Rows<'a>,
-        session: &Session,
+        turn: &Turn,
         width: usize,
-        expanded: &BTreeSet<Anchor>,
+        open: &BTreeSet<Anchor>,
         ui: &impl Workspace,
         projection: &Projection,
-    ) -> &'a BTreeSet<Anchor> {
-        let turn = self.rows[0].anchor.turn;
-        let last = self.rows.last().unwrap().anchor.turn;
-        let expanded = expanded.range(
-            Anchor {
-                turn,
-                item: 0,
-                offset: 0,
-            }..Anchor {
-                turn: last + 1,
-                item: 0,
-                offset: 0,
-            },
-        );
-        for &header in expanded.clone() {
-            let item = &session.turns[header.turn].items[projection.source(header).item - 1];
+    ) {
+        let Some(first) = self.rows.first().map(|row| row.anchor.turn) else {
+            return;
+        };
+        let at = |turn| Anchor {
+            turn,
+            item: 0,
+            offset: 0,
+        };
+        let open = open.range(at(first)..at(first + 1));
+        for &header in open.clone() {
+            let item = &turn.items[projection.source(header).item - 1];
             let cached = self.bodies.entry(header).or_default();
             cached.used = true;
             if cached.revision != item.revision {
@@ -520,22 +527,13 @@ impl Layout {
             }
         }
         let mut from = 0;
-        for header in expanded {
+        for header in open {
             let after = self.rows.partition_point(|r| r.anchor <= *header);
             rows.push(&self.rows[from..after]);
             rows.push(&self.bodies[header].rows);
-            from = after
-                + self.rows[after..].partition_point(|r| {
-                    r.anchor.turn == header.turn && r.anchor.item == header.item
-                });
+            from = after + self.rows[after..].partition_point(|r| r.anchor.item == header.item);
         }
-        let visible = if last + 1 == session.turns.len() || !projection.is_identity() {
-            self.visible_rows()
-        } else {
-            &self.rows
-        };
-        rows.push(&visible[from..]);
-        &self.tools
+        rows.push(&self.rows[from..]);
     }
 }
 
@@ -544,61 +542,53 @@ fn gutter(theme: &naive_ui::Theme, width: u16) -> u16 {
 }
 
 impl Transcript {
+    /// Format the turns around the reading position. Measure whole turns so
+    /// Markdown and expanded bodies wrap as usual.
     fn viewport(
         &mut self,
-        projection: &Projection,
         session: &Session,
-        area: Rect,
+        view: View,
+        page: usize,
         position: Option<Anchor>,
-        expanded: &BTreeSet<Anchor>,
         ui: &impl Workspace,
-    ) -> Option<(Rows<'_>, &BTreeSet<Anchor>)> {
+    ) -> Option<(Rows<'_>, &mut Projection, BTreeSet<Anchor>)> {
         if self.history != session.history_revision {
             *self = Self {
                 history: session.history_revision,
                 ..Self::default()
             };
         }
-        for (turn, value) in session.turns.iter().enumerate().skip(self.indexed) {
-            for (index, item) in value.items.iter().enumerate() {
-                if item.is_foldable() {
-                    self.tools.insert(Anchor {
-                        turn,
-                        item: index + 1,
-                        offset: 0,
-                    });
-                }
-            }
-            if finished(value) {
-                self.indexed += 1;
-            }
-        }
-
-        let width = area.width;
-        let inner = usize::from(width - 2 * gutter(&ui.theme(), width));
-        let page = usize::from(area.height);
         let last_turn = session.turns.len().checked_sub(1)?;
+        let inner = usize::from(view.width - 2 * gutter(&ui.theme(), view.width));
         let pivot = position.map_or(last_turn, |a| a.turn.min(last_turn));
+        let Self {
+            projection, turns, ..
+        } = self;
+        let mut open = BTreeSet::new();
         // Keep one page of scroll targets on either side of the viewport.
-        // Measure whole turns so Markdown and expanded bodies wrap as usual.
-        let mut measure = |index| {
-            let layout = self.turns.entry(index).or_default();
-            if !layout.used {
-                layout.refresh(session, index, width, ui);
-            }
-            if expanded.is_empty() && (index != pivot || position.is_none()) {
-                let count = if index == last_turn {
-                    layout.visible_rows().len()
-                } else {
-                    layout.rows.len()
-                };
-                return (count, count);
-            }
+        let mut measure = |index: usize| {
+            let turn = &session.turns[index];
+            let lead = projection.lead(session, index, view, ui);
+            let plan = projection.turn(session, index, view, ui);
+            let layout = turns.entry(index).or_default();
+            layout.refresh(plan, turn, index, lead, view.width, ui);
+            let at = |turn| Anchor {
+                turn,
+                item: 0,
+                offset: 0,
+            };
+            open.extend(
+                view.expanded
+                    .range(at(index)..at(index + 1))
+                    .filter(|a| !a.is_display())
+                    .filter_map(|a| projection.slot(*a))
+                    .filter(|a| projection.is_tool(*a)),
+            );
             let mut rows = Rows::default();
-            layout.project(&mut rows, session, inner, expanded, ui, projection);
+            layout.project(&mut rows, turn, inner, &open, ui, projection);
             let at = position
                 .filter(|_| index == pivot)
-                .map_or(rows.len, |p| rows.position(p));
+                .map_or(rows.len, |p| rows.position(projection.position(p)));
             (rows.len, at)
         };
         let mut start = pivot;
@@ -617,24 +607,26 @@ impl Transcript {
             above += measure(start).0;
         }
         let mut rows = Rows::default();
-        for (_, layout) in self.turns.range_mut(start..=end) {
-            layout.project(&mut rows, session, inner, expanded, ui, projection);
+        for (&index, layout) in turns.range_mut(start..=end) {
+            let turn = &session.turns[index];
+            layout.project(&mut rows, turn, inner, &open, ui, projection);
         }
-        Some((rows, &self.tools))
+        if end == last_turn {
+            rows.trim();
+        }
+        (rows.len > 0).then_some((rows, projection, open))
     }
 }
 
 impl Transcripts {
     pub fn finish_frame(&mut self) {
-        let keep = |layout: &mut Layout| {
-            layout
-                .bodies
-                .retain(|_, body| std::mem::take(&mut body.used));
-            std::mem::take(&mut layout.used)
-        };
-        self.custom.retain(|_, (layout, _)| keep(layout));
         self.layouts.retain(|_, transcript| {
-            transcript.turns.retain(|_, layout| keep(layout));
+            transcript.turns.retain(|_, layout| {
+                layout
+                    .bodies
+                    .retain(|_, body| std::mem::take(&mut body.used));
+                std::mem::take(&mut layout.used)
+            });
             !transcript.turns.is_empty()
         });
     }
@@ -662,47 +654,21 @@ impl Transcripts {
         let expanded = state.map_or(&empty, |v| &v.expanded);
         let position = app.view_anchor(window, session.id);
         let page = usize::from(area.height);
-        let identity = Projection::default();
-        let open: BTreeSet<_>;
-        let (rows, tools, projection) = if let Some(version) = ui.transcript_view(window) {
-            let key = LayoutKey {
-                session: session.id,
-                width: outer.width,
-                window,
-                version,
-            };
-            let (layout, projection) = self.custom.entry(key).or_default();
-            if layout.history != session.history_revision {
-                *layout = Layout {
-                    history: session.history_revision,
-                    ..Layout::default()
-                };
-                *projection = Projection::default();
-            }
-            projection.refresh(layout, session, window, outer.width, expanded, ui);
-            if layout.visible_rows().is_empty() {
-                return None;
-            }
-            open = expanded
-                .iter()
-                .filter(|a| !a.is_display())
-                .filter_map(|a| projection.slot(*a))
-                .filter(|a| layout.tools.contains(a))
-                .collect();
-            let mut rows = Rows::default();
-            let tools =
-                layout.project(&mut rows, session, area.width.into(), &open, ui, projection);
-            (rows, tools, &*projection)
-        } else {
-            let layouts = self.layouts.entry((session.id, outer.width)).or_default();
-            open = expanded
-                .iter()
-                .copied()
-                .filter(|a| !a.is_display())
-                .collect();
-            let (rows, tools) = layouts.viewport(&identity, session, outer, position, &open, ui)?;
-            (rows, tools, &identity)
+        let version = ui.transcript_view(window);
+        let view = View {
+            window,
+            width: outer.width,
+            version,
+            expanded,
         };
+        let key = LayoutKey {
+            session: session.id,
+            width: outer.width,
+            window,
+            version,
+        };
+        let transcript = self.layouts.entry(key).or_default();
+        let (rows, projection, open) = transcript.viewport(session, view, page, position, ui)?;
         // Estimate missing turns from wrapped rows. Splits share one request
         // sized for the largest gap, then remeasure after the page arrives.
         if app.current().is_some_and(|s| s.id == session.id)
@@ -739,6 +705,26 @@ impl Transcripts {
             .get((top + usize::from(area.height)).min(rows.len) - 1)
             .anchor;
         let header = |at: Anchor| Anchor { offset: 0, ..at };
+        let selected = state
+            .and_then(|v| v.block)
+            .and_then(|a| projection.slot(a))
+            .filter(|a| *a >= header(first) && *a <= last)
+            .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
+        let start = rows.position(selected);
+        // These can be beyond the formatted turns.
+        let turns = session.turns.len();
+        let first_block = projection
+            .first_block(session, 0..turns, view, ui)
+            .unwrap_or(selected);
+        let next_turn = projection.first_block(session, selected.turn + 1..turns, view, ui);
+        let tools = state.is_some().then(|| {
+            let mut tool = |forward| projection.tool(session, selected, forward, view, ui);
+            [
+                (Binding::PreviousTool, tool(false)),
+                (Binding::NextTool, tool(true)),
+            ]
+        });
+        let projection = &*projection;
         let measured = rows.get(0).anchor.turn..=rows.get(rows.len - 1).anchor.turn;
         let in_range = |at: Anchor| measured.contains(&at.turn);
         let block = |target: Anchor, toggle: bool| {
@@ -813,26 +799,11 @@ impl Transcripts {
         hits.bindings
             .push((window, Binding::PageDown, read(top + page)));
 
-        let selected = state
-            .and_then(|v| v.block)
-            .and_then(|a| projection.slot(a))
-            .filter(|a| *a >= header(first) && *a <= last)
-            .unwrap_or_else(|| header(if position.is_none() { last } else { first }));
-        let start = rows.position(selected);
         let end = rows.position(Anchor {
             offset: usize::MAX,
             ..selected
         });
         let highlight = rows.first_content(start);
-        let first_block = if projection.is_identity() {
-            Anchor {
-                turn: 0,
-                item: 0,
-                offset: 0,
-            }
-        } else {
-            header(rows.get(0).anchor)
-        };
         let previous = if highlight < top {
             Some(selected)
         } else if start > 0 {
@@ -842,15 +813,8 @@ impl Transcripts {
         };
         let next = if end + 1 < rows.len {
             Some(header(rows.get(end + 1).anchor))
-        } else if projection.is_identity() && selected.turn + 1 < session.turns.len() {
-            // A long block may end beyond the viewport's last measured turn.
-            Some(Anchor {
-                turn: selected.turn + 1,
-                item: 0,
-                offset: 0,
-            })
         } else {
-            None
+            next_turn
         };
         for (binding, target) in [
             (Binding::FirstBlock, Some(first_block)),
@@ -885,9 +849,13 @@ impl Transcripts {
             let mut content = rect;
             if let Part::Output { last } = row.part {
                 let guide = if last { " ╰ " } else { " │ " };
-                frame.render_widget(guide.fg(palette.fg("muted")), content);
-                content.x += 3;
-                content.width -= 3;
+                let style = match &projection.content(row.anchor).content {
+                    Content::Text(text) => text.guide.as_deref(),
+                    _ => None,
+                };
+                frame.render_widget(guide.fg(palette.fg(style.unwrap_or("muted"))), content);
+                content.x += GUIDE as u16;
+                content.width -= GUIDE as u16;
             } else if !matches!(row.part, Part::Tool | Part::Gap | Part::Fold) {
                 let style = if item.is_none_or(|i| i.info.kind == "prompt") {
                     &theme.prompt
@@ -923,7 +891,10 @@ impl Transcripts {
                 } else {
                     "▸ "
                 };
-                let mut line = palette.line(projection.summary(row.anchor));
+                let mut line = match &projection.content(row.anchor).content {
+                    Content::Fold(summary) => palette.line(summary),
+                    _ => Line::default(),
+                };
                 line.spans.insert(0, icon.fg(palette.fg("muted")));
                 line
             } else if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
@@ -987,16 +958,13 @@ impl Transcripts {
                 }
             }
         }
-        if state.is_some() {
-            use std::ops::Bound::{Excluded, Unbounded};
-            if tools.contains(&selected) {
+        if let Some(tools) = tools {
+            if projection.is_tool(selected) {
                 hits.bindings
                     .push((window, Binding::ToggleFold, block(selected, true)));
             }
-            let previous = tools.range(..selected).next_back();
-            let next = tools.range((Excluded(selected), Unbounded)).next();
-            for (binding, at) in [(Binding::PreviousTool, previous), (Binding::NextTool, next)] {
-                if let Some(&at) = at {
+            for (binding, at) in tools {
+                if let Some(at) = at {
                     hits.bindings.push((window, binding, block(at, false)));
                 }
             }
@@ -1014,6 +982,45 @@ mod tests {
     fn bundled() -> naive_runtime::Runtime {
         let source = naive_runtime::config::Source::Bundled;
         source.load().unwrap().runtime
+    }
+
+    /// One turn outside a window, with every tool closed.
+    #[derive(Default)]
+    struct Single {
+        projection: Projection,
+        layout: Layout,
+        custom: bool,
+    }
+
+    impl std::ops::Deref for Single {
+        type Target = Layout;
+        fn deref(&self) -> &Layout {
+            &self.layout
+        }
+    }
+
+    impl Single {
+        fn refresh(&mut self, app: &App, index: usize, width: u16, ui: &naive_runtime::Runtime) {
+            let session = app.current().unwrap();
+            let window = app.panels.native_transcript();
+            let mut version = ui.transcript_view(window);
+            assert!(!version.custom);
+            version.custom = self.custom;
+            let view = View {
+                window,
+                width,
+                version,
+                expanded: &BTreeSet::new(),
+            };
+            let lead = self.projection.lead(session, index, view, ui);
+            let plan = self.projection.turn(session, index, view, ui);
+            let turn = &session.turns[index];
+            self.layout.refresh(plan, turn, index, lead, width, ui);
+        }
+
+        fn visible_rows(&self) -> &[Row] {
+            &self.rows[..self.rows.len() - trailing_gap(&self.rows)]
+        }
     }
 
     fn history(count: usize, older: Option<String>) -> App {
@@ -1138,7 +1145,7 @@ mod tests {
                     layouts.finish_frame();
                 })
                 .unwrap();
-            let cached = &layouts.layouts[&(session, 80)].turns;
+            let cached = &layouts.layouts.values().next().unwrap().turns;
             assert!(cached.len() < 20);
             let command = hits
                 .bindings
@@ -1306,15 +1313,15 @@ mod tests {
             text: "response".into(),
         }));
         let ui = bundled();
-        let mut layout = Layout::default();
-        layout.refresh(app.current().unwrap(), 0, 40, &ui);
+        let mut layout = Single::default();
+        layout.refresh(&app, 0, 40, &ui);
         assert_eq!(layout.visible_rows().len(), 7);
         let reply = layout.visible_rows().last().unwrap().line.text.as_ptr();
         app.update(event(Change::Delta {
             item: "call".into(),
             text: "🍊".repeat(10000) + "\nfirst\nsecond\x1b\n",
         }));
-        layout.refresh(app.current().unwrap(), 0, 40, &ui);
+        layout.refresh(&app, 0, 40, &ui);
         assert_eq!(layout.visible_rows().len(), 9);
         assert_eq!(layout.rows[5].line.text, "first");
         assert!(matches!(layout.rows[5].part, Part::Output { last: false }));
@@ -1328,7 +1335,7 @@ mod tests {
                 .all(|pair| pair[0].anchor < pair[1].anchor)
         );
         app.update(tool(ItemStatus::Failed, Some("error".into())));
-        layout.refresh(app.current().unwrap(), 0, 40, &ui);
+        layout.refresh(&app, 0, 40, &ui);
         assert_eq!(layout.visible_rows().len(), 8);
         assert!(layout.rows[4].line.text.contains("failed"));
         assert_eq!(layout.rows[5].line.text, "error");
@@ -1362,9 +1369,11 @@ mod tests {
             })
         };
         let ui = bundled();
-        let mut full = Layout::default();
-        let mut custom = Layout::default();
-        let mut projection = Projection::default();
+        let mut full = Single::default();
+        let mut custom = Single {
+            custom: true,
+            ..Default::default()
+        };
         for (change, expected) in [
             (image("a"), Some(1)),
             (image("b"), Some(2)),
@@ -1374,16 +1383,8 @@ mod tests {
                 run: submission.run,
                 change,
             }));
-            let session = app.current().unwrap();
-            full.refresh(session, 0, 80, &ui);
-            projection.refresh(
-                &mut custom,
-                session,
-                app.panels.native_transcript(),
-                80,
-                &BTreeSet::new(),
-                &ui,
-            );
+            full.refresh(&app, 0, 80, &ui);
+            custom.refresh(&app, 0, 80, &ui);
             for layout in [&full, &custom] {
                 let previews: BTreeSet<_> = layout
                     .rows
@@ -1425,10 +1426,10 @@ mod tests {
             })
         };
         let ui = bundled();
-        let mut layout = Layout::default();
+        let mut layout = Single::default();
         app.update(thought(ItemStatus::Running, "Thinking…", ""));
         let current = app.current().unwrap();
-        layout.refresh(current, 0, 14, &ui);
+        layout.refresh(&app, 0, 14, &ui);
         assert_eq!(layout.rows.len(), 5);
         assert!(!current.turns[0].items[0].is_foldable());
         let item = &current.turns[0].items[0];
@@ -1441,7 +1442,7 @@ mod tests {
             "Thinking…",
             "first\nabcdefghijk",
         ));
-        layout.refresh(app.current().unwrap(), 0, 14, &ui);
+        layout.refresh(&app, 0, 14, &ui);
         assert_eq!(layout.rows.len(), 7);
         assert_eq!(layout.rows[5].line.text, "  abcdefgh");
         assert_eq!(layout.rows[6].line.text, "  ijk");
@@ -1452,7 +1453,7 @@ mod tests {
             "**Done**",
         ));
         let session = app.current().unwrap();
-        layout.refresh(session, 0, 14, &ui);
+        layout.refresh(&app, 0, 14, &ui);
         assert_eq!(layout.rows.len(), 5);
         let item = &session.turns[0].items[0];
         assert_eq!(
@@ -1465,14 +1466,10 @@ mod tests {
             offset: 0,
         }]);
         let mut rows = Rows::default();
-        layout.project(
-            &mut rows,
-            session,
-            10,
-            &expanded,
-            &ui,
-            &Projection::default(),
-        );
+        let Single {
+            projection, layout, ..
+        } = &mut layout;
+        layout.project(&mut rows, &session.turns[0], 10, &expanded, &ui, projection);
         assert_eq!(rows.get(5).line.text, "Done");
     }
 
@@ -1516,9 +1513,9 @@ mod tests {
             text: "## Done\n- **one**\n".into(),
         }));
         let ui = bundled();
-        let mut layout = Layout::default();
+        let mut layout = Single::default();
         let mut texts = |app: &App| -> Vec<String> {
-            layout.refresh(app.current().unwrap(), 0, 40, &ui);
+            layout.refresh(app, 0, 40, &ui);
             let rows = layout.visible_rows();
             assert!(rows.windows(2).all(|w| w[0].anchor < w[1].anchor));
             rows.iter().map(|r| r.line.text.clone()).collect()
@@ -1536,8 +1533,8 @@ mod tests {
         let text = "next".into();
         app.dispatch(Command::SetDraft { session, text });
         app.dispatch(Command::Submit);
-        let mut next = Layout::default();
-        next.refresh(app.current().unwrap(), 1, 40, &ui);
+        let mut next = Single::default();
+        next.refresh(&app, 1, 40, &ui);
         assert_eq!(
             layout
                 .rows

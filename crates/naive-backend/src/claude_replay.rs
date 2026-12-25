@@ -89,7 +89,7 @@ impl Agent {
 
     fn steer(&mut self, text: &str) -> String {
         self.workspace.set_draft(self.session, text.into());
-        let action = self.workspace.steer(self.session, None).unwrap();
+        let action = self.workspace.steer(self.session, None, None).unwrap();
         self.act(action);
         assert_eq!(self.sent.last().unwrap()["message"]["content"], text);
         self.prompt()

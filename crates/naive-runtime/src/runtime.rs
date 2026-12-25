@@ -8,7 +8,7 @@ use std::{
 use crate::agent::ToolStep;
 use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
-use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
+use mlua::{Function, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec,
@@ -1463,8 +1463,14 @@ impl Runtime {
                 ));
             }
             let id = draft.get::<usize>("id")?;
+            let origin = match draft.get::<Option<Table>>("origin")? {
+                Some(origin) => Some(naive_client::Origin(
+                    self.lua.from_value(mlua::Value::Table(origin))?,
+                )),
+                None => None,
+            };
             if let Some(text) = draft.get::<Option<String>>("follow_up")? {
-                let effect = app.follow_up(session_id(app, id)?, text);
+                let effect = app.follow_up(session_id(app, id)?, text, origin);
                 if effect == Effect::None {
                     return Err(mlua::Error::runtime(
                         "Cannot send follow-up to this session",
@@ -1472,7 +1478,7 @@ impl Runtime {
                 }
                 effect
             } else if let Some(text) = draft.get::<Option<String>>("steer")? {
-                let effect = app.steer(session_id(app, id)?, text);
+                let effect = app.steer(session_id(app, id)?, text, origin);
                 if effect == Effect::None {
                     return Err(mlua::Error::runtime("Cannot add to this session's turn"));
                 }

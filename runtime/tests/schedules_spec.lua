@@ -12,7 +12,10 @@ local function fixture()
   naive.sessions.list = function() return { session } end
   naive.sessions.turns = function() return {} end
   naive.sessions.set_link = function(_, key, value) session.links[key] = value end
-  naive.sessions.follow_up = function(_, text) sent[#sent + 1] = text end
+  naive.sessions.follow_up = function(_, text, opts)
+    sent[#sent + 1] = text
+    sent.origin = opts.origin
+  end
   naive.defer = function(_, fn) timers[#timers + 1] = fn end
   return session, sent, function(time)
     now = time or now
@@ -61,6 +64,9 @@ t.it("runs once per due time, waits for the turn and stops with the session", fu
   pass()
   t.eq(1, #sent)
   assert(sent[1]:find("scheduled prompt 1.\n\nCheck CI", 1, true), sent[1])
+  local row = naive.transcript.items.prompt({ status = "completed", data = { origin = sent.origin } },
+    { width = 80, text = function() return sent[1] end })[1]
+  t.eq({ "Check CI", "Check CI" }, { row.summary[3].text, row.children[1].text })
   t.eq("2026-03-02 12:20", schedules.show(ctx).schedules[1].next_run)
   session.stage = "settled"
   pass(at(15))

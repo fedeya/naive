@@ -24,9 +24,9 @@ pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
-    ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Outcome, Request,
-    RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings, Setup,
-    Status, Submission, Summary, Turn, Uuid,
+    ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Origin, Outcome,
+    Request, RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings,
+    Setup, Status, Submission, Summary, Turn, Uuid,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -1301,7 +1301,7 @@ impl App {
     }
 
     /// Send to an existing conversation without focusing it or consuming its draft.
-    pub fn follow_up(&mut self, id: SessionId, text: String) -> Effect {
+    pub fn follow_up(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
         if self.workspace.get(id).is_none_or(|s| {
             s.deleted || s.conversation.is_none() || s.busy() || s.history != History::Ready
         }) || self.offline.contains_key(self.backend(id))
@@ -1309,7 +1309,7 @@ impl App {
         {
             return Effect::None;
         }
-        let Some(mut submission) = self.workspace.follow_up(id, text) else {
+        let Some(mut submission) = self.workspace.follow_up(id, text, origin) else {
             return Effect::None;
         };
         submission.options = self.settings(id);
@@ -1324,12 +1324,12 @@ impl App {
     }
 
     /// Add to a running turn without focusing it or consuming its draft.
-    pub fn steer(&mut self, id: SessionId, text: String) -> Effect {
+    pub fn steer(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
         if !self.steerable(id) {
             return Effect::None;
         }
         self.workspace
-            .steer(id, Some(text))
+            .steer(id, Some(text), origin)
             .map_or(Effect::None, Effect::Agent)
     }
 
@@ -1341,7 +1341,7 @@ impl App {
 
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
-            && let Some(action) = self.workspace.steer(id, None)
+            && let Some(action) = self.workspace.steer(id, None, None)
         {
             return Effect::Agent(action);
         }

@@ -531,7 +531,7 @@ fn steering(supported: bool) -> (Agent, Workspace, naive_core::SessionId, Value,
         json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}),
     );
     ws.set_draft(id, "follow-up".into());
-    let output = p.command(ws.steer(id, None).unwrap()).unwrap();
+    let output = p.command(ws.steer(id, None, None).unwrap()).unwrap();
     (p, ws, id, prompt, output)
 }
 

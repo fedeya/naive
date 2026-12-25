@@ -89,18 +89,45 @@ local function nested(sessions)
   return rows
 end
 
----Both lists follow the order of the sidebar.
+---@type table<Naive.Status, true>
+local busy = { preparing = true, sending = true, working = true, needs_input = true }
+
+---Whether a session belongs in the sidebar. A subagent leaves when it is done,
+---and its parent still opens it. Replace this function to change the rule.
+---@param session Naive.Session
+---@return boolean
+function M.listed(session)
+  if not session.parent or not session.links["naive:subagent"] then return true end
+  if session.active or busy[session.status] or session.queued or session.has_draft
+    or (session.background or 0) > 0 then return true end
+  -- Only the user hears about a task that does not report to its parent.
+  return not session.links["naive:report"] and (session.unread or session.send_failed)
+end
+
+---The lists follow the order of the sidebar, which leaves out the last one.
 ---@param sessions Naive.Session[]
 ---@return Naive.Session[] open
 ---@return Naive.Session[] settled
+---@return Naive.Session[] done Subagents that are done.
 function M.split(sessions)
-  ---@type Naive.Session[], Naive.Session[]
-  local open, settled = {}, {}
+  local by_id, listed = {}, {}
+  for _, session in ipairs(sessions) do by_id[session.id] = session end
   for _, session in ipairs(sessions) do
-    local list = session.stage == "settled" and settled or open
+    if M.listed(session) then
+      -- A task keeps the ones that started it.
+      while session and not listed[session.id] do
+        listed[session.id] = true
+        session = by_id[session.parent]
+      end
+    end
+  end
+  ---@type Naive.Session[], Naive.Session[], Naive.Session[]
+  local open, settled, done = {}, {}, {}
+  for _, session in ipairs(sessions) do
+    local list = not listed[session.id] and done or session.stage == "settled" and settled or open
     list[#list + 1] = session
   end
-  return nested(open), nested(settled)
+  return nested(open), nested(settled), nested(done)
 end
 
 function M.interrupt()
@@ -119,9 +146,6 @@ local function target()
   end
   naive.notify(browsing and "Move to a session first" or "Open a session first")
 end
-
----@type table<Naive.Status, true>
-local busy = { preparing = true, sending = true, working = true, needs_input = true }
 
 ---@param session Naive.Session
 ---@param verb string

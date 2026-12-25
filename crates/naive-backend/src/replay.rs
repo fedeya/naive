@@ -1202,11 +1202,11 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
     };
     accept(&mut ws, run, "codex");
     assert!(ws.set_backend(id, "claude".into(), true));
-    let other = ws.follow_up(id, "continue".into()).unwrap();
+    let other = ws.follow_up(id, "continue".into(), None).unwrap();
     assert_eq!(other.conversation, None);
     accept(&mut ws, other.run, "claude");
     assert!(ws.set_backend(id, "codex".into(), true));
-    let mut returning = ws.follow_up(id, "test".into()).unwrap();
+    let mut returning = ws.follow_up(id, "test".into(), None).unwrap();
     returning.conversation = Some(
         ws.get(id)
             .unwrap()

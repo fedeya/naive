@@ -62,7 +62,8 @@ async fn adapter_can_wrap_an_existing_module_and_replace_its_program() {
                     assert!(ws.apply(event));
                     if streaming {
                         ws.set_draft(id, "Keep going".into());
-                        host.send("localtest", ws.steer(id, None).unwrap()).unwrap();
+                        host.send("localtest", ws.steer(id, None, None).unwrap())
+                            .unwrap();
                     }
                 }
                 Event::Disconnected(_, reason) => panic!("{reason}"),
