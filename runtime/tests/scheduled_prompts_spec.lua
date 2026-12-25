@@ -53,7 +53,8 @@ end)
 t.it("sends the prompt once per due time, waits for the turn and stops with the session", function()
   local session, sent, pass = fixture()
   local item = prompts.add(ctx, { prompt = "Check CI", every_minutes = 10 })
-  t.eq({ "Check CI", "every 10 minutes", "2026-03-02 12:10", nil }, { item.prompt, item.when, item.next_run, item.next })
+  t.eq({ "prompt", "Check CI", "every 10 minutes", "2026-03-02 12:10", nil },
+    { item.action, item.what, item.when, item.next_run, item.next })
   pass()
   t.eq(0, #sent)
   session.busy = true
@@ -101,18 +102,13 @@ t.it("forgets a prompt after its only run and says what it waited for", function
   t.eq({ "app passed  ", "Deploy", nil }, { row(sent).summary[2].text, row(sent).summary[3].text, next(session.links) })
 end)
 
-t.it("keeps the prompts that were scheduled before there were actions", function()
-  local session, sent, pass = fixture()
-  session.links["naive:schedule:2"] = naive.json.encode({ prompt = "Check CI", every = 10, next = at(12, 10) })
-  t.eq({ "Check CI", "every 10 minutes" }, { prompts.show(ctx).schedules[1].prompt, prompts.show(ctx).schedules[1].when })
-  -- A plugin's schedule in the same session says what it does instead.
+t.it("lists what other plugins scheduled for the session too", function()
+  fixture()
+  prompts.add(ctx, { prompt = "Check CI", every_minutes = 10 })
   schedules.register("note", { run = function() end, describe = function(entry) return "Note " .. entry.args.text end })
   schedules.add(1, { action = "note", args = { text = "Stand-up" }, time = "13:00" })
-  local other = prompts.show(ctx).schedules[2]
-  t.eq({ "note", "Note Stand-up", nil }, { other.action, other.what, other.prompt })
-  pass(at(12, 10))
-  assert(sent[1]:find("scheduled prompt 2.\n\nCheck CI", 1, true), sent[1])
-  -- It is saved the way schedules are now.
-  t.eq({ "prompt", "Check CI" }, { naive.json.decode(session.links["naive:schedule:2"]).action,
-    naive.json.decode(session.links["naive:schedule:2"]).args.prompt })
+  local rows = prompts.show(ctx).schedules
+  t.eq({ "prompt", "Check CI", "note", "Note Stand-up" }, { rows[1].action, rows[1].what, rows[2].action, rows[2].what })
+  prompts.cancel(ctx, { schedule_id = rows[2].schedule_id })
+  t.eq(1, #prompts.show(ctx).schedules)
 end)

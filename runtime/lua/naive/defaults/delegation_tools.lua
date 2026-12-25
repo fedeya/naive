@@ -103,8 +103,8 @@ register("schedule_prompt", "Send a prompt to this session later, repeatedly, or
 }, { "prompt" }, schedule,
   [[Use schedule_prompt with every_minutes, time or run_at only when the user asks. When the work cannot continue until a pull request merges or another session finishes, pass pull_request or session_id with what to do next, then end your turn. Naive wakes you with that prompt. Do not poll or sleep.]])
 
-register("list_schedules", "List this session's scheduled prompts and the current local time.", {}, nil, prompts.show)
+register("list_schedules", "List this session's schedules and the current local time.", {}, nil, prompts.show)
 
-register("cancel_schedule", "Cancel a scheduled prompt of this session.", {
+register("cancel_schedule", "Cancel a schedule of this session.", {
   schedule_id = text("From schedule_prompt or list_schedules."),
 }, { "schedule_id" }, prompts.cancel)

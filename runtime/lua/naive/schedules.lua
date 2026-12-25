@@ -44,10 +44,6 @@ local function decode(session, key)
   if key:sub(1, #prefix) ~= prefix then return end
   local ok, entry = pcall(naive.json.decode, session.links[key])
   if not ok or type(entry) ~= "table" then return end
-  -- Schedules saved before there were actions only sent prompts.
-  if entry.action == nil and type(entry.prompt) == "string" then
-    entry.action, entry.args, entry.prompt = "prompt", { prompt = entry.prompt }, nil
-  end
   local wait = type(entry.wait) == "table" and entry.wait or nil
   if type(entry.action) == "string"
     and (type(entry.next) == "number" or wait and type(wait.on) == "string" and type(wait.key) == "string") then

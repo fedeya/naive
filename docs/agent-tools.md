@@ -112,7 +112,7 @@ Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on we
 | Tool | Arguments and results |
 | --- | --- |
 | `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7), `run_at` (`YYYY-MM-DD HH:MM`), `pull_request` (a full GitHub URL) or `session_id`. Times are local. |
-| `list_schedules` | Returns this session's schedules, their next run and the current time. A wait has no next run. `problem` says why nobody can tell yet whether it happened, such as a PR lookup that keeps failing. |
+| `list_schedules` | Returns this session's schedules and the current time. Each one has its `action`, which is `prompt` for these, `what` it does, `when` and its next run. A wait has no next run. `problem` says why nobody can tell yet whether it happened, such as a PR lookup that keeps failing. |
 | `cancel_schedule` | Pass a `schedule_id`. |
 
 Run `:schedules` to see the schedules of every session, with their session and what they wait for. Press `Enter` on one to delete it.
@@ -145,7 +145,7 @@ require("naive.waits.pull_request").poll_seconds = 300
 
 ### Schedule something else
 
-These tools are one use of [`naive.schedules`](ui.md#schedules). A plugin can make a schedule do something other than send a prompt, such as tell you, start a session or run a program. It can also make a prompt wait for a build, an issue or a file. `list_schedules` shows everything that the session has scheduled, with `action` and `what` for the schedules of other plugins, and `cancel_schedule` cancels any of them.
+These tools are one use of [`naive.schedules`](ui.md#schedules). A plugin can make a schedule do something other than send a prompt, such as tell you, start a session or run a program. It can also make a prompt wait for a build, an issue or a file. `list_schedules` shows everything that the session has scheduled, and `cancel_schedule` cancels any of it.
 
 ## Session titles
 

@@ -42,13 +42,6 @@ naive.transcript.origins["naive.schedule"] = function(item, view)
   } }
 end
 
--- An agent reads the whole prompt. Other actions say what they do in a line.
-local function row(entry)
-  local info = schedules.describe(entry)
-  if entry.action == "prompt" then info.prompt, info.action, info.what = entry.args.prompt, nil, nil end
-  return info
-end
-
 ---@param ctx Naive.AgentContext
 ---@param args {prompt: string, every_minutes?: integer, time?: string, days?: integer[], run_at?: string}
 ---@param wait? Naive.ScheduleWait Instead of a time, as a plugin that watches something describes it.
@@ -62,7 +55,7 @@ function M.add(ctx, args, wait)
     at = os.time({ year = tonumber(year), month = tonumber(month), day = tonumber(day),
       hour = tonumber(hour), min = tonumber(minute) })
   end
-  local reply = row(schedules.add(ctx.session, {
+  local reply = schedules.describe(schedules.add(ctx.session, {
     action = "prompt", args = { prompt = args.prompt },
     every = args.every_minutes, time = args.time, days = args.days, at = at, wait = wait,
   }))
@@ -76,7 +69,7 @@ function M.show(ctx)
   local rows = naive.json.decode("[]")
   for _, session in ipairs(naive.sessions.list()) do
     if session.id == ctx.session then
-      for _, entry in ipairs(schedules.list(session)) do rows[#rows + 1] = row(entry) end
+      for _, entry in ipairs(schedules.list(session)) do rows[#rows + 1] = schedules.describe(entry) end
     end
   end
   return { schedules = rows, now = os.date("%Y-%m-%d %H:%M, %A") }
