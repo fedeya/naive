@@ -55,6 +55,10 @@ function M.split(sessions)
   return nested(open), nested(settled)
 end
 
+function M.interrupt()
+  if not naive.sessions.interrupt() then naive.notify("No interruptible turn in the current session") end
+end
+
 ---The session under the cursor in the sidebar, or else the current one.
 ---@return Naive.Session?
 local function target()

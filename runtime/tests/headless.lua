@@ -48,6 +48,25 @@ ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
 eventually(ui, function() return ui:inspect().notice == "split" end)
 assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
 
+-- Interrupt from the composer without losing the draft or touching another session.
+local stop = naive.headless.new()
+stop:open("/work/background")
+stop:submit("Keep working")
+stop:open("/work/current")
+for _, keys in ipairs({ "<prefix>x", "<Esc><leader>x", "<Esc>:interrupt<CR>" }) do
+  stop:submit("Check this")
+  stop:feed("<Esc>idraft")
+  assert(stop:screen():find("Ctrl-a x interrupt", 1, true), stop:screen())
+  stop:feed(keys)
+  if keys == "<prefix>x" then assert(stop:inspect().mode == "Insert") end
+  stop:lua([[
+    assert(naive.sessions.turns(1)[1].status == "working")
+    assert(naive.sessions.turns(2, { last = 1 })[1].status == "interrupted")
+    assert(naive.sessions.draft(2) == "draft")
+  ]])
+end
+stop:feed(":interrupt<CR>")
+assert(stop:inspect().notice == "No interruptible turn in the current session")
 
 -- Wait for a synthetic checkout with a submitted prompt and a separate draft.
 local pending = naive.headless.new({ width = 60, height = 14 })

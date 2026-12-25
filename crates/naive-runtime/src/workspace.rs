@@ -876,6 +876,10 @@ pub(super) fn lend<R>(
         )?;
         lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
+            "interrupt_index",
+            app.interrupt_target().map(|run| run.index),
+        )?;
+        lent.set(
             "turns",
             scope.create_function(
                 |lua, (id, last, items, output, through): (usize, usize, usize, bool, usize)| {
@@ -891,6 +895,7 @@ pub(super) fn lend<R>(
         lent.set("sessions", Value::Nil)?;
         lent.set("draft", Value::Nil)?;
         lent.set("session", Value::Nil)?;
+        lent.set("interrupt_index", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
         result
