@@ -106,7 +106,7 @@ t.it("delivers a message that the running turn refused, unless it was stopped", 
     turn = { status = "done", items = { { kind = "prompt", status = "failed", text = text } } }
   end
   naive.sessions.turns = function() return { turn } end
-  naive.sessions.follow_up = function(_, text) sent = text end
+  naive.sessions.follow_up = function(_, text, opts) sent = { text, opts.origin.data.agents[1].session } end
   local function send(status, item)
     sent, sessions[2].busy = nil, true
     delegation.send({ session = 1 }, { session_id = "task", message = "Also the docs" })
@@ -115,7 +115,7 @@ t.it("delivers a message that the running turn refused, unless it was stopped", 
   end
   t.eq(false, send("done", "completed"))
   t.eq(true, send("done", "failed"))
-  t.eq("Also the docs", sent)
+  t.eq({ "Also the docs", "p" }, sent)
   t.eq(false, send("interrupted", "failed"))
   t.eq(nil, sent)
 end)

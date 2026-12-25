@@ -225,9 +225,12 @@ end
 -- one, in case the provider rejects them.
 local waiting, added = {}, {}
 
-local function post(list, id, text)
+---@param list table<Naive.SessionId, Naive.AgentPrompt[]>
+---@param id Naive.SessionId
+---@param prompt Naive.AgentPrompt
+local function post(list, id, prompt)
   list[id] = list[id] or {}
-  table.insert(list[id], text)
+  table.insert(list[id], prompt)
 end
 
 ---A message must not reach more than the sender could do by itself.
@@ -253,11 +256,9 @@ function M.send(ctx, args)
   assert(target.ready and (target.saved or target.busy), "That session has not started yet")
   reaches(session, target)
 
-  local id, text = target.id, args.message
+  local id = target.id
   local own = target.parent == session.id and target.links[report] ~= nil
-  if not own then
-    text = reports.write_message(session, args.message)
-  end
+  local prompt = reports.message(session, args.message, own)
   local reply = {
     session_id = target.uuid,
     next = own and "Naive will send you the result in a new message. Do not poll." or nil,
@@ -273,10 +274,10 @@ function M.send(ctx, args)
       if not now then return end
       relay()
       if now.steerable then
-        post(added, id, text)
-        return naive.sessions.steer(id, text)
+        post(added, id, prompt)
+        return naive.sessions.steer(id, prompt.text, { origin = prompt.origin })
       end
-      post(waiting, id, text)
+      post(waiting, id, prompt)
       -- The turn can end before this runs.
       if not now.busy then M.flush(id) end
     end, true)
@@ -287,7 +288,7 @@ function M.send(ctx, args)
     assert(turns and turns[1], "Could not load that conversation")
     naive.defer(0, function()
       relay()
-      naive.sessions.follow_up(id, text)
+      naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
     end, true)
     reply.status = "sent"
     return reply
@@ -300,24 +301,25 @@ end
 ---@param id Naive.SessionId
 ---@return boolean
 function M.flush(id)
-  local texts, turns = {}, naive.sessions.turns(id, { last = 1 })
+  local prompts, turns = {}, naive.sessions.turns(id, { last = 1 })
   local turn = turns and turns[1]
   local missed = {}
   for _, item in ipairs(turn and turn.items or {}) do
     if item.kind == "prompt" and item.status ~= "completed" and item.text then missed[item.text] = true end
   end
-  for _, text in ipairs(added[id] or {}) do
-    if missed[text] then texts[#texts + 1] = text end
+  for _, prompt in ipairs(added[id] or {}) do
+    if missed[prompt.text] then prompts[#prompts + 1] = prompt end
   end
-  table.move(waiting[id] or {}, 1, #(waiting[id] or {}), #texts + 1, texts)
+  table.move(waiting[id] or {}, 1, #(waiting[id] or {}), #prompts + 1, prompts)
   added[id], waiting[id] = nil, nil
   local session = by_id(naive.sessions.list({ writable = true }), id)
-  if #texts == 0 or not session or session.busy then return false end
+  if #prompts == 0 or not session or session.busy then return false end
   if not turn or turn.status ~= "done" then
     naive.notify("Discarded a message for a stopped session")
     return false
   end
-  naive.sessions.follow_up(id, table.concat(texts, "\n\n"))
+  local prompt = reports.join(prompts)
+  naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
   return true
 end
 
@@ -483,7 +485,8 @@ function M.deliver(id)
   -- Links apply before the prompt leaves. A report sent twice could wake the
   -- parent forever, so one that the provider refuses is left to read_session.
   for _, child in ipairs(children) do naive.sessions.set_link(child.id, report, "sent") end
-  naive.sessions.follow_up(id, reports.write(tasks))
+  local prompt = reports.results(tasks)
+  naive.sessions.follow_up(id, prompt.text, { origin = prompt.origin })
 end
 
 group:on("session.finish", function(event)

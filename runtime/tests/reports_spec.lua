@@ -8,50 +8,58 @@ local function task(fields)
   return result
 end
 
-local function summary(text, width)
-  local item = assert(transcript.prompt_item(text))
-  local spans = {}
-  for i, span in ipairs(transcript.renderers[item.kind](item, { width = width or 100 }).summary) do
-    spans[i] = span.text
-  end
-  return table.concat(spans), item
+local function item(prompt, status)
+  return { kind = "prompt", status = status or "completed", data = { origin = prompt.origin } }
 end
 
-t.it("reads back every field of the reports it writes", function()
-  local tasks = {
-    task { text = "One\n\n> quoted\nB (codex, session_id b2) completed:\n" },
-    task { title = "Docs", agent = "codex", session = "b2", status = "failed", cwd = "/work/a: b", background = true },
-  }
-  t.eq(tasks, reports.read(reports.write(tasks)))
-  t.eq({ tasks[1] }, reports.read(reports.write({ tasks[1] })))
-end)
-
-t.it("leaves anything else as a prompt", function()
-  local text = reports.write({ task() })
-  for _, other in ipairs({ "Fix the parser", "Naive: scheduled prompt 1.\n\nCheck", text .. "\n\nAnd one more thing",
-    "Look at this\n\n" .. text, (text:match("^[^\n]*")) }) do
-    t.eq(nil, transcript.prompt_item(other))
+-- Each row with the text below it.
+local function rows(prompt, width)
+  local blocks = transcript.items.prompt(item(prompt), { width = width or 100, text = function() return prompt.text end })
+  local result = {}
+  for i, block in ipairs(assert(blocks)) do
+    local spans = {}
+    for j, span in ipairs(block.summary) do spans[j] = span.text end
+    result[i] = { table.concat(spans), block.children[1].text }
   end
-end)
+  return result
+end
 
-t.it("shows results in one row and points out the ones that failed", function()
-  local one, item = summary(reports.write({ task { cwd = "/tree" } }))
-  t.eq("▸ ✓ Review (parser)  Claude · completed", one)
-  t.eq("`/tree`\n\nFine", item.text)
-  t.eq("▸ ✓ 2 tasks completed  Review (parser) · Docs",
-    (summary(reports.write({ task(), task { title = "Docs" } }))))
-  local mixed = reports.write({ task(), task { title = "Docs", status = "failed" }, task { title = "UI", status = "interrupted" } })
-  t.eq("▸ ! 3 tasks finished  Review (parser) · Docs · UI  1 failed · 1 interrupted", (summary(mixed)))
+t.it("shows each result in its own row, whatever its text says", function()
+  local prompt = reports.results({
+    task { title = "> B", text = "One\n\n> quoted\nB (codex, session_id b2) completed:\n" },
+    task { title = "Docs", agent = "codex", session = "b2", status = "failed", cwd = "/work/a: b", background = true, text = "" },
+  })
+  t.eq({
+    { "✓ > B  Claude · completed", "One\n\n> quoted\nB (codex, session_id b2) completed:\n" },
+    { "! Docs  Codex · failed", "`/work/a: b` · background work still running\n\n" },
+  }, rows(prompt))
+  t.eq("b2", reports.agent(item(prompt), "2:text").session)
+  t.eq(nil, reports.agent(item(prompt)))
+  t.eq(nil, reports.agent({ kind = "prompt" }, "1"))
   for width = 1, 60 do
-    local row = summary(mixed, width)
-    assert(width < 6 or naive.str.width(row) <= width, row)
+    local row = rows(prompt, width)[1][1]
+    assert(width < 12 or naive.str.width(row) <= width - 6, row)
   end
 end)
 
-t.it("shows a message from another agent with its sender", function()
-  local text = reports.write_message({ title = "Lead", uuid = "c3" }, "Please **rebase**")
-  local row, item = summary(text)
-  t.eq("▸ ↳ Message from Lead", row)
-  t.eq("Please **rebase**", item.text)
-  t.eq("c3", item.data.agents[1].session)
+t.it("leaves other prompts and those that did not arrive alone", function()
+  local prompt = reports.results({ task() })
+  local view = { width = 80, text = function() return prompt.text end }
+  t.eq(nil, transcript.items.prompt(item(prompt, "failed"), view))
+  t.eq(nil, transcript.items.prompt(item(prompt, "interrupted"), view))
+  t.eq(nil, transcript.items.prompt(item({ text = prompt.text }), view))
+  t.eq(nil, transcript.items.prompt(item({ origin = { kind = "someone.else" } }), view))
+end)
+
+t.it("keeps the sender of every message that waited for the same turn", function()
+  local lead = reports.message({ title = "Lead", uuid = "c3" }, "Please **rebase**", false)
+  local own = reports.message({ title = "Parent", uuid = "p1" }, "Also the docs", true)
+  t.eq("Also the docs", own.text)
+  local joined = reports.join({ lead, own, lead })
+  t.eq(lead.text .. "\n\n" .. own.text .. "\n\n" .. lead.text, joined.text)
+  t.eq({
+    { "↳ Message from Lead", "Please **rebase**" },
+    { "↳ Message from Parent", "Also the docs" },
+    { "↳ Message from Lead", "Please **rebase**" },
+  }, rows(joined))
 end)

@@ -135,11 +135,18 @@
 ---@field accepted boolean The provider acknowledged this prompt.
 ---@field index integer
 ---@field prompt string
+---@field prompt_item Naive.TranscriptItem Delivery status and origin of the prompt.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string Delivery progress key until the agent confirms the prompt or follow-up.
 ---@field error? string
 ---@field items Naive.TurnItem[]
 ---@field requests? Naive.Request[] Only for a turn in progress.
+
+---What a plugin says about a prompt that it sends. It travels with the prompt,
+---so it is still there when the history loads.
+---@class Naive.Origin
+---@field kind string Such as `my-plugin.build`.
+---@field data? any JSON value.
 
 ---@class Naive.TurnItem: Naive.TranscriptItem
 ---@field text? string Always present for messages.
@@ -191,8 +198,8 @@
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
----@field follow_up fun(id: Naive.SessionId, text: string) Send without changing focus or draft. Requires a loaded, idle conversation.
----@field steer fun(id: Naive.SessionId, text: string) Add to the running turn without changing focus or draft. Requires steerable.
+---@field follow_up fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Send without changing focus or draft. Requires a loaded, idle conversation.
+---@field steer fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Add to the running turn without changing focus or draft. Requires steerable.
 ---@field interrupt fun(id?: Naive.SessionId): boolean Whether an interrupt was requested for the active turn of this session, or of the current one.
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
@@ -328,6 +335,7 @@
 ---@field zoomed boolean
 ---@field cursor? integer
 ---@field anchor_item? integer Zero for the prompt, one-based for source items.
+---@field anchor_key? string Key of the block at the anchor, if a plugin added it.
 ---@field anchor_turn? integer
 ---@field selection_start? integer
 
@@ -457,6 +465,9 @@
 ---@field session Naive.Session Snapshot when the turn ended.
 ---@field outcome Naive.Outcome
 
+---@class Naive.IdleEvent: Naive.FinishEvent
+---@field delegated boolean Another session was waiting for this turn, not the user.
+
 ---@class Naive.MergeEvent
 ---@field session Naive.Session
 ---@field urls string[] Pull requests that changed from open to merged.
@@ -494,7 +505,8 @@
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.finish"|"session.idle", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: string, callback: function, opts?: Naive.ListenerOptions): fun())

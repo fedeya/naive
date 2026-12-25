@@ -215,10 +215,10 @@ impl App {
             if a.is_display() {
                 return a.turn < session.turns.len();
             }
-            session
-                .turns
-                .get(a.turn)
-                .is_some_and(|turn| turn.can_fold(a.item))
+            a.item
+                .checked_sub(1)
+                .and_then(|item| session.turns.get(a.turn)?.items.get(item))
+                .is_some_and(|item| item.is_foldable())
         };
         let turn = |n: &usize| *n < session.turns.len();
         for view in self.panels.views_mut() {

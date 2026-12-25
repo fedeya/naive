@@ -1387,19 +1387,31 @@ fn add_call(screen: &mut Screen, run: naive_client::RunId, id: &str) {
 }
 
 #[test]
-fn a_recognized_prompt_folds_in_every_view_until_its_delivery_fails() {
-    use naive_client::Outcome;
+fn an_item_composed_by_lua_works_in_every_view_until_its_delivery_fails() {
+    use naive_client::{Origin, Outcome};
+    // Two rows from one prompt, the way a plugin outside the runtime adds them.
     let source = "
-        naive.transcript.prompts.build = function(text)
-          local target, log = text:match('^BUILD (%S+)\\n(.*)$')
-          return target and { title = target, text = log }
+        naive.transcript.origins.build = function(item, view)
+          local ui, blocks = naive.ui, {}
+          for name, log in view.text():gmatch('(%w+)=([^;]+)') do
+            blocks[#blocks + 1] = ui.fold {
+              key = name, summary = 'built ' .. name,
+              children = { ui.text(log, { key = name .. ':log', guide = 'accent' }) },
+            }
+          end
+          return blocks
         end
-        naive.transcript.prompts.broken = function() error('ignored') end
-        naive.transcript.register('build', function(item, view)
-          local mark = view.expanded and 'open ' or 'closed '
-          return { summary = { naive.ui.span(mark .. item.title) } }
-        end)
+        naive.transcript.origins.broken = function() error('no renderer today') end
     ";
+    let send = |screen: &mut Screen, kind: &str, text: &str| {
+        let session = screen.app.current().unwrap().id;
+        let origin = Origin(serde_json::json!({ "kind": kind }));
+        let effect = screen.app.follow_up(session, text.into(), Some(origin));
+        let Effect::Agent(Action::Submit(submission)) = effect else {
+            panic!("expected a prompt");
+        };
+        submission.run
+    };
     for view in ["full", "compact", "minimal"] {
         let mut screen = projected_screen(&format!(
             "{source}\nnaive.transcript.render = naive.transcript.views.{view}"
@@ -1415,32 +1427,62 @@ fn a_recognized_prompt_folds_in_every_view_until_its_delivery_fails() {
         let first = screen.start("Ordinary prompt");
         screen.confirm(first);
         finish(&mut screen, first, Outcome::Completed);
-        let run = screen.start("BUILD release\nline one\nline two");
+        let run = send(&mut screen, "build", "app=one\ntwo;docs=three");
         let folded = text(&mut screen);
         assert!(folded.contains("› Ordinary prompt"), "{folded}");
-        assert!(folded.contains("closed release"), "{folded}");
-        assert!(!folded.contains("BUILD") && !folded.contains("line one"));
+        assert!(folded.contains("▸ built app") && folded.contains("▸ built docs"));
+        assert!(!folded.contains("app=") && !folded.contains("three"));
 
-        // The rows around an open body are still a single stop each.
+        // Each row is a stop and opens by itself.
         screen.keys("G");
+        screen.keys("k");
         screen.keys("za");
         let open = text(&mut screen);
-        assert!(open.contains("open release"), "{open}");
-        assert!(open.contains(" │ line one") && open.contains(" ╰ line two"));
-        let block = |screen: &Screen| {
-            let panel = screen.app.panel();
-            screen.app.panels.window(panel).unwrap().block.unwrap()
-        };
-        screen.keys("k");
-        assert_eq!((block(&screen).turn, block(&screen).item), (0, 0));
-        screen.keys("j");
-        assert_eq!((block(&screen).turn, block(&screen).item), (1, 0));
+        assert!(open.contains(" │ one") && open.contains(" ╰ two"), "{open}");
+        assert!(open.contains("▾ built app") && !open.contains("three"));
 
         // A prompt that never arrived must show what was lost.
         finish(&mut screen, run, Outcome::Failed("offline".into()));
         let failed = text(&mut screen);
-        assert!(failed.contains("› BUILD release"), "{failed}");
-        assert!(failed.contains("line two") && failed.contains("Send failed"));
+        assert!(failed.contains("› app=one"), "{failed}");
+        assert!(failed.contains("two;docs=three") && failed.contains("Send failed"));
+
+        send(&mut screen, "broken", "Still readable");
+        let broken = text(&mut screen);
+        assert!(broken.contains("no renderer today"), "{broken}");
+        assert!(broken.contains("› Still readable"), "{broken}");
+    }
+}
+
+#[test]
+fn the_previous_tool_can_be_far_above_the_formatted_turns() {
+    for view in ["full", "compact"] {
+        let mut screen = projected_screen(&format!(
+            "naive.transcript.render = naive.transcript.views.{view}"
+        ));
+        for turn in 0..60 {
+            let run = screen.start(&format!("Prompt {turn}"));
+            screen.confirm(run);
+            if turn == 1 {
+                add_call(&mut screen, run, "far");
+            }
+            let change = Change::Finished(naive_client::Outcome::Completed);
+            screen.runtime.update(
+                &mut screen.app,
+                Msg::Agent(AgentEvent::Turn { run, change }),
+            );
+        }
+        screen.keys("G");
+        screen.keys("[i");
+        let text = screen.render(120).1.join("\n");
+        assert!(text.contains("› Prompt 2 "), "{text}");
+        let row = if view == "full" {
+            "▸ Read far"
+        } else {
+            "▸ 1 tool call"
+        };
+        assert!(text.contains(row), "{text}");
+        assert!(!text.contains("Prompt 59"), "{text}");
     }
 }
 

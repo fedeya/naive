@@ -225,7 +225,7 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
     let (status, effects) = send(&codex["session_id"]);
     assert_eq!(status, "added to the running turn");
     assert!(
-        matches!(&effects[..], [Effect::Agent(Action::Steer { text, .. })] if text == "Also the docs"),
+        matches!(&effects[..], [Effect::Agent(Action::Steer { text, .. })] if text.ends_with("</naive-origin>\n\nAlso the docs")),
         "{effects:?}"
     );
     let (status, effects) = send(&claude["session_id"]);
@@ -236,10 +236,8 @@ fn a_message_joins_a_running_task_or_waits_for_its_turn_to_end() {
     // The queued message comes before the result that the parent hears.
     team.finish(second.run, "Done");
     let next = team.submitted();
-    assert_eq!(
-        (next.run.session, next.text.as_str()),
-        (second.run.session, "Also the docs")
-    );
+    assert_eq!(next.run.session, second.run.session);
+    assert!(next.text.ends_with("</naive-origin>\n\nAlso the docs"));
     team.start(next.run);
     team.finish(next.run, "Docs too");
     team.finish(team.turn, "Waiting");
@@ -291,7 +289,8 @@ fn an_independent_session_never_reports_but_can_answer() {
     assert_eq!(team.settle(), []);
 
     // Both sides need a running turn to call tools.
-    let Effect::Agent(Action::Submit(work)) = team.app.follow_up(team.lead, "ask it".into()) else {
+    let Effect::Agent(Action::Submit(work)) = team.app.follow_up(team.lead, "ask it".into(), None)
+    else {
         panic!()
     };
     team.start(work.run);

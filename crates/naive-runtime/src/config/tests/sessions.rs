@@ -1683,7 +1683,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         turn(wake.run, Change::Finished(Outcome::Completed)),
     );
     assert_eq!(settle(&mut rt, &mut app), []);
-    let effect = app.follow_up(parent, "and then?".into());
+    let effect = app.follow_up(parent, "and then?".into(), None);
     let Effect::Agent(Action::Submit(wake)) = effect else {
         panic!()
     };
@@ -1699,10 +1699,8 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
     let [Effect::Agent(Action::Submit(again))] = effects.as_slice() else {
         panic!("{effects:?}")
     };
-    assert_eq!(
-        (again.run.session, again.text.as_str()),
-        (task.run.session, "Fix them")
-    );
+    assert_eq!(again.run.session, task.run.session);
+    assert!(again.text.ends_with("</naive-origin>\n\nFix them"));
     rt.update(
         &mut app,
         turn(again.run, Change::Started(thread("claude", "c"))),

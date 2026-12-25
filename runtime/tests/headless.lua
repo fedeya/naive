@@ -1019,7 +1019,7 @@ do
   assert(app:inspect().session == 2 and app:screen():find("↳", 1, true), app:screen())
 end
 
--- Several results in one report open a picker with only those tasks.
+-- Each result of a report is a row that folds and opens by itself.
 do
   local app = naive.headless.new({ width = 130, height = 30 })
   app:open("/work/project")
@@ -1035,14 +1035,18 @@ do
     local tasks = {}
     for i = 1, 2 do
       tasks[i] = { title = "Subtask " .. i, agent = "codex", session = naive.sessions.list()[i + 1].uuid,
-        status = "completed", text = "Done" }
+        status = "completed", text = "Finding " .. i }
     end
-    naive.sessions.follow_up(1, require("naive.reports").write(tasks))
+    local prompt = require("naive.reports").results(tasks)
+    naive.sessions.follow_up(1, prompt.text, { origin = prompt.origin })
   ]])
   app:notify("reply", { session = 1, text = "Merged" })
-  app:feed("<Esc><C-k>ggjj<CR>")
-  assert(app:screen():find("2/2", 1, true), app:screen())
-  app:feed("Subtask 2<CR>")
+  app:feed("<Esc><C-k>ggjjjza")
+  local screen = app:screen()
+  assert(screen:find("▸ ✓ Subtask 1", 1, true) and screen:find("▾ ✓ Subtask 2", 1, true), screen)
+  assert(screen:find("╰ Finding 2", 1, true) and not screen:find("Finding 1", 1, true), screen)
+  -- The body belongs to the same task as its row.
+  app:feed("j<CR>")
   assert(app:inspect().session == 3, app:screen())
 end
 

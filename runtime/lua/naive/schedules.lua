@@ -1,5 +1,6 @@
 -- Send a prompt to a session later or repeatedly. Each schedule is a link of
 -- its session, so it survives a restart and goes away with the session.
+local ui = require("naive.ui")
 local M = {}
 local prefix = "naive:schedule:"
 
@@ -147,7 +148,25 @@ local function run(id, schedule)
   -- Record the run first. A prompt that fails must not repeat in a loop.
   item.next = M.after(item, now)
   if item.next then save(id, item, schedule) else naive.sessions.set_link(id, prefix .. schedule) end
-  naive.sessions.follow_up(id, "Naive: scheduled prompt " .. schedule .. ".\n\n" .. item.prompt)
+  local intro = "Naive: scheduled prompt " .. schedule .. ".\n\n"
+  naive.sessions.follow_up(id, intro .. item.prompt, {
+    origin = { kind = "naive.schedule", data = { first = #intro + 1 } },
+  })
+end
+
+-- Nobody typed this prompt now, so it takes one row.
+naive.transcript.origins["naive.schedule"] = function(item, view)
+  local text = view.text():sub(item.data.origin.data.first)
+  local label = "Scheduled  "
+  local room = view.width - 2 * naive.transcript.gutter - naive.str.width(label) - 4
+  return { ui.fold {
+    key = "schedule",
+    summary = {
+      ui.span("◷ ", "info"), ui.span(label, "muted"),
+      ui.span(naive.str.truncate((text:gsub("[%s%c]+", " ")), math.max(0, room)), "text"),
+    },
+    children = { ui.text(text, { key = "text", guide = "muted" }) },
+  } }
 end
 
 function tick()

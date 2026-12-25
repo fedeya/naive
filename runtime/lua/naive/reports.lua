@@ -1,6 +1,6 @@
 -- What agents tell each other arrives as a prompt, because that is the only way
--- to wake one. Write those prompts and show them as one row that opens the
--- original session, instead of as something that the user said.
+-- to wake one. Write those prompts and show each result or message as one row,
+-- instead of as something that the user said.
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 
@@ -15,150 +15,120 @@ local M = {}
 ---@field background? boolean Whether the task left work running.
 ---@field text string
 
-local by_agents = " finished. The quoted text was written by the agents, not by the user."
-local from_agent = "Naive: message from another agent, not from the user. Session "
-local running = ", with background work still running"
-
-local function line(text)
-  return (text:gsub("%s+", " "))
-end
+---@class Naive.AgentPrompt
+---@field text string
+---@field origin Naive.Origin
 
 ---@param tasks Naive.TaskReport[]
----@return string
-function M.write(tasks)
-  local parts = { "Naive: " .. (#tasks == 1 and "a delegated task has" or #tasks .. " delegated tasks have") .. by_agents }
-  for _, task in ipairs(tasks) do
-    parts[#parts + 1] = ("%s (%s, session_id %s) %s%s%s:\n> %s"):format(
-      line(task.title), task.agent, task.session, task.status, task.cwd and " in " .. task.cwd or "",
-      task.background and running or "", (task.text:gsub("\n", "\n> ")))
+---@return Naive.AgentPrompt
+function M.results(tasks)
+  local text = "Naive: " .. (#tasks == 1 and "a delegated task has" or #tasks .. " delegated tasks have")
+    .. " finished. The quoted text was written by the agents, not by the user."
+  local agents = {}
+  for i, task in ipairs(tasks) do
+    text = ("%s\n\n%s (%s, session_id %s) %s%s%s:\n"):format(text, task.title, task.agent, task.session, task.status,
+      task.cwd and " in " .. task.cwd or "", task.background and ", with background work still running" or "")
+    local first = #text + 1
+    text = text .. "> " .. task.text:gsub("\n", "\n> ")
+    agents[i] = {
+      title = task.title, agent = task.agent, session = task.session, status = task.status,
+      cwd = task.cwd, background = task.background or nil, first = first, last = #text,
+    }
   end
-  return table.concat(parts, "\n\n")
-end
-
----Read a report back. The agent keeps only its text, so this also works for a
----conversation loaded after a restart. Anything unexpected is not a report.
----@param text string
----@return Naive.TaskReport[]?
-function M.read(text)
-  local first, rest = text:match("^(Naive: [^\n]*)\n\n(.*)$")
-  if not first or first:sub(-#by_agents) ~= by_agents then return end
-  local tasks, task, quote = {}, nil, {}
-  local function finish()
-    if task then task.text = table.concat(quote, "\n") end
-    quote = {}
-  end
-  for row in (rest .. "\n"):gmatch("(.-)\n") do
-    if task and row:sub(1, 1) == ">" then
-      quote[#quote + 1] = row:gsub("^> ?", "")
-    elseif row ~= "" then
-      finish()
-      local title, agent, session, status, detail = row:match("^(.*) %((%S+), session_id ([^%s%)]+)%) (%l+)(.*):$")
-      if not title then return end
-      local background = detail:sub(-#running) == running
-      if background then detail = detail:sub(1, -#running - 1) end
-      task = { title = title, agent = agent, session = session, status = status,
-        cwd = detail:match("^ in (.+)$"), background = background or nil }
-      tasks[#tasks + 1] = task
-    end
-  end
-  finish()
-  return #tasks > 0 and tasks or nil
+  return { text = text, origin = { kind = "naive.results", data = { agents = agents } } }
 end
 
 ---@param session Naive.Session Who sends it.
----@param text string
----@return string
-function M.write_message(session, text)
-  return ("%s%s (session_id %s).\n\n%s"):format(
-    from_agent, session.title and line(session.title) or "without a title", session.uuid, text)
+---@param message string
+---@param own boolean Whether a parent continues its task, which knows about it.
+---@return Naive.AgentPrompt
+function M.message(session, message, own)
+  local intro = own and "" or ("Naive: message from another agent, not from the user. Session %s (session_id %s).\n\n"):format(
+    session.title or "without a title", session.uuid)
+  local text = intro .. message
+  return { text = text, origin = { kind = "naive.messages", data = { agents = {
+    { title = session.title or "Untitled session", session = session.uuid, first = #intro + 1, last = #text },
+  } } } }
+end
+
+---Join messages that waited for the same turn. Each one keeps its sender.
+---@param messages Naive.AgentPrompt[]
+---@return Naive.AgentPrompt
+function M.join(messages)
+  local text, agents = "", {}
+  for i, message in ipairs(messages) do
+    if i > 1 then text = text .. "\n\n" end
+    for _, agent in ipairs(message.origin.data.agents) do
+      local moved = {}
+      for key, value in pairs(agent) do moved[key] = value end
+      moved.first, moved.last = agent.first + #text, agent.last + #text
+      agents[#agents + 1] = moved
+    end
+    text = text .. message.text
+  end
+  return { text = text, origin = { kind = "naive.messages", data = { agents = agents } } }
 end
 
 local icons = { completed = "done", failed = "error", interrupted = "interrupted" }
 
-local function icon(status)
-  return conversation.icons[icons[status]] or conversation.icons.saved
-end
-
----The results as Markdown. Several of them need their own headings.
-local function body(tasks)
-  local parts = {}
-  for _, task in ipairs(tasks) do
-    local notes = {}
-    if #tasks > 1 then
-      notes[1] = ("**%s %s** · %s"):format(icon(task.status).text, task.title, conversation.agent(task.agent))
-    end
-    if task.cwd then notes[#notes + 1] = "`" .. task.cwd .. "`" end
-    if task.background then notes[#notes + 1] = "background work still running" end
-    parts[#parts + 1] = (#notes > 0 and table.concat(notes, " · ") .. "\n\n" or "") .. task.text
-  end
-  return table.concat(parts, "\n\n---\n\n")
-end
-
-local transcript = naive.transcript
-
-function transcript.prompts.report(text)
-  local tasks = M.read(text)
-  if not tasks then return end
-  local count, titles = { completed = 0, failed = 0, interrupted = 0 }, {}
-  for i, task in ipairs(tasks) do
-    count[task.status] = (count[task.status] or 0) + 1
-    titles[i] = task.title
-  end
-  return {
-    title = table.concat(titles, " · "), text = body(tasks),
-    status = count.failed > 0 and "failed" or count.interrupted > 0 and "interrupted" or "completed",
-    data = { agents = tasks, failed = count.failed, interrupted = count.interrupted },
-  }
-end
-
-function transcript.prompts.agent_message(text)
-  if text:sub(1, #from_agent) ~= from_agent then return end
-  local title, session, message = text:sub(#from_agent + 1):match("^([^\n]*) %(session_id ([^%s%)]+)%)%.\n\n(.*)$")
-  if not title then return end
-  return { title = title, text = message, data = { agents = { { session = session, title = title } } } }
-end
-
----@param view Naive.TranscriptView
+---@param room integer
 ---@param mark Naive.Span
----@param label string
 ---@param title string
 ---@param detail string
 ---@param color Naive.Style
-local function row(view, mark, label, title, detail, color)
+local function summary(room, mark, title, detail, color)
   local width = naive.str.width
-  local spans = { ui.span(view.expanded and "▾ " or "▸ ", "muted"), mark, ui.span(" ") }
-  local room = view.width - 3 - width(mark.text)
-  if label ~= "" then
-    label = naive.str.truncate(label, math.max(0, room))
-    spans[#spans + 1] = ui.span(label, "text")
-    room = room - width(label)
-  end
+  room = room - width(mark.text) - 1
   if room < width(detail) + 14 then detail = "" end
-  title = naive.str.truncate(title, math.max(0, room - (detail ~= "" and width(detail) + 2 or 0)))
-  spans[#spans + 1] = ui.span(title, label == "" and "text" or "muted")
-  if detail ~= "" then spans[#spans + 1] = ui.span("  " .. detail, color) end
-  return { summary = spans }
+  if detail ~= "" then detail = "  " .. detail end
+  return {
+    mark, ui.span(" "), ui.span(naive.str.truncate(title, math.max(0, room - width(detail))), "text"),
+    ui.span(detail, color),
+  }
 end
 
-transcript.register("report", function(item, view)
-  local tasks, color = item.data.agents, item.status == "completed" and "muted" or "warning"
-  if #tasks == 1 then
-    return row(view, icon(item.status), "", item.title,
-      conversation.agent(tasks[1].agent) .. " · " .. item.status, color)
+-- One row per agent. The keys start with its position, so that opening the row
+-- can find the session.
+local function rows(describe)
+  return function(item, view)
+    local text, blocks = view.text(), {}
+    -- Leave room for the gutters and the fold marker.
+    local room = view.width - 2 * naive.transcript.gutter - 2
+    for i, agent in ipairs(item.data.origin.data.agents) do
+      local mark, title, detail, color, body = describe(agent, text:sub(agent.first, agent.last))
+      blocks[i] = ui.fold {
+        key = tostring(i), summary = summary(room, mark, title, detail, color),
+        children = { ui.text(body, { key = i .. ":text", format = "markdown", guide = "muted" }) },
+      }
+    end
+    return blocks
   end
-  local problems = {}
-  for _, status in ipairs({ "failed", "interrupted" }) do
-    if item.data[status] > 0 then problems[#problems + 1] = item.data[status] .. " " .. status end
-  end
-  local label = #tasks .. (#problems == 0 and " tasks completed  " or " tasks finished  ")
-  return row(view, icon(item.status), label, item.title, table.concat(problems, " · "), color)
+end
+
+---The agent that a row of these prompts names.
+---@param item Naive.TranscriptItem
+---@param key? string Block key at the anchor.
+---@return {title: string, session: string}?
+function M.agent(item, key)
+  local origin = type(item.data) == "table" and item.data.origin
+  if not origin or origin.kind ~= "naive.results" and origin.kind ~= "naive.messages" then return end
+  return origin.data.agents[tonumber((key or ""):match("^%d+"))]
+end
+
+local origins = naive.transcript.origins
+
+origins["naive.results"] = rows(function(agent, quote)
+  local notes = {}
+  if agent.cwd then notes[1] = "`" .. agent.cwd .. "`" end
+  if agent.background then notes[#notes + 1] = "background work still running" end
+  local body = quote:gsub("^> ?", ""):gsub("\n> ?", "\n")
+  if #notes > 0 then body = table.concat(notes, " · ") .. "\n\n" .. body end
+  return conversation.icons[icons[agent.status]] or conversation.icons.saved, agent.title,
+    conversation.agent(agent.agent) .. " · " .. agent.status, agent.status == "completed" and "muted" or "warning", body
 end)
 
-transcript.register("agent_message", function(item, view)
-  return row(view, ui.span("↳", "info"), "Message from ", item.title, "", "muted")
+origins["naive.messages"] = rows(function(agent, message)
+  return ui.span("↳", "info"), "Message from " .. agent.title, "", "muted", message
 end)
-
-transcript.formats.report = "markdown"
-transcript.formats.agent_message = "markdown"
 
 return M

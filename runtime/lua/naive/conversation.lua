@@ -135,20 +135,33 @@ local function preview(session, width)
     if reason and reason ~= "loading" then return { { ui.span(reason, "warning") } } end
     return { { ui.span("Loading conversation…", "muted") } }
   end
-  local function prompt(text)
-    local item = naive.transcript.prompt_item(text)
-    block(item and "tool" or "prompt")
-    if item then
-      lines[#lines + 1] = summary(item)
-    else
-      add("❯ " .. text, "accent", true)
+  ---@param item Naive.TranscriptItem
+  ---@param text string
+  local function prompt(item, text)
+    local compose = naive.transcript.items.prompt
+    local view = { width = width, session = session.id, text = function() return text end }
+    local ok, parts = pcall(compose or function() end, item, view)
+    if not ok or not parts then
+      block("prompt")
+      return add("❯ " .. text, "accent", true)
+    end
+    for _, part in ipairs(parts) do
+      block("tool")
+      if part.kind == "fold" then
+        local row = type(part.summary) == "string" and { ui.span(part.summary) } or part.summary
+        lines[#lines + 1] = { ui.span("▸ ", "muted"), table.unpack(row) }
+      elseif part.kind == "text" then
+        add(part.text, "text")
+      else
+        add("❯ " .. text, "accent", true)
+      end
     end
   end
   for _, turn in ipairs(turns) do
-    prompt(turn.prompt)
+    prompt(turn.prompt_item, turn.prompt)
     for _, item in ipairs(turn.items) do
       if item.kind == "prompt" then
-        prompt(item.text or "")
+        prompt(item, item.text or "")
       elseif item.kind ~= "message" then
         block("tool")
         lines[#lines + 1] = summary(item)

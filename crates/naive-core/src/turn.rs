@@ -46,6 +46,7 @@ pub struct Submission {
     pub run: RunId,
     pub directory: PathBuf,
     pub text: String,
+    pub origin: Option<Origin>,
     pub options: Settings,
     /// The local title a native suggestion may replace on a new conversation.
     pub title_seed: Option<String>,
@@ -66,11 +67,47 @@ impl Submission {
 }
 
 fn original_prompt(text: &str) -> Option<&str> {
+    Some(unframe(text, "context")?.1)
+}
+
+/// Split a frame that starts the text from what follows it.
+fn unframe<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     let (length, body) = text
-        .strip_prefix("<naive-context bytes=")?
+        .strip_prefix("<naive-")?
+        .strip_prefix(name)?
+        .strip_prefix(" bytes=")?
         .split_once(">\n")?;
-    body.get(length.parse::<usize>().ok()?..)?
-        .strip_prefix("\n</naive-context>\n\n")
+    let (inner, rest) = body.split_at_checked(length.parse().ok()?)?;
+    let end = rest.strip_prefix("\n</naive-")?.strip_prefix(name)?;
+    Some((inner, end.strip_prefix(">\n\n")?))
+}
+
+/// What a plugin says about a prompt that it wrote. Naive gives it no meaning.
+/// The provider owns the history, so it travels with the prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin(pub serde_json::Value);
+
+impl Origin {
+    pub fn attach(&self, text: &str) -> String {
+        let origin = self.0.to_string();
+        let bytes = origin.len();
+        format!("<naive-origin bytes={bytes}>\n{origin}\n</naive-origin>\n\n{text}")
+    }
+
+    fn item_data(&self) -> serde_json::Value {
+        serde_json::json!({ "origin": self.0 })
+    }
+
+    /// Recover the original prompt. Anything malformed is part of the prompt.
+    fn detach(text: String) -> (Option<Self>, String) {
+        let Some((origin, prompt)) = unframe(&text, "origin") else {
+            return (None, text);
+        };
+        match serde_json::from_str::<serde_json::Value>(origin) {
+            Ok(value) if value.is_object() => (Some(Self(value)), prompt.to_owned()),
+            _ => (None, text),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +272,7 @@ pub enum Status {
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
+    pub origin: Option<Origin>,
     pub prompt_status: ItemStatus,
     pub status: Status,
     pub items: Vec<Item>,
@@ -255,21 +293,24 @@ impl Turn {
         matches!(self.status, Status::Sending | Status::Running)
     }
 
-    /// Item zero is the prompt. Lua can show any prompt as a foldable item.
-    pub fn can_fold(&self, item: usize) -> bool {
-        item.checked_sub(1).is_none_or(|i| {
-            let item = self.items.get(i);
-            item.is_some_and(|item| item.is_foldable() || item.info.kind == "prompt")
-        })
-    }
-
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
-        let prompt = original_prompt(&source.prompt)
+        let (origin, prompt) = Origin::detach(source.prompt);
+        let prompt = original_prompt(&prompt)
             .map(str::to_owned)
-            .unwrap_or(source.prompt);
+            .unwrap_or(prompt);
         let mut turn = Self::new(id, prompt, None);
+        turn.origin = origin;
         turn.prompt_status = ItemStatus::Completed;
-        for snapshot in source.items {
+        for mut snapshot in source.items {
+            if snapshot.info.kind == "prompt"
+                && let Some(text) = snapshot.text.take()
+            {
+                let (origin, text) = Origin::detach(text);
+                snapshot.text = Some(text);
+                if let Some(origin) = origin {
+                    snapshot.info.data = origin.item_data();
+                }
+            }
             turn.snapshot(snapshot);
         }
         turn.finish(source.outcome);
@@ -280,6 +321,7 @@ impl Turn {
         Self {
             id,
             prompt,
+            origin: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
             items: Vec::new(),
@@ -463,6 +505,7 @@ impl Session {
             run: turn.id,
             directory: self.directory.clone(),
             text: turn.prompt.clone(),
+            origin: turn.origin.clone(),
             options: self.options.clone(),
             title_seed: None,
             integration: None,
@@ -475,7 +518,11 @@ impl Session {
             .is_some_and(|turn| turn.status == Status::Running && turn.steering.is_none())
     }
 
-    pub(crate) fn steer(&mut self, prompt: Option<String>) -> Option<Action> {
+    pub(crate) fn steer(
+        &mut self,
+        prompt: Option<String>,
+        origin: Option<Origin>,
+    ) -> Option<Action> {
         if !self.steerable() || prompt.as_ref().unwrap_or(&self.draft).trim().is_empty() {
             return None;
         }
@@ -488,6 +535,7 @@ impl Session {
             id: format!("naive:steer:{index}"),
             info: ItemInfo {
                 kind: "prompt".into(),
+                data: origin.as_ref().map(Origin::item_data).unwrap_or_default(),
                 ..ItemInfo::message(ItemStatus::Running)
             },
             text: text.clone(),
@@ -497,6 +545,7 @@ impl Session {
         turn.progress = Some("sending".into());
         turn.notice = None;
         self.revision += 1;
+        let text = origin.map_or(text.clone(), |origin| origin.attach(&text));
         Some(Action::Steer { run: turn.id, text })
     }
 
@@ -510,8 +559,10 @@ impl Session {
             {
                 return false;
             }
+            let (origin, prompt) = Origin::detach(prompt);
             self.push_prompt(Some(prompt));
             let turn = self.turns.last_mut().unwrap();
+            turn.origin = origin;
             turn.status = Status::Running;
             turn.prompt_status = ItemStatus::Completed;
             return true;
