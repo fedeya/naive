@@ -39,29 +39,81 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 | Tool | Arguments and results |
 | --- | --- |
 | `list_agents` | Returns registered agents, models and other option choices. Pass `agent` and `model` to see the options that depend on a model, or `search` to filter long model lists. `loading` means that the agent is still starting. |
-| `delegate_task` | Requires `task`. Optional `agent`, `model`, `options` and `title`. Returns the child's `session_id` at once. Without a model, a task for the same agent keeps the parent's model and another agent uses your default. |
-| `continue_task` | Pass a finished task's `session_id` and a `message`. Its new result arrives in the same way. |
+| `delegate_task` | Requires `task`. Optional `agent`, `model`, `options`, `isolation` and `title`. Returns the child's `session_id` at once. Without a model, a task for the same agent keeps the parent's model and another agent uses your default. |
+| `wait_task` | Waits up to `seconds` (45 at most) for the first results, for an agent that cannot continue without them. Results read this way are not sent again. |
 | `stop_task` | Interrupts a running task. The parent gets no report. |
+| `send_message` | Sends a `message` to a `session_id`. See [messages between sessions](#messages-between-sessions). |
+| `create_session` | Requires `prompt` and accepts the same options as `delegate_task`. Starts an independent session that does not report back. |
 
-- The child sees only the task text. It shares the parent's working directory, so parallel tasks should not edit the same files.
+- The child sees only the task text. The child can still ask for approval, and you can interrupt it or talk to it.
 - A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. An agent that cannot enforce a restriction, such as OpenCode, only accepts tasks from a parent with full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
 - A busy parent receives results after its turn. If you interrupt the parent or its turn fails, results wait until a later turn completes. Results that arrive meanwhile share one message.
-- The child can still ask for approval. Open it from the sidebar, `:children` or `<leader>as`. You can also interrupt it or keep talking to it there.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
 
-By default a session can run six tasks at once and a delegated task cannot delegate again. Change the limits or remove the tools in `init.lua`.
+Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. The sidebar, `:children` and `<leader>as` also list it with its current status.
+
+### Give a task its own worktree
+
+Tasks share the parent's directory by default, so two of them should not edit the same files. With `isolation = "worktree"`, a session starts on a new Git branch at the parent's last commit. It does not see uncommitted changes. The result tells the parent where the worktree is. The parent then reviews and merges the branch. Naive never merges it or removes the worktree.
+
+If Git cannot create the worktree, the task fails and the parent hears why. It never falls back to the shared directory. To create worktrees in another way, replace `delegation.checkout` with a function that receives the parent's commit and returns a [checkout source](projects.md#where-new-sessions-run).
+
+```lua
+local delegation = require("naive.delegation")
+local checkouts = require("naive.checkouts")
+delegation.checkout = function(commit) return checkouts.worktrunk({ base = commit }) end
+```
+
+### Messages between sessions
+
+`send_message` reaches the agent's own tasks and any other session of the same project.
+
+- A running turn receives the message at once if its agent allows it. Otherwise the message waits for the turn to end.
+- An idle session starts a new turn. A task then reports its new result. Other sessions do not reply by themselves, but their agent can send a message back.
+- Other sessions see that the message comes from an agent and which session sent it.
+- The target cannot have broader permissions than the sender.
+- After four messages in a row between agents, one of them needs a prompt from you.
+
+### Limits
+
+By default a session can run six tasks or sessions at once, and the ones it starts cannot start more. Change the limits or remove tools in `init.lua`.
 
 ```lua
 local delegation = require("naive.delegation")
 delegation.max_running = 3
 delegation.max_depth = 2
+delegation.max_relays = 2
 
-for _, name in ipairs({ "list_agents", "delegate_task", "continue_task", "stop_task" }) do
+for _, name in ipairs({ "create_session", "send_message" }) do
   naive.tools.remove(name)
 end
 ```
 
 If a custom backend uses its own permission IDs, rank them in `delegation.levels`. An unranked level only matches itself. The backend must publish at least one [option](backends.md#session-options) to take part.
+
+## Scheduled prompts
+
+Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on weekdays at 9". It can only schedule prompts for its own session.
+
+| Tool | Arguments and results |
+| --- | --- |
+| `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7) or `run_at` (`YYYY-MM-DD HH:MM`). Times are local. |
+| `list_schedules` | Returns this session's schedules, their next run and the current time. |
+| `cancel_schedule` | Pass a `schedule_id`. |
+
+Run `:schedules` to see the schedules of every session. Press `Enter` on one to delete it.
+
+- Each run is a normal turn in the session and uses its options. A run that is due during a turn starts when the turn ends.
+- Schedules survive a restart. They keep a detached workspace running, but nothing runs while Naive is stopped. Afterwards a missed schedule runs once.
+- [Settling a session](projects.md#clean-up-the-sidebar) pauses its schedules. Deleting it removes them.
+- A session can have five schedules, at least five minutes apart. Sessions started by another agent cannot schedule prompts.
+
+```lua
+local schedules = require("naive.schedules")
+schedules.min_minutes = 15
+schedules.max_schedules = 2
+naive.g.schedules = false -- Run none.
+```
 
 ## Pull requests
 
@@ -147,7 +199,36 @@ naive.tools.register("second_opinion", {
 })
 ```
 
+Add `prepare = true` to let [`naive.checkouts`](projects.md#where-new-sessions-run) choose the child's directory. Listen to [`session.before_prepare`](ui.md#ordered-events) to choose it for one session. Add `detached = true` to inherit the directory and options without becoming a child.
+
+If a result has a `session_id`, its transcript row opens that session. The row is labeled **Agent** if the result also has an `agent`.
+
 The host rejects a child of another session, a different directory and any change to focus or drafts. The callback can only return a value. This API does not compare permissions. Check them in Lua as the [bundled module](../runtime/lua/naive/delegation.lua) does.
+
+### Wait inside a tool
+
+A tool that waits for a task and one that waits for a review request both need to check again later without stalling the workspace. Call `naive.tools.wait(ms, done)` and return the result from `done`, or wait again there.
+
+```lua
+naive.tools.register("wait_until_idle", {
+  description = "Wait until the other sessions are idle.",
+  run = function(ctx)
+    local attempts = 0
+    local function check()
+      local busy = false
+      for _, session in ipairs(naive.sessions.list()) do
+        busy = busy or session.busy and session.id ~= ctx.session
+      end
+      attempts = attempts + 1
+      if busy and attempts < 20 then return naive.tools.wait(1000, check) end
+      return { idle = not busy }
+    end
+    return check()
+  end,
+})
+```
+
+A call can take up to 48 seconds in total. It ends early if the calling turn ends. The callback has the same restrictions as the tool.
 
 ### Register a fixed program
 

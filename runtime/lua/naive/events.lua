@@ -66,6 +66,7 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "session.before_prepare", callback: fun(event: Naive.PrepareEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "backend.options", callback: fun(event: {backend: string}), opts?: Naive.ListenerOptions): fun()

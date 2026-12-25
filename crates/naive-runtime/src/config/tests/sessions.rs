@@ -60,7 +60,7 @@ fn loading(effect: Effect) -> usize {
     session.index() + 1
 }
 
-fn message(id: &str, text: &str) -> ItemSnapshot {
+pub(super) fn message(id: &str, text: &str) -> ItemSnapshot {
     ItemSnapshot {
         id: id.into(),
         info: ItemInfo::message(ItemStatus::Completed),
@@ -675,7 +675,7 @@ fn prepending_keeps_the_reading_position_and_the_live_run() {
     assert!(!s.summary.unread());
 }
 
-fn composer(rt: &mut Runtime, app: &mut App, text: &str) -> Effect {
+pub(super) fn composer(rt: &mut Runtime, app: &mut App, text: &str) -> Effect {
     let session = app.current().unwrap().id;
     rt.compose(app, 100, 24);
     run(rt, app, Command::Insert);
@@ -1481,14 +1481,14 @@ fn a_tool_can_read_cold_and_older_history_without_focusing_the_target() {
     });
     assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
     let args = serde_json::json!({"session_id":uuid,"all_projects":true,"offset":1,"limit":1});
-    let crate::ToolReply::History(read) = rt
+    let crate::ToolReply::Later(read) = rt
         .call_tool(&mut app, caller, "read_session", args)
         .unwrap()
     else {
         panic!("expected a history request");
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
     assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
     let next = rt.update(
         &mut app,
@@ -1525,14 +1525,14 @@ fn pending_history_tools_expire_with_their_callers_turn() {
         panic!()
     };
     let args = serde_json::json!({"query":"old prompt","all_projects":true});
-    let crate::ToolReply::History(read) = rt
+    let crate::ToolReply::Later(read) = rt
         .call_tool(&mut app, caller, "search_sessions", args)
         .unwrap()
     else {
         panic!("expected a history request");
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+    rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
     assert_eq!(loading(rt.update(&mut app, Msg::Wake).effect), 1);
     rt.update(
         &mut app,
@@ -1546,7 +1546,7 @@ fn pending_history_tools_expire_with_their_callers_turn() {
 }
 
 /// Run the timers that are due, collecting what they ask the host to do.
-fn settle(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
+pub(super) fn settle(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
     let mut effects = vec![];
     for _ in 0..12 {
         let effect = rt.update(app, Msg::Timer).effect;
@@ -1557,7 +1557,7 @@ fn settle(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
     effects
 }
 
-fn catalog(models: &[&str], permissions: &[&str]) -> Vec<naive_client::OptionSpec> {
+pub(super) fn catalog(models: &[&str], permissions: &[&str]) -> Vec<naive_client::OptionSpec> {
     let spec = |id: &str, choices: &[&str]| naive_client::OptionSpec {
         id: id.into(),
         name: id.into(),
@@ -1626,14 +1626,14 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         );
     }
     let good = args(serde_json::json!({}));
-    let crate::ToolReply::Child(child) = rt
+    let crate::ToolReply::Later(child) = rt
         .call_tool(&mut app, parent, "delegate_task", good)
         .unwrap()
     else {
         panic!("expected a child")
     };
     let (tx, rx) = std::sync::mpsc::channel();
-    rt.create_for_tool(child, move |reply| tx.send(reply).unwrap());
+    rt.finish_tool(&mut app, child, move |reply| tx.send(reply).unwrap());
     let Effect::Agent(Action::Submit(task)) = rt.update(&mut app, Msg::Wake).effect else {
         panic!("expected the child's first prompt")
     };
@@ -1700,7 +1700,7 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
 
     // None for a task that the parent stopped.
     let id = serde_json::json!({"session_id":reply["session_id"],"message":"Fix them"});
-    rt.call_tool(&mut app, parent, "continue_task", id).unwrap();
+    rt.call_tool(&mut app, parent, "send_message", id).unwrap();
     let effects = settle(&mut rt, &mut app);
     let [Effect::Agent(Action::Submit(again))] = effects.as_slice() else {
         panic!("{effects:?}")

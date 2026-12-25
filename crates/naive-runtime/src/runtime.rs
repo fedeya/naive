@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::agent::ToolStep;
 use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
@@ -26,6 +27,9 @@ struct ProcessCallbacks {
     exit: Option<Function>,
 }
 
+/// Shorter than the timeout of the MCP server, so that the agent gets a reason.
+const TOOL_DEADLINE: Duration = Duration::from_secs(48);
+
 struct ToolReader {
     run: naive_client::RunId,
     deadline: Instant,
@@ -33,17 +37,6 @@ struct ToolReader {
 }
 
 impl ToolReader {
-    fn new(
-        run: naive_client::RunId,
-        reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
-    ) -> Self {
-        Self {
-            run,
-            deadline: Instant::now() + Duration::from_secs(25),
-            reply: Box::new(reply),
-        }
-    }
-
     fn expired(&self, app: &App) -> bool {
         let caller = &app.sessions()[self.run.session.index()];
         caller.deleted
@@ -51,6 +44,12 @@ impl ToolReader {
             || caller.active_turn().is_none_or(|turn| turn.id != self.run)
             || Instant::now() >= self.deadline
     }
+}
+
+struct ToolWait {
+    due: Instant,
+    done: Function,
+    tool: ToolReader,
 }
 
 struct HistoryLoad {
@@ -95,6 +94,7 @@ pub struct Runtime {
     loads: Vec<HistoryLoad>,
     /// Children requested by tools, created during the next update.
     children: VecDeque<(Table, ToolReader)>,
+    waits: Vec<ToolWait>,
     submissions: Vec<submission::Pending>,
 }
 
@@ -404,6 +404,7 @@ impl Runtime {
             clipboard: None,
             deferred: VecDeque::new(),
             children: VecDeque::new(),
+            waits: vec![],
             loads: vec![],
             submissions: vec![],
         })
@@ -422,11 +423,9 @@ impl Runtime {
         if self.submissions.iter().any(submission::Pending::ready) {
             return Some(Instant::now());
         }
-        self.lua
-            .app_data_ref::<Vec<Timer>>()
-            .unwrap()
-            .last()
-            .map(|t| t.due)
+        let timers = self.lua.app_data_ref::<Vec<Timer>>().unwrap();
+        let waits = self.waits.iter().map(|wait| wait.due);
+        timers.last().map(|t| t.due).into_iter().chain(waits).min()
     }
 
     pub fn keep_alive(&self) -> bool {
@@ -726,7 +725,7 @@ impl Runtime {
                     }
                 }
                 // One at a time, because each callback can request an effect.
-                Effect::None => match self.loaded(app).or_else(|| self.tool_child(app)) {
+                Effect::None => match self.tool_ready(app) {
                     Some(result) => (result, true),
                     None => match self.deferred.pop_front() {
                         Some(effect) => {
@@ -783,31 +782,82 @@ impl Runtime {
         self.call(app, callback, (id.index() + 1, project))
     }
 
-    /// Queue a read on the same provider path as a session preview.
-    pub fn wait_tool(
+    /// Answer a tool once its history, child or delay is ready.
+    pub fn finish_tool(
         &mut self,
         app: &mut App,
-        read: crate::agent::ToolHistory,
+        request: crate::ToolRequest,
         reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
     ) {
-        let tool = ToolReader::new(read.run, reply);
-        let effect = self.read_for_tool(app, read, tool);
-        if effect != Effect::None {
-            self.deferred.push_back(effect);
+        let tool = ToolReader {
+            run: request.run,
+            deadline: Instant::now() + TOOL_DEADLINE,
+            reply: Box::new(reply),
+        };
+        self.tool_step(app, request.step, tool);
+    }
+
+    fn tool_step(&mut self, app: &mut App, step: ToolStep, tool: ToolReader) {
+        match step {
+            // The same provider path as a session preview.
+            ToolStep::History {
+                session,
+                older,
+                done,
+            } => {
+                let load = (session, done, older);
+                let effect = self.queue_history(app, load, Some(tool), Effect::None);
+                self.deferred.push_back(effect);
+            }
+            ToolStep::Wait { ms, done } => {
+                let due = Instant::now() + Duration::from_millis(ms);
+                self.waits.push(ToolWait { due, done, tool });
+            }
+            ToolStep::Child(open) => self.children.push_back((open, tool)),
         }
+    }
+
+    /// One finished request at a time, because each can stage an effect.
+    fn tool_ready(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
+        self.loaded(app)
+            .or_else(|| self.tool_child(app))
+            .or_else(|| self.tool_wait(app))
+    }
+
+    /// Continue with what a read-only callback staged or returned.
+    fn continue_tool(&mut self, app: &mut App, pending: mlua::Result<Table>, tool: ToolReader) {
+        let result = pending.and_then(|pending| self.read_reply(app, tool.run, pending));
+        match result {
+            Ok(crate::ToolReply::Later(next)) => self.tool_step(app, next.step, tool),
+            Ok(crate::ToolReply::Value(value)) => (tool.reply)(Ok(value)),
+            Ok(crate::ToolReply::Program(_)) => unreachable!(),
+            Err(error) => (tool.reply)(Err(error.to_string())),
+        }
+    }
+
+    fn wait_due(&self) -> bool {
+        let now = Instant::now();
+        self.waits.iter().any(|wait| wait.due <= now)
+    }
+
+    fn tool_wait(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
+        let now = Instant::now();
+        let index = self
+            .waits
+            .iter()
+            .position(|wait| wait.due <= now || wait.tool.expired(app))?;
+        let wait = self.waits.remove(index);
+        if wait.tool.expired(app) {
+            (wait.tool.reply)(Err("The calling turn has ended".into()));
+        } else {
+            let pending = self.invoke(app, wait.done, true, ());
+            self.continue_tool(app, pending, wait.tool);
+        }
+        Some(Ok(Effect::None))
     }
 
     /// Create the child inside an update, so that it runs the same events and
     /// saves as one created from the keyboard.
-    pub fn create_for_tool(
-        &mut self,
-        child: crate::agent::ToolChild,
-        reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
-    ) {
-        let tool = ToolReader::new(child.run, reply);
-        self.children.push_back((child.open, tool));
-    }
-
     fn tool_child(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
         let (open, tool) = self.children.pop_front()?;
         if tool.expired(app) {
@@ -841,6 +891,8 @@ impl Runtime {
             prompt: open.get("prompt")?,
             consume: open.get("consume")?,
             background: open.get("background")?,
+            prepare: open.get("prepare")?,
+            detached: open.get("detached")?,
         };
         Ok(match app.create_child(parent, opts) {
             Ok((id, effect)) => {
@@ -851,20 +903,6 @@ impl Runtime {
             }
             Err(reason) => ((None, Some(reason)), Effect::None),
         })
-    }
-
-    fn read_for_tool(
-        &mut self,
-        app: &mut App,
-        read: crate::agent::ToolHistory,
-        tool: ToolReader,
-    ) -> Effect {
-        self.queue_history(
-            app,
-            (read.session, read.done, read.older),
-            Some(tool),
-            Effect::None,
-        )
     }
 
     fn queue_history(
@@ -928,15 +966,7 @@ impl Runtime {
         let Some(tool) = load.tool else {
             return Some(pending.and_then(|pending| self.apply(app, pending)));
         };
-        let result = pending.and_then(|pending| self.history_reply(app, tool.run, pending));
-        match result {
-            Ok(crate::ToolReply::History(read)) => {
-                return Some(Ok(self.read_for_tool(app, read, tool)));
-            }
-            Ok(crate::ToolReply::Value(value)) => (tool.reply)(Ok(value)),
-            Ok(crate::ToolReply::Program(_) | crate::ToolReply::Child(_)) => unreachable!(),
-            Err(error) => (tool.reply)(Err(error.to_string())),
-        }
+        self.continue_tool(app, pending, tool);
         Some(Ok(Effect::None))
     }
 
@@ -1030,6 +1060,8 @@ impl Runtime {
             UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {
                 Ok(Effect::None)
             }
+            // This tick belongs to a tool. Lua's next timer may not be due yet.
+            UiEvent::Timer if self.wait_due() => Ok(Effect::None),
             UiEvent::Timer => {
                 let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
                 match timer {
@@ -1425,6 +1457,12 @@ impl Runtime {
                     return Err(mlua::Error::runtime(
                         "Cannot send follow-up to this session",
                     ));
+                }
+                effect
+            } else if let Some(text) = draft.get::<Option<String>>("steer")? {
+                let effect = app.steer(session_id(app, id)?, text);
+                if effect == Effect::None {
+                    return Err(mlua::Error::runtime("Cannot add to this session's turn"));
                 }
                 effect
             } else {

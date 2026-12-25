@@ -165,14 +165,22 @@ t.describe("Background tasks", function()
     t.eq({ "/spawn codex Ask @claude " }, completions(app, "/spawn codex Ask @cl"))
     t.eq({ "/spawn codex Read #pr:" }, completions(app, "/spawn codex Read #p"))
     t.eq(false, require("naive.side").submit(1, "/spawned test"))
+    local options = naive.sessions.options
+    naive.sessions.options = function()
+      return { { id = "model", choices = { { id = "gpt", label = "GPT" }, { id = "mini", label = "Mini" } } } }
+    end
+    t.eq({ "/spawn codex:gpt ", "/spawn codex:mini " }, completions(app, "/spawn codex:"))
+    t.eq({ "/spawn codex:mini " }, completions(app, "/spawn codex:MI"))
+    naive.sessions.options = options
   end)
 
   t.it("preserves incomplete or invalid tasks without submitting them", function(app)
     app:open("/work")
     for text, notice in pairs({
-      ["/spawn"] = "Usage: /spawn <agent> <task>",
+      ["/spawn"] = "Usage: /spawn <agent[:model]> <task>",
       ["/spawn codex"] = "Add a task after codex",
       ["/spawn unknown Review"] = "Unknown agent: unknown",
+      ["/spawn codex:other Review"] = "Unknown model for codex: other",
     }) do
       app:draft(text)
       app:submit()

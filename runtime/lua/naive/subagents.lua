@@ -14,9 +14,29 @@ local function clean(text)
   return (text:gsub("%s+", " "):gsub("^ ", ""))
 end
 
-local function describe(item)
+local function agent_key(child)
+  local key = child.links[link]
+  return key == "spawn" and "spawn:" .. child.id or key
+end
+
+---@param item Naive.TranscriptItem
+---@param sessions? fun(): Naive.Session[]
+local function describe(item, sessions)
   local agent = type(item.data) == "table" and item.data.agent
-  if type(agent) ~= "table" or type(agent.title) ~= "string" and type(agent.id) ~= "string" then return end
+  if type(agent) ~= "table" then return end
+  if type(agent.session) == "string" then
+    -- A Naive session rather than a conversation of the provider.
+    local entry = { key = "session:" .. agent.session, spawn = agent.spawn, missing = true,
+      title = type(agent.title) == "string" and clean(agent.title) or nil, status = item.status }
+    for _, child in ipairs((sessions or naive.sessions.list)()) do
+      if child.uuid == agent.session then
+        entry.key, entry.session, entry.missing = agent_key(child) or entry.key, child.id, nil
+        entry.title, entry.status = clean(conversation.title(child)), child.status
+      end
+    end
+    return entry
+  end
+  if type(agent.title) ~= "string" and type(agent.id) ~= "string" then return end
   if agent.id and (type(agent.id) ~= "string" or type(agent.provider) ~= "string") then return end
   return {
     key = agent.id and (agent.provider .. ":" .. agent.id) or item.id,
@@ -25,13 +45,12 @@ local function describe(item)
   }
 end
 
-local function agent_key(child)
-  local key = child.links[link]
-  return key == "spawn" and "spawn:" .. child.id or key
-end
-
 function M.list(parent)
-  local result, seen = {}, {}
+  local result, seen, all = {}, {}, nil
+  local function sessions()
+    all = all or naive.sessions.list()
+    return all
+  end
   local function append(entry)
     local previous = seen[entry.key]
     if previous then
@@ -46,11 +65,12 @@ function M.list(parent)
   end
   for _, turn in ipairs(naive.sessions.turns(parent) or {}) do
     for _, item in ipairs(turn.items) do
-      local entry = describe(item)
-      if entry then append(entry) end
+      local entry = describe(item, sessions)
+      -- Skip deleted sessions and those that only received a message.
+      if entry and not entry.missing and (entry.spawn or not entry.session) then append(entry) end
     end
   end
-  for _, child in ipairs(naive.sessions.list()) do
+  for _, child in ipairs(sessions()) do
     if child.parent == parent and child.links[link] then
       local key = agent_key(child)
       if not seen[key] or busy[child.status] or child.finished then
@@ -106,6 +126,7 @@ end
 
 local function open(parent, entry, direction)
   if naive.windows.session() ~= parent then return end
+  if entry.missing then return naive.notify("Conversation no longer exists") end
   if not entry.id and not entry.session then
     return naive.notify("This agent did not provide a resumable conversation")
   end
@@ -149,7 +170,7 @@ function M.enter(direction)
       if candidate.key == entry.key then entry = candidate break end
     end
   end
-  if entry and (entry.spawn or not entry.id and not direction) then
+  if entry and (entry.spawn or entry.session or not entry.id and not direction) then
     open(parent, entry, direction)
     return true
   end

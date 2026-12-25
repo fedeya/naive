@@ -242,6 +242,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/codex/history.lua"),
             ),
             (
+                "naive.backends.session",
+                include_str!("../../../runtime/lua/naive/backends/session.lua"),
+            ),
+            (
                 "naive.backends.title",
                 include_str!("../../../runtime/lua/naive/backends/title.lua"),
             ),

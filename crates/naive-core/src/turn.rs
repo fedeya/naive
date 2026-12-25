@@ -241,7 +241,8 @@ pub struct Turn {
     pub progress: Option<String>,
     draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
-    steering: Option<(u64, usize)>,
+    /// The draft revision to restore on rejection, if it came from there.
+    steering: Option<(Option<u64>, usize)>,
 }
 
 impl Turn {
@@ -395,7 +396,7 @@ impl Session {
                 return turn.prompt.clone();
             }
             if let Some((revision, index)) = turn.steering
-                && revision == self.draft_revision
+                && revision == Some(self.draft_revision)
             {
                 return turn.items[index].text.clone();
             }
@@ -449,13 +450,20 @@ impl Session {
         })
     }
 
-    pub(crate) fn steer(&mut self) -> Option<Action> {
-        let turn = self.turns.last_mut()?;
-        if turn.status != Status::Running || turn.steering.is_some() || self.draft.trim().is_empty()
-        {
+    /// Whether another message can join the running turn.
+    pub fn steerable(&self) -> bool {
+        self.latest()
+            .is_some_and(|turn| turn.status == Status::Running && turn.steering.is_none())
+    }
+
+    pub(crate) fn steer(&mut self, prompt: Option<String>) -> Option<Action> {
+        if !self.steerable() || prompt.as_ref().unwrap_or(&self.draft).trim().is_empty() {
             return None;
         }
-        let text = std::mem::take(&mut self.draft);
+        // Like a new prompt, only the composer's text can return there.
+        let revision = prompt.is_none().then_some(self.draft_revision);
+        let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
+        let turn = self.turns.last_mut()?;
         let index = turn.items.len();
         turn.items.push(Item {
             id: format!("naive:steer:{index}"),
@@ -466,7 +474,7 @@ impl Session {
             text: text.clone(),
             revision: 1,
         });
-        turn.steering = Some((self.draft_revision, index));
+        turn.steering = Some((revision, index));
         turn.progress = Some("sending".into());
         turn.notice = None;
         self.revision += 1;
@@ -524,7 +532,7 @@ impl Session {
                 item.info.status = match result {
                     Ok(()) => ItemStatus::Completed,
                     Err(reason) => {
-                        if self.draft_revision == revision {
+                        if revision == Some(self.draft_revision) {
                             self.draft.clone_from(&item.text);
                         }
                         turn.notice = Some(reason);
@@ -564,7 +572,7 @@ impl Session {
                     };
                 }
                 if let Some((revision, index)) = turn.steering.take() {
-                    if self.draft_revision == revision {
+                    if revision == Some(self.draft_revision) {
                         self.draft.clone_from(&turn.items[index].text);
                     }
                 } else if (turn.status == Status::Sending || matches!(outcome, Outcome::Failed(_)))

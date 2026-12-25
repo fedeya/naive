@@ -8,24 +8,31 @@ use serde_json::Value;
 #[derive(Debug, PartialEq)]
 pub enum ToolReply {
     Value(Value),
-    History(ToolHistory),
-    Child(ToolChild),
+    /// Pass it to `Runtime::finish_tool`.
+    Later(ToolRequest),
     Program(naive_client::ProcessSpec),
 }
 
+/// What a tool needs before it can answer. Bound to the caller's live turn.
 #[derive(Debug, PartialEq)]
-pub struct ToolHistory {
+pub struct ToolRequest {
     pub(crate) run: RunId,
-    pub(crate) session: SessionId,
-    pub(crate) older: Option<usize>,
-    pub(crate) done: Function,
+    pub(crate) step: ToolStep,
 }
 
-/// A background child of the calling session.
 #[derive(Debug, PartialEq)]
-pub struct ToolChild {
-    pub(crate) run: RunId,
-    pub(crate) open: Table,
+pub(crate) enum ToolStep {
+    History {
+        session: SessionId,
+        older: Option<usize>,
+        done: Function,
+    },
+    Wait {
+        ms: u64,
+        done: Function,
+    },
+    /// A background child of the calling session.
+    Child(Table),
 }
 
 impl Runtime {
@@ -78,13 +85,13 @@ impl Runtime {
         )?;
         let program: Function = self.tools()?.get("program")?;
         let path = program.call::<Option<String>>(name)?;
-        if pending.contains_key("load")? && path.is_none() {
-            return self.history_reply(app, run, pending);
+        if (pending.contains_key("load")? || pending.contains_key("wait")?) && path.is_none() {
+            return self.read_reply(app, run, pending);
         }
         if let Some(open) = pending.get::<Option<Table>>("open")?
             && path.is_none()
         {
-            return tool_child(id, run, &pending, open).map(ToolReply::Child);
+            return tool_child(id, run, &pending, open).map(ToolReply::Later);
         }
         // Unlike a keyboard callback a tool must never act on whichever
         // session or dialog the user happens to have focused.
@@ -131,22 +138,32 @@ impl Runtime {
         Ok(ToolReply::Value(value))
     }
 
-    // History continuations are strictly read-only, including the last one.
-    pub(crate) fn history_reply(&self, app: &App, run: RunId, pending: Table) -> Result<ToolReply> {
+    // Continuations are strictly read-only, including the last one.
+    pub(crate) fn read_reply(&self, app: &App, run: RunId, pending: Table) -> Result<ToolReply> {
+        let load = pending.get::<Option<Table>>("load")?;
+        let wait = pending.get::<Option<Table>>("wait")?;
         for key in pending.clone().pairs::<String, mlua::Value>() {
-            if !matches!(key?.0.as_str(), "load" | "value") {
-                return Err(Error::runtime("History tools may only read sessions"));
+            if !matches!(key?.0.as_str(), "load" | "wait" | "value")
+                || load.is_some() && wait.is_some()
+            {
+                return Err(Error::runtime("Waiting tools may only read sessions"));
             }
         }
-        if let Some(load) = pending.get::<Option<Table>>("load")? {
-            return Ok(ToolReply::History(ToolHistory {
-                run,
+        let step = if let Some(load) = load {
+            ToolStep::History {
                 session: session_id(app, load.get("id")?)?,
                 older: load.get("older")?,
                 done: load.get("done")?,
-            }));
-        }
-        self.tool_value(pending).map(ToolReply::Value)
+            }
+        } else if let Some(wait) = wait {
+            ToolStep::Wait {
+                ms: wait.get("ms")?,
+                done: wait.get("done")?,
+            }
+        } else {
+            return self.tool_value(pending).map(ToolReply::Value);
+        };
+        Ok(ToolReply::Later(ToolRequest { run, step }))
     }
 
     /// The result of a callback that must not stage any other request.
@@ -162,7 +179,7 @@ impl Runtime {
 
 /// A tool cannot move focus, use another session's checkout or take over a
 /// draft or an existing conversation.
-fn tool_child(id: SessionId, run: RunId, pending: &Table, open: Table) -> Result<ToolChild> {
+fn tool_child(id: SessionId, run: RunId, pending: &Table, open: Table) -> Result<ToolRequest> {
     for key in pending.clone().pairs::<String, mlua::Value>() {
         if !matches!(key?.0.as_str(), "open" | "value") {
             return Err(Error::runtime("Create a child on its own"));
@@ -179,7 +196,10 @@ fn tool_child(id: SessionId, run: RunId, pending: &Table, open: Table) -> Result
             "Tools may only create a background child of their own session with a prompt and a callback",
         ));
     }
-    Ok(ToolChild { run, open })
+    Ok(ToolRequest {
+        run,
+        step: ToolStep::Child(open),
+    })
 }
 
 #[cfg(test)]
@@ -264,11 +284,11 @@ mod tests {
             text: "work".into(),
         });
         app.dispatch(Command::Submit);
-        let ToolReply::History(read) = rt.call_tool(&mut app, id, "bad", json!({})).unwrap() else {
+        let ToolReply::Later(read) = rt.call_tool(&mut app, id, "bad", json!({})).unwrap() else {
             panic!("expected a history request");
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        rt.wait_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
+        rt.finish_tool(&mut app, read, move |reply| tx.send(reply).unwrap());
         rt.update(&mut app, naive_client::Msg::Wake);
         assert!(rx.try_recv().unwrap().unwrap_err().contains("only read"));
         assert!(app.current().unwrap().links.is_empty());

@@ -218,6 +218,47 @@ click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
 
+-- Open delegated sessions from their rows in the parent's transcript.
+local lead = naive.headless.new({ width = 160, height = 30 })
+lead:open("/work/project")
+lead:submit("Delegate the review")
+lead:lua([[
+  naive.sessions.create({ parent = 1, background = true, prompt = "Read the parser", title = "Review parser",
+    links = { ["naive:subagent"] = "spawn" } })
+]])
+local task = lead:lua("return naive.sessions.list()[2].uuid"):match('"(.-)"')
+lead:notify("task", { session = 1, id = "0-0", text = "Deleted task" })
+lead:notify("task", { session = 1, id = task, text = "Review parser" })
+lead:notify("reply", { session = 1, text = "Delegated" })
+assert(lead:lua("=#require('naive.subagents').list(1)") == "1")
+local function anchored(position)
+  return lead:lua("=(naive.windows.current() or {}).anchor_item") == tostring(position)
+end
+local function select_row(position)
+  lead:lua("naive.sessions.focus(1)")
+  lead:feed("<Esc><C-w>kG")
+  for _ = 1, 12 do
+    if anchored(position) then return end
+    lead:feed("k")
+  end
+  error(lead:screen())
+end
+select_row(1)
+lead:feed("<CR>")
+assert(lead:screen():find("Conversation no longer exists"), lead:screen())
+assert(lead:inspect().session == 1)
+for _, keys in ipairs({ "<leader>wv", "<leader>ws", "<CR>" }) do
+  select_row(2)
+  lead:feed(keys)
+  assert(lead:inspect().session == 2, keys .. lead:screen())
+  assert(lead:screen():find("Read the parser"), lead:screen())
+  -- A split keeps the parent visible.
+  assert((lead:screen():find("Deleted task") ~= nil) == (keys ~= "<CR>"), keys .. lead:screen())
+  lead:feed("<Esc><leader>ab")
+  assert(lead:inspect().session == 1, keys .. lead:screen())
+  if keys ~= "<CR>" then lead:lua("naive.windows.close(naive.windows.find({ resource = naive.sessions.list()[2].conversation }).id)") end
+end
+
 -- Changing agents keeps the current chat and sends context only on submit.
 local chat = naive.headless.new()
 chat:open("/work/project")

@@ -13,6 +13,7 @@
 ---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
 ---@field statusline_git? boolean Show the Git branch and unstaged line counts.
 ---@field sounds? boolean Play sounds for agent requests and successful turns.
+---@field schedules? boolean Let agents schedule prompts.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field github_review? boolean Open GitHub PR links inside Naive.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
@@ -125,6 +126,7 @@
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
 ---@field links table<string, string> Plugin-defined link keys and states.
 ---@field busy boolean
+---@field steerable boolean Another message can join the running turn.
 ---@field has_draft boolean
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
@@ -159,7 +161,8 @@
 ---@field project? string
 ---@field backend? string
 ---@field options? table<string,string> Initial backend choices. They replace the inherited ones without cwd.
----@field prepare? boolean
+---@field prepare? boolean Let `naive.checkouts` choose the directory instead of sharing the parent's.
+---@field detached? boolean Inherit from parent without becoming its child.
 ---@field background? boolean Keep focus when creating a child in an inherited checkout.
 ---@field prompt? string Send on creation in an inherited checkout.
 ---@field consume? string Clear this exact active parent draft on creation.
@@ -188,6 +191,7 @@
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
 ---@field follow_up fun(id: Naive.SessionId, text: string) Send without changing focus or draft. Requires a loaded, idle conversation.
+---@field steer fun(id: Naive.SessionId, text: string) Add to the running turn without changing focus or draft. Requires steerable.
 ---@field interrupt fun(id?: Naive.SessionId): boolean Whether an interrupt was requested for the active turn of this session, or of the current one.
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
@@ -462,6 +466,9 @@
 ---@field resume? boolean Resume the selected agent's previous thread on a switch.
 ---@field cancelled? boolean Stop the submission.
 
+---@class Naive.PrepareEvent: Naive.SessionEvent
+---@field source Naive.CheckoutSource Replace it to choose the directory of this session.
+
 ---@class Naive.BackendEvent: Naive.SessionEvent
 ---@field from string
 
@@ -475,6 +482,7 @@
 
 ---@alias Naive.Listen
 ---| (fun(name: "backend.options", callback: fun(event: {backend: string}), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.before_prepare", callback: fun(event: Naive.PrepareEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())

@@ -42,6 +42,10 @@ pub struct ChildOptions {
     pub prompt: Option<String>,
     pub consume: Option<String>,
     pub background: bool,
+    /// Wait for Lua to choose a directory instead of sharing the parent's.
+    pub prepare: bool,
+    /// Take the parent's directory and options without staying linked to it.
+    pub detached: bool,
 }
 
 pub enum SessionStart {
@@ -865,6 +869,7 @@ impl App {
             if reference.native_id.trim().is_empty()
                 || opts.prompt.is_some()
                 || opts.consume.is_some()
+                || opts.prepare
             {
                 return Err("Open an existing conversation without a new prompt".into());
             }
@@ -898,14 +903,19 @@ impl App {
         }) {
             return Err("These options are no longer available".into());
         }
-        let directory = source.directory.clone();
+        let (directory, project) = if opts.prepare {
+            (source.project().to_owned(), None)
+        } else {
+            (source.directory.clone(), source.project.clone())
+        };
         let existing_thread = conversation.is_some();
         let record = Record {
             conversation,
             title: opts.title,
             links: opts.links,
-            parent: Some(parent),
-            project: source.project.clone(),
+            parent: (!opts.detached).then_some(parent),
+            project,
+            pending: opts.prepare,
             backend: Some(backend.to_owned()),
             options,
             draft,
@@ -921,6 +931,9 @@ impl App {
             self.workspace.set_draft(parent, String::new());
         }
         let child = self.workspace.restore(directory, record);
+        if opts.prepare {
+            self.setup_events.push(SetupEvent::Created(child));
+        }
         if existing_thread {
             let effect = if opts.background {
                 self.follow_history(child)
@@ -930,11 +943,16 @@ impl App {
             return Ok((child, effect));
         }
         if opts.background {
-            let effect = if send && self.claim(child) {
-                self.send(child)
-            } else {
-                Effect::None
-            };
+            if !send || !self.claim(child) {
+                return Ok((child, Effect::None));
+            }
+            if opts.prepare {
+                if self.workspace.queue(child) {
+                    self.setup_events.push(SetupEvent::Submitted(child));
+                }
+                return Ok((child, Effect::None));
+            }
+            let effect = self.send(child);
             return Ok((child, effect));
         }
         let mut effect = self.focus_new(child);
@@ -1290,6 +1308,23 @@ impl App {
         Effect::Agent(Action::Submit(submission))
     }
 
+    /// Whether another message can join this session's running turn.
+    pub fn steerable(&self, id: SessionId) -> bool {
+        self.capabilities(id).is_some_and(|c| c.steer)
+            && !self.read_only(id)
+            && self.workspace.get(id).is_some_and(Session::steerable)
+    }
+
+    /// Add to a running turn without focusing it or consuming its draft.
+    pub fn steer(&mut self, id: SessionId, text: String) -> Effect {
+        if !self.steerable(id) {
+            return Effect::None;
+        }
+        self.workspace
+            .steer(id, Some(text))
+            .map_or(Effect::None, Effect::Agent)
+    }
+
     pub fn load_older(&mut self, id: SessionId, limit: usize) -> Effect {
         self.workspace
             .load_older_page(id, limit)
@@ -1298,7 +1333,7 @@ impl App {
 
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
-            && let Some(action) = self.workspace.steer(id)
+            && let Some(action) = self.workspace.steer(id, None)
         {
             return Effect::Agent(action);
         }

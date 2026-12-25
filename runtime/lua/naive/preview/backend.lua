@@ -16,6 +16,13 @@ return {
         data = { agent = { provider = "codex", id = id, title = params.text, spawn = true } },
       })
     end)
+    -- A Naive session that the agent started with a tool.
+    rpc:on("task", function(params)
+      current(params):item({
+        id = "task-" .. params.id, kind = "agent", title = "Agent   " .. params.text, status = "completed",
+        data = { agent = { session = params.id, title = params.text, spawn = true } },
+      })
+    end)
     rpc:on("image", function(params)
       current(params):item({
         id = "image", kind = "tool", title = "View    " .. params.name, status = "completed",

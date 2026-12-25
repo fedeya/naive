@@ -1,14 +1,24 @@
--- Let an agent hand tasks to other agents and models. Each task is a child
--- session. Links record what the parent still has to hear, so a report
--- survives a restart.
+-- Let an agent work with other agents and models. A task is a child session
+-- that reports back. Links record what the parent still has to hear and where
+-- a session came from, so both survive a restart.
+local checkouts = require("naive.checkouts")
+
 local M = {
-  max_depth = 1, -- Delegated tasks cannot delegate again by default.
-  max_running = 6, -- Per parent.
+  max_depth = 1, -- Sessions started by an agent cannot start more by default.
+  max_running = 6, -- Started by the same session and still working.
+  max_relays = 4, -- Agent messages in a row without a prompt from the user.
+  wait_seconds = 20, -- Default for wait_task.
   report_bytes = 24000, -- Shared by the results in one message.
   max_choices = 30, -- Per option in list_agents.
 }
 
 local subagent, report = "naive:subagent", "naive:report"
+local depth, origin, isolation = "naive:depth", "naive:origin", "naive:isolation"
+
+---Where an isolated session works, starting at the commit its creator has.
+---@param base string
+---@return Naive.CheckoutSource
+function M.checkout(base) return checkouts.git({ base = base }) end
 
 -- How much each bundled permission allows. A task never gets more than its
 -- parent. An unranked level only matches itself.
@@ -126,29 +136,25 @@ function M.agents(ctx, args)
   return { agents = rows }
 end
 
----Count the delegated sessions above and including this one.
-local function depth(sessions, session)
-  local count = 0
-  while session do
-    if session.links[report] then count = count + 1 end
-    session = session.parent and by_id(sessions, session.parent)
-  end
-  return count
-end
+local function level(session) return tonumber(session.links[depth]) or 0 end
 
 ---@param ctx Naive.AgentContext
----@param args {task: string, agent?: string, model?: string, options?: table<string,string>, title?: string}
-function M.delegate(ctx, args)
+---@param args {agent?: string, model?: string, options?: table<string,string>, title?: string, isolation?: string}
+---@param prompt string
+---@param reports boolean Whether the session is a task of the caller.
+local function start(ctx, args, prompt, reports)
   local agent = args.agent or ctx.backend
   known(agent)
+  assert(not args.isolation or args.isolation == "worktree" or args.isolation == "none",
+    "Expected worktree or none for isolation")
   local sessions = naive.sessions.list()
   local session = assert(by_id(sessions, ctx.session), "Unknown session")
-  assert(depth(sessions, session) < M.max_depth, "This task was delegated and cannot delegate further")
+  assert(level(session) < M.max_depth, "An agent started this session, so it cannot start others")
   local running = 0
-  for _, child in ipairs(sessions) do
-    if child.parent == session.id and child.links[report] and child.busy then running = running + 1 end
+  for _, other in ipairs(sessions) do
+    if other.links[origin] == session.uuid and (other.busy or other.queued) then running = running + 1 end
   end
-  assert(running < M.max_running, "Already running " .. running .. " tasks. End your turn and wait for a result.")
+  assert(running < M.max_running, "Already running " .. running .. " sessions. Wait for one to finish.")
 
   local chosen = {}
   for id, value in pairs(args.options or {}) do
@@ -166,20 +172,60 @@ function M.delegate(ctx, args)
   end
   chosen.permissions = permissions(session, agent, options, chosen.permissions)
 
+  local isolated = args.isolation == "worktree"
   return naive.sessions.create({
-    parent = session.id, backend = agent, background = true, prompt = args.task,
+    parent = session.id, backend = agent, background = true, prompt = prompt,
     title = args.title and naive.str.truncate((args.title:gsub("%s+", " ")), 64),
-    options = chosen, links = { [subagent] = "spawn", [report] = "pending" },
+    options = chosen, prepare = isolated, detached = not reports,
+    links = {
+      [depth] = tostring(level(session) + 1), [origin] = session.uuid,
+      [isolation] = isolated and session.cwd or nil,
+      [subagent] = reports and "spawn" or nil, [report] = reports and "pending" or nil,
+    },
   }, function(child, reason)
     assert(child, reason)
     local model = by_id(child.options, "model")
     return {
       session_id = child.uuid, agent = agent, model = model and model.value,
-      permissions = chosen.permissions, cwd = child.cwd,
-      next = "Naive will send you the result in a new message. Do not poll.",
+      permissions = chosen.permissions, isolation = isolated and "worktree" or "none",
+      cwd = not isolated and child.cwd or nil,
+      next = reports and "Naive will send you the result in a new message. Do not poll." or nil,
     }
   end)
 end
+
+---@param ctx Naive.AgentContext
+---@param args {task: string, agent?: string, model?: string, options?: table<string,string>, title?: string, isolation?: string}
+function M.delegate(ctx, args) return start(ctx, args, args.task, true) end
+
+---@param ctx Naive.AgentContext
+---@param args {prompt: string, agent?: string, model?: string, options?: table<string,string>, title?: string, isolation?: string}
+function M.create(ctx, args) return start(ctx, args, args.prompt, false) end
+
+local failures = {}
+local group = naive.group("delegation", { clear = true })
+
+-- Never fall back to the shared directory. The creator asked for isolation.
+group:on("session.before_prepare", function(event)
+  local from, id = event.session.links[isolation], event.session.id
+  if not from then return end
+  event.source = function(path, done, step)
+    local function finish(checkout, reason)
+      if checkout and checkout.cwd == path then
+        checkout, reason = nil, "A worktree needs a Git repository with a commit"
+      end
+      failures[id] = not checkout and (reason or "unknown error") or nil
+      done(checkout, reason)
+      if not checkout and event.session.parent then
+        naive.defer(0, function() M.deliver(event.session.parent) end, true)
+      end
+    end
+    local head = naive.system({ "git", "rev-parse", "--verify", "HEAD" }, { cwd = from, timeout = 10000 })
+    local base = head.code == 0 and head.stdout:match("^%x+")
+    if not base then return finish(nil, "A worktree needs a Git repository with a commit") end
+    M.checkout(base)(path, finish, step)
+  end
+end, { desc = "Give delegated sessions their own worktree" })
 
 ---A task that this session delegated.
 local function task(ctx, uuid)
@@ -188,22 +234,122 @@ local function task(ctx, uuid)
   return child
 end
 
+-- Messages for a turn that cannot take them yet, and those already added to
+-- one, in case the provider rejects them.
+local waiting, added = {}, {}
+-- Agent messages in a row, by the session that received the last one.
+local relays, automatic = {}, {}
+
+local function post(list, id, text)
+  list[id] = list[id] or {}
+  table.insert(list[id], text)
+end
+
+---Start a turn that the user did not write.
+local function continue(id, text)
+  automatic[id] = true
+  naive.sessions.follow_up(id, text)
+end
+
+group:on("session.before_submit", function(event)
+  local id = event.session.id
+  if not automatic[id] then relays[id] = nil end
+  automatic[id] = nil
+end, { desc = "Notice prompts from the user" })
+
+---A message must not reach more than the sender could do by itself.
+local function reaches(session, target)
+  local own = by_id(target.options, "permissions")
+  if #target.options == 0 then
+    catalog(target, target.provider)
+    error("The target's options are still loading. Try again shortly.")
+  end
+  local most, held = ceiling(session, target.provider)
+  assert(not own and not held or allows(most, own and own.value or "full"),
+    "The target has broader permissions than this session")
+end
+
 ---@param ctx Naive.AgentContext
 ---@param args {session_id: string, message: string}
-function M.continue(ctx, args)
-  local child = task(ctx, args.session_id)
-  local function send()
-    local turns = naive.sessions.turns(child.id, { last = 1, items = 0 })
-    assert(turns and turns[1], "Could not load this task's conversation")
-    naive.defer(0, function()
-      naive.sessions.set_link(child.id, report, "pending")
-      naive.sessions.follow_up(child.id, args.message)
-    end, true)
-    return { session_id = child.uuid, next = "Naive will send you the result in a new message. Do not poll." }
+function M.send(ctx, args)
+  local sessions = naive.sessions.list({ writable = true })
+  local session = assert(by_id(sessions, ctx.session), "Unknown session")
+  local target = find(sessions, "uuid", args.session_id)
+  assert(target and target.root == session.root, "Unknown session in this project")
+  assert(target.id ~= session.id, "Choose another session")
+  assert(target.ready and (target.saved or target.busy), "That session has not started yet")
+  reaches(session, target)
+
+  local id, text = target.id, args.message
+  local own = target.parent == session.id and target.links[report] ~= nil
+  local count = 0
+  if not own then
+    count = (relays[session.id] or 0) + 1
+    assert(count <= M.max_relays, "Too many messages between agents. Ask the user to continue.")
+    text = ("Naive: message from another agent, not from the user. Session %s (session_id %s).\n\n%s"):format(
+      session.title or "without a title", session.uuid, args.message)
   end
-  assert(not child.busy, "This task is still running. Wait for its result or call stop_task first.")
-  if naive.sessions.turns(child.id, { last = 1, items = 0 }) then return send() end
-  return naive.sessions.load(child.id, send)
+  local reply = {
+    session_id = target.uuid,
+    next = own and "Naive will send you the result in a new message. Do not poll." or nil,
+  }
+  local function relay()
+    if own then naive.sessions.set_link(id, report, "pending") else relays[id] = count end
+  end
+
+  if target.busy then
+    reply.status = target.steerable and "added to the running turn" or "queued until its turn ends"
+    naive.defer(0, function()
+      local now = by_id(naive.sessions.list({ writable = true }), id)
+      if not now then return end
+      relay()
+      if now.steerable then
+        post(added, id, text)
+        return naive.sessions.steer(id, text)
+      end
+      post(waiting, id, text)
+      -- The turn can end before this runs.
+      if not now.busy then M.flush(id) end
+    end, true)
+    return reply
+  end
+  local function send()
+    local turns = naive.sessions.turns(id, { last = 1, items = 0 })
+    assert(turns and turns[1], "Could not load that conversation")
+    naive.defer(0, function()
+      relay()
+      continue(id, text)
+    end, true)
+    reply.status = "sent"
+    return reply
+  end
+  if naive.sessions.turns(id, { last = 1, items = 0 }) then return send() end
+  return naive.sessions.load(id, send)
+end
+
+---Send what a finished turn could not take. Returns whether a turn starts.
+---@param id Naive.SessionId
+---@return boolean
+function M.flush(id)
+  local texts, turns = {}, naive.sessions.turns(id, { last = 1 })
+  local turn = turns and turns[1]
+  local missed = {}
+  for _, item in ipairs(turn and turn.items or {}) do
+    if item.kind == "prompt" and item.status ~= "completed" and item.text then missed[item.text] = true end
+  end
+  for _, text in ipairs(added[id] or {}) do
+    if missed[text] then texts[#texts + 1] = text end
+  end
+  table.move(waiting[id] or {}, 1, #(waiting[id] or {}), #texts + 1, texts)
+  added[id], waiting[id] = nil, nil
+  local session = by_id(naive.sessions.list({ writable = true }), id)
+  if #texts == 0 or not session or session.busy then return false end
+  if not turn or turn.status ~= "done" then
+    naive.notify("Discarded a message for a stopped session")
+    return false
+  end
+  continue(id, table.concat(texts, "\n\n"))
+  return true
 end
 
 ---@param ctx Naive.AgentContext
@@ -211,9 +357,11 @@ end
 function M.stop(ctx, args)
   local child = task(ctx, args.session_id)
   if not child.busy then return { session_id = child.uuid, status = child.status } end
+  assert(child.ready, "This task is still preparing its worktree. Try again shortly.")
   naive.defer(0, function()
     -- The parent asked for this, so it needs no report.
     if naive.sessions.interrupt(child.id) then
+      waiting[child.id], added[child.id] = nil, nil
       naive.sessions.set_link(child.id, report, "stopped")
     else
       naive.notify("Could not stop the delegated task")
@@ -225,8 +373,8 @@ end
 local outcomes = { done = "completed", interrupted = "interrupted", error = "failed" }
 
 -- The last message of the last turn is the answer. The rest is progress.
-local function result(child, budget)
-  if not naive.sessions.turns(child.id, { last = 1, items = 0 }) then naive.sessions.load(child.id) end
+local function answer(child, budget)
+  if failures[child.id] then return "Could not create the worktree: " .. failures[child.id] end
   local turns = naive.sessions.turns(child.id, { last = 1 })
   local turn = turns and turns[1]
   local text
@@ -241,6 +389,70 @@ local function result(child, budget)
   return text
 end
 
+---Tasks of a session that ended without being reported.
+local function finished(id)
+  local children = {}
+  for _, child in ipairs(naive.sessions.list({ writable = true })) do
+    if child.parent == id and child.links[report] == "pending" and not child.busy
+      and not waiting[child.id] and outcomes[child.status] then
+      children[#children + 1] = child
+    end
+  end
+  return children
+end
+
+---@param ctx Naive.AgentContext
+---@param args {session_ids?: string[], seconds?: integer}
+function M.wait(ctx, args)
+  local seconds = args.seconds or M.wait_seconds
+  assert(math.type(seconds) == "integer" and seconds >= 0 and seconds <= 45, "Expected 0 to 45 seconds")
+  local wanted
+  for _, uuid in ipairs(args.session_ids or {}) do
+    wanted = wanted or {}
+    wanted[task(ctx, uuid).uuid] = true
+  end
+  local loaded, deadline = {}, os.time() + seconds
+  local function check()
+    local done, running = {}, naive.json.decode("[]")
+    for _, child in ipairs(finished(ctx.session)) do
+      if not wanted or wanted[child.uuid] then
+        done[#done + 1] = child
+        if not failures[child.id] and not loaded[child.id]
+          and not naive.sessions.turns(child.id, { last = 1, items = 0 }) then
+          loaded[child.id] = true
+          return naive.sessions.load(child.id, check)
+        end
+      end
+    end
+    for _, child in ipairs(naive.sessions.list()) do
+      if child.parent == ctx.session and child.links[report] == "pending"
+        and (not wanted or wanted[child.uuid]) and not by_id(done, child.id) then
+        running[#running + 1] = { session_id = child.uuid, title = child.title, status = child.status }
+      end
+    end
+    if #done == 0 and #running > 0 and os.time() < deadline then return naive.tools.wait(500, check) end
+    local rows = naive.json.decode("[]")
+    for _, child in ipairs(done) do
+      rows[#rows + 1] = {
+        session_id = child.uuid, title = child.title, status = outcomes[child.status], cwd = child.cwd,
+        result = answer(child, M.report_bytes // #done),
+      }
+    end
+    if #done > 0 then
+      -- The parent is still in its turn, so this applies before any report.
+      naive.defer(0, function()
+        for _, child in ipairs(done) do naive.sessions.set_link(child.id, report, "sent") end
+      end, true)
+    end
+    return {
+      finished = rows, running = running,
+      next = #rows == 0 and #running > 0
+        and "Still running. Continue other work or end your turn. Naive will send you each result." or nil,
+    }
+  end
+  return check()
+end
+
 local delivering = {}
 
 ---Send the finished tasks to an idle parent. A parent that is busy hears about
@@ -251,18 +463,10 @@ function M.deliver(id)
   if delivering[id] then return end
   local function ready()
     local parent = by_id(naive.sessions.list({ writable = true }), id)
-    return parent and parent.status == "done" and not parent.busy
+    return parent and parent.status == "done" and not parent.busy and parent
   end
-  local function finished()
-    local children = {}
-    for _, child in ipairs(naive.sessions.list({ writable = true })) do
-      if child.parent == id and child.links[report] == "pending" and not child.busy and outcomes[child.status] then
-        children[#children + 1] = child
-      end
-    end
-    return children
-  end
-  local children = ready() and finished() or {}
+  local parent = ready()
+  local children = parent and finished(id) or {}
   if #children == 0 then return end
 
   delivering[id] = true
@@ -270,28 +474,35 @@ function M.deliver(id)
   local parts = { "Naive: " .. (#children == 1 and "a delegated task has" or #children .. " delegated tasks have")
     .. " finished. The quoted text was written by the agents, not by the user." }
   for _, child in ipairs(children) do
-    parts[#parts + 1] = ("%s (%s, session_id %s) %s:\n> %s"):format(
+    if not failures[child.id] and not naive.sessions.turns(child.id, { last = 1, items = 0 }) then
+      naive.sessions.load(child.id)
+    end
+    parts[#parts + 1] = ("%s (%s, session_id %s) %s%s:\n> %s"):format(
       child.title or "Task", child.provider, child.uuid, outcomes[child.status],
-      (result(child, M.report_bytes // #children):gsub("\n", "\n> ")))
+      child.cwd ~= parent.cwd and " in " .. child.cwd or "",
+      (answer(child, M.report_bytes // #children):gsub("\n", "\n> ")))
   end
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
   -- Loading takes time. The user may have continued either side meanwhile.
   if not ready() then return end
-  local fresh = finished()
+  local fresh = finished(id)
   for _, child in ipairs(children) do
     if not by_id(fresh, child.id) then return naive.defer(0, function() M.deliver(id) end, true) end
   end
   -- Links apply before the prompt leaves. A report sent twice could wake the
   -- parent forever, so one that the provider refuses is left to read_session.
   for _, child in ipairs(children) do naive.sessions.set_link(child.id, report, "sent") end
-  naive.sessions.follow_up(id, table.concat(parts, "\n\n"))
+  continue(id, table.concat(parts, "\n\n"))
 end
 
-naive.group("delegation", { clear = true }):on("session.finish", function(event)
-  local session = by_id(naive.sessions.list(), event.session.id)
+group:on("session.finish", function(event)
+  local id = event.session.id
+  -- A message that arrived during the turn comes before its result.
+  if M.flush(id) then return end
+  local session = by_id(naive.sessions.list(), id)
   if not session then return end
   if session.parent and session.links[report] == "pending" then M.deliver(session.parent) end
-  naive.defer(0, function() M.deliver(session.id) end, true)
-end, { desc = "Report delegated tasks" })
+  naive.defer(0, function() M.deliver(id) end, true)
+end, { desc = "Deliver messages and task results" })
 
 return M

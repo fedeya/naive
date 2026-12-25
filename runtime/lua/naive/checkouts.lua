@@ -200,11 +200,17 @@ function M.created(id, terminal)
   if terminal then naive.sessions.prepare(id) end
 end
 
----The host calls this once it has reserved the session for setup.
+---The host calls this once it has reserved the session for setup. A listener
+---can replace the source for one session.
 ---@param id Naive.SessionId
 ---@param path string
 function M.prepare(id, path)
-  M.create(path, function(checkout, reason)
+  local session
+  for _, item in ipairs(naive.sessions.list()) do
+    if item.id == id then session = item end
+  end
+  local event = naive.dispatch("session.before_prepare", { session = session, source = M.create })
+  event.source(path, function(checkout, reason)
     if checkout then return naive.sessions.place(id, checkout) end
     naive.sessions.fail(id, reason or "unknown error")
   end, function(step) naive.sessions.report(id, step) end)

@@ -54,12 +54,12 @@ end)
 t.it("limits how many tasks run and who can delegate", function()
   local run, sessions = fixture("full", { "full" })
   for i = 2, delegation.max_running + 1 do
-    sessions[i] = { id = i, parent = 1, busy = true, options = {}, links = { ["naive:report"] = "pending" } }
+    sessions[i] = { id = i, parent = 1, busy = true, options = {}, links = { ["naive:origin"] = "p" } }
   end
   assert(not pcall(run, {}))
   sessions[2].busy = false
   assert(run({}))
-  sessions[1].links["naive:report"] = "pending"
+  sessions[1].links["naive:depth"] = "1"
   assert(not pcall(run, {}))
   delegation.max_depth = 2
   assert(run({}))
@@ -104,4 +104,48 @@ t.it("keeps an interrupted parent stopped and reports finished tasks together", 
   sent = nil
   delegation.deliver(1)
   assert(not sent)
+end)
+
+t.it("delivers a message that the running turn refused, unless it was stopped", function()
+  local _, sessions = fixture("full", { "full" })
+  local sent, turn = nil, nil
+  sessions[2] = { id = 2, uuid = "task", parent = 1, provider = "claude", root = "/work", status = "working",
+    options = { option("permissions", "full", { "full" }) },
+    busy = true, ready = true, steerable = true, links = { ["naive:report"] = "sent" } }
+  sessions[1].root = "/work"
+  naive.defer = function(_, fn) fn() end
+  naive.sessions.set_link = function(id, key, state) sessions[id].links[key] = state end
+  naive.sessions.steer = function(_, text)
+    turn = { status = "done", items = { { kind = "prompt", status = "failed", text = text } } }
+  end
+  naive.sessions.turns = function() return { turn } end
+  naive.sessions.follow_up = function(_, text) sent = text end
+  local function send(status, item)
+    sent, sessions[2].busy = nil, true
+    delegation.send({ session = 1 }, { session_id = "task", message = "Also the docs" })
+    sessions[2].busy, turn.status, turn.items[1].status = false, status, item
+    return delegation.flush(2)
+  end
+  t.eq(false, send("done", "completed"))
+  t.eq(true, send("done", "failed"))
+  t.eq("Also the docs", sent)
+  t.eq(false, send("interrupted", "failed"))
+  t.eq(nil, sent)
+end)
+
+t.it("only sends messages within the project and the sender's permissions", function()
+  local _, sessions = fixture("workspace", { "workspace", "full" })
+  sessions[1].root = "/work"
+  sessions[2] = { id = 2, uuid = "other", provider = "claude", root = "/work", ready = true, saved = true,
+    options = { option("permissions", "workspace", { "workspace", "full" }) }, links = {} }
+  naive.sessions.turns = function() return { {} } end
+  local function send(id)
+    return pcall(delegation.send, { session = 1 }, { session_id = id or "other", message = "Hi" })
+  end
+  assert(send())
+  assert(not send("p") and not send("unknown"))
+  sessions[2].options[1].value = "full"
+  assert(not send())
+  sessions[2].options[1].value, sessions[2].root = "workspace", "/elsewhere"
+  assert(not send())
 end)
