@@ -3,6 +3,7 @@
 -- survives a restart.
 local checkouts = require("naive.checkouts")
 local reports = require("naive.reports")
+local moves = require("naive.moves")
 
 local M = {
   wait_seconds = 20, -- Default for wait_task.
@@ -312,6 +313,11 @@ function M.flush(id)
   end
   table.move(waiting[id] or {}, 1, #(waiting[id] or {}), #prompts + 1, prompts)
   added[id], waiting[id] = nil, nil
+  if turn and turn.status == "done" and moves.pending(id) then
+    -- The session continues elsewhere first. Its next turn delivers these.
+    if #prompts > 0 then waiting[id] = prompts end
+    return true
+  end
   local session = by_id(naive.sessions.list({ writable = true }), id)
   if #prompts == 0 or not session or session.busy then return false end
   if not turn or turn.status ~= "done" then
@@ -386,7 +392,7 @@ end
 local function finished(id)
   local children, sessions = {}, naive.sessions.list({ writable = true })
   for _, child in ipairs(pending(sessions, id)) do
-    if not child.busy and not waiting[child.id] and outcomes[child.status]
+    if not child.busy and not waiting[child.id] and not moves.pending(child.id) and outcomes[child.status]
       and (child.status ~= "done" or #pending(sessions, child.id) == 0) then
       children[#children + 1] = child
     end
@@ -456,7 +462,7 @@ function M.deliver(id)
   if delivering[id] then return end
   local function ready()
     local parent = by_id(naive.sessions.list({ writable = true }), id)
-    return parent and parent.status == "done" and not parent.busy and parent
+    return parent and parent.status == "done" and not parent.busy and not moves.pending(id) and parent
   end
   local parent = ready()
   local children = parent and finished(id) or {}

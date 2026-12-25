@@ -159,7 +159,7 @@ Click a GitHub PR URL in an agent reply or a PR number in the status line. You c
 
 Reviews belong to their session. Switch sessions and return to the same thread, cursor and folds. With a review focused, use `<leader>ws` to see the same PR below or `<leader>wv` to see it alongside. Each window has independent navigation and shares the GitHub snapshot. Use `<leader>wz` to zoom, `<leader>wx` to swap and `q` to close one view.
 
-Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Use `:review` again for the action menu.
+Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Press `v` to [select rows](ui.md#select-rows-in-a-list) and `y` to copy them. Use `:review` again for the action menu.
 
 During an update or `naive.restart`, Naive passes the PR reference and selected tab for each view to the next client. Each restored view fetches fresh data when its session becomes visible. Cursor positions, folds and split sizes reset on restart.
 
@@ -176,7 +176,7 @@ A PR outside a stack costs one extra GitHub request, and a stack costs about one
 
 The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables wrap to the panel width, details appear expanded, and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
 
-The [image loader](../runtime/lua/naive/review/images.lua) uses `curl` to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
+The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
 In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
 
@@ -308,6 +308,30 @@ end, { remote = "origin" })
 ```
 
 A source is a function, so it can also prepare a directory without Git. It receives the chosen path, `done` and `report`. Call `report(step)` to show progress. Call `done` once with `cwd` and an optional absolute `project`, or with `nil` and a reason. The [checkouts module](../runtime/lua/naive/checkouts.lua) contains every rule about worktrees. The rest of Naive only knows that a session belongs to a project and runs in a directory, which may take a while to be ready.
+
+### When a session moves
+
+Some agents can leave for another directory, for example with Claude Code's `EnterWorktree` or OpenCode's `session.move`. Naive follows them and shows a notice with the name of the new directory. An agent can also [ask Naive for a worktree](agent-tools.md#move-the-session-to-a-worktree).
+
+The next turn, new shells and the editor use the new directory. Open terminals stay where they are. The session remains in its project in the sidebar.
+
+To keep sessions in place, clear the listeners. The agent can then work in a different directory from the one that Naive shows.
+
+```lua
+naive.group("moves", { clear = true })
+naive.tools.remove("move_to_worktree")
+```
+
+To move a session from a plugin, call `naive.sessions.move`. This action moves the active one to a directory of your choice.
+
+```lua
+naive.commands.add("elsewhere", function()
+  local id = naive.windows.session()
+  naive.sessions.move(id, { cwd = "/path/to/checkout" }, function(moved, reason)
+    if not moved then naive.notify(reason) end
+  end)
+end, { desc = "Work in the other checkout" })
+```
 
 ## Modal navigation
 

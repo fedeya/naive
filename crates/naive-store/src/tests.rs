@@ -520,9 +520,19 @@ async fn one_client_writes_a_session_until_it_exits() {
     assert!(b.app.current().unwrap().turns.is_empty());
 
     a.edit(0, "newer");
+    let id = a.app.sessions()[0].id;
+    let Ok((_, Effect::Open(request, path))) = a.app.relocate(id, "/trees/one".into(), false)
+    else {
+        panic!()
+    };
+    a.app.update(Msg::Resolved(request, Ok(path)));
     a.save().await;
     b.sync().await;
     assert_eq!(b.drafts(), ["newer"]);
+    let moved = b.app.current().unwrap();
+    assert_eq!(moved.directory, Path::new("/trees/one"));
+    assert_eq!(moved.project(), Path::new("/work"));
+    assert!(b.app.relocate(id, "/other".into(), false).is_err());
     drop(a);
     b.edit(0, "taken over");
     b.save().await;

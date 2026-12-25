@@ -5,6 +5,7 @@ mod cli;
 mod daemon;
 mod dev;
 mod ipc;
+mod net;
 mod process;
 mod projects;
 mod protocol;
@@ -301,6 +302,7 @@ async fn event_loop(
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
     let mut processes = process::Processes::new();
+    let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
     let mut frames = Frames::default();
@@ -308,7 +310,9 @@ async fn event_loop(
     loop {
         let immediate = !matches!(
             msg,
-            Msg::Agent(_) | Msg::Process(_, ProcessEvent::Output(..))
+            Msg::Agent(_)
+                | Msg::Process(_, ProcessEvent::Output(..) | ProcessEvent::Data(_))
+                | Msg::Net(..)
         );
         let command = matches!(msg, Msg::Command(_));
         let update = runtime.update(app, msg);
@@ -326,6 +330,9 @@ async fn event_loop(
         }
         for request in runtime.process_requests() {
             processes.apply(request, tui.directory().unwrap_or(Path::new(".")));
+        }
+        for request in runtime.net_requests() {
+            sockets.apply(request);
         }
         if let Some(text) = runtime.take_clipboard()
             && let Err(reason) = tui.copy(text)
@@ -427,8 +434,10 @@ async fn event_loop(
             Effect::None => {}
         }
         msg = loop {
-            let idle =
-                running(app, processes.len()).is_none() && jobs.is_empty() && !runtime.keep_alive();
+            let idle = running(app, processes.len()).is_none()
+                && jobs.is_empty()
+                && !runtime.keep_alive()
+                && !sockets.keep_alive();
             if connections.finished(tui.is_attached(), idle) {
                 return Ok(());
             }
@@ -459,6 +468,7 @@ async fn event_loop(
                 Some(rows) = synced.recv() => break Msg::Synced(rows),
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,
                 (id, event) = processes.next() => break Msg::Process(id, event),
+                (id, event) = sockets.next() => break Msg::Net(id, event),
                 Some(event) = events.recv() => break match event {
                     BackendEvent::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
                     BackendEvent::Options(name, options) => Msg::BackendOptions(name, options),

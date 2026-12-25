@@ -234,6 +234,7 @@ local function patch_rows(file, hunk, add, cells, anchors, buffer)
     if line.part > 1 then id = id .. ":wrap:" .. line.part end
     local row = add(line, nil, first and hunk.key or nil, id)
     row.parent, row.file, row.hunk = hunk.key, hunk.position, hunk.key
+    row.source = hunk.lines[line.source]
     if anchors and line.part == 1 then
       local left = line.old_line and anchors["LEFT" .. line.old_line]
       local right = line.new_line and anchors["RIGHT" .. line.new_line]

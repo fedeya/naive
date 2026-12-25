@@ -1574,18 +1574,18 @@ review:lua([[
   pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
   downloads, lookups = 0, 0
   reads, files, merges, approvals, posts, replies, stacks = 0, 0, 0, 0, 0, 0, 0
-  naive.system = function(argv, opts, done)
-    if argv[1] == "curl" then
-      assert(not table.concat(argv):find("jwt") and argv[2] == "--disable")
-      if not opts.binary then
-        assert(opts.stdin:find(asset, 1, true))
-        lookups = lookups + 1
-        return done({ code = 0, stdout = signed })
-      end
-      assert(opts.stdin:find(signed, 1, true))
-      downloads = downloads + 1
-      return done({ code = 0, stdout = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  naive.net.request = function(url, opts, done)
+    assert(opts.redirect == false)
+    if opts.method == "HEAD" then
+      assert(url == asset)
+      lookups = lookups + 1
+      return done({ status = 302, headers = { location = signed }, body = "" })
     end
+    assert(url == signed)
+    downloads = downloads + 1
+    return done({ status = 200, headers = {}, body = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  end
+  naive.system = function(argv, opts, done)
     assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
     local reply
     if argv[3]:match("/files%?") then
@@ -1809,6 +1809,21 @@ review:lua('assert(naive.ui.cursor().id == "hunk:1:src/main.lua")')
 assert(not review:screen():find("+new", 1, true), review:screen())
 review:feed("4")
 assert(review:screen():find("+new", 1, true) and review:screen():find("+y", 1, true), review:screen())
+-- Select patch lines. Copies leave out the line numbers and the fold markers.
+review:feed("ggjjjvj")
+assert(review:screen():find("VISUAL", 1, true), review:screen())
+review:feed("y")
+review:lua([[
+  local copied = require("naive.modal").get().text
+  assert(copied == "-old\n+new = function() return 42 end", copied)
+  assert(naive.ui.cursor().list and not naive.ui.cursor().anchor)
+]])
+-- Another tab has other rows, so the selection ends with the old ones.
+review:feed("v")
+review:click(92, 1)
+review:lua("assert(not naive.ui.cursor().anchor)")
+review:click(79, 1)
+review:feed("gg")
 review:lua("another_thread = true")
 review:feed("R")
 review:lua("assert(reads == 4)")

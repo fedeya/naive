@@ -37,6 +37,7 @@ impl Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Workspace,
+    List,
     Draft { empty: bool },
     Field,
 }

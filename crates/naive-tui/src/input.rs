@@ -45,6 +45,7 @@ impl Hits {
     pub(crate) fn absorb(&mut self, drawn: crate::terminal::Drawn) {
         self.cursor_shape = self.cursor_shape.or(drawn.cursor_shape);
         self.decorations.extend(drawn.decorations);
+        self.graphics.extend(drawn.graphics);
         self.lines.extend(drawn.lines);
         if let Some(delay) = drawn.redraw {
             self.redraw_after(delay);

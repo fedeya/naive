@@ -6,7 +6,6 @@ use naive_client::Command;
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
-    style::{Color, Modifier},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -256,15 +255,9 @@ impl Press {
         for at in self.region.positions() {
             buffer[at] = self.cells[at].clone();
         }
-        let color = palette.bg("text.selected");
         for (area, _) in self.rows() {
             for at in area.positions() {
-                let cell = &mut buffer[at];
-                if color == Color::Reset || cell.modifier.contains(Modifier::REVERSED) {
-                    cell.modifier.toggle(Modifier::REVERSED);
-                } else {
-                    cell.bg = color;
-                }
+                palette.select(&mut buffer[at]);
             }
         }
     }

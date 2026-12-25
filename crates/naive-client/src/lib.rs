@@ -3,6 +3,7 @@ mod float;
 mod keymap;
 pub mod modal;
 mod navigation;
+mod net;
 mod panels;
 mod process;
 mod state;
@@ -13,6 +14,7 @@ pub use float::{
 };
 pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
+pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
@@ -229,7 +231,16 @@ pub enum UiEvent {
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
     Process(u64, ProcessEvent),
+    Net(u64, NetEvent),
     Timer,
+}
+
+/// A session that now works in another directory.
+pub struct Move {
+    pub session: SessionId,
+    pub from: PathBuf,
+    /// Its agent was already there.
+    pub followed: bool,
 }
 
 /// Events for sessions still waiting for a working directory.
@@ -269,6 +280,8 @@ pub enum Msg {
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
+    /// From a socket that Lua opened.
+    Net(u64, NetEvent),
     Timer,
     /// Programs asked for attention.
     Terminal(Vec<TerminalEvent>),
@@ -333,6 +346,9 @@ pub struct App {
     /// Sessions waiting for their directory. Input does not cancel them.
     launching: HashMap<u64, NewSession>,
     launched: Vec<(u64, Result<SessionId, String>)>,
+    /// Moves whose directory the host is resolving.
+    moving: HashMap<u64, (SessionId, bool)>,
+    moves: Vec<(u64, Result<Option<Move>, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
@@ -364,9 +380,17 @@ impl App {
     }
 
     pub fn visual_selection(&self) -> bool {
-        self.panels
-            .window(self.panel())
-            .is_some_and(|view| view.selection.is_some())
+        match self.focused_list() {
+            Some(list) => list.anchor.is_some(),
+            None => self
+                .panels
+                .window(self.panel())
+                .is_some_and(|view| view.selection.is_some()),
+        }
+    }
+
+    pub fn focused_list(&self) -> Option<&ListState> {
+        self.panels.get(self.panel())?.list.as_ref()
     }
 
     pub fn panel(&self) -> PanelId {
@@ -549,6 +573,7 @@ impl App {
             Msg::Wake | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
+            Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
             Msg::Resolved(id, result) if self.placing.contains_key(&id) => {
                 let (session, project) = self.placing.remove(&id).unwrap();
                 match result {
@@ -577,6 +602,19 @@ impl App {
                 };
                 self.launched.push((id, result));
                 effect
+            }
+            Msg::Resolved(id, result) if self.moving.contains_key(&id) => {
+                let (session, followed) = self.moving.remove(&id).unwrap();
+                let result = result.map(|directory| {
+                    let from = self.workspace.relocate(session, directory)?;
+                    Some(Move {
+                        session,
+                        from,
+                        followed,
+                    })
+                });
+                self.moves.push((id, result));
+                Effect::None
             }
             Msg::Resolved(id, result)
                 if self
@@ -615,6 +653,13 @@ impl App {
                             effect: Effect::None,
                             redraw: changed,
                             persist: changed,
+                        };
+                    }
+                    AgentEvent::Directory { .. } => {
+                        return Update {
+                            effect: Effect::None,
+                            redraw: false,
+                            persist: false,
                         };
                     }
                     AgentEvent::Background { .. } | AgentEvent::Context { .. } => {
@@ -1321,6 +1366,35 @@ impl App {
         Effect::Open(self.serial, path)
     }
 
+    /// Move a session that is already working somewhere. A running turn keeps
+    /// the directory it started in. The result arrives in `take_moves` under
+    /// the returned token.
+    pub fn relocate(
+        &mut self,
+        id: SessionId,
+        path: PathBuf,
+        followed: bool,
+    ) -> Result<(u64, Effect), String> {
+        if self
+            .workspace
+            .get(id)
+            .is_none_or(|s| s.deleted || s.setup.is_some())
+        {
+            return Err("This session has no directory yet".into());
+        }
+        if !self.claim(id) {
+            return Err("This session is in use elsewhere".into());
+        }
+        self.serial += 1;
+        self.moving.insert(self.serial, (id, followed));
+        Ok((self.serial, Effect::Open(self.serial, path)))
+    }
+
+    /// Finished moves. A session that was already there has nothing to tell.
+    pub fn take_moves(&mut self) -> Vec<(u64, Result<Option<Move>, String>)> {
+        std::mem::take(&mut self.moves)
+    }
+
     fn send_queued(&mut self, id: SessionId) -> Effect {
         if !self.workspace.get(id).is_some_and(Session::queued) {
             return Effect::None;
@@ -1689,6 +1763,10 @@ impl App {
             {
                 self.mode = Mode::Normal
             }
+            // Leaving a selection keeps the list focused, as in an editor.
+            Command::Normal if self.focused_list().is_some() && self.visual_selection() => {
+                self.panels.set_anchor(self.panel(), None);
+            }
             Command::Normal => {
                 if let Some(view) = self.panels.window_mut(self.panel()) {
                     view.cursor = None;
@@ -1726,7 +1804,10 @@ impl App {
                     return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
-            Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),
+            Command::Activate(panel, key) => {
+                self.panels.set_anchor(panel, None);
+                return Effect::Ui(UiEvent::Activate(panel, key));
+            }
             Command::Float(id, action) => {
                 let Some(float) = self.float.as_mut().filter(|float| float.id == id) else {
                     return Effect::None;
