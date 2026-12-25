@@ -34,7 +34,9 @@ M.recent = 600
 
 local function key(backend, id) return backend .. ":" .. id end
 
-local function clean(text)
+---Shorten a title to one line.
+---@param text string
+function M.clean(text)
   return naive.str.truncate((text:gsub("%s+", " "):gsub("^ ", "")), 120)
 end
 
@@ -89,7 +91,7 @@ function M.attach(item, opts, done)
   local function attach(cwd, finish)
     naive.sessions.create({
       cwd = cwd, project = item.project, backend = item.backend, native_id = item.id,
-      title = item.title and clean(item.title),
+      title = item.title and M.clean(item.title),
       background = opts and opts.background,
     }, finish)
   end
@@ -108,34 +110,49 @@ local function ago(updated)
   return ("%dd"):format(seconds // 86400)
 end
 
+---@class Naive.ImportResult
+---@field item Naive.Importable
+---@field session? Naive.Session
+---@field reason? string Why it was not imported.
+---@field active? boolean Another program used it moments ago.
+
+---Attach one conversation after another.
 ---@param items Naive.Importable[]
-local function import(items)
-  local total, imported, active, failure = #items, 0, nil, nil
-  -- Toasts are narrow, so each one carries a single point.
-  local function report()
-    if imported > 0 then
-      naive.notify(total == 1 and "Imported from " .. items[1].source
-        or ("Imported %d session%s"):format(imported, imported == 1 and "" or "s"))
-    end
-    if imported < total then
-      naive.notify(total == 1 and failure or ("%d failed · %s"):format(total - imported, failure))
-    end
-    if active then naive.notify("Recently active · stop it in " .. active .. " first") end
-  end
-  local function step(index)
-    local item = items[index]
-    if not item then return report() end
-    M.attach(item, { background = total > 1 }, function(session, reason)
-      if session then
-        imported = imported + 1
-        if item.updated and os.time() - item.updated < M.recent then active = active or item.source end
-      else
-        failure = failure or reason
-      end
-      step(index + 1)
+---@param opts? {background?: boolean}
+---@param done fun(results: Naive.ImportResult[])
+function M.attach_all(items, opts, done)
+  local results = {}
+  local function step()
+    local item = items[#results + 1]
+    if not item then return done(results) end
+    M.attach(item, opts, function(session, reason)
+      results[#results + 1] = {
+        item = item, session = session, reason = reason,
+        active = session and item.updated and os.time() - item.updated < M.recent or nil,
+      }
+      step()
     end)
   end
-  step(1)
+  step()
+end
+
+-- Toasts are narrow, so each one carries a single point.
+---@param results Naive.ImportResult[]
+local function report(results)
+  local total, imported, active, failure = #results, 0, nil, nil
+  for _, result in ipairs(results) do
+    if result.session then imported = imported + 1 end
+    if result.active then active = active or result.item.source end
+    failure = failure or result.reason
+  end
+  if imported > 0 then
+    naive.notify(total == 1 and "Imported from " .. results[1].item.source
+      or ("Imported %d session%s"):format(imported, imported == 1 and "" or "s"))
+  end
+  if imported < total then
+    naive.notify(total == 1 and failure or ("%d failed · %s"):format(total - imported, failure))
+  end
+  if active then naive.notify("Recently active · stop it in " .. active .. " first") end
 end
 
 ---Choose what to import. Several marked conversations stay in the background.
@@ -164,7 +181,7 @@ function M.pick()
       local path = item.project or item.cwd
       local detail = { source, path:match("([^/]+)/?$") or path }
       if item.updated then detail[#detail + 1] = ago(item.updated) end
-      return item.title and clean(item.title) or "Untitled",
+      return item.title and M.clean(item.title) or "Untitled",
         table.concat(detail, " · "), icons[item]
     end,
   }, function(item)
@@ -175,7 +192,7 @@ function M.pick()
     -- The last one created leads the sidebar, so finish with the most recent.
     table.sort(chosen, function(a, b) return (a.updated or 0) < (b.updated or 0) end)
     naive.ui.close()
-    import(chosen)
+    M.attach_all(chosen, { background = #chosen > 1 }, report)
   end)
 end
 

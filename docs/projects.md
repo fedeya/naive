@@ -22,6 +22,8 @@ Find the conversation again with `<leader>s` by title or by typing `No project`.
 
 Run `:import` to continue a conversation that you started in Codex, Claude Code, OpenCode or T3 Code. Search by title, project or program and press `Enter` to open it. To import several, mark each one with `Ctrl-x` before pressing `Enter`. They appear in the sidebar without changing focus.
 
+You can also [ask an agent to import them](agent-tools.md#import-sessions).
+
 Importing copies no messages. The session refers to the agent's own conversation, so replies from Naive and from the original program share one history. Stop the other program before you reply here, because two writers can conflict. Naive reminds you if the conversation was active in the last ten minutes. Your Naive defaults for model and permissions apply to the next prompt.
 
 | Program | What the list reads |

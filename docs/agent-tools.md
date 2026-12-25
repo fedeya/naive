@@ -8,7 +8,7 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 
 ## Session history
 
-Ask an agent to find a past decision, look up the session for a PR or read another agent's latest reply. These [Lua tools](../runtime/lua/naive/defaults/session_tools.lua) use Naive's session list and the provider's saved history. They leave focus and drafts alone. They do not scan other conversations stored outside Naive.
+Ask an agent to find a past decision, look up the session for a PR or read another agent's latest reply. These [Lua tools](../runtime/lua/naive/defaults/session_tools.lua) use Naive's session list and the provider's saved history. They leave focus and drafts alone. They do not scan conversations stored outside Naive. To find those, [import them](#import-sessions).
 
 All three tools default to the calling session's project root, including its separate worktrees. To select another project, pass its exact display name or absolute root as `project`. Use the root when names overlap. To include every project, pass `all_projects = true` instead. Repeat the scope when reading a result or requesting another page.
 
@@ -31,6 +31,22 @@ end
 ### Session references
 
 Use [`@` in the prompt](ui.md#chat-references) to reference another session. The composer shows its title and sends `@[title](session:UUID)`. Pass that UUID to `read_session` as `session_id`. For a mention from another project, pass `all_projects = true`. Mentions leave the history tools' scope and permissions unchanged. Removing `read_session` also hides session suggestions.
+
+## Import sessions
+
+Ask an agent to bring in work from another program, such as "import my T3 Code sessions about the parser". The [tools](../runtime/lua/naive/defaults/import_tools.lua) use the same sources and rules as [`:import`](projects.md#import-sessions).
+
+| Tool | Arguments and results |
+| --- | --- |
+| `find_external_sessions` | Lists conversations from Codex, Claude Code, OpenCode and T3 Code that are not in Naive yet, most recent first. Filter by `query`, matched against the title and directory, or by `source`. Defaults to the calling session's project. Pass `project` with a name or an absolute path, or `all_projects = true`. The default `limit` is 20 and the maximum is 50. Pass `next_offset` as `offset` to continue. `unavailable` names programs that could not be read. |
+| `import_sessions` | Requires `ids`, up to 20 from `find_external_sessions`. Adds them to the sidebar without changing focus or sending a prompt. Returns a `session_id` for each one, to use with `read_session`, and the reason for each failure. `recently_active` means that another program may still be writing. |
+
+To keep `:import` and stop agents from importing, remove both tools in `init.lua`.
+
+```lua
+naive.tools.remove("find_external_sessions")
+naive.tools.remove("import_sessions")
+```
 
 ## Delegate tasks
 

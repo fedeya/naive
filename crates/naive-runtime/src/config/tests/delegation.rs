@@ -132,6 +132,107 @@ impl Team {
     }
 }
 
+/// Let the deferred work and the next check of a waiting tool run.
+fn answer(team: &mut Team, reply: &Reply) -> Result<Value, String> {
+    for _ in 0..100 {
+        let mut effects = team.settle();
+        while let Some(effect) = effects.pop() {
+            let Effect::Open(id, path) = effect else {
+                panic!("{effect:?}")
+            };
+            let path = if path == Path::new("/gone") {
+                Err("missing".into())
+            } else {
+                Ok(path)
+            };
+            let next = team
+                .rt
+                .update(&mut team.app, Msg::Resolved(id, path))
+                .effect;
+            if next != Effect::None {
+                effects.push(next);
+            }
+        }
+        if let Ok(value) = reply.try_recv() {
+            return value;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the tool did not answer")
+}
+
+#[test]
+fn an_agent_finds_and_imports_conversations_without_changing_focus() {
+    let mut team = Team::new(
+        r#"
+        local function chat(id, cwd, fields)
+          local item = { backend = "claude", id = id, title = "Chat " .. id, cwd = cwd, updated = 100 }
+          for key, value in pairs(fields or {}) do item[key] = value end
+          return item
+        end
+        require("naive.import").sources = {
+          { name = "T3 Code", list = function(done)
+            done({
+              chat("a", "/trees/a", { project = "/work", updated = os.time() }),
+              chat("b", "/work/sub"), chat("c", "/workshop"), chat("d", "/gone", { updated = 50 }),
+            })
+          end },
+          { name = "Codex", list = function(done) done(nil, "timed out") end },
+        }
+        "#,
+    );
+    let lead = team.lead;
+    let focused = team.app.current().unwrap().id;
+    let call = |team: &mut Team, tool: &str, args: Value| {
+        let reply = team.call(lead, tool, args)?;
+        answer(team, &reply)
+    };
+    let ids = |found: &Value| {
+        let rows = found["sessions"].as_array().unwrap().iter();
+        rows.map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // The caller's project, including its worktrees but not a similar path.
+    let found = call(&mut team, "find_external_sessions", json!({})).unwrap();
+    assert_eq!(ids(&found), ["claude:a", "claude:b"]);
+    assert_eq!(found["unavailable"], json!(["Codex"]));
+    let args = json!({"all_projects":true,"query":"CHAT","limit":1,"offset":1});
+    let found = call(&mut team, "find_external_sessions", args).unwrap();
+    assert_eq!(ids(&found), ["claude:b"]);
+    assert_eq!(
+        (&found["total"], &found["next_offset"]),
+        (&json!(4), &json!(2))
+    );
+    let found = call(
+        &mut team,
+        "find_external_sessions",
+        json!({"project":"workshop"}),
+    );
+    assert_eq!(ids(&found.unwrap()), ["claude:c"]);
+    for args in [json!({}), json!({"ids":[]}), json!({"ids":[1]})] {
+        assert!(call(&mut team, "import_sessions", args).is_err());
+    }
+
+    let args = json!({"ids":["claude:a","claude:d","claude:z"]});
+    let result = call(&mut team, "import_sessions", args).unwrap();
+    assert_eq!(result["imported"][0]["id"], "claude:a");
+    assert_eq!(result["imported"][0]["recently_active"], true);
+    assert_eq!(result["imported"].as_array().unwrap().len(), 1);
+    assert_eq!(result["failed"].as_array().unwrap().len(), 2);
+    let session = team.app.sessions().last().unwrap();
+    assert_eq!(
+        result["imported"][0]["session_id"],
+        session.uuid.to_string()
+    );
+    assert_eq!(session.project(), Path::new("/work"));
+    assert_eq!(session.parent, None);
+    assert_eq!(team.app.current().unwrap().id, focused);
+
+    let found = call(&mut team, "find_external_sessions", json!({})).unwrap();
+    assert_eq!(ids(&found), ["claude:b"]);
+}
+
 #[test]
 fn an_isolated_task_waits_for_its_own_worktree() {
     let mut team = Team::new(
