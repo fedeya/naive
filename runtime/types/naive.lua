@@ -158,6 +158,7 @@
 ---@field parent? Naive.SessionId
 ---@field project? string
 ---@field backend? string
+---@field options? table<string,string> Initial backend choices with an explicit cwd.
 ---@field prepare? boolean
 ---@field background? boolean Keep focus when creating a child in an inherited checkout.
 ---@field prompt? string Send on creation in an inherited checkout.
@@ -165,7 +166,7 @@
 
 ---@class Naive.Sessions
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
----@field on_delete fun(callback: fun(id: integer)): function?
+---@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()
 ---@field list fun(opts?: {writable?: boolean}): Naive.Session[] In creation order.
 ---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
@@ -180,7 +181,7 @@
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
----@field set_backend fun(name: string) Choose who answers the next prompt between turns.
+---@field set_backend fun(name: string, options?: table<string,string>) Choose who answers the next prompt between turns.
 ---@field load_older fun(id: Naive.SessionId, limit: integer, done?: fun(changed: boolean, more: boolean)): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
 ---@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Request a live snapshot of an idle provider thread with follow.
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
@@ -191,7 +192,8 @@
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
----@field options fun(): Naive.SessionOption[] Options of the active session.
+---@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId): Naive.SessionOption[] Preview backend choices or read the active session.
+---@field connect fun(name: string) Request the backend catalog without switching sessions.
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
 ---Stable handles shared by the session, window, provider and event APIs.
@@ -199,6 +201,7 @@
 ---@alias Naive.ResourceListener fun(event: {resource: Naive.Resource})
 ---@class Naive.Resource
 ---@field id string Opaque client-local identity.
+---@field session? Naive.SessionId Session associated with the resource, if any.
 ---@field uri string
 ---@field kind string URI scheme.
 ---@field on fun(self: Naive.Resource, event: Naive.ResourceEventName, callback: Naive.ResourceListener, opts?: Naive.ListenerOptions): fun()
@@ -213,6 +216,7 @@
 ---@class Naive.RequestHandle
 
 ---@class Naive.Request: Naive.RequestSpec
+---@field session Naive.SessionId
 ---@field turn integer
 ---@field description string
 ---@field responding boolean
@@ -230,9 +234,10 @@
 ---@field active boolean
 
 ---@class Naive.Tabs
----@field key fun(id: integer): string?
----@field list fun(id: integer): Naive.Tab[]
----@field visible fun(id: integer): boolean
+---@field key fun(id?: integer): string?
+---@field workspace fun(ctx: Naive.Context): string, Naive.Conversation
+---@field list fun(id?: integer): Naive.Tab[]
+---@field visible fun(id?: integer): boolean
 ---@field shell_only fun(id: integer): boolean
 ---@field agent fun()
 ---@field is_terminal fun(): boolean
@@ -331,17 +336,17 @@
 
 ---@class Naive.Windows
 ---@field open fun(resource: Naive.WindowResource, opts?: Naive.OpenWindow)
----@field list fun(): Naive.Window[] All leaves in the host session, including hidden ones.
+---@field set_resource fun(id: integer, resource: Naive.WindowResource) Rebind a window without changing its ID or taking focus.
+---@field list fun(): Naive.Window[] All leaves in this client, including hidden tabs.
 ---@field get fun(id: integer): Naive.Window?
----@field find fun(filter: {resource?: Naive.WindowResource, uri?: string, visible?: boolean}): Naive.Window?
+---@field find fun(filter: {resource?: Naive.WindowResource, uri?: string, group?: string, visible?: boolean}): Naive.Window?
 ---@field focus fun(id: integer)
 ---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
 ---@field visible fun(id: integer): boolean
----@field resource fun(key: string): Naive.WindowResource? Group root in the host session.
+---@field resource fun(key: string): Naive.WindowResource? Group root by client-wide key.
 ---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?
 ---@field session fun(): integer Focused session ID, zero on Home.
----@field host fun(): integer Session owning the current window tree, zero on Home.
 ---@field release fun(key: string)
 ---@field current fun(): Naive.Window?
 ---@field split fun(direction: Naive.Split)
@@ -469,6 +474,7 @@
 ---@field label string
 
 ---@alias Naive.Listen
+---| (fun(name: "backend.options", callback: fun(event: {backend: string}), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())
@@ -521,7 +527,7 @@
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
----@field image {decode: fun(bytes: string): Naive.Thumbnail?} Suspends the calling action while decoding.
+---@field image {decode: (fun(bytes: string): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Suspends the calling action while decoding.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
@@ -536,12 +542,15 @@
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 
 ---@class Naive.Thumbnail
----@field graphic? string Opaque handle to the full preview in the workspace cache.
+---@field graphic? string|Naive.OriginalImage Opaque handle to the preview in the workspace cache, or to pixels from `naive.image.original`.
 ---@field width integer Original width.
 ---@field height integer Original height.
 ---@field columns integer Sample width.
 ---@field rows integer Sample height.
 ---@field rgba string Base64-encoded RGBA8 samples in row order.
+
+---@class Naive.OriginalImage
+---@field release fun(self: Naive.OriginalImage) Free the pixels without waiting for the garbage collector.
 
 ---@class Naive.FileStat
 ---@field type "file"|"directory"|"other"

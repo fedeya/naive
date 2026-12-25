@@ -28,7 +28,7 @@ local function current()
 end
 
 local function active(view)
-  return view.session == windows.session() and windows.visible(view.id)
+  return windows.visible(view.id) and resources.states(view.resource)[view.id] == view
 end
 
 local function invalidate(model)
@@ -67,7 +67,7 @@ local function details(pr)
 end
 
 local function refresh(pr)
-  if pr.closed or pr.session ~= naive.windows.session() or pr.loading or pr.writing then return end
+  if pr.closed or pr.loading or pr.writing then return end
   if not resources.visible(pr.resource) then return end
   pr.loading, pr.expired = true, false
   api.read(pr, function(data, err)

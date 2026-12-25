@@ -66,6 +66,7 @@ impl Preview {
                 1,
                 View {
                     size,
+                    cell: opts.get::<Option<[u16; 2]>>("cell")?.map(Into::into),
                     directory: opts.get("cwd")?,
                     notice: None,
                     clipboard: copy,
@@ -233,7 +234,7 @@ impl Preview {
                         json!({"kind":"conversation", "session":s.index()+1})
                     }
                     ResourceId::Draft(s) => json!({"kind":"draft", "session":s.index()+1}),
-                    ResourceId::Plugin(id) => json!({"kind":"plugin", "id":id}),
+                    ResourceId::Plugin(id, _) => json!({"kind":"plugin", "id":id}),
                     ResourceId::Terminal(id) => json!({"kind":"terminal", "id":id}),
                 });
                 Some(json!({

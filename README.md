@@ -151,7 +151,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](docs/ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `/spawn <agent> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
-| `<leader>as`, `:subagents` | Find [subagents](docs/projects.md#subagents), running tasks first. In the picker, use `Ctrl-v` to open on the right or `Ctrl-s` to open below. |
+| `<leader>as`, `:subagents` | Find [subagents](docs/projects.md#subagents), running tasks first. Use `Enter` in place, `Ctrl-v` on the right, `Ctrl-s` below or `Ctrl-t` in a new tab. |
 | `Enter` on an agent | Open its thread. Use `<leader>wv` or `<leader>ws` on the transcript row to keep the parent visible. |
 | `<leader>ab`, `:parent` | Go up one conversation without stopping the child. |
 | `:children`, `:promote` | Pick a child or make the current session independent. |
@@ -321,6 +321,8 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 ### Choose an agent
 
 New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](docs/backends.md#opencode) or another registered agent. The status line shows the pending change, for example `Codex → Claude`. When space is tight, the agent moves to the composer. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
+
+Use [command arguments](docs/ui.md#command-arguments) to skip the pickers. For example, `:new agent=claude, project=naive` opens a new session in the named project. In an existing session, type `:agent claude model=` to see Claude's models. Press `Tab` to complete a value or `Enter` to apply the selection.
 
 The draft, title, checkout and transcript stay in place. Each agent remembers the model, permissions and other options you chose for it in this session. Check the model and permissions before sending.
 

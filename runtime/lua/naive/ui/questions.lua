@@ -119,7 +119,7 @@ function M.open(item, choice)
   if choice and item.kind == "approval" then
     return naive.requests.respond(item, item.actions[choice].id)
   end
-  local session = naive.windows.session()
+  local session = item.session or naive.windows.session()
   local state = draft(session, item)
   local questions, skip, batch = pages(item)
   track(session, item, state)

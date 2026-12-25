@@ -1,7 +1,7 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local M = {}
-M.keys = { right = "<C-v>", below = "<C-s>" }
+M.keys = { right = "<C-v>", below = "<C-s>", tab = "<C-t>" }
 local link = "naive:subagent"
 
 local labels = {
@@ -68,17 +68,35 @@ function M.list(parent)
   return result
 end
 
-function M.focus(session)
-  local win = naive.windows.find { resource = session.conversation }
-  if win then return naive.windows.focus(win.id) end
-  naive.sessions.focus(session.id)
+-- Existing splits in this tab take priority when navigating up.
+local function display(session, direction, origin)
+  local windows = naive.windows
+  local win = origin and windows.get(origin) or windows.current()
+  if direction == "tab" then
+    windows.open(session.conversation, { tab = true })
+  elseif direction then
+    local existing = win and windows.find { group = win.group, resource = session.conversation }
+    if existing then return windows.focus(existing.id) end
+    windows.open(session.conversation, {
+      split = direction, collapse_below = direction == "right" and 72 or 0,
+    })
+  elseif win then
+    windows.set_resource(win.id, session.conversation)
+  else
+    naive.sessions.focus(session.id)
+  end
+end
+
+function M.focus(session, origin)
+  local win = origin and naive.windows.get(origin) or naive.windows.current()
+  local parent = win and naive.windows.find { group = win.group, resource = session.conversation }
+  parent = parent or naive.windows.find { resource = session.conversation }
+  if parent then return naive.windows.focus(parent.id) end
+  display(session, nil, origin)
 end
 
 local function show(child, direction, follow)
-  if not direction then return naive.sessions.focus(child.id, { follow = follow }) end
-  naive.windows.open(child.conversation, {
-    split = direction, reuse = true, collapse_below = direction == "right" and 72 or 0,
-  })
+  display(child, direction)
   if follow then
     naive.defer(0, function()
       if naive.windows.session() == child.id then naive.sessions.focus(child.id, { follow = true }) end
@@ -102,13 +120,15 @@ local function open(parent, entry, direction)
     end
   end
   if not entry.id then return naive.notify("Conversation no longer exists") end
+  local current = naive.windows.current()
   naive.sessions.create({
-    parent = parent, backend = entry.provider, native_id = entry.id, background = direction ~= nil,
+    parent = parent, backend = entry.provider, native_id = entry.id, background = current ~= nil,
     title = naive.str.truncate(entry.title or entry.id, 64), links = { [link] = entry.key },
   })
-  if direction then
+  if current then
     naive.defer(0, function()
-      if naive.windows.session() ~= parent then return end
+      local win = naive.windows.current()
+      if naive.windows.session() ~= parent or not win or win.id ~= current.id then return end
       for _, child in ipairs(naive.sessions.list()) do
         if child.parent == parent and agent_key(child) == entry.key then return show(child, direction) end
       end
@@ -150,6 +170,7 @@ function M.pick()
   end
   split(M.keys.right, "right", "right")
   split(M.keys.below, "below", "down")
+  split(M.keys.tab, "tab", "tab")
   local picker = require("naive.ui.picker").open(items, {
     prompt = "Subagents", action = "open", actions = actions, placeholder = "Search by task…",
     max_width = 64, max_height = 12,
@@ -211,7 +232,7 @@ function M.header(ctx, win, child)
       local count = math.min(i, left // 6)
       local label = naive.str.truncate(clean(conversation.title(target)), left // count - 3)
       local span = ui.span(label, "muted")
-      span.on_click = function() M.focus(target) end
+      span.on_click = function() M.focus(target, win.id) end
       table.insert(line, 1, ui.span(" › ", "muted"))
       table.insert(line, 1, span)
       left = left - naive.str.width(label) - 3

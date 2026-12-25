@@ -77,7 +77,22 @@
 ---@field offset? integer Rows hidden above the view. Floats only.
 ---@field from_end? boolean Start at the last row and count `offset` from there. Needs `wrap`. Floats only.
 ---@field on_click? fun(row: integer) One-based row. Floats only.
----@field on_scroll? fun(step: integer) Floats only.
+---@field on_scroll? fun(step: integer, at: Naive.Pointer) Floats only.
+
+---@class Naive.Pointer Position inside a view, in cells.
+---@field x number Distance from the left edge to the center of the cell.
+---@field y number
+---@field width integer Size of the view.
+---@field height integer
+
+---@class Naive.Image: Naive.Size
+---@field thumbnail Naive.Thumbnail
+---@field zoom? number Terminal pixels per pixel of the original file. Fits the view when omitted or without `ctx.cell`.
+---@field x? number Image point at the center of the view, from 0 to 1. Used with `zoom`.
+---@field y? number
+---@field on_click? fun(row: integer) One-based image row.
+---@field on_scroll? fun(step: integer, at: Naive.Pointer)
+---@field on_drag? fun(columns: integer, rows: integer) Cells moved since the last call.
 
 ---@class Naive.Scroll: Naive.TextOptions
 ---@field key string
@@ -107,6 +122,7 @@
 ---@field title? string
 ---@field resource Naive.WindowResource
 ---@field follow? boolean
+---@field reveal? boolean Select the resource on entry, reusing the selected leaf if needed.
 ---@field render? Naive.WindowRenderer
 ---@field projection? Naive.TranscriptProjection
 
@@ -184,7 +200,6 @@
 ---@field height integer
 ---@field active? Naive.SessionId
 ---@field session? Naive.ActiveSession
----@field host? Naive.Session Session owning this layout.
 ---@field sessions Naive.Session[]
 ---@field terminals Naive.Terminal[]
 ---@field draft? Naive.Draft
@@ -195,6 +210,8 @@
 ---@field conversation_window? Naive.Window Last focused conversation window in this session.
 ---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.WindowResource> Tab resources by group key.
+---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
+---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
@@ -223,6 +240,7 @@
 ---@field height integer
 ---@field text string Contents of the text field.
 ---@field mode "insert"|"normal"
+---@field cell? {width: integer, height: integer} Pixels per cell of the terminal in use, if it draws images.
 
 ---@class Naive.FloatView: Naive.Rect
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right" Offsets count inward from this corner.
@@ -270,7 +288,7 @@
 ---@field search_detail? boolean Match the detail as well as the label.
 ---@field max_width? integer Column limit for the standard layout, including borders.
 ---@field max_height? integer Row limit for the standard layout, including borders.
----@field expanded? boolean Use most of the screen and put details below labels.
+---@field expanded? boolean Reserve preview space and put details below labels.
 ---@field on_move? fun(item: T) The cursor reached another item.
 ---@field on_empty? fun() Filtering removed the last match.
 ---@field filter? fun(items: T[], query: string): T[]? Return nil for the fuzzy matcher.
@@ -371,7 +389,7 @@
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
----@field image fun(spec: {thumbnail: Naive.Thumbnail, width?: integer, height?: integer, on_click?: fun(row: integer)}): Naive.Node Float only.
+---@field image fun(spec: Naive.Image): Naive.Node Float only.
 ---@field rule fun(): Naive.Node
 ---@field field fun(spec: Naive.Field): Naive.Node
 local ui = {}

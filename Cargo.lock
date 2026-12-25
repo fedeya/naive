@@ -2023,6 +2023,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "crossterm",
+ "image",
  "mlua",
  "naive-backend",
  "naive-client",

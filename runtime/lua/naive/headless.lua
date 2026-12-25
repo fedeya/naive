@@ -8,6 +8,7 @@ return function(create)
       width = opts.width or 100, height = opts.height or 30,
       cwd = opts.cwd or "/work", projects = opts.projects or {},
       backend = opts.backend or "naive.preview.backend",
+      cell = opts.cell,
     })
     -- Replayed input (including fixtures and MCP keys) is data, never code.
     if opts.replay then app:lua("require('naive.eval').interactive = false") end

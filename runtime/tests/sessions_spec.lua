@@ -69,7 +69,8 @@ t.describe("Session picker", function()
     app:restore(projects(2))
     app:feed(" s")
     local wide = app:dialog(180, 48)
-    assert(wide.width > 140 and wide.height > 24 and wide.preview_x > 80)
+    t.eq({ 112, 24 }, { wide.width, wide.height })
+    assert(wide.preview_x > wide.x + 40)
     app:filter("project-2")
     local filtered = app:dialog(180, 48)
     t.eq(wide.width, filtered.width)
@@ -88,7 +89,8 @@ t.describe("Session picker", function()
     t.it("opens the scrolled session from line " .. row, function(app)
       app:restore(projects(20))
       app:feed(" s")
-      for _ = 1, 15 do app:feed("<Down>") end
+      local page = #app:dialog().rows // 2
+      for _ = 1, page - 1 + 5 do app:feed("<Down>") end
       local rows = app:dialog().rows
       assert(rows[1]:match("task 15$") and rows[2]:find("project-15", 1, true))
       app:click(row)

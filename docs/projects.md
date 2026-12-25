@@ -42,20 +42,21 @@ The parent stays focused and can keep working. The child gets the task text with
 
 ## Subagents
 
-Press `<leader>as` or run `:subagents` to search the loaded conversation for delegated work. The picker includes tasks started with `/spawn` and previously opened children. It refreshes as the backend reports changes, with active tasks first. Press `Enter` to open a resumable thread. Inside the picker, `Ctrl-v` opens the selected thread on the right and `Ctrl-s` opens it below. Both work while filtering and in normal mode. In the composer, `Ctrl-v` still starts a block selection. You can also select its **Agent** row with `j` or `k` in the transcript. Use `za` there to read the tool result.
+Press `<leader>as` or run `:subagents` to search the loaded conversation for delegated work. The picker includes tasks started with `/spawn` and previously opened children. It refreshes as the backend reports changes, with active tasks first. Press `Enter` to show a resumable thread in the current window. Inside the picker, `Ctrl-v` opens the selected thread on the right, `Ctrl-s` opens it below and `Ctrl-t` opens a new tab. All three shortcuts work while filtering and in normal mode. In the composer, `Ctrl-v` still starts a block selection. You can also select its **Agent** row with `j` or `k` in the transcript. Use `za` there to read the tool result.
 
-The first time you open a native thread, Naive creates a child session in the same checkout. Each child has its own history and draft. The **Subagent** header shows the path back to the parent. The global status line follows the focused conversation. Click an ancestor or press `<leader>ab` to go up one level. While typing, use `<prefix>as` and `<prefix>ab`. Navigation leaves both conversations running.
+The first time you open a native thread, Naive creates a child session in the same checkout. Each child has its own history and draft. The **Subagent** header shows the path back to the parent. The global status line follows the focused conversation. Click an ancestor or press `<leader>ab` to go up one level. Naive focuses an existing parent window, including in another tab, or shows the parent in place. While typing, use `<prefix>as` and `<prefix>ab`. Navigation leaves both conversations running.
 
-On a resumable agent row in the transcript, `<leader>wv` opens the child on the right and `<leader>ws` opens it below. Each visible session has its own composer. Click either draft or use the usual panel keys to change focus. Sending a message leaves the other drafts intact. Opening the same child from the picker again focuses its existing window. You can open more children, resize and swap windows, or use `<leader>wc` to close a window while the agent keeps working. A narrow right split shows the selected window until there is room for both.
+On a resumable agent row in the transcript, `<leader>wv` opens the child on the right and `<leader>ws` opens it below. Each visible session has its own composer. Click either draft or use the usual panel keys to change focus. Sending a message leaves the other drafts intact. Requesting another split for the same child focuses its existing window in that tab. You can open more children, resize and swap windows, or use `<leader>wc` to close a window while the agent keeps working. A narrow right split shows the selected window until there is room for both.
 
 Codex can rejoin a running turn and route follow-ups to the same thread. OpenCode needs a child session ID from the tool metadata for history and follow-ups. Claude Code tasks appear as summaries because the adapter has no resumable child session ID. An unavailable thread never redirects a message to the parent.
 
-In `init.lua`, use `naive.subagents` to change the picker shortcuts. Set either key to `nil` to remove the action and its footer hint. The transcript and composer keep their own bindings.
+In `init.lua`, use `naive.subagents` to change the picker shortcuts. Set any key to `nil` to remove the action and its footer hint. The transcript and composer keep their own bindings.
 
 ```lua
 local keys = require("naive.subagents").keys
 keys.right = "<C-y>"
 keys.below = nil
+keys.tab = "<C-t>"
 ```
 
 To change the navigation bindings, map the bundled Lua actions directly.
@@ -115,7 +116,7 @@ During an update or `naive.restart`, Naive passes the PR reference and selected 
 
 The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. Tables wrap to the panel width, details appear expanded, and checklists retain their state. If HTML is unavailable or layout fails, the panel uses the original Markdown. Open GitHub for complex layouts.
 
-The [image loader](../runtime/lua/naive/review/images.lua) uses `curl` to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to enlarge it. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
+The [image loader](../runtime/lua/naive/review/images.lua) uses `curl` to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
 In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
 

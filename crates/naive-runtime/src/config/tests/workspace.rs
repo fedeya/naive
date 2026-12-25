@@ -339,6 +339,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
             parent: None,
             project: None,
             backend: None,
+            options: Default::default(),
             prepare: false,
         },
     );
@@ -1200,7 +1201,8 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     assert!(!app.terminal_visible(first));
     app.open("/beta".into());
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.terminal_windows().count(), 0);
+    assert_eq!(app.terminal_windows().count(), 2);
+    assert!(!app.terminal_visible(right) && !app.terminal_visible(next));
     run(&mut rt, &mut app, Command::Alternate);
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
@@ -1464,7 +1466,7 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
     let first = app.panel();
     let owner = app.panels.owner(first);
     let resource = app.panels.window(owner).unwrap().resource;
-    assert!(matches!(resource, naive_client::ResourceId::Plugin(_)));
+    assert!(matches!(resource, naive_client::ResourceId::Plugin(..)));
     let selected = ItemId::Text("Restore the last tab".into());
     app.panels.select(first, Some(selected.clone()));
     run(
@@ -1748,7 +1750,7 @@ fn resources_follow_visibility_and_owner_lifetime_across_fullscreen_and_exit() {
 }
 
 #[test]
-fn cross_session_windows_keep_the_host_and_reject_stale_draft_submissions() {
+fn cross_session_windows_keep_the_tree_and_reject_stale_draft_submissions() {
     let config = parse(
         r#"
         naive.keymap.set("n", "<leader>T", function()
@@ -1772,7 +1774,11 @@ fn cross_session_windows_keep_the_host_and_reject_stale_draft_submissions() {
     rt.compose(&mut app, 140, 30);
     let other_input = app.panels.prompt();
     assert_ne!(other_input, parent_input);
-    assert_eq!(app.window_host(), Some(second));
+    assert!(
+        app.window_leaves()
+            .iter()
+            .any(|leaf| leaf.id == home && leaf.visible)
+    );
     assert_eq!(app.current().unwrap().id, first);
     for (session, text) in [(first, "one"), (second, "two")] {
         run(

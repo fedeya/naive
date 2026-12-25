@@ -7,7 +7,9 @@ mod process;
 mod state;
 mod terminals;
 mod windows;
-pub use float::{Float, FloatAction, FloatId, KeyMatch, key_name, parse_keys, project_name};
+pub use float::{
+    Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
+};
 pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
@@ -52,13 +54,13 @@ pub enum Event {
         key: String,
         startup: bool,
     },
-    WindowClosed(Option<SessionId>, String),
+    WindowClosed(String),
     TerminalToggle(Option<SessionId>),
     SessionClosed(SessionId),
 }
 
 pub type Startup = Box<dyn Fn(&Session) -> Result<SessionStart, String>>;
-pub type Listener = Box<dyn Fn(Event) -> Result<(), String>>;
+pub type Listener = Box<dyn Fn(Event) -> Result<Vec<String>, String>>;
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
 /// marks the heading, followed by one-based byte offsets in the item's text.
@@ -162,6 +164,7 @@ pub enum Command {
         value: String,
     },
     SetBackend {
+        options: Settings,
         remember: bool,
         session: SessionId,
         backend: String,
@@ -224,6 +227,7 @@ pub enum OpenIntent {
         project: Option<PathBuf>,
         /// Use the default backend unless another one is named.
         backend: Option<String>,
+        options: Settings,
         /// Leave the working directory for Lua to assign.
         prepare: bool,
     },
@@ -369,20 +373,19 @@ impl App {
         if !self.panels.focus(panel) {
             return;
         }
+        self.sync_focus(panel);
+    }
+
+    fn sync_focus(&mut self, panel: PanelId) {
         let owner = self.panels.owner(panel);
         let target = match self.panels.get(panel).and_then(|p| p.input.as_ref()) {
             Some(InputBuffer::Draft(session)) => Some(*session),
-            _ => self.panels.window(owner).and_then(|v| match v.resource {
-                ResourceId::Conversation(session) => Some(session),
-                _ => None,
-            }),
+            _ => self.panels.window(owner).and_then(|v| v.resource.session()),
         };
         if let Some(id) = target
             && self.active != Some(id)
             && self.workspace.get(id).is_some()
         {
-            let host = self.window_host();
-            self.windows.host = host.filter(|&s| s != id);
             self.active = Some(id);
             self.panels.select_draft(id);
             self.touch_history(id);
@@ -574,15 +577,29 @@ impl App {
                             parent,
                             project,
                             backend,
+                            options,
                             prepare,
                         },
                     ) => {
+                        if !self.valid_options(
+                            backend.as_deref().unwrap_or(&self.default_backend),
+                            None,
+                            &options,
+                        ) {
+                            self.notice = Some("These options are no longer available".into());
+                            return Update {
+                                effect: Effect::None,
+                                persist: false,
+                                redraw: true,
+                            };
+                        }
                         let session = self.workspace.restore(
                             path,
                             Record {
                                 parent,
                                 project,
                                 backend,
+                                options,
                                 pending: prepare,
                                 ..Record::new()
                             },
@@ -917,7 +934,7 @@ impl App {
 
     /// A live snapshot can replace only the history of a single writable thread.
     pub fn focus_live(&mut self, id: SessionId) -> Effect {
-        self.resume_thread(id, self.active != Some(id) || self.windows.host.is_none())
+        self.resume_thread(id, self.active != Some(id))
     }
 
     pub fn follow_history(&mut self, id: SessionId) -> Effect {
@@ -1051,14 +1068,41 @@ impl App {
     /// The option values that the next prompt will use. Empty until the backend
     /// has connected.
     pub fn options(&self, id: SessionId) -> Vec<(&OptionSpec, &OptionChoice)> {
-        let (Some(session), Some(specs)) =
-            (self.workspace.get(id), self.options.get(self.backend(id)))
-        else {
+        self.preview_options(self.backend(id), Some(id), &Settings::new())
+    }
+
+    /// Resolve a proposed selection without switching agents or mutating a session.
+    pub fn preview_options(
+        &self,
+        backend: &str,
+        id: Option<SessionId>,
+        overrides: &Settings,
+    ) -> Vec<(&OptionSpec, &OptionChoice)> {
+        let Some(specs) = self.options.get(backend) else {
             return Vec::new();
         };
-        let mut layers = vec![&session.options];
-        layers.extend(self.option_defaults.get(self.backend(id)));
+        let mut layers = vec![overrides];
+        if let Some(session) = id.and_then(|id| self.workspace.get(id)) {
+            if session.provider_or(&self.default_backend) == backend {
+                layers.push(&session.options);
+            } else {
+                layers.extend(session.provider_options.get(backend));
+            }
+        }
+        layers.extend(self.option_defaults.get(backend));
         naive_core::resolve(specs, &layers)
+    }
+
+    fn valid_options(&self, backend: &str, id: Option<SessionId>, options: &Settings) -> bool {
+        if options.is_empty() {
+            return true;
+        }
+        let resolved = self.preview_options(backend, id, options);
+        options.iter().all(|(key, value)| {
+            resolved
+                .iter()
+                .any(|(spec, choice)| &spec.id == key && &choice.id == value)
+        })
     }
 
     /// What to send with a prompt. Pass on values that the backend has not
@@ -1387,26 +1431,21 @@ impl App {
         self.last_focused.insert(session.project().to_owned(), id);
         self.remember_capture();
         self.close_float();
-        self.windows.host = None;
         self.panels.select_draft(id);
         if self.active != Some(id) {
             // After a deletion, the earlier session is still the way back.
             let left = self.active.replace(id).or(self.previous);
             self.previous = left.filter(|left| *left != id);
-            self.windows.visible.clear();
         }
         self.visit(id);
         self.touch_history(id);
         self.mark_current_read();
-        self.panels
-            .set_transcript(self.windows.last.get(&id).copied());
-        self.focus_panel(
-            self.windows
-                .focused
-                .get(&id)
-                .copied()
-                .unwrap_or(self.panels.transcript()),
-        );
+        // Lua selects the layout on entry. Restore its selected leaf once
+        // the new tab has been measured, never a view from another tree.
+        self.windows.visible.clear();
+        self.windows.pending_prompt = false;
+        self.panels.set_transcript(None);
+        self.focus_panel(self.panels.native_transcript());
         self.mode = Mode::Normal;
         self.notice = self.read_only(id).then(|| state::IN_USE.into());
         let start = self
@@ -1432,10 +1471,15 @@ impl App {
 
     fn lifecycle(&mut self, event: Event) {
         self.terminal_revision += 1;
-        if let Some(listener) = &self.listener
-            && let Err(error) = listener(event)
-        {
-            self.notify(error);
+        if let Some(listener) = &self.listener {
+            match listener(event) {
+                Ok(released) => {
+                    for key in released {
+                        let _ = self.release_window(&key);
+                    }
+                }
+                Err(error) => self.notify(error),
+            }
         }
     }
 
@@ -1445,7 +1489,6 @@ impl App {
         };
         self.pending_terminal = None;
         self.terminal_fullscreen = false;
-        self.windows.clear_return_focus(self.active);
         self.focus_panel(self.panels.prompt());
         self.mode = Mode::Insert;
         self.connect_agent(id)
@@ -1703,14 +1746,29 @@ impl App {
                 session,
                 backend,
                 remember,
+                options,
             } => {
-                if self.backend(session) == backend || !self.claim(session) {
+                let switching = self.backend(session) != backend;
+                if (!switching && options.is_empty()) || !self.claim(session) {
                     return Effect::None;
                 }
-                if !self.workspace.set_backend(session, backend, remember) {
+                let source = (remember || !switching).then_some(session);
+                if !self.valid_options(&backend, source, &options) {
+                    self.notice = Some("These options are no longer available".into());
+                    return Effect::None;
+                }
+                if switching && !self.workspace.set_backend(session, backend, remember) {
                     self.notice =
                         Some("Wait for the current turn to finish before switching agents".into());
-                } else if let Some(error) = self.offline.get(self.backend(session)) {
+                    return Effect::None;
+                }
+                for (key, value) in options {
+                    self.workspace.set_option(session, key, value);
+                }
+                if !switching {
+                    return Effect::None;
+                }
+                if let Some(error) = self.offline.get(self.backend(session)) {
                     self.notice = Some(error.clone());
                 } else if self.capabilities(session).is_none() {
                     return Effect::Connect(self.backend(session).to_owned());
@@ -1770,7 +1828,14 @@ impl App {
                 }
             }
             Command::Respond(response) => {
-                if self.active == Some(response.run.session)
+                let session = response.run.session;
+                let visible = self.active == Some(session)
+                    || self
+                        .windows
+                        .visible
+                        .iter()
+                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
+                if visible
                     && self
                         .capabilities(response.run.session)
                         .is_none_or(|caps| caps.respond)
@@ -2368,6 +2433,7 @@ mod async_tests {
                     parent: None,
                     project: None,
                     backend: None,
+                    options: Settings::new(),
                     prepare: false,
                 }
             ),
@@ -2411,6 +2477,7 @@ mod async_tests {
                     parent: None,
                     project: None,
                     backend: None,
+                    options: Settings::new(),
                     prepare: false,
                 }
             ),

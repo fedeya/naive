@@ -54,7 +54,7 @@ return function(lent, request)
     local uri, scope = opts.uri, opts.scope or "session"
     assert(type(uri) == "string" and uri:match("^[%a][%w+.-]*:.+"), "expected a resource URI")
     assert(scope == "session" or scope == "client", "expected session or client scope")
-    local session = scope == "session" and windows.host() or nil
+    local session = scope == "session" and windows.session() or nil
     local key = (session or "client") .. ":" .. uri
     if named[key] then return named[key] end
     local provider = provider_for(uri)
@@ -69,7 +69,7 @@ return function(lent, request)
       end
     end
     assert(type(spec.render) == "function", "expected render(win)")
-    local resource = lent.new_resource(uri)
+    local resource = lent.new_resource(uri, session and lent.conversation)
     bind(resource, spec, provider, session, key)
     named[key] = resource
     return resource
@@ -123,7 +123,7 @@ return function(lent, request)
   function windows.find(filter)
     local best
     for _, win in ipairs(windows.list()) do
-      if (not filter.resource or filter.resource == win.resource)
+      if (not filter.group or filter.group == win.group) and (not filter.resource or filter.resource == win.resource)
           and (not filter.uri or filter.uri == win.uri)
           and (filter.visible == nil or filter.visible == win.visible) then
         if win.focused then return win end
@@ -172,7 +172,17 @@ return function(lent, request)
   function ui._check_window(resource, session)
     local entry = entry_for(resource)
     assert(not entry.disposed, "resource disposed")
-    assert(not entry.session or entry.session == session, "resource belongs to another session")
+    assert(not session or not entry.session or entry.session == session, "resource belongs to another session")
+  end
+
+  function windows.set_resource(id, resource)
+    local win = assert(windows.get(id), "window closed")
+    if resource == win.resource then return end
+    ui._check_window(resource, windows.session())
+    request {
+      action = "set_resource", id = id, resource = resource,
+      mounted = function() attach(id, resource) end,
+    }
   end
 
   function windows.open(resource, opts)
@@ -180,7 +190,7 @@ return function(lent, request)
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
     assert(not opts.split or opts.split == "right" or opts.split == "down", "expected right or down")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
-    ui._check_window(resource, windows.host())
+    ui._check_window(resource, windows.session())
     if opts.reuse then
       local win = windows.find { resource = resource }
       if win then return windows.focus(win.id) end

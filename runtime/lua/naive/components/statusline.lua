@@ -65,7 +65,7 @@ return function(ctx, scope)
 
   if position then add("activity", { ui.span(position, "normal") }) end
   local label = labels[s.status]
-  if scope ~= "workspace" and label and not (naive.tabs.key(ctx.host and ctx.host.id or s.id) and s.busy) then
+  if scope ~= "workspace" and label and not (naive.tabs.key() and s.busy) then
     local icon = conversation.icons[s.status]
     local action = s.status == "needs_input" and pickers.requests or pickers.sessions
     add("activity", { link(icon.text .. " " .. label, icon.style, action) })

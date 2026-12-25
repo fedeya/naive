@@ -10,8 +10,8 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    DiffLine, Graphic, HtmlRows, PixelRow, TAB, TextAction, TextFormat, TextRow, TextStyle,
-    Thumbnail, ToolBody, highlight_rows, html_rows, parse_diff,
+    DiffLine, Graphic, HtmlRows, PixelRow, Section, TAB, TextAction, TextFormat, TextRow,
+    TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -72,6 +72,9 @@ pub trait Workspace {
         title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
     ) -> &[Pane];
 
+    /// Pixels per cell of the terminal in use, if it draws images.
+    fn set_cell(&mut self, _cell: Option<(u16, u16)>) {}
+
     /// The dialog above the workspace. An invalid one closes itself.
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView>;
 
@@ -131,7 +134,11 @@ pub struct FloatView {
 pub enum FloatNode {
     Image {
         thumbnail: Thumbnail,
+        /// None fits the whole image in the view.
+        viewport: Option<Viewport>,
         clickable: bool,
+        scrollable: bool,
+        draggable: bool,
     },
     Frame {
         title: Vec<Span>,

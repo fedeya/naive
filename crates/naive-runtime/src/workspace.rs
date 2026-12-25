@@ -69,6 +69,7 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
             },
         )?;
         item.set("id", request.id.as_str())?;
+        item.set("session", session.id.index() + 1)?;
         item.set("turn", session.turns.len())?;
         item.set("kind", request.kind.as_str())?;
         if !request.data.is_null() {
@@ -206,6 +207,7 @@ impl Scene {
     }
 
     fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<()> {
+        app.remember_capture();
         // Slots and deletions only add up, so equal counts mean the same sessions.
         let sessions = (app.sessions().len(), app.live_sessions().count());
         if self.labeled != sessions {
@@ -262,27 +264,19 @@ impl Scene {
                     key,
                     title,
                     follow,
+                    reveal,
                     render,
                     projection,
                 } => {
                     // Keep the root handle alive through its first mount.
-                    ui.get::<Function>("_check_window")?
-                        .call::<()>((&resource, app.window_host().map(|s| s.index() + 1)))?;
+                    ui.get::<Function>("_check_window")?.call::<()>(&resource)?;
                     let root = resource.borrow::<Resource>()?.id;
-                    let windows = match root {
-                        ResourceId::Conversation(session) => {
-                            if !app.live_sessions().any(|s| s.id == session) {
-                                return Err(Error::runtime("Conversation no longer exists"));
-                            }
-                            app.mount_conversation(session, key, title, follow, bounds)
-                        }
-                        ResourceId::Terminal(_) | ResourceId::Plugin(_) => app
-                            .mount_group(root, key, title, bounds)
-                            .map_err(Error::runtime)?,
-                        ResourceId::Draft(_) => {
-                            return Err(Error::runtime("Use ui.input for a draft"));
-                        }
-                    };
+                    if reveal {
+                        app.reveal_resource(&key, root).map_err(Error::runtime)?;
+                    }
+                    let windows = app
+                        .mount_group(root, key, title, follow, bounds)
+                        .map_err(Error::runtime)?;
                     let visible = lua.create_table()?;
                     for &(id, area) in &windows {
                         let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
@@ -675,9 +669,13 @@ impl Workspace for Runtime {
         select().unwrap_or_else(|_| ToolBody::Text(self.transcript_format(kind)))
     }
 
+    fn set_cell(&mut self, cell: Option<(u16, u16)>) {
+        self.cell = cell;
+    }
+
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
-        spec.compose(&self.lua, &self.lent, app, width, height)
+        spec.compose(&self.lua, &self.lent, app, width, height, self.cell)
             .unwrap_or_else(|error| {
                 app.close_float();
                 app.notify(format!("Lua · {error}"));
@@ -947,9 +945,15 @@ pub(crate) fn parse_thumbnail(
         rows,
     )
     .ok_or_else(|| Error::runtime("Invalid image body"))?;
-    if let Some(key) = source.get::<Option<String>>("graphic")?
-        && let Some(data) = naive_backend::graphic(&key)
-    {
+    let graphic = match source.get("graphic")? {
+        Value::String(key) => {
+            let key = key.to_string_lossy();
+            naive_backend::graphic(&key).map(|data| (key, data))
+        }
+        Value::UserData(data) => data.borrow::<naive_backend::OriginalImage>()?.get(),
+        _ => None,
+    };
+    if let Some((key, data)) = graphic {
         image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
             key,
             width: data.width,
@@ -1019,6 +1023,34 @@ pub(super) fn lend<R>(
         })?;
         lent.set("sessions", sessions)?;
         lent.set(
+            "options",
+            scope.create_function(
+                |lua,
+                 (backend, overrides, id): (
+                    Option<String>,
+                    Option<naive_client::Settings>,
+                    Option<usize>,
+                )| {
+                    let (name, id) = match backend.as_deref() {
+                        Some(name) => (name, id.map(session).transpose()?.map(|s| s.id)),
+                        None => {
+                            let Some(current) = app.current() else {
+                                return lua.create_table();
+                            };
+                            (app.backend(current.id), Some(current.id))
+                        }
+                    };
+                    let choices = app.preview_options(name, id, &overrides.unwrap_or_default());
+                    option_list(
+                        lua,
+                        choices
+                            .into_iter()
+                            .map(|(spec, choice)| (spec, choice.id.as_str())),
+                    )
+                },
+            )?,
+        )?;
+        lent.set(
             "windows",
             scope.create_function(|lua, current_only: bool| {
                 let items = lua.create_table()?;
@@ -1067,7 +1099,12 @@ pub(super) fn lend<R>(
             "draft",
             scope.create_function(|lua, id: usize| lua.create_string(&session(id)?.draft))?,
         )?;
-        lent.set("host", app.window_host().map_or(0, |s| s.index() + 1))?;
+        lent.set(
+            "conversation",
+            app.current()
+                .map(|s| Resource::get(lua, app, ResourceId::Conversation(s.id)))
+                .transpose()?,
+        )?;
         lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
             "interrupt_index",
@@ -1087,8 +1124,9 @@ pub(super) fn lend<R>(
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
+        lent.set("options", Value::Nil)?;
         lent.set("draft", Value::Nil)?;
-        lent.set("host", Value::Nil)?;
+        lent.set("conversation", Value::Nil)?;
         lent.set("session", Value::Nil)?;
         lent.set("window_resource", Value::Nil)?;
         lent.set("windows", Value::Nil)?;
@@ -1233,6 +1271,11 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         windows.set(key, Resource::get(lua, app, resource)?)?;
     }
     ctx.set("windows", windows)?;
+    let selected = lua.create_table()?;
+    for (key, resource) in app.selected_resources() {
+        selected.set(key, Resource::get(lua, app, resource)?)?;
+    }
+    ctx.set("selected", selected)?;
     let splits = lua.create_table()?;
     let collapse = lua.create_table()?;
     let zoomed = lua.create_table()?;
@@ -1259,9 +1302,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let slots = app.sessions().iter().zip(projects);
     for (s, project) in slots.filter(|(s, _)| !s.deleted) {
         let item = session_item(lua, app, s, project)?;
-        if Some(s.id) == app.window_host() {
-            ctx.set("host", item.clone())?;
-        }
         if Some(s.id) == active {
             ctx.set("session", item.clone())?;
         }
@@ -1305,6 +1345,7 @@ enum Leaf {
         key: String,
         title: String,
         follow: Option<bool>,
+        reveal: bool,
         render: Option<Function>,
         projection: Option<Function>,
     },
@@ -1330,7 +1371,7 @@ fn layout_window(
 ) -> Result<Vec<(Leaf, Bounds)>> {
     let native = !matches!(
         app.panels.window(id).unwrap().resource,
-        ResourceId::Plugin(_)
+        ResourceId::Plugin(..)
     );
     let tree = parse_node(app, node, &mut HashSet::new(), 0)?;
     let mut children = layout_nodes(app, tree, area.width, area.height, cursor)?;
@@ -1472,6 +1513,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                             title
                         },
                         follow: node.get("follow")?,
+                        reveal: node.get("reveal")?,
                         render: node.get("render")?,
                         projection: node.get("projection")?,
                     }

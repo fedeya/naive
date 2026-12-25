@@ -14,7 +14,7 @@ mod tool;
 pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_rows};
 pub use syntax::highlight_rows;
-pub use thumbnail::{Graphic, PixelRow, Thumbnail};
+pub use thumbnail::{Graphic, PixelRow, Section, Thumbnail, Viewport};
 pub use tool::ToolBody;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

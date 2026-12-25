@@ -78,14 +78,18 @@ M.keys = {
   },
 }
 
+local function preview_width(columns)
+  return math.min(112, ui.cells(0.92, columns))
+end
+
 -- Keep room for the conversation even when there are only a few results.
 ---@param ctx Naive.PickerContext
 ---@return Naive.PickerLayout
 local function expanded_layout(ctx)
-  local columns = 0.92
-  local height = ui.cells(0.85, ctx.height)
+  local columns = preview_width(ctx.width)
+  local height = math.min(24, ui.cells(0.85, ctx.height))
   local placement, size
-  if ctx.preview and ui.cells(columns, ctx.width) >= 88 then
+  if ctx.preview and columns >= 88 then
     placement, size = "right", 0.55
   elseif ctx.preview and height >= 18 then
     -- Leave whole pairs of lines for the list above the preview.
@@ -104,12 +108,12 @@ end
 function M.layout(ctx)
   if ctx.expanded then return expanded_layout(ctx) end
   local rows = ctx.loading and ctx.height or math.max(1, ctx.total)
-  local limit = math.max(5, math.min(ctx.height - 2, math.max(12, ui.cells(0.6, ctx.height))))
-  if ctx.max_height then limit = math.max(5, math.min(limit, ctx.max_height)) end
   local side = ctx.preview and ctx.width >= 100 and (not ctx.max_width or ctx.max_width >= 92)
-  local below = ctx.preview and not side and ctx.height >= 26 and limit >= 15
-  local columns = side and 0.92 or 0.84
-  if ctx.max_width then columns = math.min(ctx.max_width, ui.cells(columns, ctx.width)) end
+  local below = ctx.preview and not side and ctx.height >= 26 and (not ctx.max_height or ctx.max_height >= 15)
+  local cap = (side or below) and 20 or 16
+  local limit = math.max(5, math.min(ctx.max_height or cap, cap, ctx.height - 2, math.max(12, ui.cells(0.6, ctx.height))))
+  local columns = side and preview_width(ctx.width) or math.min(64, ui.cells(0.84, ctx.width))
+  if ctx.max_width then columns = math.min(ctx.max_width, columns) end
   local height = math.min(limit, rows + 4)
   if side then height = math.max(height, ui.cells(0.75, limit)) end
   local extra = 0

@@ -28,6 +28,8 @@ pub enum Farewell {
 /// A terminal attached to this workspace.
 pub struct View {
     pub size: Size,
+    /// Pixels per cell, if this terminal draws images.
+    pub cell: Option<(u16, u16)>,
     /// Where the user ran `naive`. Relative paths start here.
     pub directory: PathBuf,
     pub notice: Option<String>,
@@ -40,6 +42,8 @@ pub struct View {
 pub enum Input {
     Attach(ClientId, View),
     Event(ClientId, Event),
+    /// The font changed. A resize event follows if the grid did too.
+    Cell(ClientId, Option<(u16, u16)>),
     Detach(ClientId),
 }
 
@@ -174,6 +178,20 @@ impl Screen {
         self.views.last().map(|(_, view)| view)
     }
 
+    /// The scale for the shared layout. The placeholder for terminals that hide
+    /// their pixel size only has an aspect ratio.
+    pub fn cell(&self) -> Option<(u16, u16)> {
+        self.latest()?.cell.filter(|&(w, h)| w > 1 && h > 2)
+    }
+
+    /// Return whether the layout uses this size.
+    pub fn set_cell(&mut self, id: ClientId, cell: Option<(u16, u16)>) -> bool {
+        if let Some((_, view)) = self.views.iter_mut().find(|(other, _)| *other == id) {
+            view.cell = cell;
+        }
+        self.is_latest(id)
+    }
+
     pub fn is_latest(&self, id: ClientId) -> bool {
         self.views.last().is_some_and(|(latest, _)| *latest == id)
     }
@@ -266,6 +284,10 @@ impl Painter {
         }
     }
 
+    pub fn set_cell(&mut self, kitty_cell: Option<(u16, u16)>) {
+        self.graphics.set_cell(kitty_cell);
+    }
+
     /// Bytes that turn the current contents into this picture, cropped to `size`.
     pub fn paint(&mut self, picture: &Picture, size: Size) -> io::Result<Vec<u8>> {
         let area = Rect::from((Position::ORIGIN, size));
@@ -340,6 +362,7 @@ mod tests {
     fn view(width: u16, height: u16) -> View {
         View {
             size: Size::new(width, height),
+            cell: None,
             directory: "/".into(),
             notice: None,
             clipboard: mpsc::channel(1).0,

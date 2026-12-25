@@ -368,6 +368,16 @@ impl Panels {
         self.retire(id)
     }
 
+    pub(crate) fn retire_children(&mut self, id: WindowId) {
+        let children: Vec<_> = self
+            .iter()
+            .filter_map(|(child, p)| (p.owner == Some(id)).then_some(child))
+            .collect();
+        for child in children {
+            self.retire(child);
+        }
+    }
+
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
         if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
             return false;
@@ -376,13 +386,7 @@ impl Panels {
             return false;
         };
         if panel.view.is_some() {
-            let children: Vec<_> = self
-                .iter()
-                .filter_map(|(child, p)| (p.owner == Some(id)).then_some(child))
-                .collect();
-            for child in children {
-                self.retire(child);
-            }
+            self.retire_children(id);
         }
         if self.current_view == Some(id) {
             self.current_view = None;

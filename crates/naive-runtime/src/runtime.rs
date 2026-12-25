@@ -9,17 +9,14 @@ use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
-    App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
-    LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
-    ProcessSpec, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
-    TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    App, Binding, Command, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
+    LiveTerminal, Msg, OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec,
+    Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement,
+    TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
 mod submission;
-
-/// Lent to action callbacks with the current values of the active session.
-struct SessionOptions(Vec<(OptionSpec, String)>);
 
 #[derive(Default)]
 struct ProcessCallbacks {
@@ -75,6 +72,8 @@ pub struct Runtime {
     callbacks: HashMap<usize, Function>,
     next_callback: usize,
     pub(crate) float: Option<FloatSpec>,
+    /// Pixels per cell of the terminal in use.
+    pub(crate) cell: Option<(u16, u16)>,
     discovery: Option<Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
@@ -332,14 +331,20 @@ impl Runtime {
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
+        lent.set(
+            "original_image",
+            lua.create_function(naive_backend::original_image)?,
+        )?;
         Resource::initialize(&lua)?;
         let mut next_resource = 0u64;
         lent.set(
             "new_resource",
-            lua.create_function_mut(move |lua, uri: Option<String>| {
-                next_resource += 1;
-                Resource::allocate(lua, next_resource, uri)
-            })?,
+            lua.create_function_mut(
+                move |lua, (uri, scope): (Option<String>, Option<mlua::AnyUserData>)| {
+                    next_resource += 1;
+                    Resource::allocate(lua, next_resource, uri, scope)
+                },
+            )?,
         )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
@@ -350,16 +355,6 @@ impl Runtime {
             "current",
             lua.create_function(|lua, ()| {
                 Ok(lua.app_data_ref::<PathBuf>().map(|path| path.clone()))
-            })?,
-        )?;
-        api.get::<Table>("sessions")?.set(
-            "options",
-            lua.create_function(|lua, ()| match lua.app_data_ref::<SessionOptions>() {
-                Some(options) => crate::workspace::option_list(
-                    lua,
-                    options.0.iter().map(|(spec, value)| (spec, value.as_str())),
-                ),
-                None => lua.create_table(),
             })?,
         )?;
         api.set(
@@ -389,6 +384,7 @@ impl Runtime {
             callbacks: HashMap::new(),
             next_callback: 0,
             float: None,
+            cell: None,
             discovery: None,
             processes: HashMap::new(),
             requested: vec![],
@@ -555,12 +551,16 @@ impl Runtime {
                     key,
                     startup,
                 } => hook("open").and_then(|f| f.call::<()>((id(session), key, startup))),
-                WindowClosed(session, key) => {
-                    hook("close").and_then(|f| f.call((id(session), key)))
-                }
+                WindowClosed(key) => hook("close").and_then(|f| f.call(key)),
                 TerminalToggle(session) => hook("toggle").and_then(|f| f.call(id(session))),
-                SessionClosed(session) => hook("delete").and_then(|f| f.call(id(Some(session)))),
+                SessionClosed(session) => {
+                    return hook("delete")
+                        .and_then(|f| f.call::<Option<Vec<String>>>(id(Some(session))))
+                        .map(Option::unwrap_or_default)
+                        .map_err(|err| format!("Lua · {err}"));
+                }
             }
+            .map(|()| Vec::new())
             .map_err(|err| format!("Lua · {err}"))
         }));
     }
@@ -657,6 +657,18 @@ impl Runtime {
                 if let Err(error) = self.emit_terminal(app, event) {
                     app.notify(format!("Lua · {error}"));
                 }
+            }
+        }
+        if let Msg::BackendOptions(name, _) = &msg {
+            let emit = || -> mlua::Result<()> {
+                let event = self.lua.create_table()?;
+                event.set("backend", name.as_str())?;
+                let api: Table = self.lua.globals().get("naive")?;
+                api.get::<Function>("emit")?
+                    .call(("backend.options", event))
+            };
+            if let Err(error) = emit() {
+                app.notify(format!("Lua · {error}"));
             }
         }
         let event = turn_event(app, &msg);
@@ -942,13 +954,11 @@ impl Runtime {
             }
             UiEvent::Float(action) => {
                 let mode = app.float().map(|float| float.mode).unwrap_or_default();
-                let handler = self.float.as_ref().and_then(|f| f.handler(&action, mode));
-                match (handler, action) {
-                    (None, _) => Ok(Effect::None),
-                    (Some((callback, _)), FloatAction::Edit { text, .. }) => {
-                        self.call(app, callback, text)
-                    }
-                    (Some((callback, argument)), _) => self.call(app, callback, argument),
+                let float = self.float.as_ref();
+                let handler = float.map(|f| f.handler(&self.lua, &action, mode));
+                match handler.transpose()?.flatten() {
+                    None => Ok(Effect::None),
+                    Some((callback, arguments)) => self.call(app, callback, arguments),
                 }
             }
             UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {
@@ -1018,12 +1028,6 @@ impl Runtime {
     ) -> mlua::Result<Table> {
         if let Some(current) = app.current() {
             self.lua.set_app_data(current.directory.clone());
-            let options = app.options(current.id).into_iter();
-            self.lua.set_app_data(SessionOptions(
-                options
-                    .map(|(spec, c)| (spec.clone(), c.id.clone()))
-                    .collect(),
-            ));
         }
         self.lua.set_app_data(app.terminals().to_vec());
         self.lua.set_app_data(std::mem::take(&mut app.panels));
@@ -1034,7 +1038,6 @@ impl Runtime {
             self.run.call((callback, requests, float, tool, args))
         });
         self.lua.remove_app_data::<PathBuf>();
-        self.lua.remove_app_data::<SessionOptions>();
         self.lua.remove_app_data::<Vec<LiveTerminal>>();
         app.panels = self.lua.remove_app_data::<Panels>().unwrap();
         result
@@ -1208,6 +1211,7 @@ impl Runtime {
                 session,
                 backend: spec.get("name")?,
                 remember: spec.get("remember")?,
+                options: spec.get("options")?,
             });
             if app.backend(session) != from {
                 self.emit_session(app, "session.backend_changed", session.index(), Some(from));
@@ -1278,20 +1282,23 @@ impl Runtime {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
             }
             let action = spec.get::<String>("action")?;
-            if action == "open_resource" {
+            if action == "open_resource" || action == "set_resource" {
                 let resource = spec
                     .get::<mlua::AnyUserData>("resource")?
                     .borrow::<Resource>()?
                     .id;
-                let id = app
-                    .open_window(
+                let id = if action == "set_resource" {
+                    app.set_window_resource(spec.get("id")?, resource)
+                } else {
+                    app.open_window(
                         resource,
                         spec.get("tab")?,
                         spec.get("right")?,
                         spec.get("collapse_below")?,
                         spec.get("replace")?,
                     )
-                    .map_err(mlua::Error::runtime)?;
+                }
+                .map_err(mlua::Error::runtime)?;
                 if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
                     mounted.call::<()>(id.get())?;
                 }
@@ -1471,6 +1478,7 @@ impl Runtime {
                             .transpose()?,
                         project: project_path(&open)?,
                         backend: open.get("backend")?,
+                        options: open.get("options")?,
                         prepare: open.get::<Option<bool>>("prepare")?.unwrap_or_default(),
                     }
                 } else {
@@ -1504,6 +1512,9 @@ impl Runtime {
             } else {
                 Some(session_id(app, id)?)
             });
+        }
+        if let Some(name) = pending.get::<Option<String>>("connect")? {
+            self.deferred.push_back(Effect::Connect(name));
         }
         // After the dialog, so that opening one keeps its own discovery alive.
         let effect = match discover {

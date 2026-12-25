@@ -9,10 +9,10 @@ require("naive.defaults").setup {
   ---@return Naive.Node
   transcript = function(ctx, render)
     if not ctx.session or ctx.width < 60 then return transcript(ctx, render) end
-    local conversation = ctx.session.conversation
+    local key, conversation = naive.tabs.workspace(ctx)
     return ui.row {
-      ui.windows { key = "plan", title = "Plan", resource = conversation, follow = false },
-      ui.windows { key = "live", title = "Output", resource = conversation, follow = true, render = render },
+      ui.windows { key = key .. ":plan", title = "Plan", resource = conversation, follow = false },
+      ui.windows { key = key, title = "Output", resource = conversation, follow = true, render = render },
     }
   end,
 }
