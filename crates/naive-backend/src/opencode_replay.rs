@@ -11,6 +11,7 @@ fn connect() -> Protocol {
         name: "opencode".into(),
         module: "naive.backends.opencode".into(),
         path: String::new(),
+        dirs: Vec::new(),
     })
     .unwrap();
     assert!(p.ready() && p.command.is_none() && p.capabilities.steer);

@@ -179,6 +179,7 @@ impl Runtime {
         )?;
         api.set("str", strings)?;
         api.set("json", naive_backend::json_api(&lua)?)?;
+        api.set("runtimepath", naive_backend::runtimepath::api(&lua)?)?;
         api.set(
             "traceback",
             lua.create_function(|lua, message: String| lua.traceback(Some(&message), 1))?,
@@ -437,6 +438,14 @@ impl Runtime {
             loads: vec![],
             submissions: vec![],
         })
+    }
+
+    /// Bundled UI modules that a file in the runtimepath replaces.
+    pub fn replacements(
+        &self,
+    ) -> mlua::Result<std::collections::BTreeMap<String, naive_backend::runtimepath::Replacement>>
+    {
+        naive_backend::runtimepath::replacements(&self.lua)
     }
 
     pub fn restarted(&self, data: String) -> mlua::Result<()> {
