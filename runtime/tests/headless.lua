@@ -765,6 +765,24 @@ assert(floats:screen():find("Build finished"), floats:screen())
 floats:wait(150)
 assert(not floats:screen():find("Build finished"))
 
+-- Only active actions appear in the footer. A key pressed during loading
+-- still applies to the selected match when the items arrive.
+floats:lua([[
+  naive.ui.select(function(done) load_items = done end, {
+    actions = {
+      { key = "<C-y>", desc = "copy", run = function(item) copied = item end },
+    },
+    keys = { i = { ["<C-y>"] = false } },
+  }, function() error("unexpected default choice") end)
+]])
+assert(not floats:screen():find("Ctrl-y copy", 1, true))
+floats:feed("sec<Esc>")
+assert(floats:screen():find("Ctrl-y copy", 1, true), floats:screen())
+floats:feed("<C-y>")
+assert(floats:inspect().dialog == "sec")
+floats:lua('load_items({ "first", "second" })')
+assert(floats:lua("=copied") == '"second"')
+
 -- Independent plugins can pin hints without displacing the bundled key preview.
 floats:lua([[
   local ui = naive.ui
@@ -897,3 +915,15 @@ tasks:lua([[
   assert(naive.sessions.draft(parent.id) == "Keep this draft")
   assert(child.parent == parent.id and naive.sessions.turns(child.id)[1].prompt == "Check tests")
 ]])
+
+-- Split shortcuts are local to the subagent plugin.
+tasks:lua([[
+  local keys = require("naive.subagents").keys
+  keys.right, keys.below = "<C-y>", nil
+]])
+tasks:feed("<leader>as")
+local hints = tasks:screen()
+assert(hints:find("Ctrl-y right", 1, true), hints)
+assert(not hints:find("Ctrl-v", 1, true) and not hints:find("Ctrl-s", 1, true), hints)
+tasks:feed("Check tests<C-y>")
+assert(tasks:inspect().session == 3 and tasks:screen():find("Subagent"), tasks:screen())

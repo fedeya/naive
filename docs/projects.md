@@ -50,7 +50,15 @@ On a resumable agent row in the transcript, `<leader>wv` opens the child on the 
 
 Codex can rejoin a running turn and route follow-ups to the same thread. OpenCode needs a child session ID from the tool metadata for history and follow-ups. Claude Code tasks appear as summaries because the adapter has no resumable child session ID. An unavailable thread never redirects a message to the parent.
 
-To change the bindings in `init.lua`, map the bundled Lua actions directly.
+In `init.lua`, use `naive.subagents` to change the picker shortcuts. Set either key to `nil` to remove the action and its footer hint. The transcript and composer keep their own bindings.
+
+```lua
+local keys = require("naive.subagents").keys
+keys.right = "<C-y>"
+keys.below = nil
+```
+
+To change the navigation bindings, map the bundled Lua actions directly.
 
 ```lua
 naive.keymap.del("n", "<leader>ab")

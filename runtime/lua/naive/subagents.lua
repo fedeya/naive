@@ -1,6 +1,7 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local M = {}
+M.keys = { right = "<C-v>", below = "<C-s>" }
 local pair
 local link = "naive:subagent"
 
@@ -105,8 +106,18 @@ function M.pick()
   if parent == 0 then return naive.notify("Open a session first") end
   local items = M.list(parent)
   if #items == 0 then return naive.notify("No subagents in this conversation") end
+  local actions = {}
+  local function split(key, desc, direction)
+    if key then
+      actions[#actions + 1] = {
+        key = key, desc = desc, run = function(entry) open(parent, entry, direction) end,
+      }
+    end
+  end
+  split(M.keys.right, "right", "right")
+  split(M.keys.below, "below", "down")
   local picker = require("naive.ui.picker").open(items, {
-    prompt = "Subagents", action = "open", split = true, placeholder = "Search by task…",
+    prompt = "Subagents", action = "open", actions = actions, placeholder = "Search by task…",
     max_width = 64, max_height = 12,
     search_detail = true, empty = "No matching subagents.",
     format_item = function(entry)
@@ -117,7 +128,7 @@ function M.pick()
       if not entry.id and not entry.session then detail = detail .. " · summary only" end
       return entry.title or entry.id, detail, conversation.icons[icon]
     end,
-  }, function(entry, direction) if entry then open(parent, entry, direction) end end)
+  }, function(entry) if entry then open(parent, entry) end end)
   local function revision()
     local parts = { tostring(naive.sessions.revision(parent)) }
     for _, s in ipairs(naive.sessions.list()) do

@@ -204,12 +204,17 @@
 ---@field width integer
 ---@field height integer
 
+---@class Naive.SelectAction<T>
+---@field key string Binding in both picker modes.
+---@field desc string Short label shown in the footer.
+---@field run fun(item: T) Handles the selection instead of the default callback.
+
 ---@class Naive.SelectOptions<T>
 ---@field header? string
 ---@field prompt? string
 ---@field placeholder? string
 ---@field action? string What Enter does.
----@field split? boolean Accept a window split direction with the selection.
+---@field actions? Naive.SelectAction<T>[] Additional choices in footer order.
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
@@ -330,8 +335,8 @@ function ui.cursor() end
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
 ---@param opts? Naive.SelectOptions<T>
----@param choose? fun(item: T?, direction?: Naive.Split)
----@return T?, Naive.Split?
+---@param choose? fun(item: T?)
+---@return T?
 function ui.select(items, opts, choose) end
 
 ---@class Naive.TranscriptItem
