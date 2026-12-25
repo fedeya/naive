@@ -844,7 +844,30 @@ metrics:send("deploys:1|c", { port = 8125 })
 
 **Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP or UDP port, and a web page can reach a TCP port through your browser. A datagram can also lie about who sent it. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
 
-Sockets carry plain bytes, without TLS. For HTTP and HTTPS, run `curl` with `naive.system`. Pass secrets through `stdin` with `--config -`, because other users can see arguments.
+Sockets carry plain bytes, without TLS. Use `naive.net.request` for HTTP and HTTPS.
+
+### Send HTTP requests
+
+`naive.net.request(url, opts, done)` sends one request. Without `done`, the action waits for the response while Naive keeps running.
+
+```lua
+naive.keymap.set("n", "<leader>z", function()
+  local response = naive.net.request("https://api.github.com/zen", { timeout = 5000 })
+  if response.error then return naive.notify(response.error) end
+  naive.notify(response.status == 200 and response.body or "GitHub answered " .. response.status)
+end, { desc = "Show a line of GitHub wisdom" })
+```
+
+- `opts` accepts `method`, `headers`, `body`, `timeout`, `max_bytes` and `redirect`. The method defaults to `POST` with a body and to `GET` without one. Encode JSON with `naive.json.encode` and set its `content-type`.
+- The response has `status`, `headers` with lowercase names, `body` and the final `url`. Any status is a response, including 404 and 500. `error` is set only if the request failed, and then `body` is empty.
+- With `done`, the call returns at once. `request:cancel()` stops it, and `done` still runs with an error. A task that is cancelled while it waits also stops its request.
+- A request fails after 30 seconds or if the body passes 16 MiB. Change this with `timeout` in milliseconds and `max_bytes`.
+- Set `on_data(data, response)` to receive the body as it arrives, for example from a server that streams events. The bytes are split anywhere. `timeout` then covers only the wait for the response to start, and `max_bytes` does not apply.
+- Requests follow the system's proxy and trust its certificates. They use HTTP/1.1, keep no cookies and do not decompress bodies. The `user-agent` is `naive/<version>` unless you set one.
+- A detached workspace waits for a pending request, except for streams. Set `keep_alive` to change either. A restart cancels requests. [Previews](preview.md) answer them with an error.
+- [Agent tools](agent-tools.md#register-a-tool) must schedule a request with `naive.defer(0, callback)`.
+
+**Protect credentials.** Naive follows up to 10 redirects and refuses one from HTTPS to HTTP. On a redirect to another host it drops standard headers such as `Authorization` and `Cookie`, but keeps custom ones such as `X-Api-Key`. Set `redirect = false` when you send a secret in a custom header, or to check each address yourself. Error text never includes the address.
 
 ## Text panels available today
 
