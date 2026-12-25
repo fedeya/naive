@@ -66,7 +66,7 @@ for _, keys in ipairs({ "<prefix>x", "<Esc><leader>x", "<Esc>:interrupt<CR>" }) 
   ]])
 end
 stop:feed(":interrupt<CR>")
-assert(stop:inspect().notice == "No interruptible turn in the current session")
+assert(stop:screen():find("No interruptible turn in the current session", 1, true))
 
 -- Wait for a synthetic checkout with a submitted prompt and a separate draft.
 local pending = naive.headless.new({ width = 60, height = 14 })
