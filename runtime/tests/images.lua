@@ -46,7 +46,13 @@ local function assert_centered(width, height)
   assert(math.abs(top - (height - 1 - bottom)) <= 1)
 end
 assert_centered(130, 80)
+-- A click can start a drag, so it leaves the viewer open.
 click("▀")
+assert(app:screen():find("Esc close"))
+-- There is no scale to change without pixels.
+app:feed("+")
+assert(not app:screen():find("%%") and not app:screen():find("zoom"), app:screen())
+app:feed("<Esc>")
 assert(app:screen() == screen)
 app:resize(50, 24)
 assert(app:screen():find("▀"))
@@ -86,3 +92,44 @@ app:feed("l")
 assert(app:screen():find("Image 2/2"), app:screen())
 app:feed("<Esc>")
 assert(app:screen():find("Ready"))
+
+-- A terminal with graphics reports its cells, so the viewer knows the scale.
+local zoom = naive.headless.new({ width = 82, height = 32, cell = { 8, 16 } })
+zoom:open("/work/example")
+for _, name in ipairs({ "first", "second" }) do
+  zoom:submit("Review")
+  zoom:notify("image", {
+    session = 1, name = name .. ".png",
+    base64 = name == "first"
+      and "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="
+      or "R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=",
+  })
+  zoom:notify("reply", { session = 1, text = "Done" })
+end
+zoom:feed(":images<CR>")
+local function status(text)
+  assert(zoom:screen():find(text, 1, true), zoom:screen())
+end
+-- A small image keeps its size, and nothing overflows until it is much larger.
+status("1×1 · 100%")
+zoom:feed("-")
+status("1×1 · 100%")
+zoom:feed("+")
+status("1×1 · 150%")
+zoom:feed("2")
+status("1×1 · 200%")
+zoom:feed("=")
+status("1×1 · 300%")
+zoom:feed("h")
+status("Image 1/2")
+status("1×2 · 100%")
+zoom:scroll(40, 15, "up")
+status("1×2 · 110%")
+zoom:scroll(40, 15, "down")
+zoom:scroll(40, 15, "down")
+status("1×2 · 100%")
+zoom:resize(40, 20)
+status("browse   Esc close")
+assert(not zoom:screen():find("zoom"), zoom:screen())
+zoom:feed("q")
+status("Done")

@@ -198,7 +198,15 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 ## Image previews
 
-Click a preview to see it fit the entire terminal. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc`, `q` or click the image to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
+Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
+
+On terminals with native graphics, the viewer loads the pixels of the original file. A large image starts scaled down to fit and a small one at its actual size. The title shows the scale, where 100% maps each image pixel to a pixel of the terminal.
+
+- Scroll to zoom toward the pointer, up to 800%. `+` and `-` step through fixed scales.
+- `0` fits the image, `1` shows 100% and `2` shows 200%.
+- When the image is larger than the view, drag it or use `h`, `j`, `k`, `l` or the arrows to move. Press `0` to browse again.
+
+Set `require("naive.images").presets` to a list of ascending scales or `wheel` to the factor of one scroll step to change them.
 
 When an assistant finishes a reply, Naive displays local images below their Markdown references. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. Relative paths start in the session directory. Previews can read images anywhere the backend has access, including absolute paths such as `/tmp/screenshot.png` and `file://` links. References in code and remote URLs stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four previews per reply, including videos.
 
@@ -206,7 +214,7 @@ For local MP4, M4V, MOV, MKV and WebM links such as `[Demo](demo.mp4)`, Naive sh
 
 When Codex opens an image, a thumbnail appears under the tool header until the next item arrives or the turn ends. Claude Code, OpenCode and Codex MCP calls use the same behavior for the first decodable image in a result. Click the header to keep the thumbnail and the path or tool output open, or to reopen them in history. Click the thumbnail to see the image full screen.
 
-On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
+On Kitty and Ghostty, Naive sends a PNG up to 1440 × 1080 for each preview to the terminal using the [Kitty graphics protocol](terminal.md#images-and-the-kitty-graphics-protocol). Other terminals show a preview with two color samples per cell. Use `NAIVE_GRAPHICS=text naive` to force the fallback or `NAIVE_GRAPHICS=kitty naive` to opt in on another compatible terminal.
 
 Codex reports a path for `imageView`. Reloading history resolves paths again and shows the files as they exist now. Missing files, unsupported formats and oversized images keep their text fallback. The backend decodes PNG, JPEG, GIF and WebP as still images, with limits of 16 MiB of input, 8192 pixels per side and a 64 MiB decoder allocation budget.
 

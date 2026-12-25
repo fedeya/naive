@@ -9,7 +9,7 @@ use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
-    App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
+    App, Binding, Command, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
     ProcessSpec, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
     TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction, project_name,
@@ -75,6 +75,8 @@ pub struct Runtime {
     callbacks: HashMap<usize, Function>,
     next_callback: usize,
     pub(crate) float: Option<FloatSpec>,
+    /// Pixels per cell of the terminal in use.
+    pub(crate) cell: Option<(u16, u16)>,
     discovery: Option<Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
@@ -332,6 +334,10 @@ impl Runtime {
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
+        lent.set(
+            "original_image",
+            lua.create_function(naive_backend::original_image)?,
+        )?;
         Resource::initialize(&lua)?;
         let mut next_resource = 0u64;
         lent.set(
@@ -389,6 +395,7 @@ impl Runtime {
             callbacks: HashMap::new(),
             next_callback: 0,
             float: None,
+            cell: None,
             discovery: None,
             processes: HashMap::new(),
             requested: vec![],
@@ -942,13 +949,11 @@ impl Runtime {
             }
             UiEvent::Float(action) => {
                 let mode = app.float().map(|float| float.mode).unwrap_or_default();
-                let handler = self.float.as_ref().and_then(|f| f.handler(&action, mode));
-                match (handler, action) {
-                    (None, _) => Ok(Effect::None),
-                    (Some((callback, _)), FloatAction::Edit { text, .. }) => {
-                        self.call(app, callback, text)
-                    }
-                    (Some((callback, argument)), _) => self.call(app, callback, argument),
+                let float = self.float.as_ref();
+                let handler = float.map(|f| f.handler(&self.lua, &action, mode));
+                match handler.transpose()?.flatten() {
+                    None => Ok(Effect::None),
+                    Some((callback, arguments)) => self.call(app, callback, arguments),
                 }
             }
             UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {

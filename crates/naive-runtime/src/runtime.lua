@@ -95,14 +95,15 @@ function naive.clipboard.write(text)
 end
 
 naive.image = {}
-function naive.image.decode(bytes)
-  local poll = lent.decode_image(bytes)
+local function decoded(poll)
   while true do
     local done, image = poll()
     if done then return image end
     naive.sleep(10)
   end
 end
+function naive.image.decode(bytes) return decoded(lent.decode_image(bytes)) end
+function naive.image.original(thumbnail) return decoded(lent.original_image(thumbnail)) end
 
 naive.fs = {}
 function naive.fs.index(path)

@@ -66,6 +66,7 @@ impl Preview {
                 1,
                 View {
                     size,
+                    cell: opts.get::<Option<[u16; 2]>>("cell")?.map(Into::into),
                     directory: opts.get("cwd")?,
                     notice: None,
                     clipboard: copy,
