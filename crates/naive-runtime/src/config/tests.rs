@@ -235,10 +235,11 @@ fn evaluated_lua_can_install_and_remove_insert_callbacks() {
 fn failed_actions_and_invalid_batches_preserve_live_bindings() {
     let config = parse(
         r#"
+        naive.keymap.set("n", "q", "quit")
         naive.keymap.set("n", "P", function()
           naive.keymap.del("n", "q")
           naive.keymap.set("n", "P", function() end)
-          naive.keymap.set("n", "<C-c>", "quit")
+          naive.keymap.set("n", "<C-i>", "quit")
         end)
         naive.keymap.set("n", "Y", function()
           naive.keymap.del("n", "q")

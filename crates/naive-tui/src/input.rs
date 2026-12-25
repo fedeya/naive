@@ -279,10 +279,6 @@ fn key_command(
 ) -> Option<Command> {
     use KeyCode::*;
     let binding = |action| binding_command(app, hits, action);
-    if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-        pending.clear();
-        return Some(Command::Quit);
-    }
     if let Char(ch) = key.code
         && key.modifiers == KeyModifiers::CONTROL
         && app.mode() == Mode::Insert

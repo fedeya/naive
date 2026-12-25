@@ -58,7 +58,7 @@ pub fn render(
     );
     if area.width < 24 || area.height < 7 {
         layout.cover(app, None);
-        frame.render_widget("naive · Ctrl-C", area);
+        frame.render_widget("naive · resize", area);
         return hits;
     }
 

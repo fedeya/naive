@@ -93,7 +93,7 @@ Switching views preserves unsaved edits and running processes. Quitting Naive de
 2. The prompt is ready. Ask “Suggest two names for a function that lists projects.” Press `Enter` to send. This starts the local Codex App Server and uses your Codex account.
 3. Press `Esc`, then `Space n`. Choose the same project or another one. Send a second prompt. The sidebar shows both sessions and their activity.
 4. Press `Esc`, then `Space Space` to return. Press `i` and ask “Which name do you prefer?” to continue the first conversation.
-5. Leave an unsent draft. Leave with `q` in normal mode or `Ctrl-C` anywhere. Run `naive` again to check the draft, conversation, and previous session.
+5. Leave an unsent draft. Press `Ctrl-a d` to detach or run `:quit` in normal mode. Run `naive` again to check the draft, conversation, and previous session.
 
 Ask Codex to read a file in your project. The [transcript](docs/transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
 
@@ -138,7 +138,7 @@ Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners
 
 `Space` is the default `<leader>`. In normal mode, press it and pause for 300 ms to see the available next keys. Press `w` to narrow the list to windows, then `v` to split right. Fast sequences run immediately. `Esc` cancels a partial sequence without moving focus. The [Lua key preview](docs/ui.md#key-preview) works with any prefix, including `[` and `]`.
 
-**Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. The bundled shortcuts use the same suffixes after `<prefix>` and `<leader>`. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
+**Use `<prefix>` (default `Ctrl-a`) from any mode**, including a prompt, picker, shell or Neovim. Most shortcuts share a suffix. `Ctrl-a d` detaches this terminal while `Space d` settles a session. Try `Ctrl-a s` to find a session, `Ctrl-a Space` to switch back or `Ctrl-a w z` to zoom a split. Pause for the same key preview. `Esc` cancels the sequence and `Ctrl-a Ctrl-a` sends one literal `Ctrl-a` to the focused program.
 
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
@@ -175,6 +175,7 @@ You can also ask an agent to [delegate tasks to other agents and models](docs/ag
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
 | `gg` | Jump to the first transcript block or the first list item. |
 | `G` or `End` | Follow new output in the transcript or jump to the last list item. |
+| `Ctrl-C` | Cancel editing, a selection or a partial shortcut first. In normal mode, interrupt the active turn. An embedded terminal receives the chord directly. |
 | `Ctrl-a x`, `<leader>x`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `n` | Decline the first pending request. |
@@ -206,7 +207,8 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>wx` | Swap the focused window with its sibling. |
 | `<leader>w+` / `<leader>w-` | Grow or shrink the focused window along its nearest split. |
 | `<leader>wz` | Zoom the focused window inside its group or restore the split tree. |
-| `<leader>wc` | Close the focused split. The last window stays open. |
+| `<prefix>d`, `:quit`, `:qa` | [Detach this terminal](docs/server.md). In standalone mode these exit Naive. |
+| `<leader>wc`, `:q`, `:close` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
 | `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
 | `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](docs/ui.md#conversation-objects) and the [clipboard](docs/ui.md#copy-text). |
@@ -479,7 +481,7 @@ naive.commands.add("dev", dev, { desc = "Try this worktree" })
 naive.keymap.set("n", "<leader>d", dev)
 ```
 
-After a change, quit the inner Naive with `q` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.
+After a change, quit the inner Naive with `:quit` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.
 
 ### How the monorepo grows
 

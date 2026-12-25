@@ -142,7 +142,7 @@ Use `<prefix>` in a split or full-screen terminal to run a [global shortcut](../
 
 The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix, `F12` and the two-key return sequence. In a full-screen overlay, click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history and dragging [copies text](ui.md#copy-text). The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
 
-Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [detaches this window](server.md) and leaves every process running. Run `naive` again to return to it. `naive stop` refuses to end live terminals unless you add `--force`. **Save files first.** With `naive --standalone`, terminals end with the window, after a second quit within three seconds. SQLite holds agent workspace data only.
+Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [detaches this window](server.md) and leaves every process running. Run `naive` again to return to it. `naive stop` refuses to end live terminals unless you add `--force`. **Save files first.** With `naive --standalone`, there is no server to detach from. With live terminals, repeat `:quit`, `:qa` or `<prefix>d` within three seconds to confirm exit and stop them. SQLite holds agent workspace data only.
 
 ## How the terminal works today
 

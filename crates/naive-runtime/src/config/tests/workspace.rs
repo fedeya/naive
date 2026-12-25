@@ -1383,8 +1383,9 @@ fn passive_views_fit_the_screen_without_opening_an_editor() {
 
 #[test]
 fn list_keys_are_local_and_can_move_the_cursor_by_id() {
-    let mut runtime = parse(
+    let config = parse(
         r#"
+        naive.keymap.set("n", "q", "quit")
         local ui = naive.ui
         ui.root(function(ctx)
           return ui.row { ui.surface(ctx.surfaces.transcript), ui.list {
@@ -1400,9 +1401,10 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
         end)
     "#,
     )
-    .unwrap()
-    .runtime;
+    .unwrap();
+    let mut runtime = config.runtime;
     let mut app = App::default();
+    app.keymap = config.keymap;
     app.open("/a".into());
     let panes = runtime.compose(&mut app, 100, 16);
     let (chat, panel) = (panes[0].id, panes[1].id);

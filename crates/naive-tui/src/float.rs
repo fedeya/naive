@@ -296,7 +296,7 @@ pub fn event(
             }
         }
         if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
-            return Reply::Command(Command::Quit);
+            return act(FloatAction::Close);
         }
     }
     if field && let Some(edit) = editors.float_keys(float, map).field(float, event) {
