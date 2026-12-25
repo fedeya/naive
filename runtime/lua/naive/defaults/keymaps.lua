@@ -27,6 +27,9 @@ shared("gd", windows.diff_right)
 shared("ay", naive.requests.approve, { desc = "Approve request" })
 shared("an", naive.requests.decline, { desc = "Decline request" })
 map("n", "n", naive.requests.decline)
+-- Prefer the global shortcut in the activity footer while typing.
+map("n", "<leader>x", sessions.interrupt)
+map("n", "<prefix>x", sessions.interrupt)
 shared("r", pickers.requests)
 shared("u", require("naive.links").pick)
 

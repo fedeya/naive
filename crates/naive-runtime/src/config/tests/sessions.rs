@@ -694,6 +694,36 @@ fn command_line(rt: &mut Runtime, app: &mut App, name: &str) -> Effect {
 }
 
 #[test]
+fn interrupt_command_observes_the_current_run_and_provider_capabilities() {
+    let (mut rt, mut app, _) = restored(1);
+    let Effect::Agent(Action::Submit(task)) = composer(&mut rt, &mut app, "keep working") else {
+        panic!()
+    };
+    let provider = app.backend(task.run.session).to_owned();
+    for interrupt in [false, true] {
+        rt.update(
+            &mut app,
+            Msg::BackendCapabilities(
+                provider.clone(),
+                naive_client::Capabilities {
+                    interrupt,
+                    history: true,
+                    title_job: false,
+                    steer: false,
+                    respond: false,
+                },
+            ),
+        );
+        let effect = command_line(&mut rt, &mut app, "interrupt");
+        if interrupt {
+            assert_eq!(effect, Effect::Agent(Action::Interrupt(task.run)));
+        } else {
+            assert_eq!(effect, Effect::None);
+        }
+    }
+}
+
+#[test]
 fn side_question_uses_a_fresh_conversation_without_steering_the_parent() {
     let (mut rt, mut app, _) = restored(1);
     let parent = app.current().unwrap().id;

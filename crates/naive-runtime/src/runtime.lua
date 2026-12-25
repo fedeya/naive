@@ -4,6 +4,7 @@
 ---@field hints table<Naive.Mapping, string>
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
+---@field interrupt_index? integer
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field sessions? fun(writable: boolean): Naive.Session[]
@@ -236,6 +237,12 @@ function naive.after_action(callback)
 end
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
+
+function naive.sessions.interrupt()
+  if not lent.interrupt_index then return false end
+  request("interrupt", { id = lent.session, index = lent.interrupt_index })
+  return true
+end
 
 local hooks = {}
 local function hook(name)

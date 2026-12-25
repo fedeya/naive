@@ -149,6 +149,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
 | `gg` | Jump to the first block in the transcript. |
 | `G` or `End` | In the transcript, follow new output again. |
+| `Ctrl-a x`, `<leader>x`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `n` | Decline the first pending request. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |

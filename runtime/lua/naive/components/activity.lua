@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
 local width = naive.str.width
+local interrupt = require("naive.sessions").interrupt
 
 ---@param line Naive.Line
 local function spans(line)
@@ -12,7 +13,9 @@ end
 ---@param ctx Naive.TranscriptFooterContext
 local function interrupt_label(ctx)
   local label = ctx.width < 40 and "stop" or "interrupt"
-  local hint = naive.keymap.hint("turn.interrupt")
+  local hint = naive.keymap.hint(interrupt)
+  if hint and hint:match("^Ctrl%-%a ") and ctx.width >= 40 then return hint .. " " .. label end
+  hint = naive.keymap.hint("turn.interrupt")
   if ctx.vim or not hint then return label end
   if ctx.mode ~= "normal" then hint = "Esc " .. hint end
   return hint .. " " .. label

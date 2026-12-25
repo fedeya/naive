@@ -66,7 +66,7 @@ t.describe("Activity footer", function()
     t.eq(2, #rows)
     t.eq("", rows[1])
     t.eq("Sending…", rows[2][4].text)
-    t.eq("interrupt", rows[2][#rows[2]].text)
+    t.eq("Ctrl-a x interrupt", rows[2][#rows[2]].text)
     assert(rows[2][#rows[2]].on_click == ctx.interrupt)
     t.eq(90, delay)
     ctx.height = 2

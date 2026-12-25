@@ -1544,7 +1544,7 @@ pub(super) mod tests {
             match width {
                 110 => assert!(text.contains("+ Windows") && text.contains("Switch project")),
                 54 => assert!(
-                    text.contains("+ Windows") && text.contains("… o p r s t u z"),
+                    text.contains("+ Windows") && text.contains("… o p r s t u x z"),
                     "{text}"
                 ),
                 _ => assert!(
