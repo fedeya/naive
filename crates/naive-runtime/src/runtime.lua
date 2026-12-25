@@ -237,7 +237,7 @@ end
 
 ---@param resource Naive.TerminalResource
 function naive.terminals.title(resource)
-  return assert(lent.title, "call from a text renderer")(resource)
+  return lent.title and lent.title(resource)
 end
 
 ---@param opts? Naive.TerminalOptions

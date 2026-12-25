@@ -1402,3 +1402,129 @@ browser:lua([[
   w.open(common, { reuse = true })
 ]])
 browser:lua("assert(w.current().id ~= left.id and w.current().resource == common)")
+
+-- A single renderer decorates every resource and addresses its local keys.
+local decorated = naive.headless.new({ width = 148, height = 30 })
+decorated:open("/work/resources")
+decorated:lua([[
+  local ui = naive.ui
+  W, R = naive.windows, naive.resources
+  local session = naive.sessions.list()[1]
+  chat, draft = session.conversation, session.draft_resource
+  assert(chat.uri == "conversation://" .. session.uuid and chat.id ~= draft.id)
+  assert(rawequal(chat, R.get_or_create { uri = chat.uri }))
+  assert(R.get_or_create { uri = draft.uri } == draft)
+  assert(R.visible(chat) and R.visible(draft) and next(R.states(draft)))
+  seen = {}
+  function watch(resource)
+    seen[resource] = {}
+    for _, name in ipairs({ "visible", "hidden", "dispose" }) do
+      resource:on(name, function(event)
+        table.insert(seen[event.resource], name)
+      end)
+    end
+  end
+  watch(chat)
+  watch(draft)
+  ui.root(function(ctx)
+    return ui.windows {
+      key = "transcript", resource = ctx.session.conversation,
+      render = function(win)
+        win.state.draws = (win.state.draws or 0) + 1
+        local title = win.resource.kind .. " / " .. R.title(win.resource)
+        return ui.column {
+          ui.text({ title }, { key = "heading", height = 1 }),
+          win:view(),
+        }
+      end,
+    }
+  end)
+]])
+decorated:feed("<prefix>%")
+decorated:wait(25)
+decorated:lua([[
+  term = naive.terminals.list()[1].resource
+  assert(R.visible(term) and not R.visible(draft) and seen[draft][1] == "hidden")
+  assert(rawequal(term, R.get_or_create { uri = term.uri }))
+  watch(term)
+  report = R.get_or_create {
+    uri = "checks://project", title = "Checks",
+    render = function(win)
+      local buf = naive.ui.buffer()
+      buf:line("All tests passed")
+      return buf:view { key = "body" }
+    end,
+  }
+  watch(report)
+  W.open(report, { state = { marker = true } })
+]])
+decorated:wait(25)
+for _, label in ipairs({ "conversation / Agent", "terminal / shell", "checks / Checks", "All tests passed" }) do
+  assert(decorated:screen():find(label, 1, true), decorated:screen())
+end
+decorated:lua([[
+  assert(#W.list() == 3 and W.current().state.marker)
+  for _, resource in ipairs({ chat, term, report }) do
+    local win = W.find { uri = resource.uri }
+    assert(rawequal(win.resource, resource) and win.state.draws >= 1)
+    assert(R.visible(resource) and R.states(resource)[win.id] == win.state)
+  end
+  W.zoom()
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(not R.visible(chat) and not R.visible(term) and R.visible(report))
+  assert(seen[chat][1] == "hidden" and seen[term][1] == "hidden")
+  assert(next(R.states(chat)) and next(R.states(term)))
+  W.zoom()
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(seen[chat][2] == "visible" and seen[term][2] == "visible")
+  W.close(W.find { resource = term }.id)
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(not next(R.states(term)) and not R.visible(term))
+  assert(table.concat(seen[term], ",") == "hidden,visible,hidden")
+  W.open(term, { split = "down", state = { resumed = true } })
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(W.current().state.resumed and R.visible(term) and seen[term][4] == "visible")
+  W.close(W.find { resource = report }.id)
+]])
+decorated:wait(25)
+decorated:lua('assert(table.concat(seen[report], ",") == "visible,hidden,dispose")')
+
+-- A plugin resource can also be the root of a keyed layout.
+local root_view = naive.headless.new({ width = 80, height = 20 })
+root_view:open("/work/layout")
+root_view:lua([[
+  local ui = naive.ui
+  resource = naive.resources.create {
+    title = "Outline",
+    render = function(win)
+      local buf = ui.buffer()
+      buf:line("Root view")
+      return buf:view { key = "outline" }
+    end,
+  }
+  assert(naive.resources.get_or_create { uri = resource.uri } == resource)
+  ui.root(function(ctx)
+    return ui.windows {
+      key = "outline", resource = resource,
+      render = function(win)
+        return ui.column {
+          win:view(),
+          ui.input { key = "draft", buffer = ctx.session.draft_resource, height = 3, on_submit = function() end },
+        }
+      end,
+    }
+  end)
+]])
+assert(root_view:screen():find("Root view"), root_view:screen())
+root_view:lua([[
+  assert(naive.windows.current().resource == resource and naive.resources.visible(resource))
+  assert(naive.resources.visible(naive.sessions.list()[1].draft_resource))
+]])

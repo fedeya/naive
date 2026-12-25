@@ -64,19 +64,19 @@ ui.frame = constructor("frame")
 ui.field = constructor("field")
 ui.image = constructor("image")
 
-local function view(win)
-  return ui.surface(win.id)
+local function default_view(win)
+  return win:view()
 end
 
----@param render Naive.WindowRenderer
+---@param render? Naive.WindowRenderer
 ---@param visible Naive.WindowLeaf[]
 function ui._render_windows(render, visible)
-  for _, win in ipairs(visible) do win.view = view end
+  render = render or default_view
+  for _, win in ipairs(visible) do naive.resources._prepare(win) end
   local nodes = {}
   for i, win in ipairs(visible) do
-    if win.resource.plugin then nodes[i] = naive.resources._render(win)
-    elseif render then nodes[i] = render(win, visible)
-    else nodes[i] = win:view() end
+    nodes[i] = render(win, visible)
+    assert(not win.view, "a split layout must include win:view()")
   end
   return nodes
 end

@@ -142,6 +142,7 @@
 ---@class Naive.ActiveSession: Naive.Session
 ---@field options Naive.SessionOption[] Empty until the backend connects.
 ---@field conversation Naive.Conversation
+---@field draft_resource Naive.Draft
 ---@field requests Naive.Request[]
 
 ---@class Naive.CreateSession
@@ -185,13 +186,21 @@
 ---@field options fun(): Naive.SessionOption[] Options of the active session.
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
----Opaque handles. Pass them back to the host unchanged.
----@alias Naive.WindowResource Naive.Conversation|Naive.TerminalResource|Naive.PluginResource
----@class Naive.Conversation
+---Stable handles shared by the session, window, provider and event APIs.
+---@alias Naive.ResourceEventName "visible"|"hidden"|"dispose"
+---@alias Naive.ResourceListener fun(event: {resource: Naive.Resource})
+---@class Naive.Resource
+---@field id string Opaque client-local identity.
+---@field uri string
+---@field kind string URI scheme.
+---@field on fun(self: Naive.Resource, event: Naive.ResourceEventName, callback: Naive.ResourceListener, opts?: Naive.ListenerOptions): fun()
+
+---@class Naive.WindowResource: Naive.Resource
+---@class Naive.Conversation: Naive.WindowResource
 ---@field kind "conversation"
----@class Naive.Draft
+---@class Naive.Draft: Naive.Resource
 ---@field kind "draft"
----@class Naive.TerminalResource
+---@class Naive.TerminalResource: Naive.WindowResource
 ---@field kind "terminal"
 ---@class Naive.RequestHandle
 
@@ -250,26 +259,10 @@
 ---@field list fun(): Naive.Terminal[]
 ---@field open fun(opts?: Naive.TerminalOptions)
 
----@alias Naive.ResourceEventName "visible"|"hidden"|"dispose"
----@alias Naive.ResourceListener fun(event: {resource: Naive.PluginResource})
----@class Naive.PluginResource
----@field kind "plugin"
----@field on fun(self: Naive.PluginResource, event: Naive.ResourceEventName, callback: Naive.ResourceListener, opts?: Naive.ListenerOptions): fun()
----@field plugin integer Client-local resource identity.
-
----@class Naive.PluginWindow
----@field id integer Stable until the window closes.
----@field resource Naive.PluginResource
----@field focused boolean
----@field width integer
----@field height integer
----@field state table Independent for each window.
----@field key fun(self: Naive.PluginWindow, name: string): string Qualify a local widget key.
-
 ---@class Naive.ResourceSpec
 ---@field title? string
----@field render fun(win: Naive.PluginWindow): Naive.Node
----@field setup? fun(resource: Naive.PluginResource)
+---@field render fun(win: Naive.ResourceView): Naive.Node
+---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
 ---@class Naive.OpenWindow
@@ -278,10 +271,12 @@
 ---@field replace? integer ID of a visible window.
 ---@field reuse? boolean Reveal an existing view before attempting placement.
 ---@field collapse_below? integer
----@field state? table Initial state for a new plugin view.
+---@field state? table Initial state for a new window.
 
 ---@class Naive.ResourceProvider
----@field open fun(uri: string): Naive.ResourceSpec
+---@field open fun(uri: string): Naive.ResourceSpec|Naive.Resource|nil
+---@field render? fun(win: Naive.ResourceView): Naive.Node
+---@field title? string|fun(resource: Naive.Resource): string
 ---@field save? fun(state: table): any Return a small non-secret JSON value, or nil to skip.
 ---@field restore? fun(uri: string, saved: any): Naive.OpenWindow? Return nil to skip.
 
@@ -289,18 +284,18 @@
 ---@field uri string
 ---@field scope? "session"|"client"
 ---@field title? string
----@field render? fun(win: Naive.PluginWindow): Naive.Node Omit to use the registered provider.
----@field setup? fun(resource: Naive.PluginResource)
+---@field render? fun(win: Naive.ResourceView): Naive.Node Omit to use the registered provider.
+---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table)
 
 ---@class Naive.Resources
----@field get_or_create fun(spec: Naive.NamedResource): Naive.PluginResource
+---@field get_or_create fun(spec: Naive.NamedResource): Naive.Resource
 ---@field register fun(scheme: string, provider: Naive.ResourceProvider): fun()
----@field states fun(resource: Naive.PluginResource): table<integer, table> Window ID to live state.
----@field visible fun(resource: Naive.PluginResource): boolean
----@field on fun(resource: Naive.PluginResource, event: Naive.ResourceEventName, callback: Naive.ResourceListener, opts?: Naive.ListenerOptions): fun()
----@field create fun(spec: Naive.ResourceSpec): Naive.PluginResource
----@field title fun(resource: Naive.WindowResource): string?
+---@field states fun(resource: Naive.Resource): table<integer, table> Window ID to live state.
+---@field visible fun(resource: Naive.Resource): boolean
+---@field on fun(resource: Naive.Resource, event: Naive.ResourceEventName, callback: Naive.ResourceListener, opts?: Naive.ListenerOptions): fun()
+---@field create fun(spec: Naive.ResourceSpec): Naive.WindowResource
+---@field title fun(resource: Naive.Resource): string?
 
 ---@class Naive.Window
 ---@field id integer
@@ -309,8 +304,8 @@
 ---@field visible boolean
 ---@field group string
 ---@field independent boolean Whether the group has its own tab in the default layout.
----@field uri? string
----@field state? table Plugin state for this window.
+---@field uri string
+---@field state table Local state for this window.
 ---@field following? boolean
 ---@field zoomed boolean
 ---@field cursor? integer

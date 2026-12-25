@@ -5,17 +5,35 @@ return function(lent, request)
   local events = require("naive.events")
   local specs = setmetatable({}, { __mode = "k" })
   local named = setmetatable({}, { __mode = "v" })
+  local anonymous = setmetatable({}, { __mode = "v" })
   local mounted, views, providers = {}, {}, {}
 
-  local function handle(resource)
-    return mounted[resource.plugin] or resource
+  local function bind(resource, spec, provider, session, key)
+    local entry = {
+      spec = spec, provider = provider, uri = resource.uri, session = session, key = key,
+      events = events.local_events(), states = {}, visible = false,
+    }
+    specs[resource] = entry
+    if spec.setup then spec.setup(resource) end
+    return entry
+  end
+
+  -- Handles first seen in a session or terminal snapshot already have an
+  -- owner. Their provider supplies the same view contract as a Lua factory.
+  local function entry_for(resource)
+    local entry = specs[resource]
+    if entry then return entry end
+    local provider = assert(providers[resource.kind], "unknown resource")
+    entry = bind(resource, provider, provider)
+    mounted[resource] = entry
+    return entry
   end
 
   function M.create(spec)
     assert(type(spec.render) == "function", "expected render(win)")
     local resource = lent.new_resource()
-    specs[resource] = { spec = spec, events = events.local_events(), states = {} }
-    if spec.setup then spec.setup(resource) end
+    anonymous[resource.uri] = resource
+    bind(resource, spec)
     return resource
   end
 
@@ -34,50 +52,54 @@ return function(lent, request)
 
   function M.get_or_create(opts)
     local uri, scope = opts.uri, opts.scope or "session"
-    assert(type(uri) == "string" and uri ~= "", "expected a resource URI")
+    assert(type(uri) == "string" and uri:match("^[%a][%w+.-]*:.+"), "expected a resource URI")
     assert(scope == "session" or scope == "client", "expected session or client scope")
     local session = scope == "session" and windows.session() or nil
     local key = (session or "client") .. ":" .. uri
     if named[key] then return named[key] end
-    local provider = not opts.render and assert(provider_for(uri), "unknown resource scheme")
-    local spec = provider and assert(provider.open(uri), "provider did not return a resource spec") or opts
-    local resource = M.create(spec)
-    local entry = specs[resource]
-    entry.uri, entry.session, entry.key, entry.provider = uri, session, key, provider
+    local provider = provider_for(uri)
+    assert(not (opts.render and provider), "registered scheme owns this URI")
+    local spec = opts
+    if not opts.render then
+      assert(provider, "unknown resource scheme")
+      spec = assert(provider.open(uri), "resource unavailable")
+      if type(spec) == "userdata" then
+        assert(spec.uri == uri, "provider returned a different resource")
+        return spec
+      end
+    end
+    assert(type(spec.render) == "function", "expected render(win)")
+    local resource = lent.new_resource(uri)
+    bind(resource, spec, provider, session, key)
     named[key] = resource
     return resource
   end
 
   function M.on(resource, name, callback, opts)
     assert(name == "visible" or name == "hidden" or name == "dispose", "unknown resource event")
-    return assert(specs[handle(resource)], "expected a plugin resource").events.on(name, callback, opts)
+    return entry_for(resource).events.on(name, callback, opts)
   end
 
   function M.title(resource)
-    if resource.kind == "conversation" then return "Agent" end
-    local entry = specs[handle(resource)]
-    return entry and (entry.spec.title or "Plugin")
+    local title = entry_for(resource).spec.title
+    if type(title) == "function" then return title(resource) end
+    return title or "Plugin"
   end
 
   function M.states(resource)
     local states = {}
-    for id, state in pairs(assert(specs[handle(resource)], "expected a plugin resource").states) do
-      states[id] = state
-    end
+    for id, state in pairs(entry_for(resource).states) do states[id] = state end
     return states
   end
 
   function M.visible(resource)
-    local entry = specs[handle(resource)]
-    return entry ~= nil and entry.visible == true
+    return entry_for(resource).visible
   end
 
   local function snapshot(win)
     local view = views[win.id]
-    if view then
-      win.resource, win.state = view.resource, view.state
-      win.uri = specs[view.resource].uri
-    end
+    win.uri = win.resource.uri
+    win.state = view and view.state
     return win
   end
 
@@ -130,23 +152,35 @@ return function(lent, request)
     request { action = "close_window", id = id }
   end
 
+  local function detach(id, view)
+    local entry = specs[view.resource]
+    views[id], entry.states[id] = nil, nil
+    local close = entry.spec.on_close
+    if close then naive.defer(0, function() close(id, view.state) end, true) end
+  end
+
   local function attach(id, resource, state)
-    mounted[resource.plugin] = resource
-    views[id] = { resource = resource, state = state }
-    specs[resource].states[id] = state
+    local view = views[id]
+    if view and view.resource == resource then return view end
+    if view then detach(id, view) end
+    local entry = entry_for(resource)
+    view = { resource = resource, state = state or {} }
+    mounted[resource], views[id], entry.states[id] = entry, view, view.state
+    return view
+  end
+
+  function ui._check_window(resource, session)
+    local entry = entry_for(resource)
+    assert(not entry.disposed, "resource disposed")
+    assert(not entry.session or entry.session == session, "resource belongs to another session")
   end
 
   function windows.open(resource, opts)
     opts = opts or {}
-    resource = handle(resource)
     assert(not (opts.tab and (opts.split or opts.replace)), "choose a tab, a split or a replacement")
     assert(not opts.split or opts.split == "right" or opts.split == "down", "expected right or down")
     assert(not opts.state or type(opts.state) == "table", "expected initial window state")
-    local entry = specs[resource]
-    if resource.plugin then
-      assert(entry and not entry.disposed, "invalid plugin resource")
-      assert(not entry.session or entry.session == windows.session(), "resource belongs to another session")
-    end
+    ui._check_window(resource, windows.session())
     if opts.reuse then
       local win = windows.find { resource = resource }
       if win then return windows.focus(win.id) end
@@ -154,7 +188,7 @@ return function(lent, request)
     request {
       action = "open_resource", resource = resource, tab = opts.tab, right = opts.split ~= "down",
       collapse_below = opts.collapse_below or 0, replace = opts.replace,
-      mounted = entry and function(id) attach(id, resource, opts.state or {}) end,
+      mounted = function(id) attach(id, resource, opts.state) end,
     }
   end
 
@@ -167,33 +201,32 @@ return function(lent, request)
   local restart = require("naive.resources_restart")(provider_for, specs, views)
   M._pack, M._unpack = restart.pack, restart.unpack
 
-  -- A render may visit the same resource in several splits. Publish a
-  -- transition only after all of them have been composed.
-  function ui._sync_windows(live)
-    for id, token in pairs(live) do
-      if not views[id] then attach(id, mounted[token], {}) end
+  -- Reconcile once after composing the complete frame. Hidden leaves
+  -- retain their state. The first and last visible views drive events.
+  function ui._finish_windows(live, retained, session, draft, fullscreen)
+    if fullscreen then entry_for(fullscreen).drawn = true end
+    if draft and session then
+      live[draft] = session.draft_resource
+      attach(draft, session.draft_resource).drawn = true
     end
+    for id, resource in pairs(live) do attach(id, resource) end
     for id, view in pairs(views) do
-      view.visible = false
-      local entry = specs[view.resource]
-      entry.next_visible = false
       if not live[id] then
-        views[id], entry.states[id] = nil, nil
-        local close = entry.spec.on_close
-        if close then naive.defer(0, function() close(id, view.state) end, true) end
+        detach(id, view)
+      else
+        view.visible, view.drawn = view.drawn == true, nil
+        if view.visible then specs[view.resource].drawn = true end
       end
     end
-  end
-
-  function ui._finish_windows(session)
-    for token, resource in pairs(mounted) do
-      local entry = specs[resource]
-      if entry.next_visible ~= (entry.visible or false) then
-        entry.visible = entry.next_visible
-        entry.events.emit(entry.visible and "visible" or "hidden", { resource = resource })
+    for resource, entry in pairs(mounted) do
+      local visible = entry.drawn == true
+      entry.drawn = nil
+      if visible ~= entry.visible then
+        entry.visible = visible
+        entry.events.emit(visible and "visible" or "hidden", { resource = resource })
       end
-      if not next(entry.states) then
-        mounted[token] = nil
+      if not next(entry.states) and not retained(resource) then
+        mounted[resource] = nil
         if entry.key then
           named[entry.key], entry.disposed = nil, true
         end
@@ -207,13 +240,19 @@ return function(lent, request)
     return "@window:" .. win.id .. ":" .. name
   end
 
-  function M._render(win)
-    local view = views[win.id]
-    local entry = specs[view.resource]
-    view.visible, entry.next_visible = true, true
-    win.resource, win.state, win.key = view.resource, view.state, key
-    return entry.spec.render(win)
+  function M._prepare(win)
+    local view = attach(win.id, win.resource)
+    win.uri, win.state, win.key = win.resource.uri, view.state, key
+    local render = specs[win.resource].spec.render
+    win.view = function()
+      assert(render, "call win:view() once per window")
+      local draw = render
+      view.drawn, win.view, render = true, nil, nil
+      return draw(win)
+    end
   end
 
+  M.register("anonymous", { open = function(uri) return anonymous[uri] end })
+  require("naive.native_resources")(M)
   return M
 end

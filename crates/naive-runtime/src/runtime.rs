@@ -11,7 +11,7 @@ use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
-    ProcessSpec, ResourceId, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
+    ProcessSpec, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
     TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
@@ -331,12 +331,13 @@ impl Runtime {
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
+        Resource::initialize(&lua)?;
         let mut next_resource = 0u64;
         lent.set(
             "new_resource",
-            lua.create_function_mut(move |_, ()| {
+            lua.create_function_mut(move |lua, uri: Option<String>| {
                 next_resource += 1;
-                Ok(Resource(ResourceId::Plugin(next_resource)))
+                Resource::allocate(lua, next_resource, uri)
             })?,
         )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
@@ -1263,7 +1264,7 @@ impl Runtime {
                 let resource = spec
                     .get::<mlua::AnyUserData>("resource")?
                     .borrow::<Resource>()?
-                    .0;
+                    .id;
                 let id = app
                     .open_window(
                         resource,
@@ -1384,7 +1385,7 @@ impl Runtime {
                 ));
             }
             if let Some(handle) = open.get::<Option<mlua::AnyUserData>>("resource")? {
-                let id = handle.borrow::<Resource>()?.0;
+                let id = handle.borrow::<Resource>()?.id;
                 let terminal = app
                     .terminals()
                     .iter()

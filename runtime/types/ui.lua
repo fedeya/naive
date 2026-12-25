@@ -83,13 +83,18 @@
 ---@field key string
 ---@field text string
 
----@class Naive.WindowLeaf
+---@class Naive.ResourceView
 ---@field id integer
 ---@field resource Naive.WindowResource
 ---@field focused boolean
----@field view fun(self: Naive.WindowLeaf): Naive.Node
+---@field state table Per-window Lua state.
+---@field uri string
+---@field key fun(self: Naive.ResourceView, name: string): string Qualify a local widget key.
 ---@field width integer
 ---@field height integer
+
+---@class Naive.WindowLeaf: Naive.ResourceView
+---@field view fun(self: Naive.WindowLeaf): Naive.Node Mount the provider once.
 
 ---@alias Naive.WindowRenderer fun(win: Naive.WindowLeaf, visible: Naive.WindowLeaf[]): Naive.Node
 
@@ -324,7 +329,6 @@
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
----@field terminal_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
 ---@field highlight Naive.Highlights
 ---@field color Naive.Color
 ---@field panel fun(spec: {title: string, text: string}): integer

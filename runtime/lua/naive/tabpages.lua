@@ -92,8 +92,7 @@ function naive.ui.compose(ctx)
   if not key then return naive.ui.root()(ctx) end
   local resource = ctx.windows[key]
   local window = naive.ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) }
-  if resource and resource.kind ~= "terminal" then return naive.ui.window_tab(ctx, window) end
-  return naive.ui.terminal_tab(ctx, window)
+  return naive.ui.window_tab(ctx, window)
 end
 
 -- Reading or cycling tabs during checkout must not pin a workspace tab.

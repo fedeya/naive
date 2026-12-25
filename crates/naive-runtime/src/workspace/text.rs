@@ -26,7 +26,7 @@ impl TextSpec {
             Value::Function(render) => lua.scope(|scope| {
                 let lookup = scope.create_function_mut(|_, handle: AnyUserData| {
                     uses_titles = true;
-                    Ok(title(handle.borrow::<Resource>()?.0))
+                    Ok(title(handle.borrow::<Resource>()?.id))
                 })?;
                 lent.set("title", lookup)?;
                 let result = render.call::<Table>((bounds.width, bounds.height));

@@ -45,6 +45,7 @@ pub fn render(
             crate::terminal::Presentation::Fullscreen,
             palette,
         );
+        layout.cover(app, Some(live.resource));
         hits.absorb(drawn);
         hits.dialog = draw_dialog(frame, app, layout, editors, palette, appearance);
         return hits;
@@ -54,6 +55,7 @@ pub fn render(
         area,
     );
     if area.width < 24 || area.height < 7 {
+        layout.cover(app, None);
         frame.render_widget("naive · Ctrl-C", area);
         return hits;
     }

@@ -612,7 +612,7 @@ require("naive.defaults").setup {
 }
 ```
 
-- `resource` accepts the active session's conversation handle, including before the first prompt. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
+- `resource` accepts a plugin resource, a live terminal or the active session’s conversation, including before the first prompt. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
 - Each `key` names a group within a session. Use a stable key. The client retains hidden groups, their splits and their reading positions until exit. Do not generate fresh keys on every render.
 - `render(win, visible)` builds each split. Omit it to show just the resource.
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
@@ -620,27 +620,29 @@ require("naive.defaults").setup {
 - Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
 - `title` names the window in the status line and split headings. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
-Use `ui.windows` for a group where Lua composes each visible split. This example adds a toolbar to each terminal in a conversation group.
+Use `ui.windows` for a group where Lua composes each visible split. This example puts the same heading above conversations, terminals and plugin views.
 
 ```lua
 local ui = require("naive.ui")
 ui.root(function(ctx)
   if not ctx.session then return ui.text("Open a session") end
-  local conversation = ctx.session.conversation
   return ui.windows {
-    key = "review", resource = conversation,
+    key = "workspace", resource = ctx.session.conversation,
     render = function(win)
-      if win.resource == conversation then return win:view() end
-      local title = win.focused and "Active shell" or "Shell"
-      return ui.column { win:view(), ui.text({ title }, { height = 1 }) }
+      local title = naive.resources.title(win.resource)
+      local label = title .. " / " .. win.resource.kind
+      return ui.column {
+        ui.text({ label }, { key = "heading", height = 1 }),
+        win:view(),
+      }
     end,
   }
 end)
 ```
 
-`render(win, visible)` runs once per visible conversation or terminal window in tree order. Plugin windows use their own renderer. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
+`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
 
-Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Keys must be unique across the workspace. Use `projection` for a custom transcript projection.
+Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and the shared draft key remain workspace-wide. Use `projection` for a custom transcript projection.
 
 Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
 
@@ -660,7 +662,12 @@ Request one window operation per callback. A failed callback discards the staged
 
 ### Opening and finding windows
 
-From an action, `naive.windows.open(resource, opts)` accepts a conversation in the active session, a running terminal or a plugin resource. Use `ui.input` for a draft. Read `resource.kind` to distinguish `"conversation"`, `"terminal"`, `"plugin"` and `"draft"`.
+From an action, `naive.windows.open(resource, opts)` accepts a conversation in the active session, a running terminal or a plugin resource. Use `ui.input` for a draft. Use the same resource handle to inspect identity, look up windows and subscribe to events.
+
+- `resource.id` is an opaque client-local string. Repeated reads of a live resource return the same Lua table key. Use `resource.uri` for lookup and `resource.kind` for its scheme.
+- `naive.resources.get_or_create { uri = resource.uri }` asks the registered provider for that resource in the active session. Pass the original scope for a client-scoped plugin. The [native providers](../runtime/lua/naive/native_resources.lua) resolve `conversation://<session UUID>`, `draft://<session UUID>` and `terminal://<terminal ID>` without creating sessions or starting processes. Terminal IDs are local to the running client. The active session exposes `conversation` and `draft_resource`. A draft is a single bound input.
+- `naive.resources.visible(resource)`, `states(resource)`, `title(resource)` and `resource:on(event, callback)` work with every provider. A draft’s state is keyed by its mounted input ID. A full-screen terminal is visible even when it has no split.
+- During pre-release, replace `resource.plugin` with `resource.id` for identity. Named resources report their URI scheme (for example `github`) as their kind. Handles from `create` use the `anonymous` scheme.
 
 ```lua
 local windows = naive.windows
@@ -710,7 +717,7 @@ naive.keymap.set("n", "<leader>T", function()
 end)
 ```
 
-Keep an anonymous handle from `create` to reopen it later. For a named document, use `get_or_create { uri = "tests://suite", render = render }`. The first call supplies the spec. The default scope is the active session. Choose `scope = "client"` to share a model across sessions. A mounted view pins the resource. After the last view closes, the next lookup creates a fresh named resource.
+Keep an anonymous handle from `create` to reopen it later. For a named document, use `get_or_create { uri = "tests://suite", render = render }`. The first call supplies the spec. The default scope is the active session. Choose `scope = "client"` to share a model across sessions. A mounted view pins the resource. After the last view of a Lua document closes, the next lookup creates a fresh named resource. Registered schemes own their URIs. Omit the inline renderer when using a registered scheme.
 
 The renderer receives the window’s `id`, `resource`, `width`, `height`, `focused` flag and a private `state` table. Store shared data in a closure and per-window fields such as folds in `win.state`. Return rows or columns of text, lists and local inputs. Include a focusable widget such as a list. Widget keys are local to a window. Capture `win:key("cases")` to address that list from actions using `ui.cursor` or `ui.set_cursor`.
 
@@ -726,11 +733,11 @@ local function setup(resource)
 end
 ```
 
-`visible` fires on the first visible view, `hidden` when the last visible view disappears and `dispose` when the last view closes. An anonymous resource retained by a plugin can start another cycle. Observe group changes with `naive.on("window.open", callback)` and `naive.on("window.close", callback)`. The event has `session` and `key`, plus `startup` on open. The synchronous layout hooks below remain replaceable.
+`visible` fires on the first visible view, `hidden` when the last visible view disappears and `dispose` when the owner releases the resource. Closing the last split of a running terminal hides it. Exiting the process disposes it. Session deletion disposes the conversation and draft. A Lua document releases its model when its last view closes. An anonymous resource retained by a plugin can start another cycle. Observe group changes with `naive.on("window.open", callback)` and `naive.on("window.close", callback)`. The event has `session` and `key`, plus `startup` on open. The synchronous layout hooks below remain replaceable.
 
 ### Restoring named resources
 
-Register a scheme once and omit `render` from the lookup. The provider creates a spec once per live identity. Registration returns an unregister function. Both `save` and `restore` are optional. Supplying both opts session-scoped views into the restart handoff.
+Register a scheme once and omit `render` from the lookup. The provider’s `open(uri)` returns a spec for a new document, an existing handle with that URI, or nil if unavailable. Registration returns an unregister function. Both `save` and `restore` are optional. Supplying both opts session-scoped views into the restart handoff.
 
 ```lua
 naive.resources.register("tests", {
@@ -791,11 +798,11 @@ ui.root(function(ctx)
 end)
 ```
 
-For labels that depend on available space, pass `ui.text(function(width, height) ... end, opts)`. The function receives the measured size in cells and returns an array of lines. During that call `naive.terminals.title(resource)` looks up a foreground title and requests periodic redraws for quiet programs. See the [bundled tab labels](../runtime/lua/naive/components/tabs.lua). Scrolling workspace text still requires a string.
+For labels that depend on available space, pass `ui.text(function(width, height) ... end, opts)`. The function receives the measured size in cells and returns an array of lines. During that call `naive.terminals.title(resource)` looks up a foreground title and requests periodic redraws for quiet programs. Outside text rendering this function returns `nil`. See the [bundled tab labels](../runtime/lua/naive/components/tabs.lua). Scrolling workspace text still requires a string.
 
 ### Choosing windows in Lua
 
-The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes conversation and plugin groups to `ui.window_tab(ctx, window)`. Terminal groups call `ui.terminal_tab(ctx, window)`, which defaults to the same layout. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
+The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes all independent groups to `ui.window_tab(ctx, window)`. Move custom `ui.terminal_tab` overrides to `ui.window_tab` and check `window.resource.kind` if the behavior is terminal-specific. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
 
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 

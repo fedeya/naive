@@ -300,7 +300,7 @@ impl Panels {
         let mounted: std::collections::HashSet<_> = self
             .iter()
             .filter(|(id, _)| keep(*id))
-            .filter_map(|(_, p)| p.owner)
+            .filter_map(|(id, p)| p.owner.or_else(|| p.view.as_ref().map(|_| id)))
             .collect();
         let removed: Vec<_> = self
             .iter()
@@ -359,10 +359,7 @@ impl Panels {
         let Some(panel) = self.registry.entries.remove(&id) else {
             return false;
         };
-        if panel
-            .view
-            .is_some_and(|v| matches!(v.resource, crate::ResourceId::Plugin(_)))
-        {
+        if panel.view.is_some() {
             let children: Vec<_> = self
                 .iter()
                 .filter_map(|(child, p)| (p.owner == Some(id)).then_some(child))

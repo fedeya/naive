@@ -141,7 +141,7 @@ impl App {
         self.terminal_fullscreen = false;
         if let TerminalPlacement::NewSplit(mut split) = placement {
             let windows = self
-                .mount_terminal(resource, key, "Terminal".into(), area)
+                .mount_group(resource, key, "Terminal".into(), area)
                 .unwrap();
             self.reconcile_focus(windows.into_iter().map(|(id, _)| id));
             split.target = self.panel();

@@ -128,16 +128,14 @@ impl App {
         id
     }
 
-    pub fn mount_terminal(
+    pub fn mount_group(
         &mut self,
         resource: ResourceId,
         key: String,
         title: String,
         area: Bounds,
     ) -> Result<Vec<(WindowId, Bounds)>, &'static str> {
-        if !self.terminals.iter().any(|t| t.resource == resource) {
-            return Err("Terminal has exited");
-        }
+        self.validate_resource(resource)?;
         let existing = self
             .windows
             .groups
@@ -145,11 +143,13 @@ impl App {
             .and_then(|groups| groups.get(&key));
         if !existing.is_some_and(|group| {
             group.root == resource
-                || (matches!(group.root, ResourceId::Terminal(_))
-                    && self.panels.iter().any(|(id, panel)| {
-                        panel.view.as_ref().is_some_and(|v| v.resource == resource)
-                            && group.tree.contains(id)
-                    }))
+                || (matches!(
+                    (group.root, resource),
+                    (ResourceId::Terminal(_), ResourceId::Terminal(_))
+                ) && self.panels.iter().any(|(id, panel)| {
+                    panel.view.as_ref().is_some_and(|v| v.resource == resource)
+                        && group.tree.contains(id)
+                }))
         }) {
             self.insert_group(key.clone(), resource, title.clone());
         }
@@ -304,22 +304,18 @@ impl App {
 }
 
 impl App {
-    /// Mounting a plugin tab always refers to a live client-owned group.
-    pub fn mount_plugin(
-        &mut self,
-        key: &str,
-        resource: ResourceId,
-        title: &str,
-        area: Bounds,
-    ) -> Result<Vec<(WindowId, Bounds)>, &'static str> {
-        let group = self
-            .windows
-            .groups
-            .get_mut(&self.active)
-            .and_then(|groups| groups.get_mut(key))
-            .filter(|group| group.root == resource)
-            .ok_or("Unknown plugin window")?;
-        Ok(group.mount(area, &mut self.panels, title))
+    fn validate_resource(&self, resource: ResourceId) -> Result<(), &'static str> {
+        match resource {
+            ResourceId::Conversation(session) if Some(session) != self.active => {
+                Err("Conversation belongs to another session")
+            }
+            ResourceId::Terminal(_) if !self.terminals.iter().any(|t| t.resource == resource) => {
+                Err("Terminal has exited")
+            }
+            ResourceId::Plugin(_) if self.active.is_none() => Err("Open a session first"),
+            ResourceId::Draft(_) => Err("Use ui.input for a draft"),
+            _ => Ok(()),
+        }
     }
 
     pub fn open_window(
@@ -330,17 +326,7 @@ impl App {
         collapse_below: u16,
         replace: Option<u64>,
     ) -> Result<WindowId, &'static str> {
-        match resource {
-            ResourceId::Conversation(session) if Some(session) != self.active => {
-                return Err("Conversation belongs to another session");
-            }
-            ResourceId::Terminal(_) if !self.terminals.iter().any(|t| t.resource == resource) => {
-                return Err("Terminal has exited");
-            }
-            ResourceId::Plugin(_) if self.active.is_none() => return Err("Open a session first"),
-            ResourceId::Draft(_) => return Err("Use ui.input for a draft"),
-            _ => {}
-        }
+        self.validate_resource(resource)?;
         let focused = self.panels.owner(self.panel());
         let target = self
             .windows

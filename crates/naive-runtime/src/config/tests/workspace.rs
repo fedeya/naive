@@ -1678,3 +1678,67 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
     assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
     assert!(app.panels.get(app.panel()).unwrap().list.is_some());
 }
+
+#[test]
+fn resources_follow_visibility_and_owner_lifetime_across_fullscreen_and_exit() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "<leader>T", function()
+          local r = naive.resources
+          local chat = naive.sessions.list()[1].conversation
+          local term = naive.terminals.list()[1].resource
+          assert(r.visible(chat) and not r.visible(term))
+          log = {}
+          for _, resource in ipairs({chat, term}) do
+            for _, name in ipairs({"visible", "hidden", "dispose"}) do
+              resource:on(name, function(event)
+                assert(rawequal(event.resource, resource))
+                table.insert(log, resource.kind .. "." .. name)
+              end)
+            end
+          end
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/one".into());
+    let session = app.current().unwrap().id;
+    rt.compose(&mut app, 120, 30);
+    app.show_terminal(
+        TerminalSpec {
+            cwd: "/one".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Fullscreen,
+    )
+    .unwrap();
+    let shell = app.terminals()[0].resource;
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
+    rt.cover(&mut app, Some(shell));
+    rt.cover(&mut app, Some(shell));
+    app.terminal_exited(shell);
+    rt.compose(&mut app, 120, 30);
+    app.open("/two".into());
+    assert!(app.delete(session));
+    rt.compose(&mut app, 121, 30);
+    for _ in 0..12 {
+        rt.update(&mut app, Msg::Timer);
+    }
+    let mut events = rt.lua.globals().get::<Vec<String>>("log").unwrap();
+    events.sort();
+    assert_eq!(
+        events,
+        [
+            "conversation.dispose",
+            "conversation.hidden",
+            "conversation.hidden",
+            "conversation.visible",
+            "terminal.dispose",
+            "terminal.hidden",
+            "terminal.visible"
+        ]
+    );
+}
