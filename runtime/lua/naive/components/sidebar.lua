@@ -64,6 +64,14 @@ return function(ctx)
     follow_active = true,
     row_height = 2,
     render = render,
+    -- Leave out the status icons and the indentation.
+    copy = function(selected)
+      local titles = {}
+      for _, session in ipairs(selected) do
+        if session.id ~= SETTLED then titles[#titles + 1] = conversation.title(session) end
+      end
+      return table.concat(titles, "\n")
+    end,
     ---@param session Naive.Session
     on_activate = function(session)
       if session.id == SETTLED then

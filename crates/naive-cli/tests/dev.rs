@@ -277,3 +277,8 @@ fn modal_plugins_share_operators_and_registers_across_surfaces() {
 fn shared_visual_and_operator_mappings_resolve_ranges_on_the_focused_surface() {
     modal_scenario("ranges");
 }
+
+#[test]
+fn any_list_can_be_selected_and_copied_without_plugin_code() {
+    modal_scenario("lists");
+}

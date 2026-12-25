@@ -70,16 +70,19 @@
 ---@field copied? fun(value: Naive.Object, name?: string) Runs after a yank in a draft.
 
 ---@class Naive.Modal
----@field workspace Naive.ModalView
+---@field workspace Naive.ModalView Loaded turns of a conversation.
+---@field list Naive.ModalView Rows of the focused list.
 ---@field text Naive.TextModal
 ---@field new fun(spec: Naive.ModalSpec): Naive.ModalView
 ---@field get fun(name?: string): Naive.Object?
 ---@field yank fun(value: Naive.Object, name?: string)
 ---@field operator fun(key: string, run: fun(value: Naive.Object, name?: string), opts?: {default?: string})
 
+---@alias Naive.Scope "draft"|"conversation"|"list"
+
 ---@class Naive.Keymap
----@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
----@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: "draft"|"conversation"})
+---@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope})
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.

@@ -369,9 +369,17 @@ impl App {
     }
 
     pub fn visual_selection(&self) -> bool {
-        self.panels
-            .window(self.panel())
-            .is_some_and(|view| view.selection.is_some())
+        match self.focused_list() {
+            Some(list) => list.anchor.is_some(),
+            None => self
+                .panels
+                .window(self.panel())
+                .is_some_and(|view| view.selection.is_some()),
+        }
+    }
+
+    pub fn focused_list(&self) -> Option<&ListState> {
+        self.panels.get(self.panel())?.list.as_ref()
     }
 
     pub fn panel(&self) -> PanelId {
@@ -1695,6 +1703,10 @@ impl App {
             {
                 self.mode = Mode::Normal
             }
+            // Leaving a selection keeps the list focused, as in an editor.
+            Command::Normal if self.focused_list().is_some() && self.visual_selection() => {
+                self.panels.set_anchor(self.panel(), None);
+            }
             Command::Normal => {
                 if let Some(view) = self.panels.window_mut(self.panel()) {
                     view.cursor = None;
@@ -1732,7 +1744,10 @@ impl App {
                     return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
-            Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),
+            Command::Activate(panel, key) => {
+                self.panels.set_anchor(panel, None);
+                return Effect::Ui(UiEvent::Activate(panel, key));
+            }
             Command::Float(id, action) => {
                 let Some(float) = self.float.as_mut().filter(|float| float.id == id) else {
                     return Effect::None;

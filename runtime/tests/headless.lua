@@ -1809,6 +1809,21 @@ review:lua('assert(naive.ui.cursor().id == "hunk:1:src/main.lua")')
 assert(not review:screen():find("+new", 1, true), review:screen())
 review:feed("4")
 assert(review:screen():find("+new", 1, true) and review:screen():find("+y", 1, true), review:screen())
+-- Select patch lines. Copies leave out the line numbers and the fold markers.
+review:feed("ggjjjvj")
+assert(review:screen():find("VISUAL", 1, true), review:screen())
+review:feed("y")
+review:lua([[
+  local copied = require("naive.modal").get().text
+  assert(copied == "-old\n+new = function() return 42 end", copied)
+  assert(naive.ui.cursor().list and not naive.ui.cursor().anchor)
+]])
+-- Another tab has other rows, so the selection ends with the old ones.
+review:feed("v")
+review:click(92, 1)
+review:lua("assert(not naive.ui.cursor().anchor)")
+review:click(79, 1)
+review:feed("gg")
 review:lua("another_thread = true")
 review:feed("R")
 review:lua("assert(reads == 4)")
