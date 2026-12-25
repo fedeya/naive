@@ -32,3 +32,28 @@ t.it("groups updates by native thread and keeps running agents first", function(
   t.eq("Read", items[2].title)
   t.eq("completed", items[2].status)
 end)
+
+t.it("keeps the subagent picker compact and scrolls to later tasks", function(app)
+  app:restore { { title = "Root" } }
+  local list = agents.list
+  agents.list = function()
+    local items = {}
+    for i = 1, 12 do
+      items[i] = { id = tostring(i), title = "Task " .. i, status = "running" }
+    end
+    return items
+  end
+  app:feed(" as")
+  agents.list = list
+  local wide = app:dialog(200, 60)
+  t.eq({ 64, 12, 8 }, { wide.width, wide.height, #wide.rows })
+  app:filter("", "n")
+  app:feed("G")
+  local last = app:dialog(200, 60)
+  assert(last.rows[last.selected]:find("Task 12"))
+  app:filter("Task 12")
+  local filtered = app:dialog(200, 60)
+  t.eq({ 64, 12, 1 }, { filtered.width, filtered.height, #filtered.rows })
+  local narrow = app:dialog(48, 10)
+  assert(narrow.width < 48 and narrow.height < 10)
+end)

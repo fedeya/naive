@@ -107,6 +107,7 @@ function M.pick()
   if #items == 0 then return naive.notify("No subagents in this conversation") end
   local picker = require("naive.ui.picker").open(items, {
     prompt = "Subagents", action = "open", split = true, placeholder = "Search by task…",
+    max_width = 64, max_height = 12,
     search_detail = true, empty = "No matching subagents.",
     format_item = function(entry)
       local status = entry.status

@@ -213,6 +213,8 @@
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
+---@field max_width? integer Column limit for the standard layout, including borders.
+---@field max_height? integer Row limit for the standard layout, including borders.
 ---@field expanded? boolean Use most of the screen and put details below labels.
 ---@field on_move? fun(item: T) The cursor reached another item.
 ---@field on_empty? fun() Filtering removed the last match.
@@ -234,6 +236,8 @@
 ---@field total integer Rows before filtering.
 ---@field loading boolean
 ---@field preview boolean The picker can show a preview.
+---@field max_width? integer Column limit for the standard layout, including borders.
+---@field max_height? integer Row limit for the standard layout, including borders.
 ---@field expanded boolean The picker requests a larger layout with two lines per item.
 
 ---@class Naive.PickerLayout: Naive.Rect

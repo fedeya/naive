@@ -108,8 +108,11 @@ function M.layout(ctx)
   if ctx.expanded then return expanded_layout(ctx) end
   local rows = ctx.loading and ctx.height or math.max(1, ctx.total)
   local limit = math.max(5, math.min(ctx.height - 2, math.max(12, ui.cells(0.6, ctx.height))))
-  local side = ctx.preview and ctx.width >= 100
-  local below = ctx.preview and not side and ctx.height >= 26
+  if ctx.max_height then limit = math.max(5, math.min(limit, ctx.max_height)) end
+  local side = ctx.preview and ctx.width >= 100 and (not ctx.max_width or ctx.max_width >= 92)
+  local below = ctx.preview and not side and ctx.height >= 26 and limit >= 15
+  local columns = side and 0.92 or 0.84
+  if ctx.max_width then columns = math.min(ctx.max_width, ui.cells(columns, ctx.width)) end
   local height = math.min(limit, rows + 4)
   if side then height = math.max(height, ui.cells(0.75, limit)) end
   local extra = 0
@@ -118,7 +121,7 @@ function M.layout(ctx)
     extra = math.min(limit - height, ui.cells(0.55, limit))
   end
   return {
-    width = side and 0.92 or 0.84,
+    width = columns,
     height = height + extra,
     y = math.max(0, (ctx.height - limit) // 2),
     preview = side and "right" or below and "below" or nil,
@@ -330,6 +333,7 @@ function Picker:render(ctx)
   ---@cast ctx Naive.PickerContext
   ctx.total, ctx.loading, ctx.preview = #self.items, self.loading, opts.preview ~= nil
   ctx.expanded = opts.expanded == true
+  ctx.max_width, ctx.max_height = opts.max_width, opts.max_height
   local bounds = M.layout(ctx)
   local dialog_width = math.max(3, math.min(ctx.width, ui.cells(bounds.width, ctx.width)))
   local dialog_height = math.max(3, math.min(ctx.height, ui.cells(bounds.height, ctx.height)))
