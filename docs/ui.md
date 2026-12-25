@@ -1361,6 +1361,17 @@ require("naive.defaults").setup {
 }
 ```
 
+A plugin can add to the rows without replacing the sidebar. Each entry of `decorators` receives a session and the list of all sessions, and returns an optional `mark` before the title and `detail` before the project. This example marks sessions with [scheduled prompts](agent-tools.md#scheduled-prompts). The [epic plugin](../examples/epic.lua) uses it to count tasks.
+
+```lua
+require("naive.sessions").decorators.schedules = function(session)
+  local count = #require("naive.schedules").list(session)
+  if count > 0 then return { mark = naive.ui.span("◷", "muted"), detail = count .. " scheduled" } end
+end
+```
+
+Entries run in name order while the sidebar draws, so keep them quick and free of side effects. Set one to nil to remove it.
+
 The **Settled** heading is one of `view.items`, with `id = 0`. It only exists while there are settled sessions. Skip it if you replace `view.render`.
 
 Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The command line uses this to show the shortcut for each suggestion.

@@ -301,12 +301,11 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 ```sh
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
-cargo run --locked -- --config examples/goal.lua
 cargo run --locked -- --config examples/run.lua
-cargo run --locked -- --config examples/goal.lua
+cargo run --locked -- --config examples/epic.lua
 ```
 
-The [goal plugin](examples/goal.lua) starts a session that [coordinates a larger goal](docs/projects.md#coordinate-a-larger-goal). It delegates the work and keeps shared notes. Open a session and type `:goal` and what you want done.
+The [epic plugin](examples/epic.lua) turns a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
 
 ### Panel focus
 

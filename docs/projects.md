@@ -109,17 +109,20 @@ naive.keymap.set("n", "<leader>ah", require("naive.side").parent)
 naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 ```
 
-## Coordinate a larger goal
+## Coordinate an epic
 
-Some work takes days and many agents, such as a migration. The [goal plugin](../examples/goal.lua) is an example that keeps it together. To use it, copy the file to `lua/goal.lua` next to your `init.lua`, add `require("goal")` and restart the workspace.
+Some work takes several tasks and days, such as a migration. The [epic plugin](../examples/epic.lua) is an example that keeps it together. To use it, copy the file to `lua/epic.lua` next to your `init.lua`, add `require("epic")` and restart the workspace.
 
-Open a session in the project and type `:goal Move login to the new API`. A new session becomes the coordinator. From a session with a conversation, this starts a separate one with the same agent and options. The coordinator plans, [delegates the tasks](agent-tools.md#delegate-tasks) and reviews the results. Its instructions ask it to leave the edits to its tasks, but its permissions do not enforce that. Each task uses your provider's quota.
+Ask the agent to "turn this into an epic" at any point of a conversation. It writes down what you settled and what remains, proposes the first tasks and waits for your answer. The session keeps its history, and tasks that it already delegated become part of the epic. `:epic` sends the same request. In a new session, type `:epic Move login to the new API` to start from scratch. The agent can suggest an epic, but its instructions ask it to wait until you agree.
 
-Type `:goal` in the coordinator or in any of its tasks to see their state, their pull requests and the notes. Press `Enter` on a task to open it, `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, `:goal` lists your goals.
+The session is now the coordinator. It plans, [delegates the tasks](agent-tools.md#delegate-tasks) and reviews the results. Its instructions ask it to leave the edits to its tasks, but its permissions do not enforce that. Each task uses your provider's quota.
 
-The notes are a Markdown file with a plan, decisions and open questions. They live in `goals/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_goal` and `update_goal`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
+- **Sidebar.** The coordinator has a `◆` and a count such as `1/3 done · 1 needs you`. The count includes tasks that [left the list](#subagents-in-the-sidebar).
+- **`:epics`.** Shows the tasks, their pull requests and the notes, from the coordinator or any of its tasks. Press `Enter` on a task to open it, `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, it lists your epics.
 
-A goal covers one project. Change `coordinator`, `task` and `sections` in the plugin to try another way of working.
+The notes are a Markdown file with a plan, decisions and open questions. They live in `epics/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_epic` and `update_epic`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
+
+An epic covers one project. Change `coordinator`, `offer`, `task` and `sections` in the plugin to try another way of working. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
 
 ## Clean up the sidebar
 

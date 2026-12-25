@@ -1,23 +1,25 @@
--- Run with: naive --config examples/goal.lua
--- :goal Move login to the new API   starts a session that plans and delegates.
--- :goal                             shows its tasks and notes.
+-- Run with: naive --config examples/epic.lua
+-- "Turn this into an epic"      the agent starts one from the current session.
+-- :epic Move login to the API   does the same from a command, or from scratch.
+-- :epics                        shows the tasks and notes, or lists every epic.
 --
--- A goal is a link on its coordinator, so it survives a restart. Every session
--- delegated below the coordinator belongs to it. The notes are a Markdown file
--- that you and the agents can edit.
+-- An epic is work that takes several tasks and days. It is a link on its
+-- coordinator, so it survives a restart. Every session delegated below the
+-- coordinator belongs to it. The notes are a Markdown file that you and the
+-- agents can edit.
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
-local checkouts = require("naive.checkouts")
 local github = require("naive.github")
+local organize = require("naive.sessions")
 
 local M = {
-  directory = require("naive.paths").data() .. "/goals",
+  directory = require("naive.paths").data() .. "/epics",
   sections = { "Plan", "Decisions", "Open questions" },
   context_bytes = 16000, -- Notes sent to each new task.
-  poll_ms = 1000, -- How often a visible goal checks its tasks and file.
+  poll_ms = 1000, -- How often a visible epic checks its tasks and file.
 }
 
-local link = "goal:notes"
+local link = "epic:notes"
 
 -- Delegated work, unlike a side chat or a subagent of the provider.
 ---@param session Naive.Session
@@ -25,23 +27,26 @@ local link = "goal:notes"
 local function delegated(session) return session.links["naive:subagent"] == "spawn" end
 
 M.coordinator = [[
-This session coordinates a goal that can take days. Its notes outlive this conversation.
-- Call read_goal before you plan and when you return to the goal. It returns the notes and the state of every task.
-- Keep the plan, decisions and open questions current with update_goal. Remove plan items once they are done.
-- Delegate the implementation with delegate_task instead of editing files yourself. Use isolation="worktree" when tasks could edit the same files. Each task starts with the goal notes, so describe only its own work.
+This session coordinates an epic, which is work that can take days. Its notes outlive this conversation.
+- Call read_epic before you plan and when you return to the work. It returns the notes and the state of every task.
+- Keep the plan, decisions and open questions current with update_epic. Remove plan items once they are done.
+- Delegate the implementation with delegate_task instead of editing files yourself. Use isolation="worktree" when tasks could edit the same files. Each new task starts with these notes, so describe only its own work.
 - Prefer a few independent tasks. Each one uses the user's quota.
 - Review each result before you build on it. Ask the user before merging a pull request and when an open question blocks the work.]]
 
+M.offer = [[
+Call start_epic only when the user asks for an epic or accepts your suggestion. Suggest one when the work has grown into several tasks that will take days.]]
+
 M.task = [[
-This task is part of a larger goal. Do only the task in the prompt. Record decisions that affect other tasks with update_goal. Call read_goal for the latest notes. These are the notes at the start, for reference.]]
+This task is part of an epic. Do only the task in the prompt. Record decisions that affect other tasks with update_epic. Call read_epic for the latest notes. These are the notes at the start, for reference.]]
 
 -- Notes ------------------------------------------------------------------
 
 ---@param id string
 ---@return string
 function M.path(id)
-  -- The ID can come from a goal:// URI.
-  assert(id:match("^[%w-]+$"), "Invalid goal")
+  -- The ID can come from an epic:// URI.
+  assert(id:match("^[%w-]+$"), "Invalid epic")
   return M.directory .. "/" .. id .. ".md"
 end
 
@@ -104,7 +109,7 @@ function M.edit(text, section, add, remove)
       local item = lines[i]:match("^%s*[-*] (.*)$")
       if item and squash(item) == squash(remove) then found = i break end
     end
-    assert(found, "No such item in " .. section .. ". Call read_goal for its exact text.")
+    assert(found, "No such item in " .. section .. ". Call read_epic for its exact text.")
     table.remove(lines, found)
     if add then table.insert(lines, found, "- " .. squash(add)) end
   elseif add then
@@ -125,7 +130,7 @@ end
 ---@param sessions Naive.Session[]
 ---@param id Naive.SessionId
 ---@return Naive.Session? coordinator
----@return string? goal
+---@return string? epic
 function M.find(sessions, id)
   local by_id = {}
   for _, session in ipairs(sessions) do by_id[session.id] = session end
@@ -136,7 +141,7 @@ function M.find(sessions, id)
   end
 end
 
----@class Goal.Task
+---@class Epic.Task
 ---@field session Naive.Session
 ---@field depth integer
 ---@field state "waiting"|"working"|"failed"|"stopped"|"done"|"new"
@@ -149,7 +154,7 @@ local states = {
 ---Delegated sessions below a coordinator, each one after its parent.
 ---@param sessions Naive.Session[]
 ---@param root Naive.SessionId
----@return Goal.Task[]
+---@return Epic.Task[]
 function M.tasks(sessions, root)
   local children, tasks = {}, {}
   for _, session in ipairs(sessions) do
@@ -173,7 +178,7 @@ end
 ---@param text string
 ---@return string
 local function name(text)
-  return text:match("^# ([^\r\n]+)") or "Goal"
+  return text:match("^# ([^\r\n]+)") or "Epic"
 end
 
 -- View -------------------------------------------------------------------
@@ -184,7 +189,7 @@ local icons = {
 }
 local labels = { waiting = "needs you", failed = "failed", working = "working", stopped = "stopped", new = "new" }
 
----@param task Goal.Task
+---@param task Epic.Task
 ---@param width integer
 ---@return Naive.Span[]
 local function row(task, width)
@@ -226,13 +231,14 @@ function M.body(text)
   return (table.concat(kept, "\n"):gsub("\n+$", ""))
 end
 
----@param tasks Goal.Task[]
+---@param tasks Epic.Task[]
+---@param short? boolean
 ---@return string
-local function progress(tasks)
+local function progress(tasks, short)
   if #tasks == 0 then return "No tasks yet" end
   local count = {}
   for _, task in ipairs(tasks) do count[task.state] = (count[task.state] or 0) + 1 end
-  local parts = { ("%d of %d done"):format(count.done or 0, #tasks) }
+  local parts = { (short and "%d/%d done" or "%d of %d done"):format(count.done or 0, #tasks) }
   for _, state in ipairs({ "waiting", "failed", "working" }) do
     if count[state] then
       local label = state == "waiting" and count[state] > 1 and "need you" or labels[state]
@@ -248,9 +254,9 @@ local function edit(id)
   end
 end
 
-naive.resources.register("goal", {
+naive.resources.register("epic", {
   open = function(uri)
-    local id = uri:match("^goal://([%w-]+)$")
+    local id = uri:match("^epic://([%w-]+)$")
     local text = id and read(id)
     if not text then return end
     -- Rendering cannot list sessions or read files, so keep a copy.
@@ -269,7 +275,7 @@ naive.resources.register("goal", {
     end
     refresh()
     return {
-      title = "Goal",
+      title = "Epic",
       setup = function(resource)
         resource:on("visible", function()
           visible = true
@@ -296,7 +302,7 @@ naive.resources.register("goal", {
             { ui.span("  " .. progress(tasks), "muted") }, "",
           }, { key = "heading", height = 3 }),
           buf:view {
-            key = "goal", title = "Goal",
+            key = "epic", title = "Epic",
             on_activate = function(item)
               if item.session then naive.sessions.focus(item.session) end
             end,
@@ -310,74 +316,96 @@ naive.resources.register("goal", {
   restore = function() return { split = "right", collapse_below = 100 } end,
 })
 
--- Commands ---------------------------------------------------------------
+-- Start ------------------------------------------------------------------
 
--- A session without a prompt can become the coordinator. Its worktree may not
--- exist yet, so another session could not start from it.
----@param session Naive.Session
----@return boolean
-local function unused(session)
-  local draft = naive.sessions.draft(session.id)
-  return not (session.saved or session.busy or session.queued or session.send_failed or session.parent)
-    and (not draft:find("%S") or draft:find("^/goal%s") ~= nil)
+---@param title string
+---@param items? {section: string, text: string}[]
+---@return string? id
+---@return string? reason
+local function create(title, items)
+  local heading = naive.str.truncate(squash(title), 64)
+  local notes = "# " .. heading .. "\n"
+  if heading ~= squash(title) then notes = notes .. "\n" .. title .. "\n" end
+  for _, section in ipairs(M.sections) do notes = notes .. "\n## " .. section .. "\n" end
+  for _, item in ipairs(items or {}) do notes = M.edit(notes, item.section, item.text) end
+  local id = ("%s-%06x"):format(os.date("%Y%m%d-%H%M%S"), math.random(0, 0xffffff))
+  local saved, reason = write(id, notes)
+  if saved then return id end
+  return nil, reason
+end
+
+local function prepare()
+  naive.system({ "mkdir", "-p", M.directory }, { cwd = "/", timeout = 5000 })
+end
+-- A tool cannot run programs, so have the directory ready.
+naive.defer(0, prepare)
+
+---@return Naive.Session?
+local function active()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then return session end
+  end
 end
 
 ---@param text string
 local function start(text)
-  local session
-  for _, candidate in ipairs(naive.sessions.list()) do
-    if candidate.active then session = candidate end
-  end
+  local session = active()
   if not session then return naive.notify("Open a session in the project first") end
-
-  local title = naive.str.truncate(squash(text), 64)
-  local notes = "# " .. title .. "\n"
-  if title ~= squash(text) or text:find("\n") then notes = notes .. "\n" .. text .. "\n" end
-  for _, section in ipairs(M.sections) do notes = notes .. "\n## " .. section .. "\n" end
-
-  local id = ("%s-%06x"):format(os.date("%Y%m%d-%H%M%S"), math.random(0, 0xffffff))
-  local saved, reason = write(id, notes)
-  if not saved then
-    naive.system({ "mkdir", "-p", M.directory }, { cwd = "/", timeout = 5000 })
-    saved, reason = write(id, notes)
+  if M.find(naive.sessions.list(), session.id) then
+    return naive.notify("This session already belongs to an epic · :epics")
   end
-  if not saved then return naive.notify("Could not save the goal · " .. tostring(reason)) end
+  -- The composer has not cleared a /epic prompt yet.
+  local draft = naive.sessions.draft(session.id)
+  local empty = not draft:find("%S") or draft:find("^/epic%s") or draft == "/epic"
+  local id = session.id
 
-  if unused(session) then
-    naive.sessions.set_link(session.id, link, id)
-    -- Wait until the composer has cleared a /goal prompt.
+  if not session.saved and not session.busy and not session.queued then
+    if text == "" then return naive.notify("Usage: :epic <what you want done>") end
+    if not empty then return naive.notify("Send or clear the draft first") end
+    local epic, reason = create(text)
+    if not epic then
+      prepare()
+      epic, reason = create(text)
+    end
+    if not epic then return naive.notify("Could not save the epic · " .. tostring(reason)) end
+    naive.sessions.set_link(id, link, epic)
     return naive.defer(0, function()
-      naive.sessions.set_draft(session.id, text)
-      naive.defer(0, function() naive.sessions.submit(session.id) end)
+      naive.sessions.set_draft(id, text)
+      naive.defer(0, function() naive.sessions.submit(id) end)
     end)
   end
-  -- It takes the agent and options of this session, but not its conversation.
-  naive.sessions.create({
-    parent = session.id, detached = true, prepare = checkouts.create ~= checkouts.directory,
-    title = title, prompt = text, links = { [link] = id },
-  }, function(created, failure)
-    if created then return end
-    os.remove(M.path(id))
-    naive.notify("Could not start the goal · " .. tostring(failure))
-  end)
+
+  -- The agent knows the conversation, so let it write the notes.
+  if naive.g.mcp == false then return naive.notify("Epics need the Naive tools · naive.g.mcp") end
+  local prompt = "Turn this work into an epic" .. (text ~= "" and ": " .. text or ".")
+  if session.busy then
+    if not session.steerable then return naive.notify("Wait for the current turn to finish") end
+    return naive.sessions.steer(id, prompt)
+  end
+  if session.queued then return naive.notify("Wait for the first prompt to start") end
+  if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
+  if not naive.sessions.turns(id, { last = 1, items = 0 }) then
+    return naive.notify("Could not load this conversation")
+  end
+  naive.defer(0, function() naive.sessions.follow_up(id, prompt) end)
 end
 
 local function show()
-  local sessions, goals = naive.sessions.list(), {}
+  local sessions, epics = naive.sessions.list(), {}
   for _, session in ipairs(sessions) do
     if session.active then
       local _, id = M.find(sessions, session.id)
       if id then
         if not read(id) then return naive.notify("Notes not found · " .. M.path(id)) end
-        return naive.windows.open(naive.resources.get_or_create { uri = "goal://" .. id },
+        return naive.windows.open(naive.resources.get_or_create { uri = "epic://" .. id },
           { split = "right", reuse = true, collapse_below = 100 })
       end
     end
-    if session.links[link] then goals[#goals + 1] = session end
+    if session.links[link] then epics[#epics + 1] = session end
   end
-  if #goals == 0 then return naive.notify("Usage: :goal <what you want done>") end
-  naive.ui.select(goals, {
-    prompt = "Goals", action = "open",
+  if #epics == 0 then return naive.notify("No epics yet · :epic <what you want done>") end
+  naive.ui.select(epics, {
+    prompt = "Epics", action = "open",
     format_item = function(session)
       return conversation.title(session), session.project .. " · " .. progress(M.tasks(sessions, session.id))
     end,
@@ -386,31 +414,39 @@ local function show()
   end)
 end
 
-naive.commands.add("goal", function(text)
-  if text and text:find("%S") then return start(text) end
-  show()
-end, { desc = "Start a goal or show its tasks and notes", args = "optional" })
+naive.commands.add("epic", function(text) start(text and squash(text) or "") end,
+  { desc = "Turn this session into an epic", args = "optional" })
+naive.commands.add("epics", show, { desc = "Show the tasks and notes of an epic" })
+
+-- Mark the coordinator in the sidebar. Finished tasks leave that list, so the
+-- count is the only trace of them there.
+organize.decorators.epic = function(session, sessions)
+  if not session.links[link] then return end
+  local tasks = M.tasks(sessions, session.id)
+  return { mark = ui.span("◆", "info"), detail = #tasks > 0 and progress(tasks, true) or nil }
+end
 
 -- Agents -----------------------------------------------------------------
 
-naive.instructions.add("goal", function(ctx)
-  if ctx.links[link] and ctx.tools.update_goal then return M.coordinator end
+naive.instructions.add("epic", function(ctx)
+  if ctx.links[link] then return ctx.tools.update_epic and M.coordinator end
+  if ctx.tools.start_epic and ctx.links["naive:subagent"] ~= "spawn" then return M.offer end
 end)
 
 -- A task starts without its parent's conversation. Later prompts can rely on
--- its own history, and on read_goal for what changed since.
-naive.group("goal", { clear = true }):on("session.before_submit", function(event)
+-- its own history, and on read_epic for what changed since.
+naive.group("epic", { clear = true }):on("session.before_submit", function(event)
   local session = event.session
   if session.saved or not delegated(session) then return end
   local _, id = M.find(naive.sessions.list(), session.id)
   local notes = id and read(id)
   if not notes then return end
   if #notes > M.context_bytes then
-    notes = notes:sub(1, utf8.offset(notes, 0, M.context_bytes + 1) - 1) .. "\n[… truncated, call read_goal …]"
+    notes = notes:sub(1, utf8.offset(notes, 0, M.context_bytes + 1) - 1) .. "\n[… truncated, call read_epic …]"
   end
   local context = M.task .. "\n> " .. notes:gsub("\n*$", ""):gsub("\n", "\n> ")
   event.context = event.context and event.context .. "\n\n" .. context or context
-end, { desc = "Give each task the notes of its goal" })
+end, { desc = "Give each task the notes of its epic" })
 
 ---@param ctx Naive.AgentContext
 ---@return Naive.Session coordinator
@@ -420,12 +456,66 @@ end, { desc = "Give each task the notes of its goal" })
 local function current(ctx)
   local sessions = naive.sessions.list()
   local coordinator, id = M.find(sessions, ctx.session)
-  assert(coordinator and id, "This session is not part of a goal")
-  return coordinator, id, assert(read(id), "The notes of this goal are missing"), sessions
+  assert(coordinator and id, "This session is not part of an epic")
+  return coordinator, id, assert(read(id), "The notes of this epic are missing"), sessions
 end
 
-naive.tools.register("read_goal", {
-  description = "Read the notes of the goal that this session works on and the state of its tasks.",
+---@param section any
+---@return string
+local function known(section)
+  for _, name in ipairs(M.sections) do
+    if name == section then return name end
+  end
+  error("Expected a section: " .. table.concat(M.sections, ", "))
+end
+
+---@param value any
+---@param label string
+---@return string
+local function filled(value, label)
+  assert(type(value) == "string" and value:find("%S"), "Invalid " .. label)
+  return value
+end
+
+naive.tools.register("start_epic", {
+  description = "Turn this session into the coordinator of an epic. Its earlier tasks become part of it.",
+  input_schema = {
+    type = "object", required = { "title" }, additionalProperties = false,
+    properties = {
+      title = { type = "string", description = "The outcome in a few words." },
+      items = {
+        type = "array",
+        description = "What this conversation already settled and what remains, one short item each.",
+        items = {
+          type = "object", required = { "section", "text" }, additionalProperties = false,
+          properties = { section = { type = "string", enum = M.sections }, text = { type = "string" } },
+        },
+      },
+    },
+  },
+  run = function(ctx, args)
+    for key in pairs(args) do assert(key == "title" or key == "items", "Unknown argument: " .. key) end
+    filled(args.title, "title")
+    assert(args.items == nil or type(args.items) == "table", "Invalid items")
+    for _, item in ipairs(args.items or {}) do
+      assert(type(item) == "table", "Invalid items")
+      known(item.section)
+      filled(item.text, "text")
+    end
+    assert(not M.find(naive.sessions.list(), ctx.session), "This session already belongs to an epic")
+    assert(ctx.links["naive:subagent"] ~= "spawn", "A delegated task cannot start an epic")
+    local id = assert(create(args.title, args.items))
+    naive.sessions.set_link(ctx.session, link, id)
+    -- A running conversation only gets new instructions when it restarts.
+    return {
+      notes = read(id), instructions = M.coordinator,
+      next = "Tell the user what you noted and which tasks you propose. Wait for their answer before you delegate.",
+    }
+  end,
+})
+
+naive.tools.register("read_epic", {
+  description = "Read the notes of the epic that this session works on and the state of its tasks.",
   run = function(ctx, args)
     assert(next(args) == nil, "This tool takes no arguments")
     local coordinator, _, notes, sessions = current(ctx)
@@ -441,8 +531,8 @@ naive.tools.register("read_goal", {
   end,
 })
 
-naive.tools.register("update_goal", {
-  description = "Add or remove one item in the notes of the goal that this session works on. Pass both to replace an item.",
+naive.tools.register("update_epic", {
+  description = "Add or remove one item in the notes of the epic that this session works on. Pass both to replace an item.",
   input_schema = {
     type = "object", required = { "section" }, additionalProperties = false,
     properties = {
@@ -452,12 +542,10 @@ naive.tools.register("update_goal", {
     },
   },
   run = function(ctx, args)
-    local known = false
-    for _, section in ipairs(M.sections) do known = known or section == args.section end
-    assert(known, "Expected a section: " .. table.concat(M.sections, ", "))
+    known(args.section)
     for key, value in pairs(args) do
       assert(key == "section" or key == "add" or key == "remove", "Unknown argument: " .. key)
-      assert(type(value) == "string" and value:find("%S"), "Invalid " .. key)
+      filled(value, key)
     end
     assert(args.add or args.remove, "Expected add or remove")
     -- Read again on every call. Another task or the user may have edited it.
