@@ -32,7 +32,7 @@ t.it("keeps the previous colors after a bad scheme or plugin registration", func
   }) do
     assert(not pcall(naive.colorscheme, "paper", { overrides = invalid }))
     assert(not pcall(hl.defaults, invalid))
-    t.eq("dawn", naive.colorscheme())
+    t.eq("rose-pine-dawn", naive.colorscheme())
     t.eq(before, hl.get("text"))
   end
   assert(not pcall(naive.colorscheme, "missing-scheme"))
@@ -51,16 +51,38 @@ t.it("previews, cancels and confirms colorschemes via the command line", functio
   t.eq("paper", naive.colorscheme())
   app:filter("zzzz")
   t.eq("naive", naive.colorscheme())
-  app:filter("rose")
-  t.eq("rose-pine", naive.colorscheme())
+  app:filter("rose-pine-moon")
+  t.eq("rose-pine-moon", naive.colorscheme())
   app:feed("<C-c>")
   t.eq("#222222", hl.get("text").fg)
   command("colorscheme")
-  app:filter("cat")
+  app:filter("mocha")
   app:feed("<CR>")
-  t.eq("catppuccin", naive.colorscheme())
+  t.eq("catppuccin-mocha", naive.colorscheme())
   command("colorscheme dawn")
   command("colorscheme missing-scheme")
-  t.eq("dawn", naive.colorscheme())
+  t.eq("rose-pine-dawn", naive.colorscheme())
   t.eq("Unknown colorscheme missing-scheme", app:notice())
+end)
+
+t.it("uses Neovim syntax and visual colors and resolves the short names", function()
+  for _, case in ipairs({
+    { "rose-pine", "rose-pine-main", "#191724", "#332d41", "#f6c177" },
+    { "rose-pine-moon", "rose-pine-moon", "#232136", "#3b3551", "#f6c177" },
+    { "dawn", "rose-pine-dawn", "#faf4ed", "#eae2e3", "#ea9d34" },
+    { "catppuccin", "catppuccin-mocha", "#1e1e2e", "#45475a", "#a6e3a1" },
+    { "catppuccin-frappe", "catppuccin-frappe", "#303446", "#51576d", "#a6d189" },
+    { "catppuccin-macchiato", "catppuccin-macchiato", "#24273a", "#494d64", "#a6da95" },
+    { "catppuccin-latte", "catppuccin-latte", "#eff1f5", "#bcc0cc", "#40a02b" },
+    { "tokyonight", "tokyonight-night", "#1a1b26", "#283457", "#9ece6a" },
+    { "tokyonight-day", "tokyonight-day", "#e1e2e7", "#b7c1e3", "#587539" },
+    { "tokyonight-moon", "tokyonight-moon", "#222436", "#2d3f76", "#c3e88d" },
+    { "tokyonight-storm", "tokyonight-storm", "#24283b", "#2e3c64", "#9ece6a" },
+  }) do
+    naive.colorscheme(case[1])
+    t.eq(case[2], naive.colorscheme())
+    t.eq(case[3], hl.get("base").bg)
+    t.eq(case[4], hl.get("selected").bg)
+    t.eq(case[5], hl.get("syntax.string").fg)
+  end
 end)

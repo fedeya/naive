@@ -725,7 +725,18 @@ A keybinding or picker callback can read the last displayed snapshot with `naive
 
 ### Colors and message layout
 
-Run `:colorscheme` to preview a scheme as you move with the arrow keys or filter by name. Enter accepts it and Ctrl-c restores your previous colors, including overrides. Choose directly with `:colorscheme paper`. The bundled dark schemes are `naive` (default), `tokyonight`, `catppuccin` and `rose-pine`. The light schemes are `dawn` and `paper`. The named palettes are Naive adaptations.
+Run `:colorscheme` to preview a scheme as you move with the arrow keys or filter by name. Enter accepts it and Ctrl-c restores your previous colors, including overrides. Choose directly with `:colorscheme paper`.
+
+| Family and Neovim source | Dark | Light |
+| --- | --- | --- |
+| Naive | `naive` (default) | `paper` |
+| [Rosé Pine](https://github.com/rose-pine/neovim/tree/ff483051a47e27d84bdef47703538df1ed9f4a47) | `rose-pine-main`, `rose-pine-moon` | `rose-pine-dawn` |
+| [Catppuccin](https://github.com/catppuccin/nvim/tree/0fc09c2756ba025daca0ade5134665cadd78c5c9) | `catppuccin-mocha`, `catppuccin-frappe`, `catppuccin-macchiato` | `catppuccin-latte` |
+| [Tokyo Night](https://github.com/folke/tokyonight.nvim/tree/590951094a8f0b422b17c45788500fd719de86aa) | `tokyonight-night`, `tokyonight-storm`, `tokyonight-moon` | `tokyonight-day` |
+
+The short names `rose-pine`, `catppuccin` and `tokyonight` select Main, Mocha and Night respectively. `dawn` selects `rose-pine-dawn`. The picker and `naive.colorscheme()` use the full names.
+
+The three ports use the resolved highlights from Neovim 0.12.6 with default plugin settings. The base, panel, surface and selection use the backgrounds of `Normal`, `StatusLine`, `CursorLine` and `Visual`. Diffs use `DiffAdd` and `DiffDelete`. Syntax uses Tree-sitter groups such as `@keyword` and `@string`. Naive maps its own controls and accents to the palettes. The colors ship with Naive and require no Neovim installation.
 
 A live choice lasts for the workspace. To set your startup scheme, put this in `init.lua`:
 

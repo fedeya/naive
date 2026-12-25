@@ -1,6 +1,10 @@
 local color = require("naive.ui.color")
 local schemes = require("naive.ui.schemes")
 local highlights = require("naive.ui.highlights")
+local aliases = {
+  ["rose-pine"] = "rose-pine-main", dawn = "rose-pine-dawn",
+  catppuccin = "catppuccin-mocha", tokyonight = "tokyonight-night",
+}
 local M = {}
 local defaults, active, resolved, publish = {}, nil, {}, nil
 
@@ -98,6 +102,7 @@ end
 function naive.colorscheme(name, opts)
   if not name then return active.name end
   assert(name:match("^[%w_-]+$"), "Invalid colorscheme name")
+  name = aliases[name] or name
   local scheme = schemes[name] or require("colors." .. name)
   assert(type(scheme) == "table", "Expected a colorscheme table")
   apply({ name = name, scheme = scheme, overrides = opts and opts.overrides or {} }, defaults)
