@@ -111,7 +111,7 @@ end
 function naive.image.decode(bytes) return decoded(lent.decode_image(bytes)) end
 function naive.image.original(thumbnail) return decoded(lent.original_image(thumbnail)) end
 
-naive.fs = {}
+naive.paths = require("naive.paths")
 function naive.fs.index(path)
   local search = lent.file_index(path)
   return function(query, limit)
@@ -135,6 +135,7 @@ end
 
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
+naive.skills = require("naive.skills")
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = require("naive.commands")

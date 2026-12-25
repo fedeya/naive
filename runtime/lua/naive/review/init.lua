@@ -40,14 +40,14 @@ end
 -- but never carry patches or line comments across revisions.
 local function load(pr, resource)
   if not pr.data or pr.pending[resource] then return end
-  if pr[resource] and not (resource == "threads" and pr.threads_due) then return end
+  if pr[resource] and not pr.due[resource] then return end
   local request = {}
   pr.pending[resource] = request
   api[resource](pr, function(items, err)
     if pr.closed or pr.pending[resource] ~= request then return end
-    pr.pending[resource] = nil
+    pr.pending[resource], pr.due[resource] = nil, nil
+    if resource == "stack" then pr.stack_at = os.time() end
     if resource == "threads" then
-      pr.threads_due = false
       if items then
         local count = 0
         for _, thread in ipairs(items) do
@@ -64,6 +64,7 @@ end
 
 local function details(pr)
   if pr.tab == "Comments" or (pr.tab == "Diff" and pr.expanded.Changes) then load(pr.model, "files") end
+  if pr.tab == "Overview" then load(pr.model, "stack") end
   load(pr.model, "threads")
 end
 
@@ -88,7 +89,11 @@ local function refresh(pr)
           end
         end
       end
-      pr.data, pr.checks, pr.threads_due = data, checks(data), true
+      -- Other pull requests change the stack without touching this one, so ask
+      -- again after a while. A walk costs one request per level.
+      local moved = changed or old.state ~= data.state or old.baseRefName ~= data.baseRefName
+      if moved or os.time() - (pr.stack_at or 0) >= 120 then pr.due.stack = true end
+      pr.data, pr.checks, pr.due.threads = data, checks(data), true
       for _, view in pairs(resources.states(pr.resource)) do
         if view.model and active(view) then details(view) end
       end
@@ -103,6 +108,10 @@ local function mergeable(pr)
   local data = pr.data
   return data and data.state == "OPEN" and not data.isDraft and not pr.error
     and not pr.writing and type(data.headRefOid) == "string" and data.headRefOid ~= ""
+end
+
+local function conflicting(pr)
+  return pr.data and pr.data.state == "OPEN" and pr.data.mergeable == "CONFLICTING"
 end
 
 local function submit(view, reviewed, action, payload)
@@ -172,6 +181,10 @@ local function write(pr, action, item)
   elseif not mergeable(pr) then
     naive.notify("Open a non-draft pull request first")
   elseif action == "merge" then
+    if conflicting(pr) then
+      naive.notify("Resolve the conflicts with " .. reviewed.baseRefName .. " first")
+      return
+    end
     dialogs.merge(pr, reviewed, send)
   else
     dialogs.approve(pr, reviewed, send)
@@ -192,10 +205,14 @@ local function review(uri)
   assert(repo and enabled(), "Invalid or disabled GitHub review")
   local model = {
     repo = repo, number = number, url = "https://github.com/" .. repo .. "/pull/" .. number,
-    kind = review_kind, session = windows.session(), pending = {}, errors = {}, expired = true,
+    kind = review_kind, session = windows.session(), pending = {}, errors = {}, due = {}, expired = true,
   }
   model.gallery = images.new(function() invalidate(model) end)
   model.refresh = function() refresh(model) end
+  model.reload = function()
+    model.stack_at = nil
+    refresh(model)
+  end
   model.expire = function()
     model.expired = true
     if not model.closed and resources.visible(model.resource) then naive.defer(0, model.refresh) end
@@ -334,13 +351,13 @@ function M.menu()
     local label = asking and "Cancel reading order" or order.shown(pr) and "Patch order" or "Reading order"
     items[#items + 1] = { label, reading_order, "gk" }
   end
-  items[#items + 1] = { "Refresh", pr.refresh, "R" }
+  items[#items + 1] = { "Refresh", pr.reload, "R" }
   items[#items + 1] = { "Open on GitHub", browser }
   items[#items + 1] = { "Close", close, "q" }
   items[#items + 1] = { "Post comment…", function() write(pr, "comments") end, "c" }
   if mergeable(pr) then
     items[#items + 1] = { "Approve…", function() write(pr, "reviews") end, "a" }
-    items[#items + 1] = { "Merge…", function() write(pr, "merge") end, "m" }
+    if not conflicting(pr) then items[#items + 1] = { "Merge…", function() write(pr, "merge") end, "m" } end
   end
   local item = ui.select(items, {
     prompt = pr.repo .. " #" .. pr.number,
@@ -408,7 +425,7 @@ local function shortcuts(pr, buffer)
       if key then toggle(pr, buffer, key) return key end
     end,
     ["?"] = dialogs.help,
-    R = pr.refresh, q = function() close(pr) end,
+    R = pr.reload, q = function() close(pr) end,
     m = function() write(pr, "merge") end,
     c = function() write(pr, "comments") end,
     r = function(item) write(pr, "reply", item) end,
@@ -442,8 +459,9 @@ end
 
 local function header(pr, width)
   local state = pr.data and pr.data.state or ""
-  if state == "OPEN" and pr.data.isDraft then state = "DRAFT" end
-  local style = ({ OPEN = "accent", MERGED = "special", CLOSED = "removed" })[state] or "muted"
+  if conflicting(pr) then state = "CONFLICTS"
+  elseif state == "OPEN" and pr.data.isDraft then state = "DRAFT" end
+  local style = ({ OPEN = "accent", MERGED = "special", CLOSED = "removed", CONFLICTS = "removed" })[state] or "muted"
   local room = math.max(0, width - #state - #pr.number - 16)
   local repo = naive.str.truncate(pr.repo, room)
   return bar({
@@ -497,11 +515,11 @@ local function footer(pr, width)
   local hint = width >= 44 and "  h/l tabs   " or "  "
   if width >= 55 and (pr.tab == "Diff" or pr.tab == "Comments") then hint = hint .. "Tab fold   " end
   local action = pr.loading and "Updating" or "Refresh"
-  local merge = mergeable(pr) and "Merge…" or pr.writing and "Saving…" or ""
+  local merge = mergeable(pr) and not conflicting(pr) and "Merge…" or pr.writing and "Saving…" or ""
   local gap = math.max(1, width - naive.str.width(hint .. "? keys" .. action .. merge) - 5)
   local line = {
     ui.span(hint, "muted"), link("? keys", "info", dialogs.help), ui.span(string.rep(" ", gap)),
-    link(action, "muted", pr.refresh), background = "prompt",
+    link(action, "muted", pr.reload), background = "prompt",
   }
   if merge ~= "" then line[#line + 1] = link("   " .. merge, "accent", function() write(pr, "merge") end) end
   return bar(line, "footer")
@@ -523,6 +541,7 @@ function M.view(pr, width, height)
       end,
       on_activate = function(item)
         if item.open_image then item.open_image() return item.id end
+        if item.url then require("naive.links").open(item.url) return item.id end
         if item.reply then write(pr, "reply", item) end
         if item.fold then toggle(pr, buffer, item.fold) end
         return item.id

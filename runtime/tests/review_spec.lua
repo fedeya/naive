@@ -528,3 +528,101 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   app:feed("L")
   t.eq(3, stopped)
 end)
+
+t.it("walks a stack through its branches, from the base up to the pull requests that depend on it", function()
+  local api = require("naive.review.api")
+  local function pull(number, head, base, extra)
+    local item = { number = number, title = "PR " .. number, headRefName = head, baseRefName = base }
+    for key, value in pairs(extra or {}) do item[key] = value end
+    return item
+  end
+  local open = {
+    pull(3, "one", "main"), pull(4, "two", "one", { mergeable = "CONFLICTING" }), pull(10, "four", "three"),
+    -- A fork's branch shares a name with the base, and another fork builds on the last branch.
+    pull(2, "two", "main", { isCrossRepository = true }), pull(11, "four", "four", { isCrossRepository = true }),
+    -- The default branch has a pull request of its own, and everything else targets it.
+    pull(12, "main", "release"), pull(5, "unrelated", "main"),
+  }
+  local requests = {}
+  naive.system = function(_, opts, done)
+    local vars = naive.json.decode(opts.stdin).variables
+    requests[#requests + 1] = (vars.down and vars.below or "-") .. " " .. (vars.up and vars.above or "-")
+    local below, above = {}, {}
+    for _, item in ipairs(open) do
+      if vars.down and item.headRefName == vars.below then below[#below + 1] = item end
+      if vars.up and item.baseRefName == vars.above then table.insert(above, 1, item) end
+    end
+    done({ code = 0, stdout = naive.json.encode({ data = { repository = {
+      defaultBranchRef = { name = "main" }, below = { nodes = below }, above = { nodes = above },
+    } } }) })
+  end
+  local function read(data)
+    local result
+    api.stack({ repo = "demo/app", number = "9", data = data }, function(stack, err) result = stack or err end)
+    local numbers = {}
+    for _, entry in ipairs(result.entries) do
+      numbers[#numbers + 1] = (entry.current and "*" or "") .. entry.number
+    end
+    return table.concat(numbers, " "), result
+  end
+  local order, stack = read({ title = "PR 9", headRefName = "three", baseRefName = "two", mergeable = "MERGEABLE" })
+  t.eq("3 4 *9 10 11", order)
+  t.eq("main", stack.base)
+  t.eq("CONFLICTING", stack.entries[2].mergeable)
+  t.eq({ "two three", "one four" }, requests)
+
+  -- Alone on the default branch, it takes one request and no pull request joins it.
+  requests = {}
+  t.eq("*9", read({ headRefName = "solo", baseRefName = "main" }))
+  t.eq({ "main solo" }, requests)
+  t.eq("*9", read({ headRefName = "main", baseRefName = "release" }))
+  t.eq("*9", read({ headRefName = "one", baseRefName = "main", isCrossRepository = true }))
+
+  open = {}
+  for number = 10, 40 do open[#open + 1] = pull(number, "b" .. number, "three") end
+  order, stack = read({ headRefName = "three", baseRefName = "main" })
+  t.eq(12, #stack.entries)
+  assert(stack.more and order:find("^%*9 10 11 "), order)
+end)
+
+t.it("shows conflicts with the base and opens the other pull requests of a stack", function()
+  local pr = { repo = "demo/app", number = "3", tab = "Overview", data = {
+    title = "Example", headRefName = "three", baseRefName = "two", headRefOid = "abc", state = "OPEN",
+    additions = 1, deletions = 0, changedFiles = 1, body = "Text",
+  } }
+  local function read()
+    local lines, found = {}, {}
+    for _, item in ipairs(rows(pr, 44)) do
+      local line = ""
+      for _, part in ipairs(item.line) do line = line .. part.text end
+      t.eq(true, naive.str.width(line) <= 44)
+      lines[#lines + 1] = line:gsub("%s+$", "")
+      found[item.id] = item
+    end
+    return table.concat(lines, "\n"), found
+  end
+  assert(not read():find("onflicts"))
+  pr.data.mergeable = "UNKNOWN"
+  assert(read():find("◷ Checking conflicts with two", 1, true))
+  pr.data.mergeable = "MERGEABLE"
+  assert(read():find("✓ No conflicts with two", 1, true) and not read():find("Stack"))
+  pr.data.mergeable = "CONFLICTING"
+  pr.stack = { base = "main", entries = {
+    { number = 1, title = "First\nstep with a title too long for the panel", isDraft = true },
+    { number = 2, title = "Second", mergeable = "CONFLICTING" },
+    { number = 3, title = "Example", current = true }, { number = 4, title = naive.json.null },
+  } }
+  local screen, found = read()
+  assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
+  assert(screen:find("✗ Conflicts with two", 1, true), screen)
+  assert(screen:find("Stack on main%s+3 of 4\n"), screen)
+  assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)
+  assert(screen:find("   #2 Second%s+✗ Conflicts\n ● #3 Example\n   #4\n"), screen)
+  t.eq("https://github.com/demo/app/pull/2", found["stack:2"].url)
+  assert(not found["stack:3"].url)
+  pr.stack.more = true
+  assert(read():find("3 of 4+", 1, true) and read():find("More on GitHub"))
+  -- A merged pull request no longer has conflicts to report.
+  pr.data.state, pr.stack = "MERGED", nil
+  assert(not read():find("onflicts"))
+end)

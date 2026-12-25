@@ -191,6 +191,7 @@ impl Runtime {
         )?;
         api.set("str", strings)?;
         api.set("json", naive_backend::json_api(&lua)?)?;
+        api.set("fs", naive_backend::fs_api(&lua)?)?;
         api.set("runtimepath", naive_backend::runtimepath::api(&lua)?)?;
         api.set(
             "traceback",

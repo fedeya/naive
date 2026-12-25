@@ -32,7 +32,7 @@ fn directories_are_searched_in_order_before_bundled_modules() {
     // Loaded by the defaults before init.lua, and on first use.
     let stub = "return setmetatable({ mine = true }, { __index = function() return print end })";
     write(dir, "config/lua/naive/links.lua", stub);
-    write(dir, "one/lua/naive/paths.lua", "return { mine = true }");
+    write(dir, "one/lua/naive/synth.lua", "return { mine = true }");
     load(
         dir,
         &format!(
@@ -49,7 +49,7 @@ fn directories_are_searched_in_order_before_bundled_modules() {
             local args = require("plugin")
             assert(args[1] == "plugin" and args[2] == dir .. "/two/lua/plugin/init.lua")
             assert(require("naive.links").mine)
-            assert(require("naive.paths").mine)
+            assert(require("naive.synth").mine)
             local ok, message = pcall(require, "absent.module")
             assert(not ok and message:find(dir .. "/one/lua/absent/module.lua", 1, true), message)
             assert(not pcall(require, "/etc/hosts"))
