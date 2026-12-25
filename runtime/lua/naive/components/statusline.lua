@@ -69,12 +69,12 @@ return function(ctx, scope)
     add("activity", { link("↗ " .. running .. " running", "info", pickers.sessions) })
   end
 
-  local agent = { link(conversation.agent_label(s), "status_ink", pickers.agent) }
+  local agent = { link(conversation.agent_label(s), "statusline.agent", pickers.agent) }
   agent[1].bold = true
   for _, option in ipairs(s.options) do
     if option.id == "model" or option.id == "reasoning" then
       agent[#agent + 1] = ui.span("  ")
-      agent[#agent + 1] = link(option.label or option.value, "status_ink", function() pickers.options(option.id) end)
+      agent[#agent + 1] = link(option.label or option.value, "statusline.agent", function() pickers.options(option.id) end)
     end
   end
   local shows_agent = scope ~= "workspace" and s.provider ~= "" and add("agent", agent)
@@ -87,9 +87,9 @@ return function(ctx, scope)
     local repo = git(s.cwd)
     if repo.branch then
       local branch = naive.str.truncate(repo.branch, math.min(24, branch_width), "start")
-      local spans = { link((icons and " " or "⎇ ") .. branch, "status_agent", windows.diff_right) }
+      local spans = { link((icons and " " or "⎇ ") .. branch, "statusline.git", windows.diff_right) }
       if repo.added and repo.added + repo.removed > 0 then
-        spans[2] = link(" +" .. repo.added, "accent", windows.diff_right)
+        spans[2] = link(" +" .. repo.added, "success", windows.diff_right)
         spans[3] = link(" -" .. repo.removed, "removed", windows.diff_right)
       end
       if not add("git", spans) then add("git", { spans[1] }) end
@@ -105,12 +105,12 @@ return function(ctx, scope)
   -- The two edges face the center and sit on the panel background.
   local middle = sections.activity or {}
   if icons and sections.git then
-    table.insert(sections.git, 1, ui.span("", "status_panel"))
-    table.insert(middle, 1, ui.span("", "status_git"))
+    table.insert(sections.git, 1, ui.span("", "panel.edge"))
+    table.insert(middle, 1, ui.span("", "statusline.git.edge"))
   end
   if sections.activity then middle[#middle + 1] = ui.span(padding)
   elseif sections.git and gap ~= "" then middle[#middle + 1] = ui.span(gap) end
-  if icons and sections.agent then middle[#middle + 1] = ui.span("", "status_agent") end
+  if icons and sections.agent then middle[#middle + 1] = ui.span("", "statusline.agent.edge") end
 
   local row = { height = 1, shows_agent = shows_agent, local_bar and ui.text({}) or native }
   local function append(name, line, background)
@@ -121,8 +121,8 @@ return function(ctx, scope)
     for _, span in ipairs(line) do width = width + naive.str.width(span.text) end
     row[#row + 1] = ui.text({ line }, { key = (local_bar and "split-" or "status-") .. name, width = width })
   end
-  append("git", sections.git, "status_git")
+  append("git", sections.git, "statusline.git")
   append("activity", middle, "panel")
-  append("agent", sections.agent, "status_agent")
+  append("agent", sections.agent, "statusline.agent")
   return ui.row(row)
 end

@@ -420,6 +420,7 @@
 ---@field str Naive.Strings
 ---@field fs {index: fun(path: string): fun(query: string, limit: integer): string[]} Search relative paths from a suspendable action.
 ---@field json Naive.Json
+---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.

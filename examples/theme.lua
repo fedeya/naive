@@ -1,10 +1,13 @@
 -- Run with: naive --config examples/theme.lua
 local ui = naive.ui
-local theme = ui.theme
-theme.colors.aqua = "#79e3db"
-theme.styles["syntax.keyword"] = { color = "aqua", bold = true }
-theme.backgrounds.code = "#162629"
-theme.backgrounds.composer = "#243537"
+naive.colorscheme("naive", {
+  overrides = {
+    aqua = { fg = "#79e3db" },
+    ["syntax.keyword"] = { link = "aqua", bold = true },
+    code = { bg = "#162629" },
+    composer = { bg = "#243537" },
+  },
+})
 
 -- Compact messages with a hanging indent for wrapped text.
 naive.transcript.blocks.prompt = {
