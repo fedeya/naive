@@ -8,8 +8,8 @@ use crossterm::event::{
 use mlua::{Error, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods};
 use naive_backend::InMemory;
 use naive_client::{
-    App, Command, Effect, Foreground, InputBuffer, Msg, NetEvent, NetRequest, ProcessEvent,
-    ProcessRequest, ProcessResult, ResourceId,
+    App, Command, Effect, Foreground, HttpResult, InputBuffer, Msg, NetEvent, NetRequest,
+    ProcessEvent, ProcessRequest, ProcessResult, ResourceId,
 };
 use naive_runtime::Runtime;
 use naive_tui::{Input, Picture, Tui, View};
@@ -121,12 +121,21 @@ impl Preview {
                 }
             }
             for request in self.runtime.net_requests() {
-                if let NetRequest::Connect(id, _)
-                | NetRequest::Listen(id, _)
-                | NetRequest::Bind(id, _) = request
-                {
-                    let reason = "Sockets are disabled in previews".to_owned();
-                    queue.push_back(Msg::Net(id, NetEvent::Closed(Some(reason))));
+                let reason = Some("The network is disabled in previews".to_owned());
+                match request {
+                    NetRequest::Connect(id, _)
+                    | NetRequest::Listen(id, _)
+                    | NetRequest::Bind(id, _) => {
+                        queue.push_back(Msg::Net(id, NetEvent::Closed(reason)));
+                    }
+                    NetRequest::Http(id, _) => {
+                        let result = HttpResult {
+                            error: reason,
+                            ..Default::default()
+                        };
+                        queue.push_back(Msg::Net(id, NetEvent::Done(result)));
+                    }
+                    _ => {}
                 }
             }
             match effect {

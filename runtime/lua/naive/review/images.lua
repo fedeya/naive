@@ -26,19 +26,9 @@ local function source(url)
   end
 end
 
-local function fetch(url, resolve, done)
-  -- Signed URLs stay out of the process list. Disable curlrc, URL globbing
-  -- and automatic redirects even for the initial GitHub request.
-  local args = { "curl", "--disable", "--silent", "--fail", "--globoff", "--proto", "=https",
-    "--max-filesize", "16777216", "--config", "-" }
-  if resolve then
-    for _, arg in ipairs({ "--head", "--output", "/dev/null", "--write-out", "%{redirect_url}" }) do
-      args[#args + 1] = arg
-    end
-  end
-  return naive.system(args, {
-    cwd = "/", stdin = 'url = "' .. url .. '"\n', timeout = 15000, binary = not resolve,
-  }, done)
+local function fetch(url, method, done)
+  -- Naive must see each redirect before anything follows it.
+  return naive.net.request(url, { method = method, redirect = false, timeout = 15000 }, done)
 end
 
 function M.new(changed)
@@ -48,27 +38,27 @@ function M.new(changed)
   local function download(url, resolve, entry)
     if closed then return end
     local function finish(result)
-      entry.process = nil
+      entry.request = nil
       if closed then return end
-      if result.code == 0 and not result.error then entry.image = naive.image.decode(result.stdout) end
+      if result.status == 200 and not result.error then entry.image = naive.image.decode(result.body) end
       running = running - 1
       if closed then return end
       changed()
     end
     if not resolve then
-      entry.process = fetch(url, false, finish)
+      entry.request = fetch(url, "GET", finish)
       return
     end
-    entry.process = fetch(url, true, function(result)
+    entry.request = fetch(url, "HEAD", function(result)
       if closed then return end
-      local target = result.stdout ~= "" and result.stdout or url
-      if result.error or result.code ~= 0 or not source(target) then return finish({ code = 1 }) end
-      entry.process = fetch(target, false, finish)
+      local target = result.headers.location or url
+      if result.error or result.status >= 400 or not source(target) then return finish({}) end
+      entry.request = fetch(target, "GET", finish)
     end)
   end
 
   -- Called only by ui.list for visible rows. Finish the frame before
-  -- starting any processes and leave the original label on failure.
+  -- starting any requests and leave the original label on failure.
   function gallery.load(item)
     for _, url in ipairs(item.line.images) do
       if closed or running >= 2 or count >= 16 then return end
@@ -84,7 +74,7 @@ function M.new(changed)
   function gallery.close()
     closed = true
     for _, entry in pairs(cache) do
-      if entry.process then entry.process:kill() end
+      if entry.request then entry.request:cancel() end
     end
   end
 

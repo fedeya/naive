@@ -248,10 +248,10 @@ t.it("limits image requests to GitHub assets and rejects untrusted redirects", f
   local gallery = require("naive.review.images").new(function() end)
   local calls = 0
   naive.defer = function(_, run) run() end
-  naive.system = function(args, opts, done)
+  naive.net.request = function(_, opts, done)
     calls = calls + 1
-    assert(not opts.binary and args[1] == "curl")
-    done({ code = 0, stdout = "https://127.0.0.1/private.png" })
+    assert(opts.method == "HEAD" and opts.redirect == false)
+    done({ status = 302, headers = { location = "https://127.0.0.1/private.png" }, body = "" })
   end
   local item = { line = { images = {
     "file:///etc/passwd", "https://github.com.evil.test/user-attachments/assets/123",
@@ -269,10 +269,10 @@ t.it("bounds concurrent previews, cancels on close and ignores late downloads", 
   local calls, stopped = {}, 0
   local gallery = require("naive.review.images").new(function() error("closed gallery changed") end)
   naive.defer = function(_, run) run() end
-  naive.system = function(_, opts, done)
-    assert(opts.binary)
+  naive.net.request = function(_, opts, done)
+    assert(opts.method == "GET" and opts.redirect == false)
     calls[#calls + 1] = done
-    return { kill = function() stopped = stopped + 1 end }
+    return { cancel = function() stopped = stopped + 1 end }
   end
   local item = { line = { images = {
     "https://private-user-images.githubusercontent.com/1/demo.png?jwt=one",
@@ -284,7 +284,7 @@ t.it("bounds concurrent previews, cancels on close and ignores late downloads", 
   t.eq(2, #calls)
   gallery.close()
   t.eq(2, stopped)
-  for _, done in ipairs(calls) do done({ code = 0, stdout = "unused" }) end
+  for _, done in ipairs(calls) do done({ status = 200, body = "unused" }) end
   t.eq(1, #gallery.insert({ item }, 54))
 end)
 
@@ -296,7 +296,7 @@ t.it("places previews after wrapped captions and browses images in document orde
   local pending = {}
   naive.image.decode = function(bytes) return { columns = 1, rows = 2, width = tonumber(bytes), height = 2, rgba = "/wAA/wAA//8=" } end
   naive.defer = function(_, run) run() end
-  naive.system = function(_, _, done) table.insert(pending, done) end
+  naive.net.request = function(_, _, done) table.insert(pending, done) end
   local pr = {
     gallery = gallery, threads = {}, tab = "Comments",
     data = { comments = { {
@@ -309,7 +309,7 @@ t.it("places previews after wrapped captions and browses images in document orde
   end
   t.eq(2, #pending)
   for i = 2, 1, -1 do
-    pending[i]({ code = 0, stdout = tostring(i) })
+    pending[i]({ status = 200, body = tostring(i) })
   end
   local items = rows(pr, 32)
   local count = 0

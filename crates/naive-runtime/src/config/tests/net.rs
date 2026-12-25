@@ -1,5 +1,5 @@
 use super::*;
-use naive_client::{NetAddress, NetEvent, NetRequest, UdpSpec};
+use naive_client::{HttpHead, HttpResult, NetAddress, NetEvent, NetRequest, UdpSpec};
 
 fn setup(source: &str) -> (Runtime, App, Command) {
     let config = parse(source).unwrap();
@@ -40,6 +40,7 @@ fn a_plugin_connects_and_talks_in_bytes() {
     };
     let address = NetAddress::Inet("127.0.0.1".into(), 4711);
     assert_eq!((&spec.address, spec.keep_alive), (&address, false));
+    assert!(!spec.tls);
     assert_eq!(
         (spec.timeout.as_millis(), id, &hello[..]),
         (250, to, &b"hello"[..])
@@ -160,6 +161,23 @@ fn a_plugin_exchanges_datagrams_with_any_peer() {
 }
 
 #[test]
+fn a_connection_can_ask_for_tls() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.net.connect({ host = "example.com", port = 443 }, { tls = true })
+        end)"#,
+    );
+    run(&mut rt, &mut app, key);
+    let requests = rt.net_requests();
+    let [NetRequest::Connect(_, spec)] = &requests[..] else {
+        panic!("{requests:?}")
+    };
+    assert_eq!(spec.address, NetAddress::Inet("example.com".into(), 443));
+    assert!(spec.tls);
+}
+
+#[test]
 fn a_failed_action_opens_nothing_and_bad_addresses_raise() {
     let (mut rt, mut app, key) = setup(
         r#"
@@ -169,6 +187,10 @@ fn a_failed_action_opens_nothing_and_bad_addresses_raise() {
           end
           assert(not pcall(naive.net.connect, { port = 1 }, { on_data = "text" }))
           assert(not pcall(naive.net.listen, { port = 0 }, {}))
+          local accept = function() end
+          assert(not pcall(naive.net.listen, { port = 0 }, { tls = true, on_connection = accept }))
+          assert(not pcall(naive.net.connect, { path = "/s" }, { tls = true }))
+          assert(not pcall(naive.net.connect, { port = 1 }, { tls = "yes" }))
           assert(not pcall(naive.net.udp, { path = "/s" }, {}) and not pcall(naive.net.udp, {}, {}))
           assert(not pcall(naive.net.udp, { port = 0 }, { on_message = "text" }))
           naive.net.connect({ port = 1 }, {})
@@ -207,4 +229,114 @@ fn a_program_can_exchange_raw_bytes() {
             b"Content-Length: 2\r\n\r\n{}\xff".to_vec()
         )]
     );
+}
+
+fn answer(status: u16, body: &str) -> NetEvent {
+    NetEvent::Done(HttpResult {
+        head: Some(HttpHead {
+            status,
+            url: "https://example.com/".into(),
+            headers: vec![("x-tag".into(), b"a".to_vec())],
+        }),
+        body: body.into(),
+        error: None,
+    })
+}
+
+#[test]
+fn an_action_can_wait_for_a_response() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local res = naive.net.request("https://example.com/tasks", {
+            headers = { Authorization = "token", ["X-Count"] = 2 }, body = "\0{}", timeout = 500,
+          })
+          naive.notify(table.concat({ res.status, res.body, res.headers["x-tag"], res.url, tostring(res.error) }, " "))
+        end)"#,
+    );
+    run(&mut rt, &mut app, key);
+    let requests = rt.net_requests();
+    let [NetRequest::Http(id, spec)] = &requests[..] else {
+        panic!("{requests:?}")
+    };
+    assert_eq!(
+        (&*spec.method, &*spec.url),
+        ("POST", "https://example.com/tasks")
+    );
+    let header = |name: &str, value: &str| (name.to_owned(), value.as_bytes().to_vec());
+    assert_eq!(
+        spec.headers,
+        [header("Authorization", "token"), header("X-Count", "2")]
+    );
+    assert_eq!(spec.body.as_deref(), Some(&b"\0{}"[..]));
+    assert_eq!((spec.timeout.as_millis(), spec.max_bytes), (500, 16 << 20));
+    assert!(spec.redirect && spec.keep_alive && !spec.stream);
+    send(&mut rt, &mut app, *id, answer(201, "made"));
+    let shown = "201 made a https://example.com/ nil";
+    assert_eq!(notification(&rt).as_deref(), Some(shown));
+}
+
+#[test]
+fn a_stream_knows_its_response_and_can_be_cancelled_once() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          local request
+          request = naive.net.request("http://localhost/events", {
+            on_data = function(data, response)
+              assert(response.status == 200 and data == "data: 1")
+              request:cancel()
+            end,
+          }, function(res)
+            request:cancel()
+            naive.notify(tostring(res.status) .. " " .. res.error)
+          end)
+        end)"#,
+    );
+    run(&mut rt, &mut app, key);
+    let requests = rt.net_requests();
+    let [NetRequest::Http(id, spec)] = &requests[..] else {
+        panic!("{requests:?}")
+    };
+    assert!(spec.method == "GET" && spec.stream && !spec.keep_alive);
+    let head = HttpHead {
+        status: 200,
+        ..Default::default()
+    };
+    assert!(send(&mut rt, &mut app, *id, NetEvent::Head(head)).is_empty());
+    let data = NetEvent::Data(b"data: 1".to_vec());
+    assert_eq!(send(&mut rt, &mut app, *id, data), [NetRequest::Close(*id)]);
+    let done = NetEvent::Done(HttpResult {
+        error: Some("Cancelled".into()),
+        ..Default::default()
+    });
+    assert!(send(&mut rt, &mut app, *id, done).is_empty());
+    assert_eq!(notification(&rt).as_deref(), Some("nil Cancelled"));
+}
+
+#[test]
+fn losing_a_race_cancels_the_request() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.task.race({
+            function() return naive.net.request("https://example.com/slow") end,
+            function() return naive.net.request("https://example.com/fast") end,
+          })
+          for _, url in ipairs({ "file:///etc/passwd", "example.com", "https:///x" }) do
+            assert(not pcall(naive.net.request, url, {}, function() end))
+          end
+          naive.notify("done")
+        end)"#,
+    );
+    run(&mut rt, &mut app, key);
+    let requests = rt.net_requests();
+    let [NetRequest::Http(slow, _), NetRequest::Http(fast, _)] = &requests[..] else {
+        panic!("{requests:?}")
+    };
+    assert_eq!(
+        send(&mut rt, &mut app, *fast, answer(200, "")),
+        [NetRequest::Close(*slow)]
+    );
+    assert_eq!(notification(&rt).as_deref(), Some("done"));
 }

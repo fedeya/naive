@@ -1,4 +1,6 @@
-//! Run the sockets that plugins request. The UI never waits for them.
+//! Run the sockets and HTTP requests of plugins. The UI never waits for them.
+mod http;
+mod tls;
 mod udp;
 
 use std::{
@@ -13,7 +15,7 @@ use std::{
     },
 };
 
-use naive_client::{NetAddress, NetEvent, NetRequest};
+use naive_client::{HttpResult, NetAddress, NetEvent, NetRequest, NetSpec};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream, UnixListener, UnixStream},
@@ -89,6 +91,7 @@ fn wire(keep_alive: bool) -> (Handle, Wires) {
 pub struct Net {
     live: HashMap<u64, Handle>,
     accepted: u64,
+    http: http::Clients,
     reports: Reports,
     received: mpsc::Receiver<(u64, Report)>,
 }
@@ -99,6 +102,7 @@ impl Net {
         Self {
             live: HashMap::new(),
             accepted: ACCEPTED,
+            http: http::Clients::default(),
             reports,
             received,
         }
@@ -118,7 +122,7 @@ impl Net {
                 let reports = self.reports.clone();
                 tokio::spawn(async move {
                     let attempt = async {
-                        timeout(spec.timeout, connect(&spec.address))
+                        timeout(spec.timeout, connect(&spec))
                             .await
                             .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
                     };
@@ -151,6 +155,23 @@ impl Net {
                         _ = wires.stopped => None,
                     };
                     finish(id, reason, &reports).await;
+                });
+            }
+            NetRequest::Http(id, spec) => {
+                let (handle, wires) = wire(spec.keep_alive);
+                self.live.insert(id, handle);
+                let client = self.http.get(spec.redirect);
+                let reports = self.reports.clone();
+                tokio::spawn(async move {
+                    let result = tokio::select! {
+                        result = http::run(id, client, spec, &reports) => result,
+                        _ = wires.stopped => HttpResult {
+                            error: Some("Cancelled".into()),
+                            ..Default::default()
+                        },
+                    };
+                    let done = Report::Event(NetEvent::Done(result));
+                    let _ = reports.send((id, done)).await;
                 });
             }
             NetRequest::Read(id) => {
@@ -211,7 +232,7 @@ impl Net {
             }
             Report::Event(event) => event,
         };
-        if matches!(event, NetEvent::Closed(_)) {
+        if matches!(event, NetEvent::Closed(_) | NetEvent::Done(_)) {
             self.live.remove(&id);
         }
         (id, event)
@@ -223,12 +244,16 @@ async fn finish(id: u64, reason: Option<String>, reports: &Reports) {
     let _ = reports.send((id, closed)).await;
 }
 
-async fn connect(address: &NetAddress) -> io::Result<Box<dyn Stream>> {
-    Ok(match address {
+async fn connect(spec: &NetSpec) -> io::Result<Box<dyn Stream>> {
+    Ok(match &spec.address {
         NetAddress::Inet(host, port) => {
             let stream = TcpStream::connect((host.as_str(), *port)).await?;
             stream.set_nodelay(true)?;
-            Box::new(stream)
+            if spec.tls {
+                Box::new(tls::wrap(stream, host).await?)
+            } else {
+                Box::new(stream)
+            }
         }
         NetAddress::Unix(path) => Box::new(UnixStream::connect(path).await?),
     })
@@ -336,8 +361,14 @@ async fn exchange(
         let mut buffer = Vec::new();
         loop {
             buffer.reserve(CHUNK);
-            if input.read_buf(&mut buffer).await? == 0 {
-                break;
+            match input.read_buf(&mut buffer).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                // Many TLS servers drop the connection without saying goodbye.
+                // Like other clients, take it as the end. Protocols that care
+                // mark where their messages end.
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(error) => return Err(error),
             }
             let data = Report::Event(NetEvent::Data(std::mem::take(&mut buffer)));
             let _ = reports.send((id, data)).await;
