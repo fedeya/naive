@@ -342,6 +342,9 @@
 ---@field once? boolean Run only on the first emission.
 ---@field desc? string Description shown in :events.
 
+---@class Naive.TerminalOpenEvent
+---@field session_id integer Session requesting the terminal, or zero on Home.
+
 ---@class Naive.SessionEvent
 ---@field session Naive.Session
 
@@ -380,6 +383,7 @@
 ---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.create"|"session.enter", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())

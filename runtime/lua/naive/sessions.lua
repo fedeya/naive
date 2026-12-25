@@ -3,6 +3,54 @@ local conversation = require("naive.conversation")
 
 local M = {}
 
+-- Only consider the first departure from a session created in this client.
+-- Creation of the next session can arrive before its entry event.
+local provisional = {}
+local cleanup = naive.group("empty_sessions", { clear = true })
+
+cleanup:on("session.create", function(event)
+  local session = event.session
+  if session.active and not session.parent then provisional[session.id] = true end
+end)
+
+cleanup:on("terminal.open_requested", function(event)
+  provisional[event.session_id] = nil
+end)
+
+cleanup:on("session.backend_changed", function(event)
+  provisional[event.session.id] = nil
+end)
+
+---@param session Naive.Session
+local function empty(session)
+  if session.active or session.status ~= "new" or session.saved or session.busy or session.send_failed
+    or session.has_draft or session.title or session.stage or next(session.links)
+    or session.cwd ~= session.root then return false end
+  for _, tab in ipairs(naive.tabs.list(session.id)) do
+    if tab.key or tab.name ~= "" then return false end
+  end
+  return true
+end
+
+local function discard_empty(id)
+  -- Events are deferred. Check the live session again before deleting it.
+  local candidate
+  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+    if session.parent == id then return end
+    if session.id == id then candidate = session end
+  end
+  if candidate and empty(candidate) then naive.sessions.delete(candidate.id) end
+end
+
+cleanup:on("session.enter", function(event)
+  for id in pairs(provisional) do
+    if id ~= event.session.id then
+      provisional[id] = nil
+      discard_empty(id)
+    end
+  end
+end)
+
 ---Most recently updated first.
 ---@param a Naive.Session
 ---@param b Naive.Session

@@ -358,6 +358,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption, option recall and resume labels. |
 | `sounds` | Input and completion sounds. Use `:sounds` to mute them temporarily instead. |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
+| `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
 
 Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
@@ -366,6 +367,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 |---|---|---|
 | `session.create` | `session` | A local action creates a session. Restoring saved sessions and syncing other clients do not count. |
 | `session.enter` | `session` | Focus changes to a different session. For new sessions this follows creation. |
+| `terminal.open_requested` | `session_id` | A Lua action requests a terminal or resumes one, including in a split. The ID is zero on Home. This precedes process startup. |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |

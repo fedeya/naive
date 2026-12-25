@@ -567,6 +567,9 @@ local function invoke(callback, requests, float, tool, ...)
     error(value, 0)
   end
   if result.edits then lent.resolve_keys(result.edits) end
+  if result.open and (result.open.argv or result.open.resource) then
+    naive.emit("terminal.open_requested", { session_id = lent.session })
+  end
   for _, commit in ipairs(result.commit or {}) do commit() end
   result.value = value
   return result
