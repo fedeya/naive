@@ -113,7 +113,7 @@ naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 
 Some work takes days and many agents, such as a migration. The [goal plugin](../examples/goal.lua) is an example that keeps it together. To use it, copy the file to `lua/goal.lua` next to your `init.lua`, add `require("goal")` and restart the workspace.
 
-Open a session in the project and type `:goal Move login to the new API`. This starts a separate coordinator session with the same agent and options. It plans, [delegates the tasks](agent-tools.md#delegate-tasks) and reviews the results. Its instructions ask it to leave the edits to its tasks, but its permissions do not enforce that. Each task uses your provider's quota.
+Open a session in the project and type `:goal Move login to the new API`. A new session becomes the coordinator. From a session with a conversation, this starts a separate one with the same agent and options. The coordinator plans, [delegates the tasks](agent-tools.md#delegate-tasks) and reviews the results. Its instructions ask it to leave the edits to its tasks, but its permissions do not enforce that. Each task uses your provider's quota.
 
 Type `:goal` in the coordinator or in any of its tasks to see their state, their pull requests and the notes. Press `Enter` on a task to open it, `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, `:goal` lists your goals.
 

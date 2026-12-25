@@ -2,7 +2,23 @@
 local app = naive.headless.new({ width = 130, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
 
+-- A new session becomes the coordinator, from the command line or the composer.
+for _, keys in ipairs({ "<Esc>:goal Move login<CR>", "i/goal Move login<CR>" }) do
+  local new = naive.headless.new()
+  new:open("/work/api")
+  new:feed(keys)
+  new:wait(50)
+  new:lua([[
+    local sessions = naive.sessions.list()
+    assert(#sessions == 1 and sessions[1].links["goal:notes"] and sessions[1].busy)
+    assert(naive.sessions.draft(1) == "" and naive.sessions.turns(1)[1].prompt == "Move login")
+  ]])
+end
+
+-- A used session keeps its conversation.
 app:open("/work/api")
+app:submit("Explain the login")
+app:notify("reply", { session = 1, text = "It uses cookies" })
 app:feed("<Esc>:goal Move login<CR>")
 app:lua([[
   local session = naive.sessions.list()[2]

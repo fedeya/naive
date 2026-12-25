@@ -312,6 +312,16 @@ naive.resources.register("goal", {
 
 -- Commands ---------------------------------------------------------------
 
+-- A session without a prompt can become the coordinator. Its worktree may not
+-- exist yet, so another session could not start from it.
+---@param session Naive.Session
+---@return boolean
+local function unused(session)
+  local draft = naive.sessions.draft(session.id)
+  return not (session.saved or session.busy or session.queued or session.send_failed or session.parent)
+    and (not draft:find("%S") or draft:find("^/goal%s") ~= nil)
+end
+
 ---@param text string
 local function start(text)
   local session
@@ -333,6 +343,14 @@ local function start(text)
   end
   if not saved then return naive.notify("Could not save the goal · " .. tostring(reason)) end
 
+  if unused(session) then
+    naive.sessions.set_link(session.id, link, id)
+    -- Wait until the composer has cleared a /goal prompt.
+    return naive.defer(0, function()
+      naive.sessions.set_draft(session.id, text)
+      naive.defer(0, function() naive.sessions.submit(session.id) end)
+    end)
+  end
   -- It takes the agent and options of this session, but not its conversation.
   naive.sessions.create({
     parent = session.id, detached = true, prepare = checkouts.create ~= checkouts.directory,
