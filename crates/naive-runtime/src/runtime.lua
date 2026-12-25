@@ -36,6 +36,7 @@ local lent = ...
 ---@field clipboard? string
 ---@field edit? boolean
 ---@field release? string
+---@field panel? Naive.Direction
 ---@field window? {action: string, amount?: integer, cursor?: integer, selection?: integer, target?: userdata}
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
@@ -53,7 +54,7 @@ local lent = ...
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -438,6 +439,15 @@ end
 function naive.windows.resource(key)
   return assert(lent.window_resource, "call from an action callback")(key)
 end
+
+---@param direction Naive.Direction
+---@return boolean
+function naive.panels.focus(direction)
+  local found = naive.panels.neighbor(direction)
+  request("panel", direction)
+  return found
+end
+
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
 

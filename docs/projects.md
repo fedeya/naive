@@ -296,7 +296,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `Ctrl-l` | `panels.right` | Leave Sessions and return to the current transcript. |
 | `<leader>o` | `pickers.open` | Resume a live terminal or choose a directory for Neovim. |
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
-| `<leader>e` | `pickers.editor` | Open Neovim in the current project. |
+| `<leader>e` | `pickers.editor` | Open Neovim in the current project. [File links](transcript.md#open-a-link) reuse it. |
 | `<leader>s` | `pickers.sessions` | [Find a session](#find-a-session) and preview its conversation. |
 | `<leader>n` | `pickers.new_session` | Choose a project and focus a fresh prompt. An optional [worktree](#where-new-sessions-run) is created on first send. |
 | `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |
@@ -327,6 +327,16 @@ Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach 
 Use `F12` to toggle the [full-screen terminal](terminal.md) while keeping the current session in place. Moving focus preserves the open session. In **Sessions**, the cursor starts on that session. Use `j` and `k` or the arrow keys to browse. `Enter` opens the highlighted session. `Esc` returns to the current transcript without switching. Clicking a session opens it directly.
 
 Panel shortcuts work while editing. Moving away from the prompt returns to normal mode and preserves the draft and cursor. A direction with no visible neighbor leaves focus and mode unchanged. If the sidebar disappears on resize, its focus returns to the transcript. The project picker keeps focus until dismissed or confirmed. Inside it, `Ctrl-j` and `Ctrl-k` also move the selection.
+
+From an action, `naive.panels.focus("left")` moves in a direction and gives the keyboard to a terminal on that side. It accepts `"left"`, `"down"`, `"up"` and `"right"`, and returns false without a panel there. The move happens before the other changes of the same action, so this shortcut maximizes the panel that it reaches.
+
+```lua
+naive.keymap.set("n", "<leader>wL", function()
+  if naive.panels.focus("right") then naive.windows.zoom() end
+end, { desc = "Maximize the right side" })
+```
+
+Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. A full-screen terminal has no neighbors. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). As a mapping, the command name `"panels.left"` also returns the key to a program when there is nothing on that side. In an [expression](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` to do the same with a function.
 
 ### Lua configuration
 

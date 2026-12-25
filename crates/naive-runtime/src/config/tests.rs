@@ -619,6 +619,16 @@ fn leader_callback(map: &Keymap, ch: char) -> Command {
     Command::Callback(id)
 }
 
+/// The project's Neovim listens on a private socket, so links can reach it.
+fn assert_editor(spec: &naive_client::TerminalSpec) {
+    let [program, listen, socket, path] = &spec.argv[..] else {
+        panic!("{:?}", spec.argv)
+    };
+    assert_eq!([program, listen, path], ["nvim", "--listen", "."]);
+    // Unix sockets have a limit of about 100 bytes.
+    assert!(socket.starts_with('/') && socket.len() < 100, "{socket}");
+}
+
 #[test]
 fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
     let mut config = parse("").unwrap();
@@ -631,7 +641,7 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
     });
     app.dispatch(Command::Normal);
     let state = app.saved_state();
-    for (id, key, argv) in [(1, 't', vec![]), (2, 'e', vec!["nvim", "."])] {
+    for (id, key) in [(1, 't'), (2, 'e')] {
         let action = leader_callback(&config.keymap, key);
         assert_eq!(
             run(&mut config.runtime, &mut app, action),
@@ -645,7 +655,11 @@ fn terminal_shortcuts_preserve_the_agent_draft_and_reuse_live_processes() {
         else {
             panic!()
         };
-        assert_eq!(spec.argv, argv);
+        if key == 't' {
+            assert!(spec.argv.is_empty());
+        } else {
+            assert_editor(&spec);
+        }
         app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
             .unwrap();
         app.dispatch(Command::ToggleTerminal);
@@ -689,7 +703,7 @@ fn open_folder_in_neovim_without_creating_an_agent_session() {
     let Effect::Terminal(spec, naive_client::TerminalPlacement::Fullscreen) = update.effect else {
         panic!()
     };
-    assert_eq!(spec.argv, ["nvim", "."]);
+    assert_editor(&spec);
     app.show_terminal(spec, naive_client::TerminalPlacement::Fullscreen)
         .unwrap();
     assert!(app.saved_state().sessions.is_empty());

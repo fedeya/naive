@@ -693,7 +693,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
     else {
         panic!()
     };
-    assert_eq!(editor.argv, ["nvim", "."]);
+    assert_editor(&editor);
     assert_eq!(split.target, transcript);
     assert!(split.side_by_side);
     let size = app
@@ -730,12 +730,12 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
         run(&mut rt, &mut app, open()),
         Effect::Terminal(
             editor.clone(),
-            naive_client::TerminalPlacement::Split(split)
+            naive_client::TerminalPlacement::Resume(resource, Some(split))
         )
     );
     app.show_terminal(
         editor.clone(),
-        naive_client::TerminalPlacement::Split(split),
+        naive_client::TerminalPlacement::Resume(resource, Some(split)),
     )
     .unwrap();
     let reopened = app.panel();

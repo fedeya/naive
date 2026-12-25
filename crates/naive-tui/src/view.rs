@@ -34,6 +34,7 @@ pub fn render(
 ) -> Hits {
     let palette = &Palette(layout.theme());
     let mut hits = Hits::default();
+    app.set_displayed(Vec::new());
     let area = frame.area();
     if let Some(live) = app.terminal()
         && let Some(child) = children.get_mut(&live.resource)
@@ -71,6 +72,7 @@ pub fn render(
         &mut hits,
         transcripts,
     );
+    hits.report(app);
     for (id, area) in hits.panels.clone() {
         if let Some(live) = app.window_terminal(id)
             && let Some(child) = children.get_mut(&live.resource)
@@ -337,7 +339,7 @@ fn workspace(
         naive_ui::DraftCursor::Inactive
     };
     let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
-        children.get_mut(&id).map(|term| term.title().to_owned())
+        children.get(&id).map(|term| term.title())
     });
     editors.prune(app);
     let mut status = None;

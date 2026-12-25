@@ -10,11 +10,11 @@ use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
-    App, Binding, Command, Effect, History, HttpHead, HttpSpec, InputBuffer, InsertAction, ItemId,
-    Keymap, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec, OpenIntent, Panels,
-    ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Response, SessionId, SetupEvent,
-    Stream, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UiEvent, Update,
-    WindowAction, project_name,
+    App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
+    InsertAction, ItemId, Keymap, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec,
+    OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Response,
+    SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit,
+    UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -69,6 +69,7 @@ struct Timer {
 
 pub struct Runtime {
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
+    pub(crate) expressions: std::rc::Rc<crate::expression::Expressions>,
     pub(crate) started: Instant,
     pub(crate) theme: std::rc::Rc<std::cell::RefCell<std::rc::Rc<naive_ui::Theme>>>,
     pub(crate) lua: Lua,
@@ -333,12 +334,35 @@ impl Runtime {
         let terminals = lua.create_table()?;
         terminals.set(
             "list",
-            lua.create_function(|lua, ()| match lua.app_data_ref::<Vec<LiveTerminal>>() {
-                Some(live) => crate::workspace::terminal_list(lua, &live),
+            lua.create_function(|lua, ()| match lua.app_data_ref::<Terminals>() {
+                Some(terminals) => crate::workspace::terminal_list(lua, &terminals.live),
                 None => lua.create_table(),
             })?,
         )?;
+        terminals.set(
+            "current",
+            lua.create_function(|lua, ()| {
+                let Some(terminals) = lua.app_data_ref::<Terminals>() else {
+                    return Ok(None);
+                };
+                let live = terminals.focused.map(|i| &terminals.live[i]);
+                live.map(|live| crate::workspace::terminal_item(lua, live))
+                    .transpose()
+            })?,
+        )?;
         api.set("terminals", terminals)?;
+        let panels = lua.create_table()?;
+        panels.set(
+            "neighbor",
+            lua.create_function(|lua, name: String| {
+                let index = direction(&name)? as usize;
+                let neighbors = lua
+                    .app_data_ref::<Neighbors>()
+                    .ok_or_else(|| mlua::Error::runtime("call from an action callback"))?;
+                Ok(neighbors.0[index])
+            })?,
+        )?;
+        api.set("panels", panels)?;
         // The host and runtime.lua populate the same namespaces before init.lua runs.
         for namespace in ["projects", "windows", "requests", "sessions"] {
             api.set(namespace, lua.create_table()?)?;
@@ -386,8 +410,10 @@ impl Runtime {
         lua.load("require('naive.defaults.commands')").exec()?;
         lua.load("require('naive.defaults.keymaps')").exec()?;
         lua.load("require('naive.defaults').setup()").exec()?;
+        let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
             modal,
+            expressions: expressions.into(),
             started: Instant::now(),
             scene: Scene::default(),
             theme: Default::default(),
@@ -471,6 +497,11 @@ impl Runtime {
                 continue;
             }
             let action = match edit.get::<Value>(2)? {
+                Value::Function(callback) if edit.get::<bool>("expr")? => {
+                    let id = self.next_callback + added.len();
+                    added.insert(id, callback);
+                    Some(Binding::Expression(id))
+                }
                 Value::Function(callback) => {
                     // Stock pickers share their actions with mouse and startup events.
                     let binding = if callback == projects {
@@ -534,6 +565,11 @@ impl Runtime {
         self.modal.apply_maps(edits, updated.leader())?;
         self.lent.set("hints", hints)?;
         self.next_callback += added.len();
+        self.expressions.replace(
+            updated
+                .expression_ids()
+                .map(|id| (id, callbacks[&id].clone())),
+        );
         self.callbacks = callbacks;
         *map = updated;
         Ok(())
@@ -556,6 +592,9 @@ impl Runtime {
     // Callbacks receive only values, never a borrowed client or renderer.
     pub fn bind_hooks(&self, app: &mut App) {
         app.keymap.modal.get_or_insert_with(|| self.modal.clone());
+        app.keymap
+            .expressions
+            .get_or_insert_with(|| self.expressions.clone());
         if app.listener.is_some() {
             return;
         }
@@ -1099,9 +1138,9 @@ impl Runtime {
             }
             UiEvent::Callback(id) => {
                 let callback = self
-                    .callbacks
-                    .get(&id)
-                    .cloned()
+                    .expressions
+                    .take(id)
+                    .or_else(|| self.callbacks.get(&id).cloned())
                     .ok_or_else(|| mlua::Error::runtime("Unknown callback"))?;
                 self.call(app, callback, ())
             }
@@ -1235,21 +1274,12 @@ impl Runtime {
         tool: bool,
         args: impl IntoLuaMulti,
     ) -> mlua::Result<Table> {
-        if let Some(current) = app.current() {
-            self.lua.set_app_data(current.directory.clone());
-        }
-        self.lua.set_app_data(app.terminals().to_vec());
-        self.lua.set_app_data(std::mem::take(&mut app.panels));
         let float = self.float.as_ref().filter(|_| app.float().is_some());
         let float = float.map(|float| float.spec.clone());
-        let result = lend(&self.lua, &self.lent, app, || {
+        with_client(&self.lua, &self.lent, app, || {
             let requests = self.scene.requests.clone();
             self.run.call((callback, requests, float, tool, args))
-        });
-        self.lua.remove_app_data::<PathBuf>();
-        self.lua.remove_app_data::<Vec<LiveTerminal>>();
-        app.panels = self.lua.remove_app_data::<Panels>().unwrap();
-        result
+        })
     }
 
     fn list_action(
@@ -1411,6 +1441,12 @@ impl Runtime {
         }
         if let Some(key) = pending.get::<Option<String>>("release")? {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
+        }
+        // First, so that a split, a zoom or a new terminal uses the new focus.
+        if let Some(name) = pending.get::<Option<String>>("panel")?
+            && let Some(command) = app.navigate(direction(&name)?)
+        {
+            app.dispatch(command);
         }
         let effect = if pending.get::<bool>("edit")? {
             app.edit_session()
@@ -1792,6 +1828,70 @@ impl Runtime {
         self.sockets.extend(sockets);
         Ok(effect)
     }
+}
+
+/// The live terminals as Lua sees them during a call.
+pub(crate) struct Terminals {
+    live: Vec<LiveTerminal>,
+    focused: Option<usize>,
+}
+
+impl Terminals {
+    pub fn new(app: &App) -> Self {
+        let focused = app.focused_terminal().map(|t| t.resource);
+        Self {
+            live: app.terminals().to_vec(),
+            focused: app
+                .terminals()
+                .iter()
+                .position(|t| Some(t.resource) == focused),
+        }
+    }
+}
+
+/// Whether there is a panel on each side, indexed by direction.
+struct Neighbors([bool; 4]);
+
+impl Neighbors {
+    fn new(app: &App) -> Self {
+        use Direction::*;
+        let mut sides = [false; 4];
+        for side in [Left, Down, Up, Right] {
+            sides[side as usize] = app.neighbor(side).is_some();
+        }
+        Self(sides)
+    }
+}
+
+fn direction(name: &str) -> mlua::Result<Direction> {
+    Ok(match name {
+        "left" => Direction::Left,
+        "down" => Direction::Down,
+        "up" => Direction::Up,
+        "right" => Direction::Right,
+        _ => return Err(mlua::Error::runtime("expected left, down, up or right")),
+    })
+}
+
+/// Let Lua read the client until the call returns.
+pub(crate) fn with_client<R>(
+    lua: &Lua,
+    lent: &Table,
+    app: &mut App,
+    call: impl FnOnce() -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    if let Some(current) = app.current() {
+        lua.set_app_data(current.directory.clone());
+    }
+    lua.set_app_data(Terminals::new(app));
+    lua.set_app_data(Neighbors::new(app));
+    lua.set_app_data(std::mem::take(&mut app.panels));
+    let result = lend(lua, lent, app, call);
+    lua.remove_app_data::<PathBuf>();
+    lua.remove_app_data::<Terminals>();
+    lua.remove_app_data::<Neighbors>();
+    app.panels = lua.remove_app_data::<Panels>().unwrap();
+    result
 }
 
 fn validate_terminal(argv: &[String]) -> mlua::Result<()> {
