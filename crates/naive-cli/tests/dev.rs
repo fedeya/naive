@@ -166,6 +166,24 @@ fn scripts_drive_independent_clients_without_saving() {
 }
 
 #[test]
+fn message_board_example_hands_threads_to_agents_and_keeps_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // A workspace creates its data directory, but the preview does not.
+    fs::create_dir_all(dir.path().join("data")).unwrap();
+    let path = |file| root.join(file).to_str().unwrap().to_owned();
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            &path("examples/message_board.lua"),
+            "run",
+            &path("runtime/tests/headless/message_board.lua"),
+        ],
+    );
+}
+
+#[test]
 fn plugins_can_replace_the_provider_and_extend_replay_without_rebuilding() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

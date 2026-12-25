@@ -399,3 +399,17 @@ Sending a prompt fixes its destination. When an event arrives, the adapter ident
 2. While the response streams in, find B and send another prompt. Check that A keeps making progress and its draft stays out of B.
 3. Return to A and continue the first conversation. Check the directory, draft, and reading position. This is the test for the [first spike](../roadmap.md#phase-1-first-codex-spike).
 4. In the [next phase](../roadmap.md#phase-2-directing-agents), leave a server running in a shell in A. From B, jump to an approval request in A and return to B. Close the TUI, launch `naive` from another directory, and verify that both sessions and the original server process are still there.
+
+## Share a message board
+
+The [message board](../examples/message_board.lua) is an example plugin that replaces the workspace with threads that you share with your agents. Each project is a channel. To use it, copy the file to `lua/message_board.lua` next to your `init.lua`, add `require("message_board")` and restart the workspace. `Space b` or `:board` opens it.
+
+1. Press `i` and describe a task. Start with `?` to ask a question instead.
+2. Press `a` to start an agent on it. The agent works in the background, in the directory that [your checkouts](#where-new-sessions-run) choose.
+3. Press `Enter` to read the thread. Your reply goes to its agent. Press `o` to open the whole conversation.
+
+- **Auto.** `A` starts agents on your open threads by itself, up to two at a time in each channel. Each one uses your provider's quota. Change the limit with `workers`.
+- **Agents.** They can read and answer the threads of their own project, take an open one with `board_claim` and close theirs with `board_finish`. An agent can also propose a task, but it waits until you press `a`.
+- **States.** `!` needs you, `●` works, `○` is open and `✓` is done. Press `x` to close or reopen a thread. If you delete the session of an agent, its thread is open again.
+
+The board is `message-board.json` in the [data directory](persistence.md#where-the-data-lives), outside your repositories. Use it from one workspace at a time.

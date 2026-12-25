@@ -297,10 +297,12 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 
 - The [session browser](examples/browser.lua) uses a search field and a list. Press `i`, type a query, and press `Enter` to filter. Use `Ctrl-j` to focus the results and `Enter` to open a session.
 - The [session board](examples/board.lua) groups sessions by activity above the transcript. It starts on the board at 72 columns by 14 rows or larger.
+- The [message board](examples/message_board.lua) gives you and your agents [shared threads for each project](docs/projects.md#share-a-message-board). Post a task and start an agent on it.
 
 ```sh
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
+cargo run --locked -- --config examples/message_board.lua
 cargo run --locked -- --config examples/run.lua
 ```
 
