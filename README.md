@@ -302,6 +302,7 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
 cargo run --locked -- --config examples/run.lua
+cargo run --locked -- --config examples/net.lua
 ```
 
 ### Panel focus

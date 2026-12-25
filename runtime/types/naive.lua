@@ -402,8 +402,8 @@
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
----@field binary? boolean Preserve raw stdout bytes. Incompatible with on_stdout.
----@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
+---@field binary? boolean Preserve raw stdout bytes. With on_stdout, receive them as they arrive.
+---@field on_stdout? fun(output: string[]|string) Receive lines, or raw bytes with binary. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
 
 ---@class Naive.ProcessResult
@@ -416,9 +416,58 @@
 ---@class Naive.Process
 ---@field id integer
 ---@field writable boolean Whether the process was started with stdin = true.
----@field write fun(self: Naive.Process, text: string) Queue text as-is, without adding a newline.
+---@field write fun(self: Naive.Process, text: string) Queue bytes as-is, without adding a newline.
 ---@field close_stdin fun(self: Naive.Process) Send EOF after all queued writes.
 ---@field kill fun(self: Naive.Process) Stop it with its descendants. `on_exit` still runs.
+
+---Set either `path` or `port`.
+---@class Naive.Address
+---@field host? string Name or IP. Defaults to 127.0.0.1.
+---@field port? integer Zero lets the system choose when listening or opening a UDP socket.
+---@field path? string Absolute path of a Unix socket.
+
+---@class Naive.SocketHandlers
+---@field on_data? fun(data: string) Bytes in order, split anywhere.
+---@field on_end? fun() The other side sends nothing more. Without it, the socket closes after its queued writes.
+---@field on_close? fun(reason?: string) Runs once, with a reason after a failure.
+
+---@class Naive.ConnectOptions: Naive.SocketHandlers
+---@field on_open? fun(address: Naive.Address)
+---@field timeout? integer Milliseconds to connect. Defaults to 10000.
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.ListenOptions
+---@field on_connection fun(socket: Naive.Socket): Naive.SocketHandlers? Return handlers to start reading, or nil to refuse it.
+---@field on_open? fun(address: Naive.Address) Listening, with the port that the system chose.
+---@field on_close? fun(reason?: string)
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.Listener
+---@field id integer
+---@field close fun(self: Naive.Listener) Refuse new connections. Accepted ones stay open.
+
+---@class Naive.Socket
+---@field id integer
+---@field write fun(self: Naive.Socket, data: string) Queue bytes, even before it opens.
+---@field close fun(self: Naive.Socket) Send what is queued, then close.
+
+---@class Naive.UdpOptions
+---@field on_open? fun(address: Naive.Address) Ready, with the port that the system chose.
+---@field on_message? fun(data: string, from: Naive.Address) One whole datagram and who sent it.
+---@field on_error? fun(reason: string) A datagram could not be sent or received. The socket stays open.
+---@field on_close? fun(reason?: string)
+---@field broadcast? boolean Allow sending to a broadcast address.
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.Datagrams
+---@field id integer
+---@field send fun(self: Naive.Datagrams, data: string, to: Naive.Address) Queue one datagram, even before it opens.
+---@field close fun(self: Naive.Datagrams) Send what is queued, then close.
+
+---@class Naive.Net
+---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
+---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
+---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string
@@ -586,8 +635,10 @@
 ---@field agent {ask: (fun(opts: Naive.AskOptions): unknown, string?), default: (fun(): string), defaults: {agent?: string, models: table<string, string>, timeout: integer}, providers: table<string, fun(question: Naive.Question): unknown, string?>} Ask an installed agent one question from a suspendable action.
 ---@field str Naive.Strings
 ---@field clipboard {write: fun(text: string)} Copy to the clipboard of the terminal in use when the action succeeds.
----@field fs {index: fun(path: string): fun(query: string, limit: integer): string[]} Search relative paths from a suspendable action.
+---@field fs Naive.HostFiles
+---@field paths Naive.Paths
 ---@field json Naive.Json
+---@field net Naive.Net
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
@@ -618,16 +669,66 @@
 ---@class Naive.OriginalImage
 ---@field release fun(self: Naive.OriginalImage) Free the pixels without waiting for the garbage collector.
 
+---@alias Naive.FileType "file"|"directory"|"link"|"other"
+---@alias Naive.FileError "not_found"|"exists"|"denied"|"not_empty"|"not_directory"|"is_directory"|"other_device"|"locked"|"invalid"|"other"
+
 ---@class Naive.FileStat
----@field type "file"|"directory"|"other"
+---@field type Naive.FileType Only `link` with follow = false.
 ---@field size integer Size in bytes.
+---@field mode string Octal permissions such as `644`.
 ---@field mtime? integer Modification time in nanoseconds since the Unix epoch.
+
+---@class Naive.DirectoryEntry
+---@field name string
+---@field type Naive.FileType A symlink is a `link`, whatever its target.
+
+---@class Naive.WriteOptions
+---@field append? boolean Add to the end instead of replacing the file.
+---@field exclusive? boolean Fail with `exists` if there is a file already.
+---@field mode? string Octal permissions such as `600`.
+
+---@class Naive.FileLock
+---@field release fun(self: Naive.FileLock) Also runs at the end of a `<close>` variable.
+
+---Files and paths. Paths are absolute. A failure returns nil, a message and a code.
+---@class Naive.Files
+---@field stat fun(path: string, opts?: {follow?: boolean}): Naive.FileStat?, string?, Naive.FileError? Follow symlinks by default.
+---@field list fun(path: string): Naive.DirectoryEntry[]?, string?, Naive.FileError? Direct entries sorted by name.
+---@field read fun(path: string): string?, string?, Naive.FileError? All the bytes of a regular file.
+---@field write fun(path: string, data: string, opts?: Naive.WriteOptions): true?, string?, Naive.FileError? Replace a file in one step.
+---@field mkdir fun(path: string, opts?: {mode?: string}): true?, string?, Naive.FileError? Create a directory with its parents.
+---@field tempdir fun(parent?: string, prefix?: string): string?, string?, Naive.FileError? Create a private directory with a unique name.
+---@field remove fun(path: string, opts?: {recursive?: boolean}): true?, string?, Naive.FileError? Remove a file, symlink or empty directory.
+---@field rename fun(from: string, to: string): true?, string?, Naive.FileError? Replace a file at the destination.
+---@field copy fun(from: string, to: string): true?, string?, Naive.FileError? Copy one regular file with its permissions.
+---@field symlink fun(target: string, path: string): true?, string?, Naive.FileError? The target can be relative to the link.
+---@field readlink fun(path: string): string?, string?, Naive.FileError?
+---@field realpath fun(path: string): string?, string?, Naive.FileError? Resolve every symlink of an existing path.
+---@field chmod fun(path: string, mode: string): true?, string?, Naive.FileError?
+---@field lock fun(path: string): Naive.FileLock?, string?, Naive.FileError? Fail with `locked` while someone else has it.
+---@field join fun(...: string): string
+---@field normalize fun(path: string, base?: string): string Expand `~` and resolve dots without reading the disk.
+---@field basename fun(path: string): string
+---@field dirname fun(path: string): string
+---@field extension fun(path: string): string? Without the dot.
+---@field relative fun(path: string, directory: string): string? Nil outside the directory.
+---@field root fun(path: string, markers: string|string[]): string? Nearest directory with any marker.
+
+---@class Naive.HostFiles: Naive.Files
+---@field index fun(path: string): fun(query: string, limit: integer): string[] Search relative paths from a suspendable action.
+
+---Each function creates and returns a private directory for a plugin name.
+---@class Naive.Paths
+---@field data fun(name?: string): string Files to keep.
+---@field state fun(name?: string): string Files that are safe to lose, such as logs.
+---@field cache fun(name?: string): string Files that a plugin can create again.
+---@field config fun(): string Where Naive looks for init.lua by default.
 
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
 ---@field thumbnail fun(source: {path: string, root?: string}|{base64: string}|{bytes: string}): Naive.Thumbnail?
 ---@field system? fun(command: string[], opts?: {stdin_path?: string, timeout?: integer}): Naive.ProcessResult Wait for a short command and capture binary stdout and stderr.
----@field fs {stat: fun(path: string): Naive.FileStat?} Follow symlinks and return file metadata.
+---@field fs Naive.Files
 ---@field markdown_links fun(text: string): {url: string, image: boolean, offset: integer}[]
 ---@field message_data? fun(text: string, cwd?: string): table? Metadata for final and restored assistant messages.
 ---@field version string
