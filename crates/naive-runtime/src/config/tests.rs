@@ -853,6 +853,7 @@ mod options;
 mod picker;
 mod process;
 mod requests;
+mod runtimepath;
 mod sessions;
 mod workspace;
 

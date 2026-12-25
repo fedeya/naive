@@ -9,7 +9,7 @@ return function(c, light)
   groups.border = { fg = c.border or blend(c.text, c.panel, 0.2) }
   groups["sidebar.selected"] = { bg = groups.border.fg }
   groups["sidebar.current"] = { link = "selected" }
-  groups.dim = { fg = "muted", bg = light and "#ffffff" or "#000000" }
+  groups.dim = { bg = light and "#ffffff" or "#000000" }
   groups["transcript.new_messages"] = { link = "surface", bold = true }
   groups.prompt = { bg = "surface" }
   groups.composer = { bg = blend(c.accent, c.surface, 0.06) }
@@ -30,7 +30,7 @@ return function(c, light)
   for name, target in pairs({
     line = "border", removed = "error", selected = "selection", float = "panel",
     normal = "info", insert = "accent", visual = "special", terminal = "warning",
-    ["window.separator"] = "border",
+    ["window.separator"] = "border", ["window.separator.active"] = "accent",
     ["sidebar.active"] = "accent", ["sidebar.detail"] = "muted",
     ["tabs.active"] = "accent", ["tabs.inactive"] = "muted",
     ["picker.match"] = "accent", ["picker.selected"] = "selected", ["picker.title"] = "info",

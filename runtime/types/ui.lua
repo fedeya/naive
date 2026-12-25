@@ -392,7 +392,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
----@field window_separators fun(rects: Naive.WindowSeparator[]): Naive.Line[][]
+---@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when it is in the group.
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
