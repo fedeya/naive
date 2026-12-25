@@ -139,7 +139,7 @@ With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for t
 
 In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatically after a turn and checks saved sessions at startup and about every two minutes. For five minutes after session activity, Naive checks linked PRs about every 15 seconds while the session is idle. A failed lookup returns that session to the normal schedule. Side chats share their parent's worktree, and sessions in the project directory can share a branch. In either case, use `:pr` or ask the agent to link the PR to choose which session tracks it. Automatic refreshes there only update existing links.
 
-The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. Keep the worktree on that branch until Naive sees the merge. If you remove the directory or switch branches, the sidebar can retain the last known state.
+The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. It then checks each linked PR from another branch or repository by its URL. If you remove the directory, the sidebar can retain the last known state.
 
 A session moves to **Settled** when a linked PR changes from open to merged and no linked PR remains open. Closing without merging leaves the session active. So do a pending draft and a custom stage. Naive waits for the turn to finish, including any requests for approval. Opening an old branch with a merged PR or reopening a settled session cannot trigger the same merge again. Focus stays where it is.
 

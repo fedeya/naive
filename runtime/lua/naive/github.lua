@@ -34,12 +34,17 @@ function M.label(session)
   return table.concat(labels, " · ")
 end
 
-local function tracking(session)
+-- Linked PRs that can still change.
+local function tracked(session)
+  local urls = {}
   for url, state in pairs(session.links) do
-    if (state == "open" or state == "linked") and url:match(pr) then return true end
+    if (state == "open" or state == "linked") and url:match(pr) then urls[#urls + 1] = url end
   end
-  return false
+  table.sort(urls)
+  return urls
 end
+
+local function tracking(session) return #tracked(session) > 0 end
 
 local function dedicated(session)
   return not session.parent and session.cwd ~= session.root
@@ -52,8 +57,31 @@ end
 
 -- Ignore already completed work on a reused branch. Only a transition
 -- from an observed open PR can settle a session, even after a restart.
-local function apply(session, repo, branch, output, manual)
-  local merged, found = {}, false
+---@param states table<string, string> By URL, as GitHub names them.
+---@param listed table<string, boolean> URLs of the current branch, which can be new to the session.
+local function apply(session, states, listed, manual)
+  local merged = {}
+  for url, state in pairs(states) do
+    local old = session.links[url]
+    local known = old == "open" or old == "linked"
+    local discover = listed[url] and (manual or dedicated(session) and old ~= "unlinked")
+    local terminal = state == "MERGED" or state == "CLOSED"
+    -- During a turn confirm new links, but defer settlement until it ends.
+    if state == "OPEN" and (discover or known) or terminal and known and not session.busy then
+      state = state:lower()
+      if old ~= state then
+        naive.sessions.set_link(session.id, url, state)
+        session.links[url] = state
+        if state == "merged" and old == "open" then table.insert(merged, url) end
+      end
+    end
+  end
+  if #merged > 0 then naive.emit("github.merged", { session = session, urls = merged }) end
+end
+
+-- PRs of this branch and repository, under the spelling the session already uses.
+local function branch_states(session, repo, branch, output)
+  local states, listed = {}, {}
   for line in output:gmatch("[^\r\n]+") do
     local head, url, state = line:match("^([^\t]+)\t([^\t]+)\t(%u+)$")
     local owner = url and url:match(pr)
@@ -61,24 +89,10 @@ local function apply(session, repo, branch, output, manual)
       for key in pairs(session.links) do
         if key:lower() == url:lower() then url = key break end
       end
-      local old = session.links[url]
-      local tracked = old == "open" or old == "linked"
-      local discover = manual or dedicated(session) and old ~= "unlinked"
-      local terminal = state == "MERGED" or state == "CLOSED"
-      -- During a turn confirm new links, but defer settlement until it ends.
-      if state == "OPEN" and (discover or tracked) or terminal and tracked and not session.busy then
-        found = true
-        state = state:lower()
-        if old ~= state then
-          naive.sessions.set_link(session.id, url, state)
-          session.links[url] = state
-          if state == "merged" and old == "open" then table.insert(merged, url) end
-        end
-      end
+      states[url], listed[url] = state, true
     end
   end
-  if #merged > 0 then naive.emit("github.merged", { session = session, urls = merged }) end
-  return found
+  return states, listed
 end
 
 -- Re-read the session after I/O. The user may have sent another prompt,
@@ -100,12 +114,12 @@ naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
 end, { desc = "Settle after the last open PR merges" })
 
 local function check(session, manual, done)
-  local function run(argv, next)
+  local function run(argv, next, fail)
     naive.system(argv, {
       cwd = session.cwd, timeout = 15000, env = { GH_PROMPT_DISABLED = "1" },
     }, function(result)
       if result.error or result.code ~= 0 then
-        return done(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
+        return (fail or done)(result.error or result.stderr:match("[^\r\n]+") or "PR lookup failed")
       end
       next((result.stdout:gsub("[\r\n]+$", "")))
     end)
@@ -121,14 +135,35 @@ local function check(session, manual, done)
         "--state", "all", "--limit", "50", "--json", "url,state,headRefName,isCrossRepository",
         "--jq", ".[] | select(.isCrossRepository == false) | [.headRefName, .url, .state] | @tsv",
       }, function(output)
-        run(branch_command, function(now)
-          local live = current(session, manual)
-          if not live or now ~= branch then return done("Session or branch changed") end
-          if not apply(live, repo, branch, output, manual) and tracking(live) then
-            return done("No linked PR found on this branch")
-          end
-          done(nil, live)
-        end)
+        local linked = current(session, manual)
+        if not linked then return done("Session or branch changed") end
+        local states, listed = branch_states(linked, repo, branch, output)
+        local problem
+        local function finish()
+          run(branch_command, function(now)
+            local live = current(session, manual)
+            if not live or now ~= branch then return done("Session or branch changed") end
+            apply(live, states, listed, manual)
+            done(problem, live)
+          end)
+        end
+        -- A session can also link PRs from other branches and repositories.
+        local others = {}
+        for _, url in ipairs(tracked(linked)) do
+          if not states[url] then others[#others + 1] = url end
+        end
+        local function view(i)
+          local url = others[i]
+          if not url then return finish() end
+          run({ "gh", "pr", "view", url, "--json", "state", "--jq", ".state" }, function(state)
+            states[url] = state
+            view(i + 1)
+          end, function(reason)
+            problem = problem or reason
+            view(i + 1)
+          end)
+        end
+        view(1)
       end)
     end)
   end)

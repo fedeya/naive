@@ -126,7 +126,7 @@ Set `naive.g.schedules = false` in `init.lua` to disable them.
 
 When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request. Neither tool creates, modifies or merges a PR on GitHub.
 
-The sidebar shows `linked` immediately. Naive uses your signed-in GitHub CLI to check the repository and branch. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A link to another repository or branch can stay at `linked`. A PR merged before the first successful open check cannot settle the session.
+The sidebar shows `linked` immediately. Naive then checks its state with your signed-in GitHub CLI, even if the PR belongs to another branch or repository. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A PR merged before the first successful open check cannot settle the session.
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
 
