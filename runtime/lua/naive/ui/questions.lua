@@ -162,26 +162,26 @@ function M.open(item, choice)
       state.dialog = nil
       naive.try_action(ui.close)
     end
-    local keys = {
-      ["<Esc>"] = pause, ["<C-c>"] = pause,
+    local insert = {
+      ["<C-c>"] = pause,
       ["<S-Tab>"] = back, ["<CR>"] = confirm,
       ["<Up>"] = function() move(-1) end, ["<Down>"] = function() move(1) end,
       ["<Tab>"] = function() if page.write and entry.selected then select_option(nil) else move(1) end end,
       ["<C-b>"] = function() scroll(-3) end, ["<C-f>"] = function() scroll(3) end,
     }
-    if skip then keys["<C-s>"] = function() advance(true) end end
-    if not page.write then
-      for i = 1, math.min(9, #options) do keys[tostring(i)] = function() select_option(i) end end
+    if skip then insert["<C-s>"] = function() advance(true) end end
+    local normal = { ["<Esc>"] = pause }
+    for key, action in pairs(insert) do normal[key] = action end
+    if #options > 0 then
+      normal.j, normal.k = normal["<Down>"], normal["<Up>"]
+      for i = 1, math.min(9, #options) do normal[tostring(i)] = function() select_option(i) end end
     end
 
     state.dialog = {
-      keys = { i = keys, n = keys }, text = entry.text, mode = page.write and "insert" or "normal",
+      keys = { i = insert, n = normal }, text = entry.text, mode = page.write and "insert" or "normal",
       on_change = function(text)
-        if entry.selected and entry.text == "" and text:match("^[1-9]$") and options[tonumber(text)] then
-          entry.selected = tonumber(text)
-          return show(index)
-        end
-        entry.text, entry.selected = text, nil
+        -- A mode change also reports the field's unchanged text.
+        if text ~= entry.text then entry.text, entry.selected = text, nil end
       end,
       render = function(ctx)
         local width = math.max(3, math.min(74, ctx.width - 2))
@@ -242,7 +242,8 @@ function M.open(item, choice)
           height = 1,
         }
         local title = #questions == 1 and " Question " or (" Question %d of %d "):format(index, #questions)
-        local footer = skip and " Ctrl-s skip   Esc close " or " Esc close "
+        local footer = ctx.mode == "insert" and " Esc normal " or " Esc close "
+        if skip then footer = " Ctrl-s skip  " .. footer end
         if overflow > 0 then
           footer = width >= 47 and " Ctrl-b/f scroll  " .. footer or " Ctrl-b/f scroll "
         end

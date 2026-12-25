@@ -704,9 +704,10 @@ The [default component](../runtime/lua/naive/components/requests.lua) shows the 
 
 The chat shows the current question and a row of clickable answers. Click a choice to answer that page, or click the question or press `<leader>r` to open the questionnaire. If several independent requests are pending, first select a request. The dialog keeps the full question, numbered options and optional text field together.
 
-- Use the up and down arrows, a number from 1 to 9 or a click to select an option. Start typing to write your own answer. Press `Tab` first if your answer starts with an option number. A question without choices goes straight to the field.
+- Questions with a text field open in Insert mode. Type your answer, including any leading digits. Press `Esc` to enter Normal mode for Vim editing and `i` to resume typing. Fixed choices open in Normal mode.
+- Use the up and down arrows or click to select an option. In Normal mode you can also use `j` and `k` or the option numbers `1` through `9`.
 - Press `Enter` or click **Next** to continue. Use `Shift-Tab` or **Back** to revise earlier answers. The counter and dots show your position. Scroll long questions with the mouse wheel or `Ctrl-b` and `Ctrl-f`.
-- Press `Esc` or `Ctrl-c` to pause. Reopen with `<leader>r` to resume in the same client. Your chat draft stays intact. Codex also allows `Ctrl-s` to skip a question.
+- Press `Esc` in Normal mode or `Ctrl-c` in either mode to pause. Reopen with `<leader>r` to resume in the same client. Your chat draft stays intact. Codex also allows `Ctrl-s` to skip a question.
 - Confirm the final page to send the whole batch. A single question sends its answer immediately when you click an inline choice or confirm the dialog.
 
 The inline question uses the active colorscheme’s accent to tint its background and choices. Override `question` and `question.choice` to change those backgrounds. The batch counter and shortcut use `question.progress` and `question.hint`.

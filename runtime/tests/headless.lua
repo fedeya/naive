@@ -475,6 +475,8 @@ assert(questions:screen():find("Nested data") and not questions:screen():find("�
 questions:feed("<CR>")
 assert(questions:inspect().dialog == "Equipo de diseño")
 questions:feed("<Esc>")
+assert(questions:inspect().mode == "Normal" and questions:inspect().dialog == "Equipo de diseño")
+questions:feed("<Esc>")
 assert(questions:screen():find("2/3") and questions:screen():find("keep my draft"), questions:screen())
 questions:feed("<leader>r")
 assert(questions:inspect().dialog == "Equipo de diseño")
@@ -487,10 +489,35 @@ questions:feed("<Down><CR>")
 assert(questions:lua([=[=submitted == '["Parquet","Equipo de diseño",2]']=]) == "true")
 assert(questions:screen():find("keep my draft") and not questions:screen():find("3/3"))
 
--- Number shortcuts and skipping work without opening another picker.
+-- Normal mode navigates choices. Switching modes alone keeps the current answer.
 questionnaire("second")
-questions:feed("<leader>r2<CR><C-s>2<CR>")
+questions:feed("<leader>r")
+assert(questions:inspect().mode == "Insert" and questions:screen():find("Esc normal"))
+questions:feed("<Esc>")
+assert(questions:screen():find("› 1  CSV") and questions:screen():find("Esc close"))
+questions:feed("2j")
+assert(questions:screen():find("› 3  PDF"))
+questions:feed("ki")
+assert(questions:inspect().mode == "Insert" and questions:screen():find("› 2  JSON"))
+questions:feed("<Esc><CR><C-s>2<CR>")
 assert(questions:lua([=[=submitted == '[2,false,2]']=]) == "true", questions:screen())
+
+-- A leading digit is text in Insert. Vim edits and undo use the same field.
+questionnaire("third")
+questions:feed("<leader>r2026<Space>weekly<Space>report<Esc>")
+assert(questions:inspect().dialog == "2026 weekly report")
+questions:feed("0wciwmonthly<Esc>")
+assert(questions:inspect().dialog == "2026 monthly report")
+questions:feed("0dw")
+assert(questions:inspect().dialog == "monthly report")
+questions:feed("u<C-c>")
+assert(questions:screen():find("keep my draft"))
+questions:feed("<leader>r")
+assert(questions:inspect().dialog == "2026 monthly report")
+questions:feed("<C-c>")
+assert(questions:screen():find("keep my draft"))
+questions:feed("<leader>r<Esc><CR><C-s><CR>")
+assert(questions:lua([=[=submitted == '["2026 monthly report",false,1]']=]) == "true")
 
 -- Unrelated questions remain separate. Plain action IDs still work for plugins.
 for _, title in ipairs({ "Another format?", "Which theme?" }) do
