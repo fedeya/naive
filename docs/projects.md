@@ -281,9 +281,10 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `<leader>ag` | `pickers.agent` | Choose the agent for a session without a conversation. |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | `pickers.options(id)` | Choose the model, reasoning or permissions for the current session. |
 | `<leader>aa` | `pickers.options()` | Choose an option, then its value. |
-| `q` | `quit` | Save and [detach this terminal](server.md). |
 
 `<leader>` defaults to Space. A partial mapping opens a [key preview](ui.md#key-preview) after a short pause. `Esc` or an unmatched key clears it without executing a command or changing focus. In a prompt or filter, printable keys enter text.
+
+Use `:quit` or `Ctrl-C` in normal mode to [detach this terminal](server.md). To restore the old `q` shortcut, add `naive.keymap.set("n", "q", "quit")` to your `init.lua`.
 
 ### Panel focus
 

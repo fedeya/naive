@@ -7,6 +7,15 @@ local function eventually(app, ready)
   error(app:screen())
 end
 
+-- A stray q in normal mode keeps the session and draft open.
+do
+  local app = naive.headless.new()
+  app:open("/work/project")
+  app:feed("<Esc>iquestion<Esc>q")
+  assert(app:inspect().mode == "Normal")
+  assert(app:lua('=naive.sessions.draft(1)') == '"question"')
+end
+
 local a = naive.headless.new()
 local b = naive.headless.new({ width = 64, height = 16 })
 for _, app in ipairs({ a, b }) do

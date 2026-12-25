@@ -32,7 +32,6 @@ pub enum Binding {
 
 const DEFAULTS: &[(&str, &str, Binding)] = &[
     ("i", "prompt.insert", Binding::Insert),
-    ("q", "quit", Binding::Quit),
     ("x", "turn.interrupt", Binding::Interrupt),
     ("k", "transcript.up", Binding::Up),
     ("j", "transcript.down", Binding::Down),
@@ -57,6 +56,7 @@ const DEFAULTS: &[(&str, &str, Binding)] = &[
 impl Binding {
     pub fn named(name: &str) -> Result<Self, String> {
         match name {
+            "quit" => Ok(Self::Quit),
             "projects.pick" => Ok(Self::Pick),
             "sessions.new" => Ok(Self::NewSession),
             _ => DEFAULTS

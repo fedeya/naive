@@ -93,7 +93,7 @@ Switching views preserves unsaved edits and running processes. Quitting Naive de
 2. The prompt is ready. Ask “Suggest two names for a function that lists projects.” Press `Enter` to send. This starts the local Codex App Server and uses your Codex account.
 3. Press `Esc`, then `Space n`. Choose the same project or another one. Send a second prompt. The sidebar shows both sessions and their activity.
 4. Press `Esc`, then `Space Space` to return. Press `i` and ask “Which name do you prefer?” to continue the first conversation.
-5. Leave an unsent draft. Leave with `q` in normal mode or `Ctrl-C` anywhere. Run `naive` again to check the draft, conversation, and previous session.
+5. Leave an unsent draft. In normal mode, type `:quit` and press Enter or use `Ctrl-C`. Run `naive` again to check the draft, conversation, and previous session.
 
 Ask Codex to read a file in your project. The [transcript](docs/transcript.md) shows what ran and whether it succeeded. Failed commands include a short output preview. Reopening the session loads the command records retained by Codex.
 
@@ -479,7 +479,7 @@ naive.commands.add("dev", dev, { desc = "Try this worktree" })
 naive.keymap.set("n", "<leader>d", dev)
 ```
 
-After a change, quit the inner Naive with `q` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.
+After a change, quit the inner Naive with `:quit` and press `<leader>d` again to rebuild. If an agent or shell is still running there, stop it first to get the new build.
 
 ### How the monorepo grows
 

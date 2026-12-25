@@ -358,7 +358,7 @@ exec /bin/sh -c "$4"
         second.wait("NORMAL");
         second.send(":restart\r");
         second.wait("Cannot");
-        second.send("q");
+        second.send(":quit\r");
         second.wait("1 terminal still running");
         assert!(second.child.wait().unwrap().success());
         assert!(workspace.stop(false).contains("--force"));
