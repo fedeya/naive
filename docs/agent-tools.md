@@ -4,6 +4,7 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 
 - Type `:tools` to inspect the tools Naive offers.
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
+- Type `:mcp` and `:skills` to see the [MCP servers](#share-mcp-servers) and [skills](#share-skills) that you configured once for every agent.
 - To try the connection without changing anything, ask the agent to list this session's links with `list_links`.
 
 ## Session history
@@ -138,6 +139,86 @@ The sidebar shows `linked` immediately. Naive then checks its state with your si
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
 
+## Share MCP servers
+
+Codex, Claude Code and OpenCode each keep their own list of MCP servers. Add a server in `init.lua` instead and every agent gets it, in each one's own format. The servers you configured in a provider stay as they are.
+
+```lua
+naive.mcp.add("playwright", { command = "npx", args = { "@playwright/mcp@latest" } })
+
+naive.mcp.add("docs", {
+  url = "https://mcp.example.com/mcp",
+  headers = { Authorization = "Bearer " .. os.getenv("DOCS_TOKEN") },
+})
+```
+
+| Field | Meaning |
+| --- | --- |
+| `command` | A local program that speaks MCP over stdio. The provider finds it in its `PATH` and starts it. |
+| `args` | Optional list of arguments. |
+| `env` | Optional variables added to the environment of the program. |
+| `url` | A remote server over streamable HTTP, instead of `command`. |
+| `headers` | Optional headers sent with each HTTP request. |
+
+A name has letters, digits, `_` or `-`. Adding an existing name replaces it in place, and `naive` is taken by the [built-in server](#transport). Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
+
+Pass a function to decide per session. It receives the same context as an [instruction callback](#configure-the-agent-in-lua). Return nil to leave the server out.
+
+```lua
+naive.mcp.add("database", function(ctx)
+  if ctx.project == "shop" and ctx.backend ~= "opencode" then
+    return { command = "postgres-mcp", env = { DATABASE_URL = os.getenv("SHOP_DATABASE_URL") } }
+  end
+end)
+```
+
+- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
+- **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines, but the provider and the server receive them. Read them from the environment so they stay out of `init.lua`.
+- **Sign-in.** A server that needs an OAuth sign-in in the browser is not supported yet. Use a token in `headers`, or add that server in the provider.
+- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. A wrong field stops the turn with the name of the server and the field.
+- **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
+
+## Share skills
+
+A [skill](https://agentskills.io) is a folder with a `SKILL.md` that teaches an agent one kind of task. Its front matter has a `name` and a `description` that says when to use it. Put the folder in `skills/` beside `init.lua` and every agent can use it. A [plugin directory](ui.md#plugin-directories) can bring skills the same way. Their descriptions become part of the instructions, so add only plugins you trust.
+
+```text
+~/.config/naive/
+  init.lua
+  skills/
+    release-notes/
+      SKILL.md          name, description and the instructions
+      template.md       anything else the instructions refer to
+```
+
+Naive adds one line per skill to the [instructions](#configure-the-agent-in-lua), with its name, description and path. The agent reads the file with its own tools when a task matches or when you name the skill, so the body costs no context until then. This works the same in every provider, including [a backend of your own](backends.md) that passes the instructions on. The provider's permissions apply to that read. Skills that you keep in a provider's own folders still work there and are not listed twice by Naive.
+
+Type `:skills` to see the skills of the current session and preview each file. `Enter` opens it in your editor. A skill without a description is shown with the problem and left out of the instructions. A new skill needs no restart. It applies with the next conversation that the provider starts or resumes.
+
+Add a skill that lives elsewhere, or decide per session with a function. `remove` hides a skill, including one from a plugin. The first skill with a name wins, in this order: the ones you add, then `skills/` beside `init.lua`, then plugin directories.
+
+```lua
+naive.skills.add("deploy", "~/work/ops/skills/deploy")
+
+naive.skills.add("migrations", function(ctx)
+  if ctx.project == "shop" then return ctx.root .. "/docs/skills/migrations" end
+end)
+
+naive.skills.remove("release-notes")
+```
+
+`naive.skills.resolve(ctx)` returns the skills of a session as `name`, `description`, `path` and `dir`. To change the wording, set `naive.skills.intro` or replace the instruction called `skills`. Remove that instruction to stop listing them.
+
+```lua
+naive.instructions.add("skills", function(ctx)
+  local lines = {}
+  for _, skill in ipairs(naive.skills.resolve(ctx)) do
+    if not skill.problem then lines[#lines + 1] = skill.name .. " · " .. skill.path end
+  end
+  if #lines > 0 then return "Read the matching guide first:\n" .. table.concat(lines, "\n") end
+end)
+```
+
 ## Configure the agent in Lua
 
 Put these examples in `init.lua` and [restart the workspace](server.md#attach-detach-and-stop). Codex receives the configuration when Naive starts or resumes its thread. Claude Code receives it when Naive launches its conversation process. OpenCode receives it with each turn, including the first one after a restart.
@@ -267,4 +348,4 @@ Return an array of literal argument strings. The host runs the program asynchron
 
 The [server](../crates/naive-mcp/src/lib.rs) uses the Rust MCP SDK. Each provider launches the current executable as `naive mcp` over stdio. This process authenticates with a temporary per-session credential and forwards the stream to a Unix socket in the workspace's private directory. The daemon routes calls to the session that owns the connection, even when another session is focused. The bridge never starts a workspace or opens SQLite. Restarting the daemon invalidates its credentials.
 
-The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. The adapters leave Naive tools out of title generation and history reads.
+The [Codex adapter](../runtime/lua/naive/backends/codex/init.lua) passes a thread-specific MCP override to the shared app-server. The [Claude Code adapter](../runtime/lua/naive/backends/claude/init.lua) supplies an additional MCP configuration and appends the instructions. The [OpenCode adapter](../runtime/lua/naive/backends/opencode/init.lua) starts a private `opencode acp` process for each turn because OpenCode shares MCP servers between sessions in the same directory within one process. It passes the bridge configuration over stdio when creating or resuming the session. It sends instructions as a separate text block for the assistant. Each adapter also translates the [shared servers](#share-mcp-servers). Codex gets one `mcp_servers` override per server, Claude Code gets them in the same MCP configuration with private values passed through the environment of the process, and OpenCode gets them in the ACP session. The adapters leave Naive tools and shared servers out of title generation and history reads.

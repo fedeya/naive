@@ -1185,15 +1185,32 @@ fn codex_injects_the_session_server_on_start_and_resume() {
         }
         let server =
             json!({"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":i.to_string()}});
-        submission.integration = Some(Box::new(
-            json!({"server":server,"instructions":"Session rules"}),
-        ));
+        submission.integration = Some(Box::new(json!({
+            "server":server,"instructions":"Session rules",
+            "servers":{
+                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer key"}},
+                "my-db":{"command":"db-mcp","args":["--read-only"],"env":{"DATABASE_URL":"postgres://app"}},
+                "bare":{"command":"server"},
+            },
+        })));
         let output = p.command(Action::Submit(submission));
         let [Output::Send(req)] = &output[..] else {
             panic!()
         };
         assert_eq!(req["method"], method);
         assert_eq!(req["params"]["config"]["mcp_servers.naive"], server);
+        assert_eq!(
+            req["params"]["config"]["mcp_servers.docs"],
+            json!({"url":"https://example.com/mcp","http_headers":{"Authorization":"Bearer key"}})
+        );
+        assert_eq!(
+            req["params"]["config"]["mcp_servers.my-db"],
+            json!({"command":"db-mcp","args":["--read-only"],"env":{"DATABASE_URL":"postgres://app"}})
+        );
+        assert_eq!(
+            req["params"]["config"]["mcp_servers.bare"],
+            json!({"command":"server"})
+        );
         assert_eq!(
             req["params"]["config"]["features.default_mode_request_user_input"],
             true

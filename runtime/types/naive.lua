@@ -451,6 +451,21 @@
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
+---One MCP server. Set `command` for a local program or `url` for streamable HTTP.
+---@class Naive.McpServer
+---@field command? string Program to run. The provider looks it up in its PATH.
+---@field args? string[]
+---@field env? table<string, string> Added to the environment of the program.
+---@field url? string
+---@field headers? table<string, string> Sent with each HTTP request.
+
+---@class Naive.Skill
+---@field name string
+---@field description? string Absent when there is a problem.
+---@field path string Absolute path of its SKILL.md.
+---@field dir string The folder of the skill.
+---@field problem? string Why agents do not see it.
+
 ---@class Naive.Task
 ---@field join fun(self: Naive.Task): any ... Wait for the result or raise the task error.
 ---@field cancel fun(self: Naive.Task) Stop a suspended task.
@@ -563,6 +578,8 @@
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
+---@field mcp Naive.Mcp
+---@field skills Naive.Skills
 ---@field runtimepath Naive.RuntimePath
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions

@@ -49,7 +49,11 @@ function M.list(cwd)
   return tools
 end
 
-local function context(session, model)
+---What instructions, servers and skills receive about a session.
+---@param session Naive.Session
+---@param model? string
+---@return Naive.AgentContext
+function M.context(session, model)
   local names = {}
   for _, tool in ipairs(M.list(session.cwd)) do names[tool.name] = true end
   return {
@@ -58,15 +62,31 @@ local function context(session, model)
   }
 end
 
+---@return table[] tools, string? instructions, table<string, Naive.McpServer>? servers
 function M.describe(session, model)
-  return M.list(session.cwd), naive.instructions.resolve(context(session, model))
+  local ctx = M.context(session, model)
+  return M.list(session.cwd), naive.instructions.resolve(ctx), naive.mcp.resolve(ctx)
+end
+
+---The context of the session on screen, for the inspectors.
+---@return Naive.AgentContext?
+function M.active()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then
+      local model
+      for _, option in ipairs(session.options or {}) do
+        if option.id == "model" then model = option.value end
+      end
+      return M.context(session, model)
+    end
+  end
 end
 
 function M.call(session, model, name, args)
   local spec = registry[name]
   assert(naive.g.mcp ~= false and spec, "Unknown Naive tool")
   assert(not spec.cwd or spec.cwd == session.cwd, "Tool unavailable in this directory")
-  local result = spec.run(context(session, model), args)
+  local result = spec.run(M.context(session, model), args)
   if result == nil then return "OK" end
   return result
 end
@@ -80,22 +100,14 @@ function M.show()
 end
 
 function M.show_instructions()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then
-      local model
-      for _, option in ipairs(session.options or {}) do
-        if option.id == "model" then model = option.value end
-      end
-      local _, text = M.describe(session, model)
-      local lines = {}
-      for line in (text or ""):gmatch("[^\n]+") do lines[#lines + 1] = line end
-      return naive.ui.select(lines, {
-        header = "Naive instructions", empty = "No instructions", action = "close",
-        preview = function(line, size) return naive.ui.markdown(line, size.width) end,
-      }, function() end)
-    end
-  end
-  naive.notify("Open a session first")
+  local ctx = M.active()
+  if not ctx then return naive.notify("Open a session first") end
+  local lines = {}
+  for line in (naive.instructions.resolve(ctx) or ""):gmatch("[^\n]+") do lines[#lines + 1] = line end
+  naive.ui.select(lines, {
+    header = "Naive instructions", empty = "No instructions", action = "close",
+    preview = function(line, size) return naive.ui.markdown(line, size.width) end,
+  }, function() end)
 end
 
 return M
