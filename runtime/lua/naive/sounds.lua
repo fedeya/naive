@@ -1,23 +1,78 @@
--- Each sound is an argument vector for naive.system, or false to mute it.
+-- Each sound is a tone name, an argument vector for naive.system, or false to
+-- mute it.
 ---@class Naive.Sounds
----@field request string[]|false
----@field completed string[]|false
+---@field request string|string[]|false
+---@field completed string|string[]|false
+---@field tones table<string, Naive.Tone>
 local M = {}
 
-local function sound(mac, linux)
-  local player <close> = io.open("/usr/bin/afplay", "rb")
-  if player then
-    return { "/usr/bin/afplay", "-v", "0.4", "/System/Library/Sounds/" .. mac .. ".aiff" }
-  end
-  return { "canberra-gtk-play", "-i", linux }
+local bell = { { 1, 1, 1.1 }, { 2, 0.3, 0.7 }, { 3, 0.1, 0.35 }, { 5.4, 0.04, 0.12 } }
+local wood = { { 1, 1, 0.45 }, { 3.9, 0.25, 0.12 }, { 9.2, 0.06, 0.04 } }
+
+M.tones = {
+  -- G5 to C6. A rising fourth sounds resolved.
+  chime = { partials = bell, notes = { { 783.99, 0, 0.8 }, { 1046.5, 0.13, 1 } } },
+  -- C5, E5, G5 and C6.
+  rise = { partials = bell, notes = { { 523.25, 0, 0.7 }, { 659.26, 0.08, 0.75 }, { 783.99, 0.16, 0.85 }, { 1046.5, 0.24, 1 } } },
+  -- G4, D5 and G5.
+  marimba = { partials = wood, notes = { { 392, 0, 1 }, { 587.33, 0.11, 0.9 }, { 783.99, 0.22, 0.9 } } },
+  -- Two close fundamentals beat slowly.
+  bowl = {
+    partials = { { 1, 1, 2 }, { 1.004, 0.6, 2 }, { 2.71, 0.25, 1.1 }, { 5.15, 0.06, 0.5 } },
+    notes = { { 392, 0, 1 } },
+  },
+}
+
+local function exists(path)
+  local file <close> = io.open(path, "rb")
+  return file ~= nil
 end
 
-M.request = sound("Glass", "dialog-question")
-M.completed = sound("Tink", "complete")
+local mac = exists("/usr/bin/afplay")
 
-local function play(command)
-  if naive.g.sounds == false or not command then return end
-  naive.system(command, { cwd = "/", timeout = 3000 }, function() end)
+local function system_sound(name, theme)
+  if mac then return { "/usr/bin/afplay", "-v", "0.4", "/System/Library/Sounds/" .. name .. ".aiff" } end
+  return { "canberra-gtk-play", "-i", theme }
+end
+
+M.request = system_sound("Glass", "dialog-question")
+M.completed = "chime"
+
+local files = {}
+
+-- Write each tone on first use. Renaming keeps another workspace from playing
+-- a partial file.
+local function render(name)
+  local tone = assert(M.tones[name], "Unknown sound: " .. name)
+  local saved = files[name]
+  if saved and saved.tone == tone and exists(saved.path) then return saved.path end
+  local path = require("naive.paths").data() .. "/sound-" .. name:gsub("[^%w_-]", "_") .. ".wav"
+  local partial = path .. "." .. tostring(tone):match("%w+$")
+  local file = io.open(partial, "wb")
+  if not file then return end
+  local written = file:write(require("naive.synth").wav(tone))
+  local closed = file:close()
+  if not (written and closed and os.rename(partial, path)) then
+    os.remove(partial)
+    return
+  end
+  files[name] = { tone = tone, path = path }
+  return path
+end
+
+local function play(sound)
+  if naive.g.sounds == false or not sound then return end
+  if type(sound) == "string" then
+    local path = render(sound)
+    if not path then
+      sound = system_sound("Tink", "complete")
+    elseif mac then
+      sound = { "/usr/bin/afplay", path }
+    else
+      sound = { "canberra-gtk-play", "-f", path }
+    end
+  end
+  naive.system(sound, { cwd = "/", timeout = 3000 }, function() end)
 end
 
 local group = naive.group("sounds", { clear = true })
@@ -32,6 +87,22 @@ end, { desc = "Play completion alert" })
 function M.toggle()
   naive.g.sounds = naive.g.sounds == false
   naive.notify(naive.g.sounds and "Agent sounds on" or "Agent sounds off")
+end
+
+-- Toggle without a name. Otherwise use that tone for completions and play it.
+---@param name? string
+function M.command(name)
+  if not name or name == "" then return M.toggle() end
+  if not M.tones[name] then
+    local names = {}
+    for tone in pairs(M.tones) do names[#names + 1] = tone end
+    table.sort(names)
+    return naive.notify("Choose a sound: " .. table.concat(names, ", "), { kind = "error" })
+  end
+  M.completed = name
+  naive.g.sounds = true
+  play(name)
+  naive.notify("Completion sound: " .. name)
 end
 
 return M

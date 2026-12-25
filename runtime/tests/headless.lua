@@ -289,6 +289,7 @@ local sounds = naive.headless.new()
 sounds:lua([[
   naive.g.github = false
   naive.g.statusline_git = false
+  require("naive.paths").data = function() return "/dev/null" end
   played = {}
   naive.system = function(argv, opts, on_exit)
     assert(opts.timeout and on_exit)
