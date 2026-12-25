@@ -66,6 +66,8 @@ The controller has access to `naive.headless` and `naive.json`. Each client has 
 - `app:lua(code)` runs trusted code inside this client's UI state and returns its prints and formatted results as a string. Use `app:lua("=naive.windows.current()")` for inspection. Changes remain available to later calls on this client, including `app:feed` and `app:screen`. Each client has its own globals. A standalone `run` script can also drive `:lua` with real input.
 - `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
 
+Terminals open without running anything. `naive.terminals.current().process` reports the name of the program that would have started, or `sh` for a shell.
+
 ## Extend the preview
 
 The [preview plugin](../runtime/lua/naive/preview/init.lua) owns the scenario format and replay. Load a trusted controller extension on each call that uses its actions, including `watch` and `reload`.

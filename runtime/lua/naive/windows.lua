@@ -38,7 +38,7 @@ function M.shell_below()
 end
 
 function M.editor_right()
-  naive.terminals.open({ command = { "nvim", "." }, split = "right" })
+  require("naive.editor").project(nil, "right")
 end
 
 ---@param base? string

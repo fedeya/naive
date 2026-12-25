@@ -73,7 +73,7 @@ Set `event.resume = true` to reuse this session's most recent thread for the sel
 
 ## Module contract
 
-Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed.
+Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed. The worker finds modules in the same [plugin directories](ui.md#plugin-directories) as the UI.
 
 | Module field | Meaning |
 |---|---|

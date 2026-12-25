@@ -2,6 +2,7 @@
 mod float;
 mod keymap;
 pub mod modal;
+mod navigation;
 mod panels;
 mod process;
 mod state;
@@ -10,14 +11,14 @@ mod windows;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
-pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
+pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{
-    LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll, TerminalSpec,
-    TerminalSplit,
+    Foreground, LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll,
+    TerminalSpec, TerminalSplit,
 };
 use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
@@ -48,13 +49,22 @@ pub struct ChildOptions {
     pub detached: bool,
 }
 
-/// A conversation that an agent already has, to continue in a session of its own.
-pub struct Attach {
-    pub conversation: ConversationRef,
+/// A session with a directory of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewSession {
+    /// One that an agent already has, to continue here.
+    pub conversation: Option<ConversationRef>,
     pub title: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub parent: Option<SessionId>,
     /// What the session belongs to, when it runs somewhere else.
     pub project: Option<PathBuf>,
+    /// Use the default backend unless another one is named.
+    pub backend: Option<String>,
+    pub options: Settings,
+    pub prompt: Option<String>,
+    /// Leave the working directory for Lua to assign.
+    pub prepare: bool,
     pub background: bool,
 }
 
@@ -238,16 +248,7 @@ pub enum SetupEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenIntent {
     Resume,
-    Create {
-        parent: Option<SessionId>,
-        /// What the session belongs to, when it runs somewhere else.
-        project: Option<PathBuf>,
-        /// Use the default backend unless another one is named.
-        backend: Option<String>,
-        options: Settings,
-        /// Leave the working directory for Lua to assign.
-        prepare: bool,
-    },
+    Create(NewSession),
     Terminal(Vec<String>, TerminalPlacement),
 }
 
@@ -342,9 +343,9 @@ pub struct App {
     setup_events: Vec<SetupEvent>,
     /// Finished setups whose directory the host is resolving.
     placing: HashMap<u64, (SessionId, Option<PathBuf>)>,
-    /// Conversations waiting for their directory. Input does not cancel them.
-    attaching: HashMap<u64, Attach>,
-    attached: Vec<(u64, Result<SessionId, String>)>,
+    /// Sessions waiting for their directory. Input does not cancel them.
+    launching: HashMap<u64, NewSession>,
+    launched: Vec<(u64, Result<SessionId, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
@@ -361,6 +362,8 @@ pub struct App {
     /// Absent when no other client can reach these sessions.
     pub locks: Option<Box<dyn SessionLocks>>,
     windows: Windows,
+    /// Focus targets in the last frame.
+    displayed: Vec<(PanelId, Bounds)>,
     // Last durable reading position, also used by the legacy transcript surface.
     anchors: HashMap<SessionId, Anchor>,
     pending_anchor_ids: HashMap<SessionId, String>,
@@ -576,17 +579,16 @@ impl App {
                     }
                 }
             }
-            Msg::Resolved(id, result) if self.attaching.contains_key(&id) => {
-                let attach = self.attaching.remove(&id).unwrap();
-                let background = attach.background;
+            Msg::Resolved(id, result) if self.launching.contains_key(&id) => {
+                let new = self.launching.remove(&id).unwrap();
                 let result = result
                     .map_err(|reason| format!("Could not open directory · {reason}"))
-                    .and_then(|directory| self.attach_at(directory, attach));
-                let effect = match &result {
-                    Ok(session) if !background => self.focus(*session),
-                    _ => Effect::None,
+                    .and_then(|directory| self.create_at(directory, new));
+                let (result, effect) = match result {
+                    Ok((session, effect)) => (Ok(session), effect),
+                    Err(reason) => (Err(reason), Effect::None),
                 };
-                self.attached.push((id, result));
+                self.launched.push((id, result));
                 effect
             }
             Msg::Resolved(id, result)
@@ -604,44 +606,13 @@ impl App {
                             redraw: true,
                         };
                     }
-                    (
-                        Ok(path),
-                        OpenIntent::Create {
-                            parent,
-                            project,
-                            backend,
-                            options,
-                            prepare,
-                        },
-                    ) => {
-                        if !self.valid_options(
-                            backend.as_deref().unwrap_or(&self.default_backend),
-                            None,
-                            &options,
-                        ) {
-                            self.notice = Some("These options are no longer available".into());
-                            return Update {
-                                effect: Effect::None,
-                                persist: false,
-                                redraw: true,
-                            };
+                    (Ok(path), OpenIntent::Create(new)) => match self.create_at(path, new) {
+                        Ok((_, effect)) => effect,
+                        Err(reason) => {
+                            self.notice = Some(reason);
+                            Effect::None
                         }
-                        let session = self.workspace.restore(
-                            path,
-                            Record {
-                                parent,
-                                project,
-                                backend,
-                                options,
-                                pending: prepare,
-                                ..Record::new()
-                            },
-                        );
-                        if prepare {
-                            self.setup_events.push(SetupEvent::Created(session));
-                        }
-                        self.focus_new(session)
-                    }
+                    },
                     (Ok(path), OpenIntent::Resume) => self.open(path),
                     (Err(reason), _) => {
                         self.notice = Some(format!("Could not open directory · {reason}"));
@@ -900,34 +871,89 @@ impl App {
         Ok(())
     }
 
-    /// Continue a conversation in its own directory. The result arrives through
-    /// `take_attached` under the returned token.
-    pub fn attach(&mut self, path: PathBuf, attach: Attach) -> Result<(u64, Effect), String> {
-        self.unowned(&attach.conversation)?;
+    /// Create a session that further input cannot cancel. The result arrives
+    /// through `take_launched` under the returned token.
+    pub fn launch(&mut self, path: PathBuf, new: NewSession) -> Result<(u64, Effect), String> {
+        if let Some(reference) = &new.conversation {
+            self.unowned(reference)?;
+        }
         self.serial += 1;
-        self.attaching.insert(self.serial, attach);
+        self.launching.insert(self.serial, new);
         Ok((self.serial, Effect::Open(self.serial, path)))
     }
 
-    pub fn take_attached(&mut self) -> Vec<(u64, Result<SessionId, String>)> {
-        std::mem::take(&mut self.attached)
+    pub fn take_launched(&mut self) -> Vec<(u64, Result<SessionId, String>)> {
+        std::mem::take(&mut self.launched)
     }
 
-    fn attach_at(&mut self, directory: PathBuf, attach: Attach) -> Result<SessionId, String> {
+    fn create_at(
+        &mut self,
+        directory: PathBuf,
+        new: NewSession,
+    ) -> Result<(SessionId, Effect), String> {
         // Another session can take the conversation while the path resolves.
-        self.unowned(&attach.conversation)?;
-        let project = attach.project.filter(|project| *project != directory);
-        Ok(self.workspace.restore(
-            directory,
+        if let Some(reference) = &new.conversation {
+            self.unowned(reference)?;
+        }
+        let backend = new.backend.as_deref().unwrap_or(&self.default_backend);
+        if !self.valid_options(backend, None, &new.options) {
+            return Err("These options are no longer available".into());
+        }
+        let draft = new.prompt.unwrap_or_default();
+        if !draft.trim().is_empty()
+            && let Some(reason) = self.offline.get(backend)
+        {
+            return Err(reason.clone());
+        }
+        let existing_thread = new.conversation.is_some();
+        let id = self.workspace.restore(
+            directory.clone(),
             Record {
-                backend: Some(attach.conversation.provider.clone()),
-                conversation: Some(attach.conversation),
-                title: attach.title,
-                links: attach.links,
-                project,
+                conversation: new.conversation,
+                title: new.title,
+                links: new.links,
+                parent: new.parent,
+                project: new.project.filter(|project| *project != directory),
+                backend: new.backend,
+                options: new.options,
+                pending: new.prepare,
+                draft,
                 ..Record::new()
             },
-        ))
+        );
+        if new.prepare {
+            self.setup_events.push(SetupEvent::Created(id));
+        }
+        let effect = match (existing_thread, new.background) {
+            (true, true) => Effect::None,
+            (true, false) => self.focus(id),
+            (false, background) => self.start(id, background),
+        };
+        Ok((id, effect))
+    }
+
+    /// Show a new session unless it belongs in the background, and send its prompt.
+    fn start(&mut self, id: SessionId, background: bool) -> Effect {
+        let session = &self.workspace.sessions()[id.index()];
+        let (send, prepare) = (!session.draft.trim().is_empty(), session.setup.is_some());
+        if !background {
+            let effect = self.focus_new(id);
+            return if send {
+                self.dispatch(Command::SubmitDraft(id))
+            } else {
+                effect
+            };
+        }
+        if !send || !self.claim(id) {
+            return Effect::None;
+        }
+        if !prepare {
+            return self.send(id);
+        }
+        if self.workspace.queue(id) {
+            self.setup_events.push(SetupEvent::Submitted(id));
+        }
+        Effect::None
     }
 
     /// Reuse a resolved checkout. Only consume the exact draft that invoked
@@ -956,8 +982,9 @@ impl App {
             self.unowned(reference)?;
         }
         let draft = opts.prompt.unwrap_or_default();
-        let send = !draft.trim().is_empty();
-        if send && let Some(reason) = self.offline.get(backend) {
+        if !draft.trim().is_empty()
+            && let Some(reason) = self.offline.get(backend)
+        {
             return Err(reason.clone());
         }
         let mut options = if backend == self.backend(parent) {
@@ -1014,23 +1041,7 @@ impl App {
             };
             return Ok((child, effect));
         }
-        if opts.background {
-            if !send || !self.claim(child) {
-                return Ok((child, Effect::None));
-            }
-            if opts.prepare {
-                if self.workspace.queue(child) {
-                    self.setup_events.push(SetupEvent::Submitted(child));
-                }
-                return Ok((child, Effect::None));
-            }
-            let effect = self.send(child);
-            return Ok((child, effect));
-        }
-        let mut effect = self.focus_new(child);
-        if send {
-            effect = self.dispatch(Command::SubmitDraft(child));
-        }
+        let effect = self.start(child, opts.background);
         Ok((child, effect))
     }
 
@@ -2181,26 +2192,27 @@ mod async_tests {
         let mut app = App::default();
         app.open("/work".into());
         let current = app.current().unwrap().id;
-        let attach = |background| Attach {
-            conversation: ConversationRef {
+        let attach = |background| NewSession {
+            conversation: Some(ConversationRef {
                 provider: "other".into(),
                 native_id: "thread".into(),
-            },
+            }),
+            backend: Some("other".into()),
             title: Some("Imported".into()),
-            links: Default::default(),
             project: Some("/repo".into()),
             background,
+            ..Default::default()
         };
-        let (first, effect) = app.attach("/tree".into(), attach(true)).unwrap();
+        let (first, effect) = app.launch("/tree".into(), attach(true)).unwrap();
         assert_eq!(effect, Effect::Open(first, "/tree".into()));
-        let (second, _) = app.attach("/tree".into(), attach(false)).unwrap();
-        let (missing, _) = app.attach("/gone".into(), attach(false)).unwrap();
+        let (second, _) = app.launch("/tree".into(), attach(false)).unwrap();
+        let (missing, _) = app.launch("/gone".into(), attach(false)).unwrap();
         app.dispatch(Command::Insert);
         app.update(Msg::Resolved(missing, Err("missing".into())));
-        assert!(app.take_attached()[0].1.is_err());
+        assert!(app.take_launched()[0].1.is_err());
 
         assert!(app.update(Msg::Resolved(first, Ok("/tree".into()))).persist);
-        let (token, result) = app.take_attached().pop().unwrap();
+        let (token, result) = app.take_launched().pop().unwrap();
         let session = &app.sessions()[result.unwrap().index()];
         assert_eq!(token, first);
         assert_eq!(session.directory, PathBuf::from("/tree"));
@@ -2209,14 +2221,82 @@ mod async_tests {
         assert_eq!(app.current().unwrap().id, current);
 
         app.update(Msg::Resolved(second, Ok("/tree".into())));
-        assert!(app.take_attached()[0].1.is_err());
-        assert!(app.attach("/tree".into(), attach(false)).is_err());
+        assert!(app.take_launched()[0].1.is_err());
+        assert!(app.launch("/tree".into(), attach(false)).is_err());
         for id in [" ", "\0thread"] {
             let mut invalid = attach(false);
-            invalid.conversation.native_id = id.into();
-            assert!(app.attach("/tree".into(), invalid).is_err());
+            invalid.conversation.as_mut().unwrap().native_id = id.into();
+            assert!(app.launch("/tree".into(), invalid).is_err());
         }
         assert_eq!(app.sessions().len(), 2);
+    }
+
+    #[test]
+    fn a_launched_session_works_in_the_background_whatever_the_user_does() {
+        let mut app = App::default();
+        app.open("/work".into());
+        edit(&mut app, "unfinished");
+        let current = app.current().unwrap().id;
+        let task = |backend: &str, prepare| NewSession {
+            backend: Some(backend.into()),
+            prompt: Some("fix it".into()),
+            title: Some("Fix".into()),
+            prepare,
+            background: true,
+            ..Default::default()
+        };
+        let (now, _) = app.launch("/a".into(), task("agent", false)).unwrap();
+        let (later, _) = app.launch("/b".into(), task("agent", true)).unwrap();
+        app.dispatch(Command::Insert);
+        edit(&mut app, "still typing");
+        let Effect::Agent(Action::Submit(sent)) =
+            app.update(Msg::Resolved(now, Ok("/a".into()))).effect
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (sent.text.as_str(), &sent.directory),
+            ("fix it", &"/a".into())
+        );
+        assert_eq!(app.backend(sent.run.session), "agent");
+        assert_eq!(app.take_launched(), [(now, Ok(sent.run.session))]);
+
+        // The prompt waits for the directory that Lua chooses.
+        let update = app.update(Msg::Resolved(later, Ok("/b".into())));
+        assert_eq!(update.effect, Effect::None);
+        let queued = app.take_launched()[0].1.clone().unwrap();
+        assert!(app.sessions()[queued.index()].queued());
+        assert_eq!(app.take_setup_events().len(), 2);
+        assert!(app.begin_setup(queued));
+        let Effect::Open(place, _) = app.place(queued, "/tree".into(), None) else {
+            panic!()
+        };
+        let Effect::Agent(Action::Submit(sent)) =
+            app.update(Msg::Resolved(place, Ok("/tree".into()))).effect
+        else {
+            panic!()
+        };
+        assert_eq!(sent.directory, PathBuf::from("/tree"));
+
+        // A refusal creates nothing and says why.
+        app.update(Msg::Disconnected("gone".into(), "not installed".into()));
+        let mut outdated = task("agent", false);
+        outdated.options.insert("model".into(), "old".into());
+        for (new, reason) in [(task("gone", false), "installed"), (outdated, "options")] {
+            let (token, _) = app.launch("/a".into(), new).unwrap();
+            let update = app.update(Msg::Resolved(token, Ok("/a".into())));
+            assert_eq!(update.effect, Effect::None);
+            assert!(
+                app.take_launched()[0]
+                    .1
+                    .as_ref()
+                    .unwrap_err()
+                    .contains(reason)
+            );
+        }
+        assert_eq!(app.sessions().len(), 3);
+        assert_eq!(app.current().unwrap().id, current);
+        assert_eq!(app.current().unwrap().draft, "still typing");
     }
 
     #[test]
@@ -2599,13 +2679,7 @@ mod async_tests {
         assert_eq!(
             app.resolve(
                 "/work/app".into(),
-                OpenIntent::Create {
-                    parent: None,
-                    project: None,
-                    backend: None,
-                    options: Settings::new(),
-                    prepare: false,
-                }
+                OpenIntent::Create(NewSession::default())
             ),
             Effect::Open(2, "/work/app".into())
         );
@@ -2641,16 +2715,7 @@ mod async_tests {
         dialog(&mut app);
         app.discover();
         assert_eq!(
-            app.resolve(
-                "/a".into(),
-                OpenIntent::Create {
-                    parent: None,
-                    project: None,
-                    backend: None,
-                    options: Settings::new(),
-                    prepare: false,
-                }
-            ),
+            app.resolve("/a".into(), OpenIntent::Create(NewSession::default())),
             Effect::Open(2, "/a".into())
         );
         dismiss(&mut app);

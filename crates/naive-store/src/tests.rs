@@ -482,16 +482,14 @@ async fn clients_importing_one_conversation_together_can_both_keep_saving() {
     let mut a = Client::open(dir.path()).await;
     let mut b = Client::open(dir.path()).await;
     for client in [&mut a, &mut b] {
-        let attach = naive_client::Attach {
-            conversation: reference("codex", "shared"),
-            title: None,
-            links: Default::default(),
-            project: None,
-            background: false,
+        let shared = naive_client::NewSession {
+            conversation: Some(reference("codex", "shared")),
+            backend: Some("codex".into()),
+            ..Default::default()
         };
-        let (token, _) = client.app.attach("/work".into(), attach).unwrap();
+        let (token, _) = client.app.launch("/work".into(), shared).unwrap();
         client.app.update(Msg::Resolved(token, Ok("/work".into())));
-        assert!(client.app.take_attached()[0].1.is_ok());
+        assert!(client.app.take_launched()[0].1.is_ok());
     }
     a.save().await;
     b.save().await;
