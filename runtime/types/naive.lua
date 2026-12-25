@@ -145,7 +145,7 @@
 ---@field requests Naive.Request[]
 
 ---@class Naive.CreateSession
----@field native_id? string Reopen an existing backend conversation under the parent.
+---@field native_id? string Attach an unowned backend conversation to a new child.
 ---@field title? string Initial title for an inherited session.
 ---@field links? table<string,string> Initial links for an inherited session.
 ---@field cwd? string Omit with parent to inherit its checkout, agent and options.
@@ -176,7 +176,7 @@
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string) Choose who answers the next prompt between turns.
 ---@field load_older fun(id: Naive.SessionId, limit: integer, done?: fun(changed: boolean, more: boolean)): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
----@field focus fun(id: Naive.SessionId)
+---@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Request a live snapshot of an idle provider thread with follow.
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.

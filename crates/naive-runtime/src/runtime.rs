@@ -1215,7 +1215,11 @@ impl Runtime {
                     "Cannot focus a session and open another view together",
                 ));
             }
-            app.dispatch(Command::Focus(id))
+            if pending.get::<bool>("follow")? {
+                app.focus_live(id)
+            } else {
+                app.dispatch(Command::Focus(id))
+            }
         } else if let Some(id) = pending.get::<Option<usize>>("prepare")? {
             let id = session_id(app, id)?;
             if app.begin_setup(id) {

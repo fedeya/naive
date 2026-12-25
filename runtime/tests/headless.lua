@@ -927,3 +927,85 @@ assert(hints:find("Ctrl-y right", 1, true), hints)
 assert(not hints:find("Ctrl-v", 1, true) and not hints:find("Ctrl-s", 1, true), hints)
 tasks:feed("Check tests<C-y>")
 assert(tasks:inspect().session == 3 and tasks:screen():find("Subagent"), tasks:screen())
+
+local function agent_picker(width, height)
+  local app = naive.headless.new({ width = width, height = height })
+  app:open("/work/alpha")
+  app:submit("Review token rotation")
+  app:notify("agent", { session = 1, text = "Trace expiry" })
+  app:notify("agent", { session = 1, text = "Check tests" })
+  app:feed("<Esc><leader>as")
+  return app
+end
+
+-- Reopening a running conversation preserves the draft and the live turn.
+do
+  local app = agent_picker(120, 24)
+  assert(app:screen():find("Trace expiry") and app:screen():find("Check tests"))
+  app:feed("expiry<CR>")
+  assert(app:screen():find("Subagent · Running") and app:inspect().session == 2, app:screen())
+  app:feed("i")
+  app:type("Keep my draft")
+  app:feed("<prefix>ab")
+  assert(app:inspect().session == 1)
+  app:feed("<C-k>ggj<leader>wv")
+  assert(app:screen():find("Keep my draft") and app:screen():find("Review token rotation"), app:screen())
+  assert(app:inspect().sessions == 2)
+  app:feed("<C-h>")
+  assert(app:inspect().session == 1)
+  app:feed("<C-l>")
+  assert(app:inspect().session == 2)
+  app:feed("<leader>wc")
+  assert(app:inspect().session == 1)
+  app:feed("ggj<CR>")
+  assert(app:inspect().session == 2)
+  app:resize(46, 14)
+  assert(app:screen():find("Subagent") and app:screen():find("Keep my draft"), app:screen())
+  app:notify("reply", { session = 2, text = "Child finished" })
+  app:feed("i<CR>")
+  assert(app:screen():find("Child finished") and app:screen():find("Keep my draft"), app:screen())
+  app:feed("<prefix>ab")
+  assert(not app:screen():find("Child finished") and not app:screen():find("Keep my draft"))
+end
+
+-- Ordinary focus keeps the local history. Explicitly reopening the child
+-- can join a turn that the simulated provider now reports as running.
+do
+  local app = agent_picker(120, 24)
+  app:feed("expiry<CR>")
+  app:notify("reply", { session = 2, text = "Saved reply" })
+  app:feed("<leader>ab")
+  app:lua("naive.sessions.focus(2)")
+  assert(app:screen():find("Saved reply") and app:lua("=naive.sessions.list()[2].busy") == "false")
+  app:feed("<leader>ab<leader>asexpiry<CR>")
+  assert(app:inspect().sessions == 2 and app:inspect().session == 2, app:screen())
+  assert(app:lua("=naive.sessions.list()[2].busy") == "true")
+  app:notify("reply", { session = 2, text = "Resumed reply" })
+  assert(app:screen():find("Resumed reply"), app:screen())
+end
+
+-- Filter or move in either picker mode. The split and composer follow the selection.
+for _, step in ipairs({
+  { "check tests<C-v>", 1 }, { "<Esc>j<C-s>", 2 },
+  { "<C-n><C-s>", 2 }, { "tests<Esc><C-v>", 1 },
+}) do
+  local app = agent_picker(130, 30)
+  app:feed(step[1])
+  local state, axis = app:inspect(), step[2]
+  assert(state.session == 2 and state.dialog == naive.json.null and app:screen():find("› Check tests"), app:screen())
+  local parent, child, composer
+  for _, win in ipairs(state.windows) do
+    if win.key == "composer" then composer = win end
+    if win.resource ~= naive.json.null and win.resource.kind == "conversation" then
+      if win.resource.session == 1 then parent = win end
+      if win.resource.session == 2 then child = win end
+    end
+  end
+  assert(child.bounds[axis] >= parent.bounds[axis] + parent.bounds[axis + 2], app:screen())
+  assert(child.id == state.focused and composer.resource.session == 2)
+end
+do
+  local app = agent_picker(130, 30)
+  app:feed("zzz<C-v>")
+  assert(app:inspect().dialog == "zzz" and app:inspect().sessions == 1)
+end

@@ -74,8 +74,22 @@ local function open(parent, entry, direction)
   if not entry.id and not entry.session then
     return naive.notify("This agent did not provide a resumable conversation")
   end
-  pair = direction and { parent = parent, key = entry.key, direction = direction }
-  if not entry.id then return naive.sessions.focus(entry.session) end
+  local split = direction and { parent = parent, key = entry.key, direction = direction }
+  if not entry.id then
+    pair = split
+    return naive.sessions.focus(entry.session)
+  end
+  -- A row can outlive a picker refresh. Resolve the provider thread at open time.
+  for _, child in ipairs(naive.sessions.list()) do
+    if child.conversation_provider == entry.provider and child.native_id == entry.id then
+      if child.parent ~= parent or child.provider ~= entry.provider then
+        return naive.notify("Conversation already belongs to a different session or agent")
+      end
+      pair = split
+      return naive.sessions.focus(child.id, { follow = not child.busy and not child.queued })
+    end
+  end
+  pair = split
   naive.sessions.create({
     parent = parent, backend = entry.provider, native_id = entry.id,
     title = naive.str.truncate(entry.title or entry.id, 64), links = { [link] = entry.key },

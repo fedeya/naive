@@ -789,31 +789,15 @@ impl App {
                 self.notify("Open an existing conversation without a new prompt".into());
                 return Effect::None;
             }
-            // Never create a second writer for an existing provider thread.
-            if let Some(existing) = self.sessions().iter().find(|s| {
-                !s.deleted
-                    && (s.conversation.as_ref() == Some(reference)
-                        || s.previous_conversations
-                            .iter()
-                            .any(|segment| &segment.conversation == reference))
+            // A thread belongs to one session, even after a backend switch.
+            if self.live_sessions().any(|s| {
+                s.conversation.as_ref() == Some(reference)
+                    || s.previous_conversations
+                        .iter()
+                        .any(|old| &old.conversation == reference)
             }) {
-                if existing.parent != Some(parent)
-                    || existing.conversation.as_ref() != Some(reference)
-                    || self.backend(existing.id) != backend
-                {
-                    self.notify(
-                        "Conversation already belongs to a different session or agent".into(),
-                    );
-                    return Effect::None;
-                }
-                let id = existing.id;
-                if !existing.busy()
-                    && !existing.queued()
-                    && existing.previous_conversations.is_empty()
-                {
-                    self.workspace.unload_history(id, false);
-                }
-                return self.focus_related(id);
+                self.notify("Conversation already belongs to a session".into());
+                return Effect::None;
             }
         }
         let draft = opts.prompt.unwrap_or_default();
@@ -823,7 +807,7 @@ impl App {
             return Effect::None;
         }
         let directory = source.directory.clone();
-        let related = conversation.is_some();
+        let existing_thread = conversation.is_some();
         let record = Record {
             conversation,
             title: opts.title,
@@ -850,8 +834,8 @@ impl App {
             self.workspace.set_draft(parent, String::new());
         }
         let child = self.workspace.restore(directory, record);
-        if related {
-            return self.focus_related(child);
+        if existing_thread {
+            return self.focus_live(child);
         }
         if opts.background {
             return if send && self.claim(child) {
@@ -867,10 +851,26 @@ impl App {
         effect
     }
 
-    fn focus_related(&mut self, id: SessionId) -> Effect {
+    /// A live snapshot can replace only the history of a single writable thread.
+    pub fn focus_live(&mut self, id: SessionId) -> Effect {
+        let Some(s) = self.workspace.get(id) else {
+            return Effect::None;
+        };
+        if s.busy()
+            || s.queued()
+            || !s.previous_conversations.is_empty()
+            || s.conversation
+                .as_ref()
+                .is_none_or(|r| r.provider != self.backend(id))
+            || self.offline.contains_key(self.backend(id))
+            || !self.claim(id)
+        {
+            return self.focus(id);
+        }
+        self.workspace.unload_history(id, false);
         let mut effect = self.focus(id);
         if let Effect::Agent(Action::LoadHistory { follow, .. }) = &mut effect {
-            *follow = self.claim(id);
+            *follow = true;
         }
         effect
     }
@@ -1870,6 +1870,25 @@ mod async_tests {
     fn event(app: &mut App, run: RunId, change: Change) -> bool {
         app.update(Msg::Agent(AgentEvent::Turn { run, change }))
             .redraw
+    }
+
+    #[test]
+    fn creating_a_duplicate_thread_neither_rebinds_it_nor_changes_focus() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let parent = app.current().unwrap().id;
+        let create = || ChildOptions {
+            native_id: Some("thread".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            app.create_child(parent, create()),
+            Effect::Agent(Action::LoadHistory { follow: true, .. })
+        ));
+        app.dispatch(Command::Focus(parent));
+        assert_eq!(app.create_child(parent, create()), Effect::None);
+        assert_eq!(app.current().unwrap().id, parent);
+        assert_eq!(app.sessions().len(), 2);
     }
 
     #[test]

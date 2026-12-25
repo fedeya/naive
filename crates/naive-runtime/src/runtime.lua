@@ -39,6 +39,7 @@ local lent = ...
 ---@field backend? {id: integer, from: string, name: string, remember: boolean}
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
 ---@field focus? integer
+---@field follow? boolean
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
@@ -427,8 +428,10 @@ function naive.sessions.set_option(id, value)
 end
 
 ---@param id Naive.SessionId
-function naive.sessions.focus(id)
+---@param opts? {follow?: boolean}
+function naive.sessions.focus(id, opts)
   request("focus", session_id(id))
+  if opts and opts.follow then pending.follow = true end
 end
 ---@param id Naive.SessionId
 ---@param name? string
