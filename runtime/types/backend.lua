@@ -106,12 +106,6 @@
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)
 ---@field decline? fun(run: Naive.Run, request_id: string)
 
----@class Naive.TitleJob
----@field command string[]
----@field files? table<string, string>
----@field stdin string
----@field output? string JSON file name. Omit to read JSON from stdout.
-
 ---@class Naive.WorkerExit
 ---@field code? integer Absent when a signal ended the program or it never started.
 ---@field stderr string The end of its error output.
@@ -135,4 +129,3 @@
 ---@field command? string[]
 ---@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean, decline?: boolean}
 ---@field connect fun(rpc: Naive.Rpc): Naive.Handlers
----@field title? fun(model: string, project: string, prompt: string): Naive.TitleJob

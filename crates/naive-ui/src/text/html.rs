@@ -599,15 +599,18 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
         assert_eq!(
             texts(&html.rows),
             [
-                "a     │ one",
-                "      │ • two",
-                "      │ ☑ three",
-                "      │ x",
-                "      │ y",
-                "Image │ "
+                "┌───────┬─────────┐",
+                "│ a     │ one     │",
+                "│       │ • two   │",
+                "│       │ ☑ three │",
+                "│       │ x       │",
+                "│       │ y       │",
+                "├───────┼─────────┤",
+                "│ Image │         │",
+                "└───────┴─────────┘",
             ]
         );
-        assert_eq!(html.images[&5], ["a.png"]);
+        assert_eq!(html.images[&7], ["a.png"]);
     }
 
     #[test]

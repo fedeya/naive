@@ -73,6 +73,19 @@ pub struct TextRow {
     /// Blanks where wrapping broke the line before this row. None starts a line
     /// of the source.
     pub join: Option<String>,
+    /// Where this row draws the cells of a table.
+    pub cells: Option<Cells>,
+}
+
+/// The cells that a row of a table shows on one row of the screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cells {
+    /// The row of the table. A row that wraps keeps its number on every line,
+    /// and a border has the number of the row before it.
+    pub row: usize,
+    /// The columns of each cell without its border and margins. A border has
+    /// none.
+    pub columns: Vec<Range<usize>>,
 }
 
 impl TextRow {

@@ -20,7 +20,7 @@ type Reply = Receiver<Result<Value, String>>;
 impl Team {
     fn new(source: &str) -> Self {
         let config = parse(&format!(
-            "naive.g.github = false; naive.g.statusline_git = false; naive.g.sounds = false
+            "naive.g.github = false; naive.g.statusline_git = false; naive.g.sounds = false; naive.g.titles = false
              naive.group('notifications'):clear()
              {source}"
         ));
@@ -36,7 +36,6 @@ impl Team {
                 interrupt: true,
                 steer,
                 history: true,
-                title_job: false,
                 respond: false,
             };
             rt.update(&mut app, Msg::BackendCapabilities(name.into(), can));

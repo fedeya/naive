@@ -365,6 +365,71 @@ fn turn_listeners_skip_duplicate_requests_and_stale_events() {
 }
 
 #[test]
+fn start_listeners_hear_each_accepted_prompt_once_and_which_one_named_the_session() {
+    use naive_client::{ConversationRef, Outcome};
+    let mut rt = parse(
+        r#"
+        naive.g.sounds = false
+        naive.g.github = false
+        naive.g.titles = false
+        events = {}
+        naive.on("session.start", function(event)
+          local session = event.session
+          table.insert(events, session.title .. "/" .. session.native_id .. "/" .. tostring(event.untitled))
+        end)
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    let started = || {
+        Change::Started(ConversationRef {
+            provider: "codex".into(),
+            native_id: "thread".into(),
+        })
+    };
+    for (text, changes) in [
+        (
+            "First\nmore",
+            vec![started(), started(), Change::Finished(Outcome::Completed)],
+        ),
+        (
+            "Second",
+            vec![started(), Change::Finished(Outcome::Completed), started()],
+        ),
+    ] {
+        app.dispatch(Command::SetDraft {
+            session,
+            text: text.into(),
+        });
+        let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+            panic!()
+        };
+        for change in changes {
+            rt.update(
+                &mut app,
+                Msg::Agent(AgentEvent::Turn {
+                    run: submission.run,
+                    change,
+                }),
+            );
+        }
+    }
+    while rt.keep_alive() {
+        rt.update(&mut app, Msg::Timer);
+    }
+    let events: String = rt
+        .lua
+        .load("return table.concat(events, ',')")
+        .eval()
+        .unwrap();
+    assert_eq!(events, "First/thread/true,First/thread/false");
+}
+
+#[test]
 fn context_use_hides_while_a_switch_to_another_agent_is_pending() {
     use naive_client::{ContextWindow, ConversationRef, Outcome};
     let mut rt = parse("").unwrap().runtime;

@@ -75,9 +75,8 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
         Some('g')
     );
     assert_eq!(parse("naive.g.prefix = nil").unwrap().keymap.prefix, None);
-    assert_eq!(defaults.title_model.as_deref(), Some("gpt-6-luna"));
-    let local = parse("naive.g.title_model = nil").unwrap();
-    assert!(local.title_model.is_none());
+    assert!(defaults.titles);
+    assert!(!parse("naive.g.titles = false").unwrap().titles);
     let defaults = defaults.keymap;
     assert_eq!(pending.push(&defaults, ' '), None);
     assert_eq!(pending.push(&defaults, 'p'), Some(Binding::Pick));
@@ -89,12 +88,10 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
         naive.keymap.del("n", "<leader>n")
         naive.keymap.set("n", "<leader>c", "sessions.new")
         naive.g.mapleader = ","
-        naive.g.title_model = "example-model"
     "#,
     )
     .unwrap();
     let config = load_file(&file).unwrap();
-    assert_eq!(config.title_model.as_deref(), Some("example-model"));
     let map = config.keymap;
     assert_eq!(map.hint(Binding::Pick), Some(",f"));
     assert_eq!(map.hint(Binding::NewSession), Some(",c"));
@@ -302,7 +299,7 @@ fn bad_config_reports_the_init_file_before_raw_mode() {
         r#"naive.keymap.set("i", "<C-j>", "<Esc>")"#,
         r#"naive.keymap.set("i", "", "<Esc>")"#,
         r#"naive.g.insert_timeout = -1"#,
-        r#"naive.g.title_model = "" "#,
+        r#"naive.g.titles = "yes""#,
         r#"naive.ui.panel { title = "Bad\ntitle", text = "" }"#,
         r#"naive.ui.panel { title = "Missing text" }"#,
         "not valid lua",
