@@ -320,7 +320,6 @@ images:notify("image", {
   session = 1, name = "sample.png",
   base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==",
 })
-images:notify("reply", { session = 1, text = "Done" })
 local left, top, red, blue
 for x, y, symbol, fg, bg in images:cells() do
   if symbol == "▀" then
@@ -330,10 +329,15 @@ for x, y, symbol, fg, bg in images:cells() do
   end
 end
 assert(red and blue and images:screen():find("1×2"))
+local function thumbnail_visible()
+  local screen = images:screen()
+  return screen:find(string.rep("▀", 10)) and not screen:find(string.rep("▀", 11))
+end
+assert(thumbnail_visible())
+images:notify("reply", { session = 1, text = "Done" })
+assert(images:screen():find("sample.png") and not images:screen():find("▀"), images:screen())
 images:click(left, top - 1)
-assert(images:screen():find(string.rep("▀", 40)))
-images:click(left, top - 1)
-assert(not images:screen():find(string.rep("▀", 11)))
+assert(thumbnail_visible(), images:screen())
 images:resize(36, 20)
 assert(images:screen():find("▀"))
 
@@ -351,6 +355,9 @@ images:feed(":images<CR>")
 assert(images:screen():find("Esc close"), images:screen())
 images:feed("q")
 assert(images:screen() == before)
+
+images:click(left, top - 1)
+assert(not images:screen():find("▀"))
 
 -- The prompt and approval belong to the chat, including while the shell has focus.
 local function pane(app, title)

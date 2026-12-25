@@ -124,6 +124,7 @@ struct Slot {
     summary: Box<[naive_ui::Span]>,
     id: usize,
     revision: u64,
+    mode: ToolMode,
     gap: usize,
     rows: usize,
 }
@@ -161,6 +162,7 @@ impl Plan {
                 count += 1;
                 let old = self.visible.get(anchor.item);
                 let gap = trailing_gap(&layout.rows[..start]);
+                let mode = folded_mode(turn, id);
                 let revision = match block {
                     TranscriptBlock::Item(0) => turn.prompt_status as u64,
                     TranscriptBlock::Item(i) => turn.items[i - 1].revision,
@@ -170,6 +172,7 @@ impl Plan {
                 if let Some(slot) = old
                     && slot.id == id
                     && slot.revision == revision
+                    && slot.mode == mode
                     && slot.gap == gap
                     && matches!(block, TranscriptBlock::Item(_))
                 {
@@ -178,7 +181,7 @@ impl Plan {
                 }
                 layout.tools.remove(&anchor);
                 layout.bodies.remove(&anchor);
-                let (rows, foldable) = measure_block(block, turn, anchor, gap, width, ui);
+                let (rows, foldable) = measure_block(block, turn, anchor, mode, gap, width, ui);
                 if foldable {
                     layout.tools.insert(anchor);
                 }
@@ -189,6 +192,7 @@ impl Plan {
                     },
                     id,
                     revision,
+                    mode,
                     gap,
                     rows: rows.len(),
                 };
@@ -223,6 +227,7 @@ fn measure_block(
     block: &TranscriptBlock,
     turn: &naive_client::Turn,
     anchor: Anchor,
+    mode: ToolMode,
     gap: usize,
     width: u16,
     ui: &impl Workspace,
@@ -242,7 +247,7 @@ fn measure_block(
         }
         TranscriptBlock::Item(i) => {
             let item = &turn.items[i - 1];
-            append_item(&mut rows, anchor, item, gap, width, ui);
+            append_item(&mut rows, anchor, item, mode, gap, width, ui);
             item.is_foldable()
         }
         TranscriptBlock::Text { text, .. } => {

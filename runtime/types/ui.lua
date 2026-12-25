@@ -338,6 +338,7 @@ function ui.select(items, opts, choose) end
 ---@field data? table
 
 ---@class Naive.TranscriptView
+---@field live_preview boolean True for the folded tool at the end of an active turn.
 ---@field expanded boolean
 ---@field width integer
 

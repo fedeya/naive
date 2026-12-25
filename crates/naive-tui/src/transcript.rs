@@ -5,7 +5,7 @@ use projection::Projection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
-use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, Workspace};
+use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, ToolMode, Workspace};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
@@ -51,8 +51,8 @@ struct Layout {
     rows: Vec<Row>,
     finished: bool,
     prompt: Option<(ItemStatus, usize)>,
-    // Revision and row count per active item.
-    active: Vec<(u64, usize)>,
+    // Cache key and row count per active item.
+    active: Vec<((u64, ToolMode), usize)>,
     bodies: HashMap<Anchor, Body>,
 }
 
@@ -116,6 +116,18 @@ fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool)
     rows
 }
 
+// Use source order even when a projection hides or reorders items.
+fn folded_mode(turn: &naive_client::Turn, source: usize) -> ToolMode {
+    if turn.active()
+        && source == turn.items.len()
+        && turn.items.last().is_some_and(|item| item.info.is_tool())
+    {
+        ToolMode::LivePreview
+    } else {
+        ToolMode::Folded
+    }
+}
+
 impl Layout {
     fn refresh(&mut self, session: &Session, turn_index: usize, width: u16, ui: &impl Workspace) {
         self.used = true;
@@ -163,16 +175,18 @@ impl Layout {
                 item: index + 1,
                 offset: 0,
             };
+            let mode = folded_mode(turn, anchor.item);
+            let key = (item.revision, mode);
             if index == self.active.len() {
                 let gap = trailing_gap(&self.rows);
-                append_item(&mut self.rows, anchor, item, gap, width, ui);
-                self.active.push((item.revision, self.rows.len() - start));
-            } else if self.active[index].0 != item.revision {
+                append_item(&mut self.rows, anchor, item, mode, gap, width, ui);
+                self.active.push((key, self.rows.len() - start));
+            } else if self.active[index].0 != key {
                 let mut replacement = Vec::new();
                 let gap = trailing_gap(&self.rows[..start]);
-                append_item(&mut replacement, anchor, item, gap, width, ui);
+                append_item(&mut replacement, anchor, item, mode, gap, width, ui);
                 let end = start + self.active[index].1;
-                self.active[index] = (item.revision, replacement.len());
+                self.active[index] = (key, replacement.len());
                 self.rows.splice(start..end, replacement);
             }
             start += self.active[index].1;
@@ -258,7 +272,7 @@ fn message(
         && prompt.is_none()
         && !item.info.data.is_null()
     {
-        ui.transcript_body(item, false, inner)
+        ui.transcript_body(item, ToolMode::Folded, inner)
             .message_rows(text, inner, &actions)
     } else {
         ui.transcript_format(kind)
@@ -310,6 +324,7 @@ fn append_item(
     rows: &mut Vec<Row>,
     anchor: Anchor,
     item: &Item,
+    mode: ToolMode,
     gap: usize,
     width: u16,
     ui: &impl Workspace,
@@ -338,7 +353,7 @@ fn append_item(
     let title = single_line(&item.info.title, width);
     rows.push(Row::plain(anchor, format!("{icon} {title}{status}{exit}")));
     if item.info.status == ItemStatus::Completed {
-        let formatter = ui.transcript_body(item, false, width);
+        let formatter = ui.transcript_body(item, mode, width);
         if matches!(formatter, ToolBody::Image(_)) {
             rows.extend(output(anchor, formatter, &item.text, width, true));
         }
@@ -382,7 +397,7 @@ fn append_item(
             }
             return;
         }
-        let formatter = ui.transcript_body(item, false, width);
+        let formatter = ui.transcript_body(item, mode, width);
         if !matches!(formatter, ToolBody::Text(TextFormat::Plain)) {
             for mut row in output(anchor, formatter, tail, width, true) {
                 row.anchor.offset += start;
@@ -492,7 +507,7 @@ impl Layout {
             if cached.revision != item.revision {
                 let value = item.text.strip_suffix('\n').unwrap_or(&item.text);
                 let text = if value.is_empty() { "No output" } else { value };
-                let format = ui.transcript_body(item, true, width);
+                let format = ui.transcript_body(item, ToolMode::Expanded, width);
                 cached.rows = output(header, format, text, width, false);
                 cached.revision = item.revision;
             }
@@ -893,7 +908,12 @@ impl Transcripts {
                 if state.is_some() && item.is_foldable() {
                     hits.targets.push((rect, block(row.anchor, true)));
                 }
-                summary = ui.transcript_summary(item, open.contains(&row.anchor), area.width);
+                let mode = if open.contains(&row.anchor) {
+                    ToolMode::Expanded
+                } else {
+                    folded_mode(&session.turns[source.turn], source.item)
+                };
+                summary = ui.transcript_summary(item, mode, area.width);
                 match &summary {
                     Some(spans) => palette.line(spans),
                     None => Line::from(label.fg(palette.fg("warning"))),
@@ -1277,6 +1297,66 @@ mod tests {
     }
 
     #[test]
+    fn live_preview_moves_between_tools_and_expires_without_a_reply() {
+        use naive_client::{ItemInfo, ItemSnapshot, Outcome};
+        let mut app = App::default();
+        app.open("/app".into());
+        let session = app.current().unwrap().id;
+        app.dispatch(Command::SetDraft {
+            session,
+            text: "test".into(),
+        });
+        let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+            panic!()
+        };
+        let image = |id: &str| {
+            Change::Item(ItemSnapshot {
+                id: id.into(),
+                info: ItemInfo {
+                    kind: "tool".into(),
+                    title: id.into(),
+                    status: ItemStatus::Completed,
+                    data: serde_json::json!({"thumbnail": {"columns": 1, "rows": 1, "rgba": "/wAA/w=="}}),
+                },
+                text: Some(id.into()),
+            })
+        };
+        let ui = bundled();
+        let mut full = Layout::default();
+        let mut custom = Layout::default();
+        let mut projection = Projection::default();
+        for (change, expected) in [
+            (image("a"), Some(1)),
+            (image("b"), Some(2)),
+            (Change::Finished(Outcome::Interrupted), None),
+        ] {
+            app.update(Msg::Agent(AgentEvent::Turn {
+                run: submission.run,
+                change,
+            }));
+            let session = app.current().unwrap();
+            full.refresh(session, 0, 80, &ui);
+            projection.refresh(
+                &mut custom,
+                session,
+                app.panels.native_transcript(),
+                80,
+                &BTreeSet::new(),
+                &ui,
+            );
+            for layout in [&full, &custom] {
+                let previews: BTreeSet<_> = layout
+                    .rows
+                    .iter()
+                    .filter(|row| row.line.pixels.is_some())
+                    .map(|row| row.anchor.item)
+                    .collect();
+                assert_eq!(previews, expected.into_iter().collect());
+            }
+        }
+    }
+
+    #[test]
     fn thinking_previews_the_latest_rows_and_expands_as_markdown() {
         use naive_client::{ItemInfo, ItemSnapshot};
         let mut app = App::default();
@@ -1313,7 +1393,7 @@ mod tests {
         assert!(!current.turns[0].items[0].is_foldable());
         let item = &current.turns[0].items[0];
         assert_eq!(
-            ui.transcript_summary(item, false, 30).unwrap()[0].text,
+            ui.transcript_summary(item, ToolMode::Folded, 30).unwrap()[0].text,
             "· Thinking…"
         );
         app.update(thought(
@@ -1336,7 +1416,7 @@ mod tests {
         assert_eq!(layout.rows.len(), 5);
         let item = &session.turns[0].items[0];
         assert_eq!(
-            ui.transcript_summary(item, false, 30).unwrap()[0].text,
+            ui.transcript_summary(item, ToolMode::Folded, 30).unwrap()[0].text,
             "▸ Thought for 12s"
         );
         let expanded = BTreeSet::from([Anchor {

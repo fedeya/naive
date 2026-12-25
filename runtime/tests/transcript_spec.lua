@@ -117,16 +117,21 @@ t.describe("Image previews", function()
     t.eq("No images in this session", app:notice())
   end)
 
-  t.it("sizes the image for each view and honors an explicit text formatter", function()
+  t.it("uses one thumbnail size for live previews and manual expansion", function()
     local thumbnail = { width = 640, height = 480 }
     local item = { status = "completed", title = "View    sample.png", data = { thumbnail = thumbnail } }
     local view = { expanded = false, width = 64 }
+    t.eq(nil, transcript.bodies.tool(item, view))
+    t.eq(nil, transcript.bodies.command(item, view))
+    view.live_preview = true
     local body = transcript.bodies.tool(item, view)
     t.eq({ format = "image", thumbnail = thumbnail, columns = 48, rows = 10 }, body)
     local summary = transcript.renderers.tool(item, view).summary
     assert(summary[#summary].text:find("640×480"))
-    view.expanded = true
-    t.eq(40, transcript.bodies.tool(item, view).rows)
+    t.eq(body, transcript.bodies.command(item, view))
+    view.live_preview, view.expanded = false, true
+    t.eq(body, transcript.bodies.tool(item, view))
+    t.eq(body, transcript.bodies.command(item, view))
     transcript.formats.tool = "text"
     t.eq(nil, transcript.bodies.tool(item, view))
   end)
