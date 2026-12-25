@@ -12,6 +12,7 @@ local M = {}
 ---@field project? string Project directory, when it ran in a worktree.
 ---@field title? string
 ---@field updated? number Unix seconds of the last activity.
+---@field settled? boolean The other program marks it as finished.
 ---@field hidden? boolean Leave it out, even if a later source lists it too.
 ---@field source? string Set by `list`.
 
@@ -40,7 +41,7 @@ function M.clean(text)
   return naive.str.truncate((text:gsub("%s+", " "):gsub("^ ", "")), 120)
 end
 
----Conversations that are not in Naive yet, most recent first.
+---Conversations that are not in Naive yet. Open ones come first, then the most recent.
 ---@param done fun(items: Naive.Importable[], failed: string[])
 function M.list(done)
   local sources, found, failed = M.sources, {}, {}
@@ -66,6 +67,7 @@ function M.list(done)
       end
     end
     table.sort(items, function(a, b)
+      if not a.settled ~= not b.settled then return not a.settled end
       if (a.updated or 0) ~= (b.updated or 0) then return (a.updated or 0) > (b.updated or 0) end
       return key(a.backend, a.id) < key(b.backend, b.id)
     end)
@@ -88,17 +90,21 @@ end
 ---@param opts? {background?: boolean}
 ---@param done fun(session?: Naive.Session, reason?: string)
 function M.attach(item, opts, done)
-  local function attach(cwd, finish)
+  local function finish(session, reason)
+    if session and item.settled then naive.sessions.set_stage(session.id, "settled") end
+    done(session, reason)
+  end
+  local function attach(cwd, after)
     naive.sessions.create({
       cwd = cwd, project = item.project, backend = item.backend, native_id = item.id,
       title = item.title and M.clean(item.title),
       background = opts and opts.background,
-    }, finish)
+    }, after)
   end
   attach(item.cwd, function(session, reason)
     -- A worktree is often gone by now. Its project can still continue the chat.
-    if session or not item.project or item.project == item.cwd then return done(session, reason) end
-    attach(item.project, done)
+    if session or not item.project or item.project == item.cwd then return finish(session, reason) end
+    attach(item.project, finish)
   end)
 end
 
@@ -181,6 +187,7 @@ function M.pick()
       local path = item.project or item.cwd
       local detail = { source, path:match("([^/]+)/?$") or path }
       if item.updated then detail[#detail + 1] = ago(item.updated) end
+      if item.settled then detail[#detail + 1] = "settled" end
       return item.title and M.clean(item.title) or "Untitled",
         table.concat(detail, " · "), icons[item]
     end,

@@ -33,7 +33,7 @@ Importing copies no messages. The session refers to the agent's own conversation
 | OpenCode | `opencode api GET /api/session` |
 | T3 Code | Its local database under `~/.t3`, or `T3CODE_HOME`, through `sqlite3` |
 
-T3 Code runs other agents, so its threads continue with Codex, Claude Code or OpenCode. If a thread used several agents, Naive imports the active conversation. If its worktree is gone, the session opens in the project directory.
+T3 Code runs other agents, so its threads continue with Codex, Claude Code or OpenCode. If a thread used several agents, Naive imports the active conversation. If its worktree is gone, the session opens in the project directory. Threads that you settled in T3 Code appear after the open ones and stay settled in Naive.
 
 The list leaves out conversations that Naive already has, subagents, archived sessions and scripted `claude -p` runs. A session you deleted from Naive can appear again, because the agent keeps its history. The formats of Claude Code and T3 Code are undocumented and can change with a release.
 
@@ -52,7 +52,7 @@ table.insert(import.sources, {
 })
 ```
 
-The first source that lists a conversation supplies its title and directory. Return an item with `hidden = true` to keep later sources from offering it. To build another interface, call `import.list(done)` and `import.attach(item, opts, done)`.
+The first source that lists a conversation supplies its title and directory. Set `settled = true` on finished work. Return an item with `hidden = true` to keep later sources from offering it. To build another interface, call `import.list(done)` and `import.attach(item, opts, done)`.
 
 ## Side chats
 

@@ -10,6 +10,7 @@ local query = [[
 SELECT p.driver, json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS id, t.title,
   json_extract(t.payload_json, '$.worktreePath') AS worktree, r.workspace_root AS root,
   CAST(strftime('%s', t.updated_at) AS INTEGER) AS updated,
+  json_extract(t.payload_json, '$.settledOverride') IS 'settled' AS settled,
   t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL
     OR json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'subagent' AS hidden
 FROM orchestration_v2_projection_threads t
@@ -41,7 +42,7 @@ return {
           items[#items + 1] = {
             backend = backends[row.driver], id = row.id, title = text(row.title),
             cwd = text(row.worktree) or text(row.root), project = text(row.root),
-            updated = row.updated, hidden = row.hidden == 1,
+            updated = row.updated, settled = row.settled == 1, hidden = row.hidden == 1,
           }
         end
       end

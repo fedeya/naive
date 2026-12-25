@@ -55,6 +55,20 @@ t.describe("Import", function()
     assert(not text:find("child") and not text:find("other"), text)
   end)
 
+  t.it("lists settled conversations last and keeps them settled", function(app)
+    import.sources = { source("T3 Code", { item("done", { updated = 9, settled = true }), item("open") }) }
+    local _, restore = attaching(function(opts) return { id = opts.native_id } end)
+    local set_stage, stages = naive.sessions.set_stage, {}
+    naive.sessions.set_stage = function(id, stage) stages[#stages + 1] = { id, stage } end
+    open(app)
+    local text = table.concat(app:dialog().rows, "\n")
+    assert(text:find("Chat open.-Chat done.-settled"), text)
+    for _, key in ipairs({ "<C-x>", "<Tab>", "<C-x>", "<CR>" }) do app:feed(key) end
+    restore()
+    naive.sessions.set_stage = set_stage
+    t.eq({ { "done", "settled" } }, stages)
+  end)
+
   t.it("reports a source that failed and ignores one that is not installed", function(app)
     import.sources = {
       source("Broken", nil, "timed out"),
@@ -183,13 +197,13 @@ t.describe("Import sources", function()
     local call, result = run("t3code")
     io.open = open_file
     call().finish({ code = 0, stdout = [[[
-      {"driver":"claudeAgent","id":"a","title":"A","worktree":"/tree","root":"/repo","updated":9,"hidden":0},
+      {"driver":"claudeAgent","id":"a","title":"A","worktree":"/tree","root":"/repo","updated":9,"settled":1,"hidden":0},
       {"driver":"antigravity","id":"b","title":"B","worktree":null,"root":"/repo","updated":8,"hidden":0},
-      {"driver":"codex","id":"c","title":"C","worktree":null,"root":"/repo","updated":7,"hidden":1}]
+      {"driver":"codex","id":"c","title":"C","worktree":null,"root":"/repo","updated":7,"settled":0,"hidden":1}]
     ]] })
     t.eq({
-      { backend = "claude", id = "a", title = "A", cwd = "/tree", project = "/repo", updated = 9, hidden = false },
-      { backend = "codex", id = "c", title = "C", cwd = "/repo", project = "/repo", updated = 7, hidden = true },
+      { backend = "claude", id = "a", title = "A", cwd = "/tree", project = "/repo", updated = 9, settled = true, hidden = false },
+      { backend = "codex", id = "c", title = "C", cwd = "/repo", project = "/repo", updated = 7, settled = false, hidden = true },
     }, result.items)
   end)
 end)
