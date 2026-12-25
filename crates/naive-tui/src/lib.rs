@@ -328,6 +328,7 @@ impl Tui {
             self.cancel_prefix();
             self.hits.prefix_visible = false;
         }
+        workspace.set_cell(self.screen.cell());
         self.screen.draw(|frame| {
             self.hits = view::render(
                 frame,
@@ -565,6 +566,12 @@ impl Tui {
                         self.screen.detach(id);
                         return None;
                     }
+                    Input::Cell(id, cell) => {
+                        if self.screen.set_cell(id, cell) {
+                            return None;
+                        }
+                        continue;
+                    }
                     Input::Event(id, event) => {
                         let switched = !self.screen.is_latest(id);
                         let accepted = self.screen.accept(id, event);
@@ -777,6 +784,7 @@ mod prefetch_tests {
             1,
             View {
                 size: ratatui::layout::Size::new(100, 30),
+                cell: None,
                 directory: "/".into(),
                 notice: None,
                 clipboard: mpsc::channel(1).0,

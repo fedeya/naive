@@ -1,7 +1,9 @@
 //! Paint a dialog described by Lua and turn events into actions on it.
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton};
 use crossterm::event::{MouseEvent, MouseEventKind};
-use naive_client::{Bounds, Command, Float, FloatAction, FloatId, KeyMatch, Mode, key_name};
+use naive_client::{
+    Bounds, Command, Float, FloatAction, FloatId, KeyMatch, Mode, Pointer, key_name,
+};
 use naive_ui::{FloatNode, FloatView, Line, Span};
 use ratatui::{
     Frame,
@@ -22,6 +24,7 @@ pub struct Dialog {
     field: bool,
     clicks: Vec<(Rect, usize)>,
     scrolls: Vec<(Rect, usize)>,
+    drags: Vec<(Rect, usize)>,
     pub(crate) texts: Vec<Rect>,
 }
 
@@ -49,6 +52,7 @@ pub fn draw(
         field: false,
         clicks: Vec::new(),
         scrolls: Vec::new(),
+        drags: Vec::new(),
         texts: Vec::new(),
     };
     frame.render_widget(Clear, area);
@@ -68,9 +72,19 @@ pub fn draw(
             FloatNode::Rule => rule(frame, area, palette),
             FloatNode::Image {
                 thumbnail,
+                viewport,
                 clickable,
+                scrollable,
+                draggable,
             } => {
-                let rows = thumbnail.fit(area.width.into(), area.height.into());
+                use crate::graphics::Strip;
+                let rows = match viewport {
+                    Some(view) => {
+                        let bounds = (area.width, area.height);
+                        thumbnail.view(view, view.sections(bounds, view.cell))
+                    }
+                    None => thumbnail.fit(area.width.into(), area.height.into()),
+                };
                 let width = rows[0].cells.len() as u16;
                 let height = rows.len() as u16;
                 let image = Rect::new(
@@ -79,18 +93,24 @@ pub fn draw(
                     width,
                     height,
                 );
-                if let Some(graphic) = &thumbnail.graphic {
-                    dialog.graphics.push(crate::graphics::Strip::centered(
-                        graphic.clone(),
-                        image,
-                        area,
-                    ));
+                if let Some(graphic) = thumbnail.graphic.clone() {
+                    dialog.graphics.push(match viewport {
+                        Some(view) => Strip::viewport(graphic, image, area, *view),
+                        None => Strip::centered(graphic, image, area),
+                    });
                 }
                 for (rect, row) in image.rows().zip(&rows) {
                     frame.render_widget(crate::graphics::line(row, palette), rect);
                 }
                 if *clickable {
                     dialog.clicks.push((image, index));
+                }
+                // The margins belong to the view, so gestures can start there.
+                if *scrollable {
+                    dialog.scrolls.push((area, index));
+                }
+                if *draggable {
+                    dialog.drags.push((area, index));
                 }
             }
             FloatNode::Text {
@@ -194,6 +214,8 @@ fn rule(frame: &mut Frame, area: Rect, palette: &Palette) {
 pub struct Pending {
     float: Option<FloatId>,
     keys: Vec<String>,
+    /// The view where the left button went down and the last position.
+    drag: Option<(usize, Position)>,
 }
 
 pub enum Reply {
@@ -241,13 +263,13 @@ pub fn event(
     if pending.float != Some(float.id()) {
         *pending = Pending {
             float: Some(float.id()),
-            keys: Vec::new(),
+            ..Pending::default()
         };
     }
     let act = |action| Reply::Command(Command::Float(float.id(), action));
     if let Event::Mouse(mouse) = event {
         return dialog
-            .and_then(|dialog| pointer(dialog, mouse))
+            .and_then(|dialog| pointer(dialog, &mut pending.drag, mouse))
             .map_or(Reply::Ignored, act);
     }
     let field = dialog.is_some_and(|dialog| dialog.field);
@@ -290,32 +312,113 @@ pub fn event(
     Reply::Ignored
 }
 
-fn pointer(dialog: &Dialog, mouse: &MouseEvent) -> Option<FloatAction> {
+fn pointer(
+    dialog: &Dialog,
+    drag: &mut Option<(usize, Position)>,
+    mouse: &MouseEvent,
+) -> Option<FloatAction> {
     let point = Position::new(mouse.column, mouse.row);
     let under = |views: &[(Rect, usize)]| {
         let found = views.iter().find(|(area, _)| area.contains(point));
-        found.map(|&(area, view)| (view, usize::from(point.y - area.y)))
+        found.map(|&(area, view)| (view, area))
     };
+    if let MouseEventKind::Drag(MouseButton::Left) = mouse.kind {
+        // The gesture continues outside the view until the button is up.
+        let (view, last) = drag.as_mut()?;
+        let from = std::mem::replace(last, point);
+        let moved = |to: u16, from: u16| i32::from(to) - i32::from(from);
+        let (columns, rows) = (moved(point.x, from.x), moved(point.y, from.y));
+        return (columns != 0 || rows != 0).then_some(FloatAction::Drag {
+            view: *view,
+            columns,
+            rows,
+        });
+    }
+    if matches!(mouse.kind, MouseEventKind::Down(_) | MouseEventKind::Up(_)) {
+        *drag = None;
+    }
     let step = match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) if !dialog.area.contains(point) => {
             return Some(FloatAction::Close);
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            let (view, row) = under(&dialog.clicks)?;
+            *drag = under(&dialog.drags).map(|(view, _)| (view, point));
+            let (view, area) = under(&dialog.clicks)?;
+            let row = usize::from(point.y - area.y);
             return Some(FloatAction::Click { view, row });
         }
         MouseEventKind::ScrollUp => -1,
         MouseEventKind::ScrollDown => 1,
         _ => return None,
     };
-    let (view, _) = under(&dialog.scrolls)?;
-    Some(FloatAction::Scroll { view, step })
+    let (view, area) = under(&dialog.scrolls)?;
+    let at = Pointer {
+        column: point.x - area.x,
+        row: point.y - area.y,
+        width: area.width,
+        height: area.height,
+    };
+    Some(FloatAction::Scroll { view, step, at })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn a_drag_continues_outside_its_view_until_the_release() {
+        let area = Rect::new(2, 1, 10, 5);
+        let dialog = Dialog {
+            graphics: Vec::new(),
+            area: Rect::new(0, 0, 20, 10),
+            field: false,
+            clicks: Vec::new(),
+            scrolls: vec![(area, 3)],
+            drags: vec![(area, 3)],
+            texts: Vec::new(),
+        };
+        let left = MouseButton::Left;
+        let mut drag = None;
+        let mut send = |kind, column, row| {
+            let mouse = MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            pointer(&dialog, &mut drag, &mouse)
+        };
+        assert_eq!(send(MouseEventKind::Drag(left), 5, 3), None);
+        assert_eq!(send(MouseEventKind::Down(left), 5, 3), None);
+        let moved = |columns, rows| {
+            Some(FloatAction::Drag {
+                view: 3,
+                columns,
+                rows,
+            })
+        };
+        assert_eq!(send(MouseEventKind::Drag(left), 7, 2), moved(2, -1));
+        assert_eq!(send(MouseEventKind::Drag(left), 7, 2), None);
+        assert_eq!(send(MouseEventKind::Drag(left), 0, 2), moved(-7, 0));
+        assert_eq!(send(MouseEventKind::Up(left), 0, 2), None);
+        assert_eq!(send(MouseEventKind::Drag(left), 5, 3), None);
+
+        // The wheel reports where the pointer is inside the view.
+        let at = Pointer {
+            column: 3,
+            row: 2,
+            width: 10,
+            height: 5,
+        };
+        let expected = Some(FloatAction::Scroll {
+            view: 3,
+            step: -1,
+            at,
+        });
+        assert_eq!(send(MouseEventKind::ScrollUp, 5, 3), expected);
+        assert_eq!(send(MouseEventKind::ScrollUp, 1, 3), None);
+    }
 
     /// Paint wrapped text in a view of 6 columns and 2 rows.
     fn painted(offset: u16, from_end: bool) -> String {

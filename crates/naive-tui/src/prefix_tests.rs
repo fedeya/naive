@@ -16,6 +16,7 @@ fn setup() -> (App, Runtime, Tui, mpsc::Sender<Input>) {
         1,
         View {
             size: ratatui::layout::Size::new(110, 30),
+            cell: None,
             directory: "/".into(),
             notice: None,
             clipboard: mpsc::channel(1).0,

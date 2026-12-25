@@ -38,31 +38,179 @@ function M.open(key)
   return M.show(images, key and positions[key] or #images)
 end
 
-function M.show(images, index)
-  local function previous() index = math.max(1, index - 1) end
-  local function next_image() index = math.min(#images, index + 1) end
+-- Terminal pixels per image pixel for the keys that zoom in steps.
+M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
+M.wheel = 1.1
 
-  ui.float {
-    mode = "normal",
+function M.show(images, index)
+  local spec
+  -- Without a zoom, the image fits the view. x and y are the visible center.
+  local zoom, x, y = nil, 0.5, 0.5
+  -- Size of the view and of its cells in the last frame.
+  local columns, rows, cell = 1, 1, nil
+  local original, original_index, loading
+
+  -- A larger scale would only blur an image that already fits.
+  local function fit()
+    local image = images[index]
+    return math.min(1, columns * cell.width / image.width, rows * cell.height / image.height)
+  end
+
+  -- Stop at the edges of the image. A side that fits stays centered.
+  local function clamp(at, size, room)
+    local half = room / (2 * zoom * size)
+    return half >= 0.5 and 0.5 or math.min(1 - half, math.max(half, at))
+  end
+
+  local function move(to_x, to_y)
+    local image = images[index]
+    x = clamp(to_x, image.width, columns * cell.width)
+    y = clamp(to_y, image.height, rows * cell.height)
+  end
+
+  -- Keep the image point at this distance from the center in place.
+  local function set_zoom(value, from_x, from_y)
+    if not cell then return end
+    local image, old, least = images[index], zoom or fit(), fit()
+    value = math.min(M.presets[#M.presets], value)
+    if value <= least then
+      zoom, x, y = nil, 0.5, 0.5
+      return
+    end
+    zoom = value
+    local shift = 1 / old - 1 / zoom
+    move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
+  end
+
+  local function step(direction)
+    return function()
+      if not cell then return end
+      local now = zoom or fit()
+      local first, last = 1, #M.presets
+      if direction < 0 then first, last = last, first end
+      for i = first, last, direction do
+        if (M.presets[i] - now) * direction > 0.001 then return set_zoom(M.presets[i]) end
+      end
+      if direction < 0 then set_zoom(0) end
+    end
+  end
+
+  local function pan(by_columns, by_rows)
+    if not zoom then return end
+    local image = images[index]
+    move(x + by_columns * cell.width / (zoom * image.width), y + by_rows * cell.height / (zoom * image.height))
+  end
+
+  local function overflows()
+    local image = images[index]
+    return zoom and (image.width * zoom > columns * cell.width or image.height * zoom > rows * cell.height)
+  end
+
+  local function release()
+    if original then original.graphic:release() end
+    original, original_index = nil, nil
+  end
+
+  -- Show the preview while the original loads. Only one loads at a time.
+  local function load()
+    if loading then return end
+    loading = true
+    -- The first frame tells whether this terminal can show more than the preview.
+    naive.sleep(10)
+    while cell and ui.is_open(spec) and original_index ~= index do
+      release()
+      local wanted = index
+      local image = naive.image.original(images[wanted])
+      if ui.is_open(spec) then
+        original, original_index = image, wanted
+      elseif image then
+        image.graphic:release()
+      end
+    end
+    loading = false
+  end
+
+  local function browse(by)
+    local target = math.max(1, math.min(#images, index + by))
+    if target == index then return end
+    index, zoom, x, y = target, nil, 0.5, 0.5
+    naive.task.spawn(load)
+  end
+
+  local function close()
+    release()
+    ui.close()
+  end
+
+  local function sideways(direction)
+    return function()
+      if overflows() then pan(direction * columns / 8, 0) else browse(direction) end
+    end
+  end
+  local function vertical(direction)
+    return function() pan(0, direction * rows / 8) end
+  end
+
+  local left, right, up, down = sideways(-1), sideways(1), vertical(-1), vertical(1)
+  spec = {
+    mode = "normal", on_close = release,
     keys = { n = {
-      q = ui.close, ["<Esc>"] = ui.close,
-      h = previous, ["<Left>"] = previous, l = next_image, ["<Right>"] = next_image,
+      q = close, ["<Esc>"] = close,
+      h = left, ["<Left>"] = left, l = right, ["<Right>"] = right,
+      k = up, ["<Up>"] = up, j = down, ["<Down>"] = down,
+      ["0"] = function() set_zoom(0) end,
+      ["1"] = function() set_zoom(1) end,
+      ["2"] = function() set_zoom(2) end,
+      ["+"] = step(1), ["="] = step(1), ["-"] = step(-1),
     } },
     render = function(ctx)
       local image = images[index]
-      local many = #images > 1
+      columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
+      if not cell then zoom = nil end
+      -- A smaller window can leave less to zoom into.
+      if zoom and zoom <= fit() then zoom = nil end
+      if zoom then move(x, y) else x, y = 0.5, 0.5 end
+      local scale = cell and (zoom or fit())
+      local size = ("%d×%d"):format(image.width, image.height)
+      local hints = {}
+      if cell then hints[#hints + 1] = "scroll + - zoom   0 fit   1 100%   2 200%" end
+      if overflows() then
+        hints[#hints + 1] = "drag hjkl move"
+      elseif #images > 1 then
+        hints[#hints + 1] = "← → browse"
+      end
+      hints[#hints + 1] = "Esc close"
+      local function footer() return " " .. table.concat(hints, "   ") .. " " end
+      -- In a narrow window, keep the way out.
+      while #hints > 1 and utf8.len(footer()) > ctx.width - 2 do table.remove(hints, 1) end
       return {
         width = ctx.width, height = ctx.height,
         view = ui.frame {
-          ui.image { thumbnail = image, on_click = ui.close },
-          title = many and (" Image %d/%d "):format(index, #images) or " Image ",
-          status = (" %d×%d "):format(image.width, image.height),
-          footer = many and " ← → browse   Esc close " or " Esc close ",
+          ui.image {
+            thumbnail = original_index == index and original or image,
+            zoom = scale, x = x, y = y,
+            on_scroll = function(steps, at)
+              if not cell then return end
+              local now = zoom or fit()
+              local value = now * M.wheel ^ -steps
+              -- Stop at the actual size on the way, where pixels stay sharp.
+              if (now - 1) * (value - 1) < 0 then value = 1 end
+              set_zoom(value,
+                (at.x - at.width / 2) * cell.width, (at.y - at.height / 2) * cell.height)
+            end,
+            on_drag = function(by_columns, by_rows) pan(-by_columns, -by_rows) end,
+          },
+          title = #images > 1 and (" Image %d/%d "):format(index, #images) or " Image ",
+          status = scale and (" %s · %d%% "):format(size, math.floor(scale * 100 + 0.5)) or (" %s "):format(size),
+          footer = footer(),
           style = "accent",
         },
       }
     end,
   }
+  ui.float(spec)
+  -- Callers continue with their own action while it loads.
+  naive.task.spawn(load)
 end
 
 return M

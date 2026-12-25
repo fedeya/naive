@@ -38,7 +38,23 @@ pub enum FloatAction {
     Scroll {
         view: usize,
         step: isize,
+        at: Pointer,
     },
+    /// Cells that the pointer moved with the left button down.
+    Drag {
+        view: usize,
+        columns: i32,
+        rows: i32,
+    },
+}
+
+/// A cell inside a view of the given size. Both count from zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pointer {
+    pub column: u16,
+    pub row: u16,
+    pub width: u16,
+    pub height: u16,
 }
 
 #[derive(Debug, PartialEq, Eq)]

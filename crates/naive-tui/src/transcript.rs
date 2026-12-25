@@ -1047,6 +1047,7 @@ mod tests {
             1,
             crate::View {
                 size: Size::new(100, 30),
+                cell: None,
                 directory: "/".into(),
                 notice: None,
                 clipboard: mpsc::channel(1).0,

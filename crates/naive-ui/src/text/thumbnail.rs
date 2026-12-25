@@ -53,6 +53,65 @@ impl Thumbnail {
     }
 }
 
+/// Part of an image at a chosen scale. Pixels are those of the original file
+/// and of the terminal, so a zoom of 1 maps one to the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub size: (u32, u32),
+    pub zoom: f64,
+    /// The image point to center, as fractions of its size.
+    pub center: (f64, f64),
+    /// Pixels per cell of the terminal that sets the layout.
+    pub cell: (u16, u16),
+}
+
+/// The cells to cover along one axis and the image pixels they show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Section {
+    pub offset: u16,
+    pub cells: u16,
+    pub start: f64,
+    pub length: f64,
+}
+
+impl Viewport {
+    /// Horizontal and vertical sections for a view of this many cells.
+    pub fn sections(&self, (columns, rows): (u16, u16), cell: (u16, u16)) -> (Section, Section) {
+        (
+            self.section(self.size.0, self.center.0, columns, cell.0),
+            self.section(self.size.1, self.center.1, rows, cell.1),
+        )
+    }
+
+    fn section(&self, size: u32, center: f64, cells: u16, cell: u16) -> Section {
+        let size = f64::from(size);
+        let room = f64::from(cells) * f64::from(cell);
+        let covered = size * self.zoom / f64::from(cell);
+        if covered > f64::from(cells) {
+            let length = room / self.zoom;
+            return Section {
+                offset: 0,
+                cells,
+                start: (center * size - length / 2.0).clamp(0.0, (size - length).max(0.0)),
+                length,
+            };
+        }
+        // At actual size, the last cell can be partially covered.
+        let covered = if self.zoom == 1.0 {
+            covered.ceil()
+        } else {
+            covered.round()
+        };
+        let covered = (covered as u16).clamp(1, cells.max(1));
+        Section {
+            offset: cells.saturating_sub(covered) / 2,
+            cells: covered,
+            start: 0.0,
+            length: size,
+        }
+    }
+}
+
 impl Thumbnail {
     pub fn fit(&self, width: u32, height: u32) -> Vec<PixelRow> {
         let width = width.clamp(1, 1000);
@@ -61,9 +120,22 @@ impl Thumbnail {
         let (w, h) = self.image.dimensions();
         let scale = (width as f64 / w as f64).min((height * 2) as f64 / h as f64);
         let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
-        let mut pixels = RgbaImage::new(scaled(w), scaled(h));
+        self.sample(scaled(w), scaled(h), ResizeOptions::new())
+    }
+
+    /// Samples for the same region that a terminal with graphics shows.
+    pub fn view(&self, view: &Viewport, (x, y): (Section, Section)) -> Vec<PixelRow> {
+        let (w, h) = self.image.dimensions();
+        let scale = |n: u32, size: u32| f64::from(n) / f64::from(size.max(1));
+        let (sx, sy) = (scale(w, view.size.0), scale(h, view.size.1));
         let options =
-            ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
+            ResizeOptions::new().crop(x.start * sx, y.start * sy, x.length * sx, y.length * sy);
+        self.sample(x.cells.into(), u32::from(y.cells) * 2, options)
+    }
+
+    fn sample(&self, width: u32, height: u32, options: ResizeOptions) -> Vec<PixelRow> {
+        let mut pixels = RgbaImage::new(width, height);
+        let options = options.resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
         Resizer::new()
             .resize(&self.image, &mut pixels, &options)
             .expect("both images use RGBA8");
@@ -114,6 +186,45 @@ impl Thumbnail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_viewport_covers_the_view_or_centers_a_smaller_image() {
+        let view = |zoom, center| Viewport {
+            size: (1000, 400),
+            zoom,
+            center,
+            cell: (10, 20),
+        };
+        let section = |offset, cells, start, length| Section {
+            offset,
+            cells,
+            start,
+            length,
+        };
+        let sections = |view: Viewport| view.sections((50, 30), view.cell);
+        // Actual size overflows the width. The height is centered.
+        assert_eq!(
+            sections(view(1.0, (0.5, 0.5))),
+            (section(0, 50, 250.0, 500.0), section(5, 20, 0.0, 400.0))
+        );
+        // The edges of the image stop at the edges of the view.
+        assert_eq!(
+            sections(view(2.0, (0.0, 1.0))),
+            (section(0, 50, 0.0, 250.0), section(0, 30, 100.0, 300.0))
+        );
+        assert_eq!(
+            sections(view(0.25, (0.0, 0.0))),
+            (section(12, 25, 0.0, 1000.0), section(12, 5, 0.0, 400.0))
+        );
+
+        // Two samples, red on the left and blue on the right.
+        let rgba = STANDARD.encode([255, 0, 0, 255, 0, 0, 255, 255]);
+        let image = Thumbnail::new(rgba.as_bytes(), 2, 1, 8, 8).unwrap();
+        let right = view(4.0, (1.0, 0.5));
+        let rows = image.view(&right, sections(right));
+        assert_eq!((rows.len(), rows[0].cells.len()), (30, 50));
+        assert_eq!(rows[0].cells[49], [[0, 0, 255, 255]; 2]);
+    }
 
     #[test]
     fn pairs_pixels_and_preserves_text_in_narrow_views() {

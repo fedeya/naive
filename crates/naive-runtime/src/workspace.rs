@@ -646,9 +646,13 @@ impl Workspace for Runtime {
         select().unwrap_or_else(|_| ToolBody::Text(self.transcript_format(kind)))
     }
 
+    fn set_cell(&mut self, cell: Option<(u16, u16)>) {
+        self.cell = cell;
+    }
+
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
-        spec.compose(&self.lua, &self.lent, app, width, height)
+        spec.compose(&self.lua, &self.lent, app, width, height, self.cell)
             .unwrap_or_else(|error| {
                 app.close_float();
                 app.notify(format!("Lua · {error}"));
@@ -909,9 +913,15 @@ pub(crate) fn parse_thumbnail(
         rows,
     )
     .ok_or_else(|| Error::runtime("Invalid image body"))?;
-    if let Some(key) = source.get::<Option<String>>("graphic")?
-        && let Some(data) = naive_backend::graphic(&key)
-    {
+    let graphic = match source.get("graphic")? {
+        Value::String(key) => {
+            let key = key.to_string_lossy();
+            naive_backend::graphic(&key).map(|data| (key, data))
+        }
+        Value::UserData(data) => data.borrow::<naive_backend::OriginalImage>()?.get(),
+        _ => None,
+    };
+    if let Some((key, data)) = graphic {
         image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
             key,
             width: data.width,

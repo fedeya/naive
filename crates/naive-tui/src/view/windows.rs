@@ -526,6 +526,7 @@ async fn scrolling_tui(height: u16) -> (App, Runtime, Tui, impl Fn(Event)) {
     let (close, _closed) = tokio::sync::oneshot::channel();
     let view = View {
         size: ratatui::layout::Size::new(80, height),
+        cell: None,
         directory: "/".into(),
         notice: None,
         clipboard: tokio::sync::mpsc::channel(1).0,

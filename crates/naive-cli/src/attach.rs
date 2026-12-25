@@ -1,6 +1,7 @@
 //! Client side of a connection. It owns the user's terminal and nothing else.
 use std::{env, io};
 
+use crossterm::event::Event;
 use naive_tui::{Console, Farewell};
 use tokio::io::{AsyncRead, AsyncWrite, split};
 
@@ -55,7 +56,14 @@ pub async fn attach(stream: impl AsyncRead + AsyncWrite) -> io::Result<Option<Fa
         }
     };
     let listen = async {
+        let mut cell = Console::kitty_cell();
         while let Some(event) = events.next().await? {
+            // Changing the font size also changes the grid.
+            if matches!(event, Event::Resize(..)) && cell != Console::kitty_cell() {
+                cell = Console::kitty_cell();
+                // A closed connection also fails the event below.
+                let _ = protocol::send(&mut out, &Request::Cell(cell)).await;
+            }
             if protocol::send(&mut out, &Request::Event(event))
                 .await
                 .is_err()

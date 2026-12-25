@@ -1,9 +1,9 @@
 //! Dialogs and passive floats share a layout. Only dialogs retain input handlers.
 use std::collections::HashMap;
 
-use mlua::{Error, Function, Lua, Result, Table, Value};
+use mlua::{Error, Function, IntoLuaMulti, Lua, MultiValue, Result, Table, Value};
 use naive_client::{App, Bounds, Float, FloatAction, Mode, parse_keys};
-use naive_ui::{FloatNode, FloatView, Line, Node, Span, View};
+use naive_ui::{FloatNode, FloatView, Line, Node, Span, View, Viewport};
 
 use crate::workspace::{extent, lend, line, lines, node_extent};
 
@@ -21,6 +21,7 @@ pub(crate) struct FloatSpec {
 struct Target {
     click: Option<Function>,
     scroll: Option<Function>,
+    drag: Option<Function>,
 }
 
 fn mode_name(mode: Mode) -> &'static str {
@@ -67,24 +68,49 @@ impl FloatSpec {
         ))
     }
 
-    /// The callback for an event and its argument.
-    pub fn handler(&self, action: &FloatAction, mode: Mode) -> Option<(Function, Value)> {
+    /// The callback for an event and its arguments.
+    pub fn handler(
+        &self,
+        lua: &Lua,
+        action: &FloatAction,
+        mode: Mode,
+    ) -> Result<Option<(Function, MultiValue)>> {
         let target = |view: &usize| self.targets.get(*view);
-        let (callback, argument) = match action {
-            FloatAction::Close => (self.close.clone(), Value::Nil),
-            FloatAction::Edit { .. } => (self.change.clone(), Value::Nil),
+        let (callback, arguments) = match action {
+            FloatAction::Close => (self.close.clone(), ().into_lua_multi(lua)?),
+            FloatAction::Edit { text, .. } => {
+                (self.change.clone(), text.as_str().into_lua_multi(lua)?)
+            }
             FloatAction::Key(keys) => {
                 let key = (mode == Mode::Insert, keys.clone());
-                (self.keys.get(&key).cloned(), Value::Nil)
+                (self.keys.get(&key).cloned(), ().into_lua_multi(lua)?)
             }
-            FloatAction::Click { view, row } => {
-                (target(view)?.click.clone(), Value::Integer(*row as i64 + 1))
+            FloatAction::Click { view, row } => (
+                target(view).and_then(|target| target.click.clone()),
+                (*row + 1).into_lua_multi(lua)?,
+            ),
+            FloatAction::Scroll { view, step, at } => {
+                let pointer = lua.create_table()?;
+                // The center of the cell is the best guess within it.
+                pointer.set("x", f64::from(at.column) + 0.5)?;
+                pointer.set("y", f64::from(at.row) + 0.5)?;
+                pointer.set("width", at.width)?;
+                pointer.set("height", at.height)?;
+                (
+                    target(view).and_then(|target| target.scroll.clone()),
+                    (*step, pointer).into_lua_multi(lua)?,
+                )
             }
-            FloatAction::Scroll { view, step } => {
-                (target(view)?.scroll.clone(), Value::Integer(*step as i64))
-            }
+            FloatAction::Drag {
+                view,
+                columns,
+                rows,
+            } => (
+                target(view).and_then(|target| target.drag.clone()),
+                (*columns, *rows).into_lua_multi(lua)?,
+            ),
         };
-        Some((callback?, argument))
+        Ok(callback.map(|callback| (callback, arguments)))
     }
 
     pub fn compose(
@@ -94,6 +120,7 @@ impl FloatSpec {
         app: &App,
         width: u16,
         height: u16,
+        cell: Option<(u16, u16)>,
     ) -> Result<Option<FloatView>> {
         let Some(float) = app.float() else {
             return Ok(None);
@@ -103,8 +130,14 @@ impl FloatSpec {
         ctx.set("height", height)?;
         ctx.set("text", float.text.as_str())?;
         ctx.set("mode", mode_name(float.mode))?;
+        if let Some((width, height)) = cell {
+            let size = lua.create_table()?;
+            size.set("width", width)?;
+            size.set("height", height)?;
+            ctx.set("cell", size)?;
+        }
         let spec: Table = lend(lua, lent, app, || self.render.call(ctx))?;
-        layout(spec, width, height, Some(&mut self.targets)).map(Some)
+        layout(spec, (width, height), cell, Some(&mut self.targets)).map(Some)
     }
 }
 
@@ -116,15 +149,15 @@ pub(crate) fn passive(
 ) -> Result<(Option<FloatView>, Option<u32>)> {
     let (spec, delay): (Option<Table>, Option<u32>) = render.call(ctx)?;
     let view = spec
-        .map(|spec| layout(spec, width, height, None))
+        .map(|spec| layout(spec, (width, height), None, None))
         .transpose()?;
     Ok((view, delay))
 }
 
 fn layout(
     spec: Table,
-    width: u16,
-    height: u16,
+    (width, height): (u16, u16),
+    cell: Option<(u16, u16)>,
     mut handlers: Option<&mut Vec<Target>>,
 ) -> Result<FloatView> {
     let passive = handlers.is_none();
@@ -159,7 +192,7 @@ fn layout(
         height: rows,
     };
     let mut fields = 0;
-    let tree = parse(spec.get("view")?, rows, passive, &mut fields, 0)?;
+    let tree = parse(spec.get("view")?, rows, cell, passive, &mut fields, 0)?;
     if fields > 1 {
         return Err(Error::runtime("A float can only have one text field"));
     }
@@ -199,6 +232,7 @@ fn label(node: &Table, key: &str) -> Result<Vec<Span>> {
 fn parse(
     node: Table,
     rows: u16,
+    cell: Option<(u16, u16)>,
     passive: bool,
     fields: &mut usize,
     depth: u8,
@@ -219,7 +253,7 @@ fn parse(
             let children = node
                 .clone()
                 .sequence_values::<Table>()
-                .map(|child| parse(child?, rows, passive, fields, depth + 1))
+                .map(|child| parse(child?, rows, cell, passive, fields, depth + 1))
                 .collect::<Result<_>>()?;
             if kind == "row" {
                 View::Row(children)
@@ -228,7 +262,7 @@ fn parse(
             }
         }
         "frame" => {
-            let child = parse(node.get(1)?, rows, passive, fields, depth + 1)?;
+            let child = parse(node.get(1)?, rows, cell, passive, fields, depth + 1)?;
             let frame = FloatNode::Frame {
                 title: label(&node, "title")?,
                 status: label(&node, "status")?,
@@ -240,11 +274,16 @@ fn parse(
         "image" => {
             let target = Target {
                 click: handler("on_click")?,
-                scroll: None,
+                scroll: handler("on_scroll")?,
+                drag: handler("on_drag")?,
             };
+            let source = node.get("thumbnail")?;
             let image = FloatNode::Image {
-                thumbnail: crate::workspace::parse_thumbnail(&node.get("thumbnail")?, 128, 40)?,
+                thumbnail: crate::workspace::parse_thumbnail(&source, 128, 40)?,
+                viewport: viewport(&node, &source, cell)?,
                 clickable: target.click.is_some(),
+                scrollable: target.scroll.is_some(),
+                draggable: target.drag.is_some(),
             };
             View::Leaf((image, target))
         }
@@ -261,6 +300,7 @@ fn parse(
             let target = Target {
                 click: handler("on_click")?,
                 scroll: handler("on_scroll")?,
+                drag: None,
             };
             let text = FloatNode::Text {
                 lines: text_lines(node.get("text")?, rows)?,
@@ -279,6 +319,31 @@ fn parse(
         height: node_extent(&node, "height")?,
         view,
     })
+}
+
+/// Without a cell size there is no scale to respect, so the image fits.
+fn viewport(node: &Table, source: &Table, cell: Option<(u16, u16)>) -> Result<Option<Viewport>> {
+    let (Some(cell), Some(zoom)) = (cell, node.get::<Option<f64>>("zoom")?) else {
+        return Ok(None);
+    };
+    if !(zoom.is_finite() && zoom > 0.0) {
+        return Err(Error::runtime("Expected a positive image zoom"));
+    }
+    let center = |key| -> Result<f64> {
+        let at = node.get::<Option<f64>>(key)?.unwrap_or(0.5);
+        Ok(if at.is_finite() {
+            at.clamp(0.0, 1.0)
+        } else {
+            0.5
+        })
+    };
+    let size = (source.get::<u32>("width")?, source.get::<u32>("height")?);
+    Ok(Some(Viewport {
+        size: (size.0.max(1), size.1.max(1)),
+        zoom: zoom.clamp(0.001, 1000.0),
+        center: (center("x")?, center("y")?),
+        cell,
+    }))
 }
 
 fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {

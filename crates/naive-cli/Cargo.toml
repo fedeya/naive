@@ -31,4 +31,5 @@ rustix.workspace = true
 naive-mcp.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 portable-pty.workspace = true

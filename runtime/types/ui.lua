@@ -77,7 +77,22 @@
 ---@field offset? integer Rows hidden above the view. Floats only.
 ---@field from_end? boolean Start at the last row and count `offset` from there. Needs `wrap`. Floats only.
 ---@field on_click? fun(row: integer) One-based row. Floats only.
----@field on_scroll? fun(step: integer) Floats only.
+---@field on_scroll? fun(step: integer, at: Naive.Pointer) Floats only.
+
+---@class Naive.Pointer Position inside a view, in cells.
+---@field x number Distance from the left edge to the center of the cell.
+---@field y number
+---@field width integer Size of the view.
+---@field height integer
+
+---@class Naive.Image: Naive.Size
+---@field thumbnail Naive.Thumbnail
+---@field zoom? number Terminal pixels per pixel of the original file. Fits the view when omitted or without `ctx.cell`.
+---@field x? number Image point at the center of the view, from 0 to 1. Used with `zoom`.
+---@field y? number
+---@field on_click? fun(row: integer) One-based image row.
+---@field on_scroll? fun(step: integer, at: Naive.Pointer)
+---@field on_drag? fun(columns: integer, rows: integer) Cells moved since the last call.
 
 ---@class Naive.Scroll: Naive.TextOptions
 ---@field key string
@@ -217,6 +232,7 @@
 ---@field height integer
 ---@field text string Contents of the text field.
 ---@field mode "insert"|"normal"
+---@field cell? {width: integer, height: integer} Pixels per cell of the terminal in use, if it draws images.
 
 ---@class Naive.FloatView: Naive.Rect
 ---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right" Offsets count inward from this corner.
@@ -355,7 +371,7 @@
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
----@field image fun(spec: {thumbnail: Naive.Thumbnail, width?: integer, height?: integer, on_click?: fun(row: integer)}): Naive.Node Float only.
+---@field image fun(spec: Naive.Image): Naive.Node Float only.
 ---@field rule fun(): Naive.Node
 ---@field field fun(spec: Naive.Field): Naive.Node
 local ui = {}

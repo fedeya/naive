@@ -7,7 +7,9 @@ mod process;
 mod state;
 mod terminals;
 mod windows;
-pub use float::{Float, FloatAction, FloatId, KeyMatch, key_name, parse_keys, project_name};
+pub use float::{
+    Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
+};
 pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
