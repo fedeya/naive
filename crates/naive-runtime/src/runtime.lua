@@ -23,6 +23,7 @@ local lent = ...
 ---@field quit? boolean
 ---@field restart? {force?: boolean, data?: string}
 ---@field processes? table[]
+---@field net? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun(), older?: integer}
 ---@field open? {path?: string, resource?: Naive.TerminalResource, window?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
@@ -207,7 +208,6 @@ local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
-  assert(not (opts.binary and opts.on_stdout), "binary and on_stdout are mutually exclusive")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
@@ -230,6 +230,96 @@ function naive.system(command, opts, on_exit)
     local child = start(command, opts, done)
     return function() process({ id = child.id, kill = true, cancelled = true }) end
   end)
+end
+
+-- Handlers by socket. The host only knows the ID.
+local sockets, opened_sockets = {}, 0
+
+---@param spec table
+local function net(spec)
+  assert(pending, "call this function from an action callback")
+  pending.net = pending.net or {}
+  table.insert(pending.net, spec)
+end
+
+local Socket = {}
+Socket.__index = Socket
+---@param self Naive.Socket
+---@param data string
+function Socket.write(self, data)
+  assert(type(data) == "string", "expected data to write")
+  assert(not self.listening, "a listener cannot write")
+  if not self.closed then net({ id = self.id, action = "write", data = data }) end
+end
+
+---@param self Naive.Socket
+function Socket.close(self)
+  if self.closed then return end
+  net({ id = self.id, action = "close" })
+  -- Nothing that is already on its way should reach the plugin.
+  naive.after_action(function() self.closed = true end)
+end
+
+local handler_names = { on_open = true, on_data = true, on_end = true, on_close = true }
+local function check_handlers(handlers, names)
+  assert(type(handlers) == "table", "expected a table of handlers")
+  for name in pairs(names) do
+    assert(handlers[name] == nil or type(handlers[name]) == "function", "expected a function for " .. name)
+  end
+  return handlers
+end
+
+---@param action "connect"|"listen"
+local function open_socket(action, address, handlers)
+  assert(type(address) == "table" and (address.path == nil) ~= (address.port == nil),
+    "expected an address with a port or a path")
+  if address.path then
+    assert(type(address.path) == "string" and address.path:sub(1, 1) == "/", "expected an absolute socket path")
+  else
+    assert(math.type(address.port) == "integer" and address.port >= 0 and address.port <= 65535,
+      "expected a port between 0 and 65535")
+  end
+  opened_sockets = opened_sockets + 1
+  local socket = setmetatable({ id = opened_sockets, listening = action == "listen" or nil }, Socket)
+  net({
+    id = socket.id, action = action, path = address.path, host = address.host or "127.0.0.1", port = address.port,
+    timeout = handlers.timeout or 10000, keep_alive = handlers.keep_alive == true,
+  })
+  naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
+  return socket
+end
+
+naive.net = {}
+---@param address Naive.Address
+---@param handlers Naive.ConnectOptions
+---@return Naive.Socket
+function naive.net.connect(address, handlers)
+  return open_socket("connect", address, check_handlers(handlers, handler_names))
+end
+
+---@param address Naive.Address
+---@param handlers Naive.ListenOptions
+---@return Naive.Listener
+function naive.net.listen(address, handlers)
+  check_handlers(handlers, { on_open = true, on_connection = true, on_close = true })
+  assert(handlers.on_connection, "a listener needs on_connection")
+  return open_socket("listen", address, handlers)
+end
+
+local function accept(listener, id)
+  local socket = setmetatable({ id = id }, Socket)
+  local ok, handlers = pcall(function()
+    local handlers = not listener.socket.closed and listener.handlers.on_connection(socket)
+    return handlers and check_handlers(handlers, handler_names)
+  end)
+  if not ok then
+    -- Discard what it asked for, but never leave the other side waiting.
+    pending = {}
+    naive.notify("Lua · " .. tostring(handlers))
+  end
+  if not ok or not handlers then return socket:close() end
+  sockets[id] = { socket = socket, handlers = handlers }
+  net({ id = id, action = "read" })
 end
 
 local list = require("naive.projects").list
@@ -319,6 +409,26 @@ function hooks.restart(data)
   local payload = naive.resources._unpack(data)
   if payload and hooks.restart_data then hooks.restart_data(payload) end
 end
+function hooks.net(id, kind, value)
+  local entry = sockets[id]
+  if kind == "close" then sockets[id] = nil end
+  if not entry then return end
+  local socket, handlers = entry.socket, entry.handlers
+  if kind == "accept" then return accept(entry, value) end
+  if kind == "close" then
+    socket.closed = true
+    return handlers.on_close and handlers.on_close(value)
+  end
+  if socket.closed then return end
+  if kind == "end" then
+    -- Answer everything first, then end this side too.
+    if handlers.on_end then return handlers.on_end() end
+    return socket:close()
+  end
+  local handler = handlers["on_" .. kind]
+  if handler then return handler(value) end
+end
+
 -- Keep the synchronous layout policy separate from asynchronous observers.
 naive.windows.on_open = hook("open_group")
 naive.windows.on_close = hook("close_group")

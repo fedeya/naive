@@ -8,7 +8,8 @@ use crossterm::event::{
 use mlua::{Error, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods};
 use naive_backend::InMemory;
 use naive_client::{
-    App, Command, Effect, InputBuffer, Msg, ProcessEvent, ProcessRequest, ProcessResult, ResourceId,
+    App, Command, Effect, InputBuffer, Msg, NetEvent, NetRequest, ProcessEvent, ProcessRequest,
+    ProcessResult, ResourceId,
 };
 use naive_runtime::Runtime;
 use naive_tui::{Input, Picture, Tui, View};
@@ -112,6 +113,12 @@ impl Preview {
                             ..Default::default()
                         }),
                     ));
+                }
+            }
+            for request in self.runtime.net_requests() {
+                if let NetRequest::Connect(id, _) | NetRequest::Listen(id, _) = request {
+                    let reason = "Sockets are disabled in previews".to_owned();
+                    queue.push_back(Msg::Net(id, NetEvent::Closed(Some(reason))));
                 }
             }
             match effect {

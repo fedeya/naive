@@ -116,6 +116,7 @@ impl Runtime {
                 timeout: Some(std::time::Duration::from_secs(25)),
                 stream_stdout: false,
                 stream_stderr: false,
+                binary: false,
             }));
         }
         let value = self.lua.from_value(pending.get("value")?)?;

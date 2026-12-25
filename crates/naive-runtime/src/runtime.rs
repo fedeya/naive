@@ -8,12 +8,13 @@ use std::{
 use crate::agent::ToolStep;
 use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
-use mlua::{Function, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
+use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
-    LiveTerminal, Msg, OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec,
-    Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement,
-    TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec, OpenIntent, Panels, ProcessEvent,
+    ProcessInput, ProcessRequest, ProcessSpec, Response, SessionId, SetupEvent, Stream,
+    TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction,
+    project_name,
 };
 use naive_ui::TextFormat;
 
@@ -89,6 +90,7 @@ pub struct Runtime {
     attaching: HashMap<u64, Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
+    sockets: Vec<NetRequest>,
     clipboard: Option<String>,
     /// Requests from callbacks that ran after an update with its own effect.
     deferred: VecDeque<Effect>,
@@ -403,6 +405,7 @@ impl Runtime {
             discovery: None,
             attaching: HashMap::new(),
             processes: HashMap::new(),
+            sockets: Vec::new(),
             requested: vec![],
             clipboard: None,
             deferred: VecDeque::new(),
@@ -442,6 +445,11 @@ impl Runtime {
     /// Processes to start or stop after an update.
     pub fn process_requests(&mut self) -> Vec<ProcessRequest> {
         std::mem::take(&mut self.requested)
+    }
+
+    /// Sockets to open, use or close after an update.
+    pub fn net_requests(&mut self) -> Vec<NetRequest> {
+        std::mem::take(&mut self.sockets)
     }
 
     /// Text that an action wants in the user's clipboard.
@@ -732,7 +740,10 @@ impl Runtime {
             // Work in the background has no claim on the dialog in use.
             let (result, background) = match update.effect {
                 Effect::Ui(event) => {
-                    let background = matches!(event, UiEvent::Process(..) | UiEvent::Timer);
+                    let background = matches!(
+                        event,
+                        UiEvent::Process(..) | UiEvent::Net(..) | UiEvent::Timer
+                    );
                     (self.handle(app, event), background)
                 }
                 Effect::Agent(naive_client::Action::Submit(submit)) => {
@@ -1116,6 +1127,7 @@ impl Runtime {
                 }
             }
             UiEvent::Process(id, event) => self.process(app, id, event),
+            UiEvent::Net(id, event) => self.net(app, id, event),
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
                     return Ok(Effect::None);
@@ -1124,6 +1136,29 @@ impl Runtime {
                 self.call(app, done, paths)
             }
         }
+    }
+
+    /// Lua keeps the handlers of each socket and decides which one runs.
+    fn net(&mut self, app: &mut App, id: u64, event: NetEvent) -> mlua::Result<Effect> {
+        let (kind, value) = match event {
+            NetEvent::Opened(address) => {
+                let table = self.lua.create_table()?;
+                match address {
+                    NetAddress::Tcp(host, port) => {
+                        table.set("host", host)?;
+                        table.set("port", port)?;
+                    }
+                    NetAddress::Unix(path) => table.set("path", path)?,
+                }
+                ("open", Value::Table(table))
+            }
+            NetEvent::Accepted(child) => ("accept", child.into_lua(&self.lua)?),
+            NetEvent::Data(data) => ("data", Value::String(self.lua.create_string(data)?)),
+            NetEvent::Ended => ("end", Value::Nil),
+            NetEvent::Closed(reason) => ("close", reason.into_lua(&self.lua)?),
+        };
+        let hook = self.hooks.get::<Function>("net")?;
+        self.call(app, hook, (id, kind, value))
     }
 
     fn process(&mut self, app: &mut App, id: u64, event: ProcessEvent) -> mlua::Result<Effect> {
@@ -1135,6 +1170,15 @@ impl Runtime {
                 });
                 match callback {
                     Some(callback) => self.call(app, callback, lines),
+                    None => Ok(Effect::None),
+                }
+            }
+            ProcessEvent::Data(data) => {
+                match self.processes.get(&id).and_then(|c| c.stdout.clone()) {
+                    Some(callback) => {
+                        let data = self.lua.create_string(data)?;
+                        self.call(app, callback, data)
+                    }
                     None => Ok(Effect::None),
                 }
             }
@@ -1244,6 +1288,12 @@ impl Runtime {
             .unwrap_or_default()
             .iter()
             .map(parse_process)
+            .collect::<mlua::Result<Vec<_>>>()?;
+        let sockets = pending
+            .get::<Option<Vec<Table>>>("net")?
+            .unwrap_or_default()
+            .iter()
+            .map(parse_net)
             .collect::<mlua::Result<Vec<_>>>()?;
         if let Some(setup) = pending.get::<Option<Table>>("setup")? {
             let id = session_id(app, setup.get("id")?)?;
@@ -1718,6 +1768,7 @@ impl Runtime {
             }
             self.requested.push(request);
         }
+        self.sockets.extend(sockets);
         Ok(effect)
     }
 }
@@ -1780,8 +1831,9 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
     if spec.contains_key("kill")? {
         return Ok((ProcessRequest::Kill(id), ProcessCallbacks::default()));
     }
-    if let Some(text) = spec.get::<Option<String>>("write")? {
-        return Ok((ProcessRequest::Write(id, text), ProcessCallbacks::default()));
+    if let Some(text) = spec.get::<Option<mlua::LuaString>>("write")? {
+        let data = text.as_bytes().to_vec();
+        return Ok((ProcessRequest::Write(id, data), ProcessCallbacks::default()));
     }
     if spec.contains_key("close_stdin")? {
         return Ok((ProcessRequest::CloseStdin(id), ProcessCallbacks::default()));
@@ -1808,8 +1860,38 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
             .map(Duration::from_millis),
         stream_stdout: callbacks.stdout.is_some(),
         stream_stderr: callbacks.stderr.is_some(),
+        binary: callbacks.binary,
     };
     Ok((ProcessRequest::Start(id, process), callbacks))
+}
+
+fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
+    let id = spec.get("id")?;
+    let action = spec.get::<String>("action")?;
+    Ok(match action.as_str() {
+        "read" => NetRequest::Read(id),
+        "close" => NetRequest::Close(id),
+        "write" => {
+            let data = spec.get::<mlua::LuaString>("data")?;
+            NetRequest::Write(id, data.as_bytes().to_vec())
+        }
+        _ => {
+            let address = match spec.get::<Option<PathBuf>>("path")? {
+                Some(path) => NetAddress::Unix(path),
+                None => NetAddress::Tcp(spec.get("host")?, spec.get("port")?),
+            };
+            let spec = NetSpec {
+                address,
+                timeout: Duration::from_millis(spec.get("timeout")?),
+                keep_alive: spec.get("keep_alive")?,
+            };
+            if action == "listen" {
+                NetRequest::Listen(id, spec)
+            } else {
+                NetRequest::Connect(id, spec)
+            }
+        }
+    })
 }
 
 /// Shorten by whole graphemes. The end of a path identifies it, so that side
