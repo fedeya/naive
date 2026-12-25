@@ -16,9 +16,8 @@ fn notification(runtime: &Runtime) -> Option<String> {
 #[test]
 fn invalid_theme_values_fail_before_entering_the_workspace() {
     for setting in [
-        r##"naive.ui.theme.colors.accent = "#12abzz""##,
-        r#"naive.ui.theme.styles.insert.color = "missing""#,
-        r#"naive.ui.theme.styles.insert.background = "missing""#,
+        r##"naive.colorscheme("naive", { overrides = { accent = { fg = "#12abzz" } } })"##,
+        r#"naive.ui.highlight.defaults { insert = { fg = "missing" } }"#,
         "naive.transcript.blocks.prompt.padding = -1",
         "naive.transcript.blocks.message.top = 256",
         "naive.transcript.spinner.interval = 0",
@@ -26,6 +25,30 @@ fn invalid_theme_values_fail_before_entering_the_workspace() {
     ] {
         assert!(parse(setting).is_err(), "{setting}");
     }
+}
+
+#[test]
+fn changing_highlights_swaps_complete_snapshots_and_preserves_layout() {
+    let runtime = parse("naive.transcript.gutter = 3").unwrap().runtime;
+    let before = runtime.theme();
+    runtime
+        .lua
+        .load("naive.colorscheme('paper')")
+        .exec()
+        .unwrap();
+    let light = runtime.theme();
+    assert_eq!(light.gutter, 3);
+    assert_eq!(light.styles["base"].bg, Some([255; 3]));
+    assert_eq!(before.styles["base"].bg, Some([22, 21, 29]));
+    assert!(light.styles["markdown.link"].underline);
+    assert!(
+        runtime
+            .lua
+            .load("naive.colorscheme('naive', { overrides = { text = { fg = 'bad' } } })")
+            .exec()
+            .is_err()
+    );
+    assert!(std::rc::Rc::ptr_eq(&light, &runtime.theme()));
 }
 
 #[test]

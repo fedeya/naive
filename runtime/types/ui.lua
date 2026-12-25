@@ -1,7 +1,7 @@
 ---@meta
 
----@alias Naive.Style string A color or style name from ui.theme.
----@alias Naive.Background string A name from ui.theme.backgrounds.
+---@alias Naive.Style string A highlight group name.
+---@alias Naive.Background string A highlight group with a background.
 ---@alias Naive.TextFormat "text"|"markdown"|"diff"
 ---@alias Naive.Id string|integer
 ---@alias Naive.Line string|Naive.Span[]|Naive.StyledLine
@@ -115,6 +115,10 @@
 ---@field focused boolean
 ---@field width integer
 
+---@class Naive.ListRows
+---@field [integer] Naive.Line
+---@field background? Naive.Background
+
 ---@class Naive.List<T>: Naive.Size
 ---@field key string
 ---@field title? string
@@ -125,7 +129,7 @@
 ---@field active? Naive.Id
 ---@field follow_active? boolean
 ---@field items T[] Each item needs a unique string or integer id.
----@field render fun(item: T, state: Naive.RowState): Naive.Lines
+---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
 ---@field on_activate fun(item: T)
 
 ---@class Naive.Context
@@ -235,10 +239,25 @@
 ---@field preview? "right"|"below"
 ---@field preview_size? Naive.Extent Columns, rows or a fraction of the picker, borders included.
 
----@class Naive.Theme
----@field colors table<string, string> Named foreground colors in #RRGGBB.
----@field backgrounds table<string, string> Named background colors in #RRGGBB.
----@field styles table<string, {color: string, background?: Naive.Background, bold?: boolean, italic?: boolean}>
+---@class Naive.Highlight
+---@field fg? string
+---@field bg? string
+---@field link? string
+---@field bold? boolean
+---@field italic? boolean
+---@field underline? boolean
+---@field strikethrough? boolean
+---@field reverse? boolean
+
+---@class Naive.Highlights
+---@field defaults fun(groups: table<string, Naive.Highlight>)
+---@field get fun(name: string): Naive.Highlight?
+---@field command fun(name?: string)
+
+---@class Naive.Color
+---@field blend fun(fg: string, bg: string, amount: number): string
+---@field lighten fun(hex: string, amount: number): string
+---@field darken fun(hex: string, amount: number): string
 
 ---@class Naive.NotificationOptions: Naive.Size
 ---@field kind? "info"|"loading"|"success"|"error"
@@ -266,7 +285,8 @@
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
 ---@field terminal_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
----@field theme Naive.Theme
+---@field highlight Naive.Highlights
+---@field color Naive.Color
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
 ---@field row fun(spec: Naive.Children): Naive.Node

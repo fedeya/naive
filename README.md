@@ -262,7 +262,7 @@ require("naive.defaults").setup { sidebar = false }
 
 The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same [draft input API](docs/ui.md#draft-inputs) as plugins. Try `cargo run --locked -- --config examples/composer.lua`. Open a session, press `i`, type a draft and press `Ctrl-r` to add a review prefix. Only `Enter` sends it to your configured backend.
 
-Change [colors and message layout](docs/ui.md#colors-and-message-layout) from `init.lua`. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
+Run `:colorscheme` to preview 13 [color schemes](docs/ui.md#colors-and-message-layout). Put `naive.colorscheme("paper")` in `init.lua` to start with a light theme. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
 
 Type `:set verbosity=compact` to group consecutive successful tool calls, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](docs/transcript.md#choosing-which-blocks-to-show) in Lua.
 

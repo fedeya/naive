@@ -1,22 +1,17 @@
-use mlua::{Error, Lua, Result, Table};
+use mlua::{Error, Result, Table};
 use naive_ui::{MessageStyle, Paint, Span, Theme};
 
-fn colors(table: Table) -> Result<std::collections::HashMap<String, [u8; 3]>> {
-    table
-        .pairs::<String, String>()
-        .map(|pair| {
-            let (name, value) = pair?;
-            let rgb = value
-                .strip_prefix('#')
-                .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .ok_or_else(|| {
-                    Error::runtime(format!("Expected #RRGGBB for theme color {name}"))
-                })?;
-            let [_, r, g, b] = rgb.to_be_bytes();
-            Ok((name, [r, g, b]))
-        })
-        .collect()
+fn rgb(hex: Option<String>) -> Result<Option<[u8; 3]>> {
+    hex.map(|value| {
+        let rgb = value
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .ok_or_else(|| Error::runtime(format!("Expected #RRGGBB, got {value}")))?;
+        let [_, r, g, b] = rgb.to_be_bytes();
+        Ok([r, g, b])
+    })
+    .transpose()
 }
 
 fn block(spec: Table) -> Result<MessageStyle> {
@@ -43,55 +38,47 @@ fn block(spec: Table) -> Result<MessageStyle> {
     })
 }
 
-pub(super) fn parse(lua: &Lua) -> Result<Theme> {
+pub(super) fn install(runtime: &super::Runtime) -> Result<()> {
+    let lua = &runtime.lua;
     let api: Table = lua.globals().get("naive")?;
-    let theme: Table = api.get::<Table>("ui")?.get("theme")?;
+    let highlights: Table = api.get::<Table>("ui")?.get("highlight")?;
     let transcript: Table = api.get("transcript")?;
     transcript
         .get::<mlua::Function>("_validate")?
         .call::<()>(())?;
     let blocks: Table = transcript.get("blocks")?;
-    let palette = colors(theme.get("colors")?)?;
-    let backgrounds = colors(theme.get("backgrounds")?)?;
-    let mut styles = std::collections::HashMap::new();
-    for (key, &color) in &palette {
-        styles.insert(
-            key.clone(),
-            Paint {
-                color,
-                ..Default::default()
-            },
+    let gutter = transcript.get("gutter")?;
+    let prompt = block(blocks.get("prompt")?)?;
+    let message = block(blocks.get("message")?)?;
+    // Swap one complete snapshot. Color changes never re-read layout settings.
+    let current = runtime.theme.clone();
+    let publish = lua.create_function(move |_, groups: Table| {
+        let mut styles = std::collections::HashMap::new();
+        for pair in groups.pairs::<String, Table>() {
+            let (key, spec) = pair?;
+            styles.insert(
+                key,
+                Paint {
+                    fg: rgb(spec.get("fg")?)?,
+                    bg: rgb(spec.get("bg")?)?,
+                    bold: spec.get("bold")?,
+                    italic: spec.get("italic")?,
+                    underline: spec.get("underline")?,
+                    strikethrough: spec.get("strikethrough")?,
+                    reverse: spec.get("reverse")?,
+                },
+            );
+        }
+        current.replace(
+            Theme {
+                styles,
+                gutter,
+                prompt: prompt.clone(),
+                message: message.clone(),
+            }
+            .into(),
         );
-    }
-    for pair in theme.get::<Table>("styles")?.pairs::<String, Table>() {
-        let (key, spec) = pair?;
-        let name = spec.get::<String>("color")?;
-        let color = *palette
-            .get(&name)
-            .ok_or_else(|| Error::runtime(format!("Unknown theme color {name} for {key}")))?;
-        let background = spec
-            .get::<Option<String>>("background")?
-            .map(|name| {
-                backgrounds.get(&name).copied().ok_or_else(|| {
-                    Error::runtime(format!("Unknown theme background {name} for {key}"))
-                })
-            })
-            .transpose()?;
-        styles.insert(
-            key,
-            Paint {
-                color,
-                background,
-                bold: spec.get("bold")?,
-                italic: spec.get("italic")?,
-            },
-        );
-    }
-    Ok(Theme {
-        styles,
-        backgrounds,
-        gutter: transcript.get("gutter")?,
-        prompt: block(blocks.get("prompt")?)?,
-        message: block(blocks.get("message")?)?,
-    })
+        Ok(())
+    })?;
+    highlights.get::<mlua::Function>("_attach")?.call(publish)
 }

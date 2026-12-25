@@ -50,7 +50,7 @@ pub fn draw(
         scrolls: Vec::new(),
     };
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::new().bg(palette.bg("panel")), area);
+    frame.render_widget(Block::new().bg(palette.bg("float")), area);
     for (index, (bounds, node)) in view.views.iter().enumerate() {
         let area = place(bounds);
         if area.is_empty() {

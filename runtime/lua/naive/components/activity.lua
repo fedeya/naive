@@ -45,7 +45,7 @@ local function new_messages(ctx)
   local text = ctx.width >= 16 and "↓ New messages" or ctx.width >= 7 and "↓ New" or "↓"
   local space = math.max(0, (ctx.width - width(text)) // 2)
   local pad = string.rep(" ", math.min(2, space))
-  local jump = ui.span(pad .. text .. pad, "button")
+  local jump = ui.span(pad .. text .. pad, "transcript.new_messages")
   jump.on_click = ctx.follow
   return { ui.span(string.rep(" ", space - #pad)), jump }
 end
