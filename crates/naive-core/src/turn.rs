@@ -1,9 +1,10 @@
 //! Sessions own a durable conversation reference. Wire request IDs stay in the adapter.
 use crate::{Item, ItemInfo, ItemSnapshot, ItemStatus, Session, SessionId, Settings};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RunId {
     pub session: SessionId,
     /// Stable during a run, even when earlier turns move its display position.
@@ -11,7 +12,7 @@ pub struct RunId {
 }
 
 /// The provider owns the transcript. This pair identifies it across processes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationRef {
     pub provider: String,
     pub native_id: String,
@@ -33,17 +34,18 @@ pub enum History {
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoricalTurn {
     pub prompt: String,
     pub items: Vec<ItemSnapshot>,
     pub outcome: Outcome,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
     pub conversation: Option<ConversationRef>,
     pub run: RunId,
+    #[serde(with = "crate::path")]
     pub directory: PathBuf,
     pub text: String,
     pub options: Settings,
@@ -65,7 +67,7 @@ impl Submission {
     }
 }
 
-fn original_prompt(text: &str) -> Option<&str> {
+pub(crate) fn original_prompt(text: &str) -> Option<&str> {
     let (length, body) = text
         .strip_prefix("<naive-context bytes=")?
         .split_once(">\n")?;
@@ -73,7 +75,7 @@ fn original_prompt(text: &str) -> Option<&str> {
         .strip_prefix("\n</naive-context>\n\n")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     /// The provider defines a separate background job for session titles.
     pub title_job: bool,
@@ -83,11 +85,12 @@ pub struct Capabilities {
     pub respond: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     LoadHistory {
         follow: bool,
         session: SessionId,
+        #[serde(with = "crate::path")]
         directory: PathBuf,
         conversation: ConversationRef,
         cursor: Option<String>,
@@ -103,7 +106,7 @@ pub enum Action {
     Respond(Response),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentEvent {
     /// Native title generation can finish after the turn that requested it.
     Title {
@@ -124,7 +127,7 @@ pub enum AgentEvent {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// Attach to an already accepted prompt without consuming a local draft.
     Joined(ConversationRef, String),
@@ -150,7 +153,7 @@ pub enum Change {
     Finished(Outcome),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub data: serde_json::Value,
     pub id: String,
@@ -161,14 +164,14 @@ pub struct Request {
     pub responding: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAction {
     pub id: String,
     pub label: String,
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
     pub run: RunId,
     pub request: String,
@@ -210,14 +213,14 @@ impl Summary {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Completed,
     Interrupted,
     Failed(String),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     /// Visible in the transcript, with no provider run to interrupt yet.
     Queued,
@@ -226,7 +229,7 @@ pub enum Status {
     Finished(Outcome),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
@@ -239,9 +242,9 @@ pub struct Turn {
     pub notice: Option<String>,
     /// A backend-defined key while the initial prompt or follow-up awaits confirmation.
     pub progress: Option<String>,
-    draft_revision: Option<u64>,
+    pub(crate) draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
-    steering: Option<(u64, usize)>,
+    pub(crate) steering: Option<(u64, usize)>,
 }
 
 impl Turn {
@@ -262,7 +265,7 @@ impl Turn {
         turn
     }
 
-    fn new(id: RunId, prompt: String, draft_revision: Option<u64>) -> Self {
+    pub(crate) fn new(id: RunId, prompt: String, draft_revision: Option<u64>) -> Self {
         Self {
             id,
             prompt,
@@ -315,6 +318,74 @@ impl Turn {
             item.text.push_str(&text);
         }
         item.revision += 1;
+    }
+
+    /// Apply a change that concerns only this turn. Return any other.
+    pub(crate) fn update(&mut self, change: Change) -> Result<bool, Change> {
+        match change {
+            Change::Progress(key) if self.progress.is_some() => self.progress = Some(key),
+            Change::Progress(_) => return Ok(false),
+            Change::Item(snapshot) => self.snapshot(snapshot),
+            Change::Delta { item, text } => self.write(item, text, false),
+            Change::Final { item, text } => self.write(item, text, true),
+            Change::Requested(request) => {
+                if !self.requests.iter().any(|r| r.id == request.id) {
+                    self.requests.push(request);
+                }
+            }
+            Change::Resolved(id) => self.requests.retain(|r| r.id != id),
+            Change::ResponseFailed { request, reason } => {
+                let Some(item) = self
+                    .requests
+                    .iter_mut()
+                    .find(|r| r.id == request && r.responding)
+                else {
+                    return Ok(false);
+                };
+                item.responding = false;
+                self.notice = Some(reason);
+            }
+            Change::Notice(message) => self.notice = Some(message),
+            change => return Err(change),
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn accept(&mut self) {
+        self.status = Status::Running;
+        self.progress = None;
+        self.prompt_status = ItemStatus::Completed;
+    }
+
+    pub(crate) fn steer(&mut self, text: String, draft_revision: u64) {
+        let index = self.items.len();
+        self.items.push(Item {
+            id: format!("naive:steer:{index}"),
+            info: ItemInfo {
+                kind: "prompt".into(),
+                ..ItemInfo::message(ItemStatus::Running)
+            },
+            text,
+            revision: 1,
+        });
+        self.steering = Some((draft_revision, index));
+        self.progress = Some("sending".into());
+        self.notice = None;
+    }
+
+    pub(crate) fn settle_steer(&mut self, result: Result<(), String>) -> Option<(u64, usize)> {
+        let steering = self.steering.take()?;
+        self.progress = None;
+        let item = &mut self.items[steering.1];
+        item.revision += 1;
+        item.info.status = match result {
+            Ok(()) => ItemStatus::Completed,
+            Err(reason) => {
+                self.notice = Some(reason);
+                ItemStatus::Failed
+            }
+        };
+        Some(steering)
     }
 
     fn finish(&mut self, outcome: Outcome) {
@@ -456,19 +527,7 @@ impl Session {
             return None;
         }
         let text = std::mem::take(&mut self.draft);
-        let index = turn.items.len();
-        turn.items.push(Item {
-            id: format!("naive:steer:{index}"),
-            info: ItemInfo {
-                kind: "prompt".into(),
-                ..ItemInfo::message(ItemStatus::Running)
-            },
-            text: text.clone(),
-            revision: 1,
-        });
-        turn.steering = Some((self.draft_revision, index));
-        turn.progress = Some("sending".into());
-        turn.notice = None;
+        turn.steer(text.clone(), self.draft_revision);
         self.revision += 1;
         Some(Action::Steer { run: turn.id, text })
     }
@@ -492,9 +551,14 @@ impl Session {
         let Some(turn) = self.turns.last_mut().filter(|t| t.id == run && t.active()) else {
             return false;
         };
+        let change = match turn.update(change) {
+            Ok(changed) => {
+                self.revision += u64::from(changed);
+                return changed;
+            }
+            Err(change) => change,
+        };
         match change {
-            Change::Progress(key) if turn.progress.is_some() => turn.progress = Some(key),
-            Change::Progress(_) => return false,
             Change::Started(reference) if turn.status == Status::Sending => {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
@@ -509,50 +573,18 @@ impl Session {
                         end: self.activity,
                     });
                 }
-                turn.status = Status::Running;
-                turn.progress = None;
-                turn.prompt_status = ItemStatus::Completed;
+                turn.accept();
             }
-            Change::Started(_) | Change::Joined(..) => return false,
             Change::Steered(result) => {
-                let Some((revision, index)) = turn.steering.take() else {
+                let Some((revision, index)) = turn.settle_steer(result) else {
                     return false;
                 };
-                turn.progress = None;
-                let item = &mut turn.items[index];
-                item.revision += 1;
-                item.info.status = match result {
-                    Ok(()) => ItemStatus::Completed,
-                    Err(reason) => {
-                        if self.draft_revision == revision {
-                            self.draft.clone_from(&item.text);
-                        }
-                        turn.notice = Some(reason);
-                        ItemStatus::Failed
-                    }
-                };
-            }
-            Change::Item(snapshot) => turn.snapshot(snapshot),
-            Change::Delta { item, text } => turn.write(item, text, false),
-            Change::Final { item, text } => turn.write(item, text, true),
-            Change::Requested(request) => {
-                if !turn.requests.iter().any(|r| r.id == request.id) {
-                    turn.requests.push(request);
+                if turn.items[index].info.status == ItemStatus::Failed
+                    && self.draft_revision == revision
+                {
+                    self.draft.clone_from(&turn.items[index].text);
                 }
             }
-            Change::Resolved(id) => turn.requests.retain(|r| r.id != id),
-            Change::ResponseFailed { request, reason } => {
-                let Some(item) = turn
-                    .requests
-                    .iter_mut()
-                    .find(|r| r.id == request && r.responding)
-                else {
-                    return false;
-                };
-                item.responding = false;
-                turn.notice = Some(reason);
-            }
-            Change::Notice(message) => turn.notice = Some(message),
             Change::Finished(outcome) => {
                 // A turn can end before either send is acknowledged.
                 if turn.status == Status::Sending {
@@ -578,13 +610,17 @@ impl Session {
                         self.segment_read += 1;
                     }
                     self.activity += 1;
-                    self.seen_activity = self.activity;
+                    // A page requested earlier can predate the end of this turn.
+                    if self.history != History::Loading {
+                        self.seen_activity = self.activity;
+                    }
                 }
                 self.updated_at = crate::now_micros();
                 self.summary.result = Some((&outcome).into());
                 self.summary.completed_at = self.updated_at;
                 turn.finish(outcome);
             }
+            _ => return false,
         }
         self.revision += 1;
         true

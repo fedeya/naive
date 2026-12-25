@@ -1,0 +1,166 @@
+//! Where agents run. A shared workspace keeps them in a process of their own,
+//! so a restart or an update replaces everything else around a running turn.
+//! A standalone workspace ends with its terminal and hosts them itself.
+#[cfg(unix)]
+mod host;
+#[cfg(unix)]
+mod link;
+#[cfg(unix)]
+mod wire;
+
+use std::{io, path::Path};
+
+use naive_backend::{Event, Host, Registry};
+use naive_client::{Action, AgentEvent, App, RunId};
+use tokio::{
+    sync::mpsc,
+    time::{Duration, timeout},
+};
+
+#[cfg(unix)]
+pub use host::serve;
+#[cfg(unix)]
+pub use link::stop;
+#[cfg(unix)]
+pub use naive_mcp::Call;
+#[cfg(not(unix))]
+pub enum Call {}
+
+/// How long agents have to exit before their processes are killed.
+const SHUTDOWN: Duration = Duration::from_secs(2);
+
+pub struct Agents {
+    pub registry: Registry,
+    place: Place,
+}
+
+enum Place {
+    Local(Local),
+    #[cfg(unix)]
+    Shared(link::Links),
+}
+
+struct Local {
+    host: Host,
+    #[cfg(unix)]
+    mcp: naive_mcp::Server,
+    #[cfg(not(unix))]
+    _calls: mpsc::Sender<Call>,
+}
+
+type Opened = (Agents, mpsc::Receiver<Event>, mpsc::Receiver<Call>);
+
+impl Agents {
+    /// `dir` is private to this workspace.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub fn local(registry: Registry, dir: &Path) -> io::Result<Opened> {
+        let (host, events) = Host::new(registry.clone());
+        #[cfg(unix)]
+        let (mcp, calls) = naive_mcp::Server::start(dir)?;
+        #[cfg(not(unix))]
+        let (_calls, calls) = mpsc::channel(1);
+        let local = Local {
+            host,
+            #[cfg(unix)]
+            mcp,
+            #[cfg(not(unix))]
+            _calls,
+        };
+        let agents = Self {
+            registry,
+            place: Place::Local(local),
+        };
+        Ok((agents, events, calls))
+    }
+
+    /// Start a process for new turns and continue those of earlier ones.
+    #[cfg(unix)]
+    pub async fn shared(registry: Registry, prefix: &Path, app: &mut App) -> io::Result<Opened> {
+        let (links, events, calls) = link::Links::open(&registry, prefix, app).await?;
+        let agents = Self {
+            registry,
+            place: Place::Shared(links),
+        };
+        Ok((agents, events, calls))
+    }
+
+    /// Whether running turns continue after this process exits.
+    pub fn persistent(&self) -> bool {
+        !matches!(self.place, Place::Local(_))
+    }
+
+    pub fn connect(&mut self, provider: &str) {
+        match &mut self.place {
+            // Sending a prompt reports the same failure without losing it.
+            Place::Local(local) => drop(local.host.connect(provider)),
+            #[cfg(unix)]
+            Place::Shared(links) => links.connect(provider),
+        }
+    }
+
+    /// Never wait for a full or disconnected transport.
+    pub fn send(&mut self, app: &App, mut action: Action) -> Result<(), Box<AgentEvent>> {
+        let provider = match &action {
+            Action::LoadHistory { conversation, .. } => conversation.provider.clone(),
+            _ => app.backend(action.session()).to_owned(),
+        };
+        match &mut self.place {
+            Place::Local(local) => {
+                #[cfg(unix)]
+                if let Err(error) = integrate(&local.mcp, &mut action) {
+                    return Err(naive_backend::failure(action, error));
+                }
+                local.host.send(&provider, action)
+            }
+            #[cfg(unix)]
+            Place::Shared(links) => links.send(app, provider, action),
+        }
+    }
+
+    /// Release a turn once the workspace has recorded how it ended.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub fn settle(&mut self, app: &App, run: RunId) {
+        #[cfg(unix)]
+        if let Place::Shared(links) = &mut self.place {
+            links.settle(app, run);
+        }
+    }
+
+    /// Revoke the tools of deleted sessions.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub fn retain(&self, app: &App) {
+        // Another process has no list of sessions. The workspace rejects calls
+        // from any session without an active turn.
+        #[cfg(unix)]
+        if let Place::Local(local) = &self.place {
+            let live = |id: naive_client::SessionId| {
+                app.sessions().get(id.index()).is_some_and(|s| !s.deleted)
+            };
+            local.mcp.retain(live);
+        }
+    }
+
+    /// `keep` leaves running turns for the next server.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    pub async fn close(self, keep: bool) {
+        match self.place {
+            Place::Local(local) => drop(timeout(SHUTDOWN, local.host.shutdown()).await),
+            #[cfg(unix)]
+            Place::Shared(links) => links.close(keep).await,
+        }
+    }
+}
+
+/// Exchange the tools a prompt offers for a server the agent can start.
+#[cfg(unix)]
+fn integrate(mcp: &naive_mcp::Server, action: &mut Action) -> Result<(), String> {
+    if let Action::Submit(submit) = action
+        && let Some(config) = &mut submit.integration
+        && let Some(serde_json::Value::Array(tools)) =
+            config.as_object_mut().and_then(|c| c.remove("tools"))
+    {
+        let server = mcp.configuration(submit.run.session, tools);
+        config["server"] = server.map_err(|e| format!("Agent configuration · {e}"))?;
+    }
+    Ok(())
+}

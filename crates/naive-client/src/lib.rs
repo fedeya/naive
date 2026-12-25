@@ -24,9 +24,9 @@ pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
-    ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Outcome, Request,
-    RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings, Setup,
-    Status, Submission, Summary, Turn, Uuid,
+    ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice, OptionSpec, Outcome,
+    Request, RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings,
+    Setup, Status, Submission, Summary, Turn, Uuid,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -668,6 +668,11 @@ impl App {
                     && self.capabilities(session).is_none_or(|caps| caps.title_job);
                 let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
                 let before = self.workspace.get(session).map_or(0, |s| s.turns.len());
+                // An adopted turn can be here before the first page.
+                let empty = self
+                    .workspace
+                    .get(session)
+                    .is_none_or(|s| s.turns.len() == usize::from(s.active_turn().is_some()));
                 if let AgentEvent::History { result, .. } = &event {
                     if self.prefetching == Some(session) {
                         self.prefetching = None;
@@ -724,7 +729,7 @@ impl App {
                             session,
                             self.sessions()[session.index()].turns.len() - before,
                         );
-                    } else if before == 0 {
+                    } else if empty {
                         self.resolve_anchor(session);
                     }
                     self.prune_views(session);
@@ -822,6 +827,15 @@ impl App {
             project: project_name(session.project()).into_owned(),
             prompt: session.active_turn()?.prompt.chars().take(8_000).collect(),
         })
+    }
+
+    /// Continue a turn that kept running while no client was attached.
+    pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
+        // Nothing else resumes this conversation while its agent works.
+        if !self.claim(id) {
+            return None;
+        }
+        self.workspace.adopt(id, live)
     }
 
     /// Every slot by index, including those of deleted sessions.

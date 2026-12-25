@@ -68,6 +68,10 @@ enum Command {
     },
     #[command(hide = true)]
     Server,
+    /// Host the agents of a workspace.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Agents { socket: PathBuf },
     /// Check configuration, backend, local tools and paths.
     Doctor,
     /// Write a shell completion script to stdout.
@@ -119,6 +123,8 @@ pub fn run() -> io::Result<()> {
     match args.command {
         #[cfg(unix)]
         Some(Command::Mcp) => naive_mcp::proxy(),
+        #[cfg(unix)]
+        Some(Command::Agents { socket }) => crate::agents::serve(socket),
         Some(Command::Dev(cmd)) => crate::dev::run(source, cmd),
         Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
         #[cfg(unix)]

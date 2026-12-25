@@ -106,6 +106,11 @@ pub async fn lock(data: &Path, source: &Source) -> io::Result<Option<Lock>> {
 }
 
 impl Lock {
+    /// The start of every socket path for the agents of this workspace.
+    pub fn agents(&self) -> PathBuf {
+        self.socket.with_extension("")
+    }
+
     pub fn listen(self) -> io::Result<Listener> {
         private_run_dir(self.socket.parent().expect("socket directory"))?;
         // The lock proves that nobody listens on a socket left by a crash.
@@ -228,7 +233,9 @@ pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
     }
     let paths = Paths::new(&data, source)?;
     let Ok(mut stream) = UnixStream::connect(&paths.socket).await else {
-        return Ok(NOTHING);
+        // A workspace that crashed leaves its agents working.
+        let agents = crate::agents::stop(&paths.socket.with_extension(""), force).await?;
+        return Ok(if agents { "Naive stopped" } else { NOTHING });
     };
     protocol::send(&mut stream, &Request::Stop { force }).await?;
     match timeout(Duration::from_secs(5), protocol::reply(&mut stream)).await?? {

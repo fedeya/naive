@@ -1,8 +1,11 @@
 //! Sessions owned by Naive. Paths are resolved by the host before they reach the workspace.
 mod item;
+mod live;
 mod options;
+mod path;
 mod turn;
 pub use item::*;
+pub use live::*;
 pub use options::*;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -11,7 +14,7 @@ pub use uuid::Uuid;
 
 const HISTORY_PAGE: usize = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SessionId(usize);
 
 /// Stable workspace slots, including the conversation before a backend assigns a thread.
@@ -292,7 +295,11 @@ impl Session {
     }
 
     fn fail_window(&mut self, reason: String) {
-        if self.newer.is_empty() {
+        if self.newer.is_empty() && self.active_turn().is_some() {
+            // The running turn is here. Only what came before it is missing.
+            self.older_failed = true;
+            self.finish_window(Vec::new(), None);
+        } else if self.newer.is_empty() {
             self.history = History::Failed(reason);
         } else {
             // A missing older thread must not prevent work on the current one.
@@ -315,10 +322,17 @@ impl Session {
             // Legacy sessions have no reliable unread marker.
             self.summary.result = Some((&last.outcome).into());
         }
+        // An adopted turn is already here and keeps its ID.
+        let live = self.turns.pop().filter(Turn::active);
+        let base = usize::from(live.is_some());
         self.turns = history
             .into_iter()
             .enumerate()
-            .map(|(index, turn)| Turn::historical(RunId { session, index }, turn))
+            .map(|(i, turn)| {
+                let index = base + i;
+                Turn::historical(RunId { session, index }, turn)
+            })
+            .chain(live)
             .collect();
         if self.title.is_none() && !self.has_older() {
             self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
@@ -851,6 +865,7 @@ impl Workspace {
                 }
                 match result {
                     Ok(mut history) => {
+                        s.drop_live(&mut history);
                         s.take_page(s.segment, &mut history, &mut older);
                         history.append(&mut s.newer);
                         if older.is_none()

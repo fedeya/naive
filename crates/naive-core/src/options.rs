@@ -2,10 +2,12 @@
 //! level. Only the backend knows what they mean.
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 /// Chosen values by option ID.
 pub type Settings = BTreeMap<String, String>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionSpec {
     pub id: String,
     pub name: String,
@@ -13,7 +15,7 @@ pub struct OptionSpec {
     pub choices: Vec<OptionChoice>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionChoice {
     pub id: String,
     pub label: String,

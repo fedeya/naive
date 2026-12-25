@@ -530,6 +530,7 @@
 ---@field image {decode: (fun(bytes: string): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Suspends the calling action while decoding.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
+---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
 ---@field group fun(name: string, opts?: {clear?: boolean}): Naive.EventGroup
 ---@field dispatch fun(name: string, event?: table): table Run listeners in order in the calling task and return the shared event.

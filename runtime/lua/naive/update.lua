@@ -6,8 +6,10 @@ local function failure_message(step, result)
   return step .. " failed · " .. (reason or "check the checkout")
 end
 
--- Only an acknowledged turn can be continued. Never replay a draft or
--- turn an unanswered approval into permission to proceed.
+-- Agents that keep working during a restart need nothing. These IDs cover a
+-- standalone workspace and a version that cannot continue their turns. Only an
+-- acknowledged turn can be continued. Never replay a draft or turn an
+-- unanswered approval into permission to proceed.
 local function interrupted_sessions()
   local ids = {}
   for _, session in ipairs(naive.sessions.list()) do
@@ -46,7 +48,10 @@ end)
 local function busy()
   if #naive.terminals.list() > 0 then return "Open terminals" end
   for _, session in ipairs(naive.sessions.list()) do
-    if session.busy then return "Active sessions" end
+    -- Preparing a directory runs in the workspace itself.
+    if session.busy and not (naive.keeps_agents and session.status ~= "preparing") then
+      return "Active sessions"
+    end
   end
 end
 
@@ -112,5 +117,5 @@ return function(force)
   if not run("Building Naive", build) then return end
   show("Restarting Naive", { kind = "success" })
   progress = nil
-  naive.restart({ force = force, data = force and interrupted_sessions() or nil })
+  naive.restart({ force = force, data = interrupted_sessions() })
 end
