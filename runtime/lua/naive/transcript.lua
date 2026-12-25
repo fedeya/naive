@@ -145,6 +145,29 @@ function bodies.tool(item, view)
   if data.tool == "Grep" then return { format = "search" } end
 end
 
+-- A prompt that a plugin wrote can look different from one by the user. The key
+-- is the kind of the item to show in its place.
+---@type table<string, Naive.PromptReader>
+local prompts = {}
+
+---The item that takes the place of a prompt, or nil to show the prompt.
+---@param text string
+---@return Naive.PromptItem?
+local function prompt_item(text)
+  local kinds = {}
+  for kind in pairs(prompts) do kinds[#kinds + 1] = kind end
+  table.sort(kinds)
+  for _, kind in ipairs(kinds) do
+    local ok, item = pcall(prompts[kind], text)
+    if ok and item then
+      return {
+        id = "", kind = kind, title = item.title, status = item.status or "completed",
+        data = item.data, text = item.text or text, foldable = true,
+      }
+    end
+  end
+end
+
 -- Adjacent gaps collapse to the larger of the two.
 local blocks = {
   prompt = {
@@ -191,7 +214,7 @@ return {
   views = views, actions = links.actions, on_click = on_click,
   render = render, invalidate = invalidate, _version = version,
   register = register, renderers = renderers, formats = formats, bodies = bodies,
-  blocks = blocks, gutter = 2,
+  prompts = prompts, prompt_item = prompt_item, blocks = blocks, gutter = 2,
   _validate = function()
     local spinner = naive.transcript.spinner
     if spinner then

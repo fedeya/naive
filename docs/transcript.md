@@ -170,6 +170,28 @@ naive.transcript.register("command", function(item, view)
 end)
 ```
 
+## Prompts from plugins
+
+A plugin that wakes an agent with `naive.sessions.follow_up` or `steer` sends a prompt, which looks like something the user typed. Set `naive.transcript.prompts[kind]` to show it as a foldable item of that kind instead. The function receives the text of each prompt and returns `nil` for those it does not recognize.
+
+```lua
+naive.transcript.prompts.build = function(text)
+  local target, log = text:match("^Build failed: (%S+)\n\n(.*)$")
+  return target and { title = target, status = "failed", text = log, data = { target = target } }
+end
+
+naive.transcript.register("build", function(item, view)
+  local ui = naive.ui
+  return { summary = { ui.span(view.expanded and "▾ " or "▸ "), ui.span("Build failed  " .. item.title, "warning") } }
+end)
+
+naive.transcript.formats.build = "markdown"
+```
+
+Only `title` is required. `status` defaults to `completed` and `text`, the body, to the whole prompt. The item uses the [renderer](#rendering-tools), [body](#tool-bodies) and [format](#text-formats) of its kind in every view. The agent still receives the original text, and yanking the prompt copies it. Since the text is all that the agent's history keeps, recognize a prompt by its wording. If several functions accept the same prompt, the first kind in alphabetical order wins. A prompt that could not be delivered is shown in full.
+
+Call `naive.transcript.prompt_item(text)` to get the same item elsewhere, such as in a preview. The bundled [reports](../runtime/lua/naive/reports.lua) use this for the results of [delegated tasks](agent-tools.md#delegate-tasks). To see those prompts as they were sent, set `naive.transcript.prompts.report = nil`.
+
 ## Tool bodies
 
 The bundled renderers use metadata from Codex and Claude Code. Shell output preserves basic ANSI foreground colors, bold and italic using the current theme. It also colors common error, warning and test lines. Cursor commands and terminal links are ignored. Read highlights source lines by file extension. Search groups consecutive plain `path:line:content` results, keeping their original order. Other lines, including truncation markers, stay visible.

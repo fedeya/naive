@@ -235,20 +235,12 @@ fn measure_block(
     let mut rows = Vec::new();
     let foldable = match block {
         TranscriptBlock::Item(0) => {
-            message(
-                &mut rows,
-                anchor,
-                Message::Prompt(&turn.prompt, turn.prompt_status),
-                gap,
-                width,
-                ui,
-            );
-            false
+            let source = Message::Prompt(&turn.prompt, turn.prompt_status);
+            prompt(&mut rows, anchor, source, gap, width, ui)
         }
         TranscriptBlock::Item(i) => {
             let item = &turn.items[i - 1];
-            append_item(&mut rows, anchor, item, mode, gap, width, ui);
-            item.is_foldable()
+            append_item(&mut rows, anchor, item, mode, gap, width, ui)
         }
         TranscriptBlock::Text { text, .. } => {
             let inner = width - 2 * gutter(&ui.theme(), width);

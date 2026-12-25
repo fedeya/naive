@@ -2,6 +2,7 @@
 -- that reports back. A link records what the parent still has to hear, so it
 -- survives a restart.
 local checkouts = require("naive.checkouts")
+local reports = require("naive.reports")
 
 local M = {
   wait_seconds = 20, -- Default for wait_task.
@@ -255,8 +256,7 @@ function M.send(ctx, args)
   local id, text = target.id, args.message
   local own = target.parent == session.id and target.links[report] ~= nil
   if not own then
-    text = ("Naive: message from another agent, not from the user. Session %s (session_id %s).\n\n%s"):format(
-      session.title or "without a title", session.uuid, args.message)
+    text = reports.write_message(session, args.message)
   end
   local reply = {
     session_id = target.uuid,
@@ -462,17 +462,16 @@ function M.deliver(id)
 
   delivering[id] = true
   local guard <close> = setmetatable({}, { __close = function() delivering[id] = nil end })
-  local parts = { "Naive: " .. (#children == 1 and "a delegated task has" or #children .. " delegated tasks have")
-    .. " finished. The quoted text was written by the agents, not by the user." }
+  local tasks = {}
   for _, child in ipairs(children) do
     if not failures[child.id] and not naive.sessions.turns(child.id, { last = 1, items = 0 }) then
       naive.sessions.load(child.id)
     end
-    parts[#parts + 1] = ("%s (%s, session_id %s) %s%s:\n> %s"):format(
-      child.title or "Task", child.provider, child.uuid, outcomes[child.status],
-      (child.cwd ~= parent.cwd and " in " .. child.cwd or "")
-        .. ((child.background or 0) > 0 and ", with background work still running" or ""),
-      (answer(child, M.report_bytes // #children):gsub("\n", "\n> ")))
+    tasks[#tasks + 1] = {
+      title = child.title or "Task", agent = child.provider, session = child.uuid,
+      status = outcomes[child.status], cwd = child.cwd ~= parent.cwd and child.cwd or nil,
+      background = (child.background or 0) > 0, text = answer(child, M.report_bytes // #children),
+    }
   end
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
   -- Loading takes time. The user may have continued either side meanwhile.
@@ -484,7 +483,7 @@ function M.deliver(id)
   -- Links apply before the prompt leaves. A report sent twice could wake the
   -- parent forever, so one that the provider refuses is left to read_session.
   for _, child in ipairs(children) do naive.sessions.set_link(child.id, report, "sent") end
-  naive.sessions.follow_up(id, table.concat(parts, "\n\n"))
+  naive.sessions.follow_up(id, reports.write(tasks))
 end
 
 group:on("session.finish", function(event)

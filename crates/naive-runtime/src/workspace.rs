@@ -4,8 +4,9 @@ use std::collections::{HashMap, HashSet};
 use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserData, Value};
 
 use naive_client::{
-    AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LiveTerminal,
-    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status, Turn,
+    AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemInfo, ItemStatus,
+    LiveTerminal, Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
+    Turn,
 };
 use naive_ui::{
     Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, TextFormat,
@@ -654,6 +655,29 @@ impl Workspace for Runtime {
             .unwrap_or_default()
     }
 
+    fn transcript_prompt(&self, text: &str) -> Option<Item> {
+        let read = || -> Result<Option<Item>> {
+            let api: Table = self.lua.globals().get("naive")?;
+            let read: Function = api.get::<Table>("transcript")?.get("prompt_item")?;
+            let Some(spec) = read.call::<Option<Table>>(text)? else {
+                return Ok(None);
+            };
+            Ok(Some(Item {
+                id: String::new(),
+                info: ItemInfo {
+                    kind: spec.get("kind")?,
+                    status: parse_status(&spec.get::<String>("status")?)?,
+                    title: spec.get("title")?,
+                    data: self.lua.from_value(spec.get("data")?)?,
+                },
+                text: spec.get("text")?,
+                revision: 1,
+            }))
+        };
+        // The original prompt is the fallback.
+        read().ok().flatten().filter(|item| item.info.is_tool())
+    }
+
     fn transcript_body(&self, item: &Item, mode: ToolMode, width: usize) -> ToolBody {
         let kind = item.info.kind.as_str();
         let select = || -> Result<ToolBody> {
@@ -1016,6 +1040,17 @@ fn item_status(status: ItemStatus) -> &'static str {
         ItemStatus::Declined => "declined",
         ItemStatus::Interrupted => "interrupted",
     }
+}
+
+fn parse_status(name: &str) -> Result<ItemStatus> {
+    Ok(match name {
+        "running" => ItemStatus::Running,
+        "completed" => ItemStatus::Completed,
+        "failed" => ItemStatus::Failed,
+        "declined" => ItemStatus::Declined,
+        "interrupted" => ItemStatus::Interrupted,
+        _ => return Err(Error::runtime("Invalid item status")),
+    })
 }
 
 /// Let Lua read any session during a call. Nothing is copied until it asks.

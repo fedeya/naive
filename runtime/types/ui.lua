@@ -449,6 +449,11 @@ function ui.select(items, opts, choose) end
 
 ---@alias Naive.BodyRenderer fun(item: Naive.TranscriptItem, view: Naive.TranscriptView): Naive.ToolBody?
 
+---@class Naive.PromptItem: Naive.TranscriptItem
+---@field text string
+
+---@alias Naive.PromptReader fun(text: string): {title: string, status?: Naive.ItemStatus, data?: table, text?: string}?
+
 ---@class Naive.MessageStyle
 ---@field background? Naive.Background
 ---@field prefix? Naive.Span First line only. Continuations align with the text.
@@ -517,5 +522,7 @@ function ui.select(items, opts, choose) end
 ---@field gutter integer Columns on each side of tools and thinking blocks.
 ---@field register fun(kind: string, render: Naive.TranscriptRenderer): Naive.TranscriptRenderer?
 ---@field renderers table<string, Naive.TranscriptRenderer>
+---@field prompts table<string, Naive.PromptReader> Show a prompt as a foldable item of this kind. Return nil for other prompts.
+---@field prompt_item fun(text: string): Naive.PromptItem? The item that takes the place of a prompt.
 ---@field bodies table<string, Naive.BodyRenderer> Select a tool body format by kind.
 ---@field formats table<string, Naive.TextFormat> By kind. Prompts use `prompt`.

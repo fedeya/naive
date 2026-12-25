@@ -255,6 +255,14 @@ impl Turn {
         matches!(self.status, Status::Sending | Status::Running)
     }
 
+    /// Item zero is the prompt. Lua can show any prompt as a foldable item.
+    pub fn can_fold(&self, item: usize) -> bool {
+        item.checked_sub(1).is_none_or(|i| {
+            let item = self.items.get(i);
+            item.is_some_and(|item| item.is_foldable() || item.info.kind == "prompt")
+        })
+    }
+
     pub(crate) fn historical(id: RunId, source: HistoricalTurn) -> Self {
         let prompt = original_prompt(&source.prompt)
             .map(str::to_owned)

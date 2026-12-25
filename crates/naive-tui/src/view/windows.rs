@@ -1387,6 +1387,63 @@ fn add_call(screen: &mut Screen, run: naive_client::RunId, id: &str) {
 }
 
 #[test]
+fn a_recognized_prompt_folds_in_every_view_until_its_delivery_fails() {
+    use naive_client::Outcome;
+    let source = "
+        naive.transcript.prompts.build = function(text)
+          local target, log = text:match('^BUILD (%S+)\\n(.*)$')
+          return target and { title = target, text = log }
+        end
+        naive.transcript.prompts.broken = function() error('ignored') end
+        naive.transcript.register('build', function(item, view)
+          local mark = view.expanded and 'open ' or 'closed '
+          return { summary = { naive.ui.span(mark .. item.title) } }
+        end)
+    ";
+    for view in ["full", "compact", "minimal"] {
+        let mut screen = projected_screen(&format!(
+            "{source}\nnaive.transcript.render = naive.transcript.views.{view}"
+        ));
+        let finish = |screen: &mut Screen, run, outcome| {
+            let change = Change::Finished(outcome);
+            screen.runtime.update(
+                &mut screen.app,
+                Msg::Agent(AgentEvent::Turn { run, change }),
+            );
+        };
+        let text = |screen: &mut Screen| screen.render(120).1.join("\n");
+        let first = screen.start("Ordinary prompt");
+        screen.confirm(first);
+        finish(&mut screen, first, Outcome::Completed);
+        let run = screen.start("BUILD release\nline one\nline two");
+        let folded = text(&mut screen);
+        assert!(folded.contains("› Ordinary prompt"), "{folded}");
+        assert!(folded.contains("closed release"), "{folded}");
+        assert!(!folded.contains("BUILD") && !folded.contains("line one"));
+
+        // The rows around an open body are still a single stop each.
+        screen.keys("G");
+        screen.keys("za");
+        let open = text(&mut screen);
+        assert!(open.contains("open release") && open.contains("line two"));
+        let block = |screen: &Screen| {
+            let panel = screen.app.panel();
+            screen.app.panels.window(panel).unwrap().block.unwrap()
+        };
+        screen.keys("k");
+        assert_eq!((block(&screen).turn, block(&screen).item), (0, 0));
+        screen.keys("j");
+        assert_eq!((block(&screen).turn, block(&screen).item), (1, 0));
+
+        // A prompt that never arrived must show what was lost.
+        finish(&mut screen, run, Outcome::Failed("offline".into()));
+        let failed = text(&mut screen);
+        assert!(failed.contains("› BUILD release"), "{failed}");
+        assert!(failed.contains("line two") && failed.contains("Send failed"));
+    }
+}
+
+#[test]
 fn tools_appear_and_remain_navigable_after_a_queued_prompt() {
     for config in [
         "",

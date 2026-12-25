@@ -135,13 +135,20 @@ local function preview(session, width)
     if reason and reason ~= "loading" then return { { ui.span(reason, "warning") } } end
     return { { ui.span("Loading conversation…", "muted") } }
   end
+  local function prompt(text)
+    local item = naive.transcript.prompt_item(text)
+    block(item and "tool" or "prompt")
+    if item then
+      lines[#lines + 1] = summary(item)
+    else
+      add("❯ " .. text, "accent", true)
+    end
+  end
   for _, turn in ipairs(turns) do
-    block("prompt")
-    add("❯ " .. turn.prompt, "accent", true)
+    prompt(turn.prompt)
     for _, item in ipairs(turn.items) do
       if item.kind == "prompt" then
-        block("prompt")
-        add("❯ " .. (item.text or ""), "accent", true)
+        prompt(item.text or "")
       elseif item.kind ~= "message" then
         block("tool")
         lines[#lines + 1] = summary(item)

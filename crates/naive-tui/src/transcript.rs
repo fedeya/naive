@@ -70,9 +70,13 @@ struct Row {
 }
 
 enum Part {
+    /// The header of a prompt that Lua shows as a foldable item.
+    Card(Box<Item>),
     Fold,
     Tool,
-    Output { last: bool },
+    Output {
+        last: bool,
+    },
     Gap,
     Padding,
     First,
@@ -165,14 +169,16 @@ impl Layout {
                     _ => ui.theme().prompt.after.into(),
                 }
             };
-            message(
+            if prompt(
                 &mut self.rows,
                 anchor,
                 Message::Prompt(&turn.prompt, turn.prompt_status),
                 gap,
                 width,
                 ui,
-            );
+            ) {
+                self.tools.insert(anchor);
+            }
             (turn.prompt_status, self.rows.len())
         });
         let mut start = *count;
@@ -186,12 +192,16 @@ impl Layout {
             let key = (item.revision, mode);
             if index == self.active.len() {
                 let gap = trailing_gap(&self.rows);
-                append_item(&mut self.rows, anchor, item, mode, gap, width, ui);
+                if append_item(&mut self.rows, anchor, item, mode, gap, width, ui) {
+                    self.tools.insert(anchor);
+                }
                 self.active.push((key, self.rows.len() - start));
             } else if self.active[index].0 != key {
                 let mut replacement = Vec::new();
                 let gap = trailing_gap(&self.rows[..start]);
-                append_item(&mut replacement, anchor, item, mode, gap, width, ui);
+                if append_item(&mut replacement, anchor, item, mode, gap, width, ui) {
+                    self.tools.insert(anchor);
+                }
                 let end = start + self.active[index].1;
                 self.active[index] = (key, replacement.len());
                 self.rows.splice(start..end, replacement);
@@ -323,6 +333,52 @@ fn message(
     rows.extend((after..after + usize::from(style.after)).map(|n| blank(n, Part::Gap)));
 }
 
+/// Lua can show a prompt as one foldable row, such as a report from another
+/// agent. A prompt that was not delivered stays in full. Returns whether it folds.
+fn prompt(
+    rows: &mut Vec<Row>,
+    anchor: Anchor,
+    source: Message,
+    gap: usize,
+    width: u16,
+    ui: &impl Workspace,
+) -> bool {
+    let (text, status) = match source {
+        Message::Prompt(text, status) => (text, status),
+        Message::Item(item) => (item.text.as_str(), item.info.status),
+    };
+    let card = matches!(status, ItemStatus::Running | ItemStatus::Completed)
+        .then(|| ui.transcript_prompt(text))
+        .flatten();
+    let Some(item) = card else {
+        message(rows, anchor, source, gap, width, ui);
+        return false;
+    };
+    // Keep the spacing of a prompt, which the next block relies on.
+    let theme = ui.theme();
+    let before = usize::from(theme.prompt.before).saturating_sub(gap);
+    let blank = |offset| Row {
+        part: Part::Gap,
+        ..Row::plain(Anchor { offset, ..anchor }, String::new())
+    };
+    rows.extend((0..before).map(blank));
+    let title = single_line(&item.info.title, width.into());
+    // An opened body goes between the header and the gap after it.
+    let end = before + item.text.len() + 2;
+    rows.push(Row {
+        part: Part::Card(Box::new(item)),
+        ..Row::plain(
+            Anchor {
+                offset: before,
+                ..anchor
+            },
+            title,
+        )
+    });
+    rows.extend((end..end + usize::from(theme.prompt.after)).map(blank));
+    true
+}
+
 /// Enough of a pending change to judge it without expanding the item.
 const DIFF_PREVIEW: usize = 16;
 
@@ -335,11 +391,26 @@ fn append_item(
     gap: usize,
     width: u16,
     ui: &impl Workspace,
-) {
+) -> bool {
+    if item.info.kind == "prompt" {
+        return prompt(rows, anchor, Message::Item(item), gap, width, ui);
+    }
     if !item.info.is_tool() {
         message(rows, anchor, Message::Item(item), gap, width, ui);
-        return;
+        return false;
     }
+    append_tool(rows, anchor, item, mode, width, ui);
+    item.is_foldable()
+}
+
+fn append_tool(
+    rows: &mut Vec<Row>,
+    anchor: Anchor,
+    item: &Item,
+    mode: ToolMode,
+    width: u16,
+    ui: &impl Workspace,
+) {
     let width = usize::from(width - 2 * gutter(&ui.theme(), width));
     let format = ui.transcript_format(&item.info.kind);
     let (icon, status) = match item.info.status {
@@ -507,8 +578,24 @@ impl Layout {
                 offset: 0,
             },
         );
-        for &header in expanded.clone() {
-            let item = &session.turns[header.turn].items[projection.source(header).item - 1];
+        // Where each open body goes, after its header.
+        let mut opened = Vec::new();
+        for &header in expanded {
+            let mut after = self.rows.partition_point(|r| r.anchor <= header);
+            while after < self.rows.len() && matches!(self.rows[after - 1].part, Part::Gap) {
+                after += 1;
+            }
+            let row = &self.rows[after - 1];
+            let source = projection.source(header).item.checked_sub(1);
+            let item = match &row.part {
+                Part::Card(item) => item,
+                _ => match source.and_then(|i| session.turns[header.turn].items.get(i)) {
+                    Some(item) if item.is_foldable() => item,
+                    // Delivery failed after the prompt was opened.
+                    _ => continue,
+                },
+            };
+            opened.push((header, after));
             let cached = self.bodies.entry(header).or_default();
             cached.used = true;
             if cached.revision != item.revision {
@@ -516,17 +603,21 @@ impl Layout {
                 let text = if value.is_empty() { "No output" } else { value };
                 let format = ui.transcript_body(item, ToolMode::Expanded, width);
                 cached.rows = output(header, format, text, width, false);
+                for body in &mut cached.rows {
+                    body.anchor.offset += row.anchor.offset;
+                }
                 cached.revision = item.revision;
             }
         }
         let mut from = 0;
-        for header in expanded {
-            let after = self.rows.partition_point(|r| r.anchor <= *header);
+        for (header, after) in opened {
             rows.push(&self.rows[from..after]);
-            rows.push(&self.bodies[header].rows);
+            rows.push(&self.bodies[&header].rows);
             from = after
                 + self.rows[after..].partition_point(|r| {
-                    r.anchor.turn == header.turn && r.anchor.item == header.item
+                    r.anchor.turn == header.turn
+                        && r.anchor.item == header.item
+                        && !matches!(r.part, Part::Gap)
                 });
         }
         let visible = if last + 1 == session.turns.len() || !projection.is_identity() {
@@ -585,6 +676,8 @@ impl Transcript {
             let layout = self.turns.entry(index).or_default();
             if !layout.used {
                 layout.refresh(session, index, width, ui);
+                // Only a formatted turn knows which prompts fold.
+                self.tools.extend(&layout.tools);
             }
             if expanded.is_empty() && (index != pivot || position.is_none()) {
                 let count = if index == last_turn {
@@ -888,7 +981,10 @@ impl Transcripts {
                 frame.render_widget(guide.fg(palette.fg("muted")), content);
                 content.x += 3;
                 content.width -= 3;
-            } else if !matches!(row.part, Part::Tool | Part::Gap | Part::Fold) {
+            } else if !matches!(
+                row.part,
+                Part::Tool | Part::Gap | Part::Fold | Part::Card(_)
+            ) {
                 let style = if item.is_none_or(|i| i.info.kind == "prompt") {
                     &theme.prompt
                 } else {
@@ -926,11 +1022,15 @@ impl Transcripts {
                 let mut line = palette.line(projection.summary(row.anchor));
                 line.spans.insert(0, icon.fg(palette.fg("muted")));
                 line
-            } else if let Some(item) = item.filter(|i| i.info.is_tool() && row.anchor.offset == 0) {
+            } else if let Some(item) = match &row.part {
+                Part::Card(item) => Some(&**item),
+                _ => item.filter(|i| i.info.is_tool() && row.anchor.offset == 0),
+            } {
+                let target = header(row.anchor);
                 if state.is_some() && item.is_foldable() {
-                    hits.targets.push((rect, block(row.anchor, true)));
+                    hits.targets.push((rect, block(target, true)));
                 }
-                let mode = if open.contains(&row.anchor) {
+                let mode = if open.contains(&target) {
                     ToolMode::Expanded
                 } else {
                     folded_mode(&session.turns[source.turn], source.item)

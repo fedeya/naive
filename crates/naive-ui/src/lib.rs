@@ -118,6 +118,9 @@ pub trait Workspace {
     /// How to display the text of an item. Read once per revision.
     fn transcript_format(&self, kind: &str) -> TextFormat;
 
+    /// A foldable item to show in place of a prompt, if Lua recognizes its text.
+    fn transcript_prompt(&self, text: &str) -> Option<naive_client::Item>;
+
     /// Sorted, disjoint byte ranges in the original message.
     fn transcript_actions(&self, kind: &str, text: &str) -> Vec<TextAction>;
 

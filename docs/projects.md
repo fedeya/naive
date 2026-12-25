@@ -40,7 +40,7 @@ An agent mention alone stays in the current chat. For example, `@claude Review t
 
 The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. To choose a model, add it after a colon, as in `/spawn claude:opus Review the error handling`. `Tab` completes the models that the agent offers.
 
-Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
+Open the child from the sidebar or `:children` to see its reply. It [leaves the sidebar](#subagents-in-the-sidebar) after you read it. You can also answer requests or send more instructions. Use `:parent` to return.
 
 Agents can also [delegate to other agents and models](agent-tools.md#delegate-tasks) when you ask them to.
 
@@ -76,6 +76,18 @@ naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 ## Clean up the sidebar
 
 Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.
+
+### Subagents in the sidebar
+
+A subagent leaves the sidebar when it is done. It stays while it works, waits for you, has a draft, left background work running or has a task below it that does. The current session is always on the list. A task that you started with `/spawn` stays until you read its result, because it does not report to the parent.
+
+Nothing is deleted. Open it again from its row in the parent's transcript, `<leader>as`, `:children` or `<leader>s`. To keep finished subagents in the sidebar, replace the rule in `init.lua`.
+
+```lua
+require("naive.sessions").listed = function(session) return true end
+```
+
+### Settled sessions
 
 A settled session loses nothing. Find it with `<leader>s` and continue whenever you like. Sending a prompt brings it back to the list, and so does pressing `<leader>d` again. Reading it or editing its draft does not.
 
@@ -308,7 +320,7 @@ A shortcut for the next session needing attention (`ga`) is planned.
 
 ## Find a session
 
-`<leader>s` lists every session with its status, title and project. The initial order matches the sidebar with Settled expanded. The current session keeps its place. Type words from the title or the project in any order to rank matches.
+`<leader>s` lists every session with its status, title and project. The initial order matches the sidebar with Settled expanded, followed by the [subagents that are done](#subagents-in-the-sidebar). The current session keeps its place. Type words from the title or the project in any order to rank matches.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 

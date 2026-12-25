@@ -1934,11 +1934,7 @@ impl App {
                             if target.is_display() {
                                 true
                             } else if toggle {
-                                target
-                                    .item
-                                    .checked_sub(1)
-                                    .and_then(|i| turn.items.get(i))
-                                    .is_some_and(|item| item.is_foldable())
+                                turn.can_fold(target.item)
                             } else {
                                 target.item <= turn.items.len()
                             }

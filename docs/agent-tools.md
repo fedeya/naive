@@ -51,7 +51,9 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 - A report says if the task left commands running in the background. It does not wait for them, because some never end.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
 
-Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. The sidebar, `:children` and `<leader>as` also list it with its current status.
+Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. `:children` and `<leader>as` also list it with its current status, and the sidebar shows it [until it is done](projects.md#subagents-in-the-sidebar).
+
+The results come back as one row, such as `▸ ✓ Review the parser  Claude · completed` or `▸ ✓ 3 tasks completed`. Press `za` to read them in place or `Enter` to open the session. A row with several results opens a picker with those tasks. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts and [recognizes them](transcript.md#prompts-from-plugins) in Lua.
 
 ### Give a task its own worktree
 

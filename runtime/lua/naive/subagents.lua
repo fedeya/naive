@@ -157,13 +157,31 @@ local function open(parent, entry, direction)
   end
 end
 
+-- A report or message names the sessions it came from.
+local function enter_prompt(parent, text, direction)
+  local item = naive.transcript.prompt_item(text)
+  local agents = item and type(item.data) == "table" and item.data.agents
+  if type(agents) ~= "table" or #agents == 0 then return end
+  if #agents == 1 then
+    open(parent, describe({ data = { agent = agents[1] } }), direction)
+    return true
+  end
+  local wanted = {}
+  for _, agent in ipairs(agents) do wanted[agent.session] = true end
+  M.pick(function(session) return wanted[session.uuid] end)
+  return true
+end
+
 function M.enter(direction)
   local win = naive.windows.current()
-  if not win or not win.anchor_turn or not win.anchor_item or win.anchor_item == 0 then return end
+  if not win or not win.anchor_turn or not win.anchor_item then return end
   local parent = naive.windows.session()
   if parent == 0 then return end
   local turns = naive.sessions.turns(parent, { through = win.anchor_turn, last = 1 })
-  local item = turns and turns[1] and turns[1].items[win.anchor_item]
+  local turn = turns and turns[1]
+  local item = turn and turn.items[win.anchor_item]
+  local prompt = turn and win.anchor_item == 0 and turn.prompt or item and item.kind == "prompt" and item.text
+  if prompt then return enter_prompt(parent, prompt, direction) end
   local entry = item and describe(item)
   if entry and entry.id and not entry.spawn then
     for _, candidate in ipairs(M.list(parent)) do
@@ -176,10 +194,21 @@ function M.enter(direction)
   end
 end
 
-function M.pick()
+---@param only? fun(session: Naive.Session): boolean? Leave out the other sessions.
+function M.pick(only)
   local parent = naive.windows.session()
   if parent == 0 then return naive.notify("Open a session first") end
-  local items = M.list(parent)
+  local function list()
+    local items = M.list(parent)
+    if type(only) ~= "function" then return items end
+    local wanted, result = {}, {}
+    for _, session in ipairs(naive.sessions.list()) do wanted[session.id] = only(session) end
+    for _, item in ipairs(items) do
+      if item.session and wanted[item.session] then result[#result + 1] = item end
+    end
+    return result
+  end
+  local items = list()
   if #items == 0 then return naive.notify("No subagents in this conversation") end
   local actions = {}
   local function split(key, desc, direction)
@@ -220,7 +249,7 @@ function M.pick()
     if next_revision == last then return naive.defer(500, refresh) end
     last = next_revision
     local selected = picker:current()
-    picker:load(M.list(parent))
+    picker:load(list())
     if selected then
       for i, match in ipairs(picker.matches) do
         if match.item.key == selected.key then picker:select(i) break end
