@@ -57,7 +57,7 @@ t.describe("Terminal tabs", function()
 
   t.it("passes the selected group to custom terminal layouts", function(app)
     local ui = require("naive.ui")
-    ui.terminal_tab = function(ctx, group)
+    ui.window_tab = function(ctx, group)
       t.eq("windows", group.kind)
       assert(group.resource == ctx.windows[group.key])
       return ui.column { ui.text({ "Shell" }, { height = 1 }), group }

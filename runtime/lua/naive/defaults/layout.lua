@@ -40,6 +40,7 @@ return function(ctx, components, window)
     return ui.column(rows)
   end
 
+  if window and not window.render then window.render = render end
   local content = window or (components.transcript and components.transcript(ctx, render))
   split = content and content.kind == "windows" and ctx.splits[content.key]
   status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
@@ -49,7 +50,8 @@ return function(ctx, components, window)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
   if content then main[1] = content end
-  if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= 72)) then
+  local sidebar_width = math.max(72, 30 + 2 * (content and ctx.collapse_below[content.key] or 0))
+  if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= sidebar_width)) then
     local sidebar = components.sidebar(ctx)
     if sidebar then
       if #main > 0 then sidebar.width = sidebar.width or 30 end

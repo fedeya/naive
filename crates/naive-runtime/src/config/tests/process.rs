@@ -398,3 +398,67 @@ fn update_waits_for_each_process_before_requesting_restart() {
         }
     }
 }
+
+#[test]
+fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
+    use naive_ui::Workspace;
+    let (mut runtime, mut app, key) = setup(
+        r#"
+        local ui = naive.ui
+        naive.keymap.set("n", "P", function()
+          naive.system({ "screenshot" }, { binary = true }, function(result)
+            assert(result.stdout:find(string.char(255), 1, true))
+            local lines = ui.image_rows(naive.image.decode(result.stdout), 4, 2)
+            assert(#lines == 2)
+            lines[1][1] = ui.span("  ")
+            ui.root(function()
+              return ui.row {
+                ui.text(lines),
+                ui.list {
+                  key = "images", row_height = 2, items = { { id = "pic" } },
+                  render = function() return lines end,
+                  on_activate = function() end,
+                }
+              }
+            end)
+          end)
+        end)
+        "#,
+    );
+    app.open("/a".into());
+    run(&mut runtime, &mut app, key);
+    let started = start(&mut runtime);
+    let [(id, spec)] = &started[..] else { panic!() };
+    assert!(!spec.stream_stdout);
+    let bytes = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    runtime.update(
+        &mut app,
+        Msg::Process(
+            *id,
+            ProcessEvent::Exited(ProcessResult {
+                code: Some(0),
+                stdout: bytes.to_vec(),
+                ..Default::default()
+            }),
+        ),
+    );
+    for _ in 0..100 {
+        if runtime.next_timer().is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        runtime.update(&mut app, Msg::Timer);
+    }
+    let panes = runtime.compose(&mut app, 40, 8);
+    let lines = &panes[0].text.as_ref().unwrap().lines;
+    let list = &panes[1].list.as_ref().unwrap().rows[0].lines;
+    assert_eq!(list[0].spans[0].text, "  ");
+    for index in 0..2 {
+        let text = lines[index].pixels.as_ref().unwrap();
+        let row = list[index].pixels.as_ref().unwrap();
+        assert!(std::sync::Arc::ptr_eq(text, row));
+        assert_eq!(row.index as usize, index);
+        assert_eq!(row.cells.len(), 4);
+        assert!(row.graphic.is_some());
+    }
+}

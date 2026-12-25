@@ -21,7 +21,7 @@ return function(ctx)
       if name == "" then
         if item.key then
           local resource = ctx.windows[item.key]
-          name = resource and naive.terminals.title(resource) or ""
+          name = resource and naive.resources.title(resource) or ""
           if name == "" then name = "shell" end
         else
           name = ctx.active and "Agent" or "Home"

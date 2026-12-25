@@ -1,0 +1,232 @@
+local M = {}
+-- A link can target a different repository from the active checkout.
+local function run(argv, done, payload)
+  naive.system(argv, {
+    stdin = payload and naive.json.encode(payload),
+    cwd = "/", timeout = 30000, env = { GH_PROMPT_DISABLED = "1", GH_HOST = "github.com" },
+  }, function(result)
+    if result.error or result.code ~= 0 then
+      return done(nil, result.error or result.stderr:match("[^\r\n]+") or "GitHub request failed")
+    end
+    local data = naive.json.decode(result.stdout)
+    if type(data) ~= "table" then return done(nil, "Invalid GitHub response") end
+    done(data)
+  end)
+end
+
+local function endpoint(pr, resource)
+  return "repos/" .. pr.repo .. "/pulls/" .. pr.number .. "/" .. resource
+end
+
+function M.files(pr, done)
+  run({ "gh", "api", endpoint(pr, "files") .. "?per_page=100", "--paginate", "--slurp" }, function(pages, err)
+    if err then return done(nil, err) end
+    local items = {}
+    for _, page in ipairs(pages) do
+      for _, item in ipairs(page) do items[#items + 1] = item end
+    end
+    done(items)
+  end)
+end
+
+local function graphql(query, variables, done)
+  run({ "gh", "api", "graphql", "--input", "-" }, function(result, err)
+    if err then return done(nil, err) end
+    if result.errors or type(result.data) ~= "table" then return done(nil, "GitHub query failed") end
+    done(result.data)
+  end, { query = query, variables = variables })
+end
+
+-- Request GitHub's rendered bodies and retain Markdown for bot reports and fallback.
+local overview = [[
+  query ReviewOverview($owner:String!, $name:String!, $number:Int!,
+    $comments:String, $reviews:String, $checks:String,
+    $withComments:Boolean!, $withReviews:Boolean!, $withChecks:Boolean!) {
+    repository(owner:$owner, name:$name) {
+      pullRequest(number:$number) {
+        title state isDraft author { login } body bodyHTML
+        headRefName baseRefName headRefOid baseRefOid additions deletions changedFiles reviewDecision
+        comments(first:100, after:$comments) @include(if:$withComments) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id author { login } body bodyHTML createdAt }
+        }
+        reviews(first:100, after:$reviews) @include(if:$withReviews) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id author { login } body bodyHTML submittedAt state }
+        }
+        commits(last:1) @include(if:$withChecks) {
+          nodes { commit { statusCheckRollup { contexts(first:100, after:$checks) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              ... on CheckRun { name status conclusion }
+              ... on StatusContext { context state }
+            }
+          } } } }
+        }
+      }
+    }
+  }
+]]
+
+local function variables(pr)
+  local owner, name = pr.repo:match("^([^/]+)/(.+)$")
+  return { owner = owner, name = name, number = tonumber(pr.number) }
+end
+
+local function valid_page(page)
+  if type(page) ~= "table" or type(page.nodes) ~= "table" or type(page.pageInfo) ~= "table" then return false end
+  local info = page.pageInfo
+  return info.hasNextPage == false or (info.hasNextPage == true and type(info.endCursor) == "string")
+end
+
+function M.read(pr, done)
+  local vars = variables(pr)
+  local snapshot
+  vars.withComments, vars.withReviews, vars.withChecks = true, true, true
+  local function collect(connection, items, cursor, flag)
+    if not vars[flag] then return true end
+    if not valid_page(connection) then return false end
+    for _, item in ipairs(connection.nodes) do
+      if type(item) == "table" then items[#items + 1] = item end
+    end
+    vars[flag] = connection.pageInfo.hasNextPage
+    vars[cursor] = vars[flag] and connection.pageInfo.endCursor or nil
+    return true
+  end
+  local function page()
+    graphql(overview, vars, function(data, err)
+      if err then return done(nil, err) end
+      local pull = type(data.repository) == "table" and data.repository.pullRequest
+      if type(pull) ~= "table" or type(pull.headRefOid) ~= "string" or not pull.state or not pull.changedFiles then
+        return done(nil, "Incomplete GitHub response")
+      end
+      if snapshot and snapshot.headRefOid ~= pull.headRefOid then return done(nil, "PR changed · refresh") end
+      local comments, reviews, commits = pull.comments, pull.reviews, pull.commits
+      if not snapshot then
+        snapshot = pull
+        snapshot.comments, snapshot.reviews, snapshot.commits, snapshot.statusCheckRollup = {}, {}, nil, {}
+      end
+      if not collect(comments, snapshot.comments, "comments", "withComments")
+        or not collect(reviews, snapshot.reviews, "reviews", "withReviews") then
+        return done(nil, "Incomplete GitHub response")
+      end
+      if vars.withChecks then
+        if type(commits) ~= "table" or type(commits.nodes) ~= "table" then
+          return done(nil, "Incomplete GitHub response")
+        end
+        local tip = commits.nodes[1]
+        local rollup = type(tip) == "table" and type(tip.commit) == "table" and tip.commit.statusCheckRollup
+        if type(rollup) == "table" then
+          if not collect(rollup.contexts, snapshot.statusCheckRollup, "checks", "withChecks") then
+            return done(nil, "Incomplete GitHub response")
+          end
+        else vars.withChecks = false end
+      end
+      if vars.withComments or vars.withReviews or vars.withChecks then return page() end
+      done(snapshot)
+    end)
+  end
+  page()
+end
+
+local comments = [[
+  pageInfo { hasNextPage endCursor }
+  nodes { id author { login } body bodyHTML createdAt }
+]]
+local threads = [[
+  query($owner:String!, $name:String!, $number:Int!, $after:String) {
+    repository(owner:$owner, name:$name) {
+      pullRequest(number:$number) {
+        headRefOid
+        reviewThreads(first:50, after:$after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id path line startLine originalLine diffSide isResolved isOutdated viewerCanReply
+            comments(first:30) { ]] .. comments .. [[ }
+          }
+        }
+      }
+    }
+  }
+]]
+local replies = [[
+  query($id:ID!, $after:String!) {
+    node(id:$id) {
+      ... on PullRequestReviewThread { comments(first:100, after:$after) { ]] .. comments .. [[ } }
+    }
+  }
+]]
+
+-- Each nested comments connection has its own cursor. Publish the snapshot
+-- only after both levels have finished, keeping the previous one on error.
+function M.threads(pr, done)
+  local vars = variables(pr)
+  local result, sha = {}, pr.data.headRefOid
+  local function page(after)
+    vars.after = after
+    graphql(threads, vars, function(data, err)
+      if err then return done(nil, err) end
+      local pull = type(data.repository) == "table" and data.repository.pullRequest
+      if type(pull) ~= "table" or pull.headRefOid ~= sha then return done(nil, "PR changed · refresh") end
+      local batch = pull.reviewThreads
+      if not valid_page(batch) then return done(nil, "Incomplete thread list") end
+      local function collect(i)
+        local thread = batch.nodes[i]
+        if not thread then
+          if batch.pageInfo.hasNextPage then return page(batch.pageInfo.endCursor) end
+          return done(result)
+        end
+        if type(thread) ~= "table" or not valid_page(thread.comments) then return done(nil, "Incomplete thread") end
+        local info = thread.comments.pageInfo
+        if info.hasNextPage then
+          return graphql(replies, { id = thread.id, after = info.endCursor }, function(next_page, reason)
+            if reason then return done(nil, reason) end
+            if type(next_page.node) ~= "table" then return done(nil, "Thread no longer available") end
+            local more = next_page.node.comments
+            if not valid_page(more) then return done(nil, "Incomplete thread") end
+            for _, comment in ipairs(more.nodes) do table.insert(thread.comments.nodes, comment) end
+            thread.comments.pageInfo = more.pageInfo
+            collect(i)
+          end)
+        end
+        result[#result + 1] = thread
+        collect(i + 1)
+      end
+      collect(1)
+    end)
+  end
+  page()
+end
+
+function M.reply(id, body, done)
+  graphql([[
+    mutation($id:ID!, $body:String!) {
+      addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id, body:$body}) {
+        comment { id }
+      }
+    }
+  ]], { id = id, body = body }, function(data, err)
+    if err then return done(err) end
+    local reply = data.addPullRequestReviewThreadReply
+    if type(reply) ~= "table" or type(reply.comment) ~= "table" then return done("Reply failed") end
+    done()
+  end)
+end
+
+-- Keep the user's text out of process arguments and gh field expansion.
+function M.write(pr, action, payload, done)
+  local path = endpoint(pr, action)
+  if action == "comments" then
+    path = "repos/" .. pr.repo .. "/issues/" .. pr.number .. "/comments"
+  end
+  local method = action == "merge" and "PUT" or "POST"
+  run({ "gh", "api", path, "-X", method, "--input", "-" }, function(result, err)
+    if err then return done(err) end
+    if action == "merge" and result.merged ~= true then
+      return done(result.message or "GitHub declined the merge")
+    end
+    done()
+  end, payload)
+end
+
+return M

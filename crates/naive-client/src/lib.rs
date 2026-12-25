@@ -18,7 +18,7 @@ pub use terminals::{
     TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, ViewState, WindowAction};
+pub use windows::{Bounds, ViewState, WindowAction, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
@@ -143,6 +143,7 @@ pub enum Command {
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
     Activate(PanelId, Option<ItemId>),
+    ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -190,6 +191,7 @@ pub struct TitleTarget {
 pub enum UiEvent {
     TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>),
+    ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Projects,
     NewSession,
@@ -351,11 +353,23 @@ impl App {
         self.panels.focused()
     }
 
+    pub fn panel_available(&self, id: PanelId) -> bool {
+        let owner = self.panels.owner(id);
+        self.panels.get(id).is_some()
+            && (self.panels.window(owner).is_none() || self.windows.visible.contains(&owner))
+    }
+
     fn focus_panel(&mut self, panel: PanelId) {
         if !self.panels.focus(panel) {
             return;
         }
-        self.remember_window(panel);
+        let owner = self.panels.owner(panel);
+        if owner != panel
+            && let Some(view) = self.panels.window_mut(owner)
+        {
+            view.child = Some(panel);
+        }
+        self.remember_window(owner);
         self.mode = Mode::Normal;
     }
 
@@ -366,23 +380,43 @@ impl App {
         self.windows.visible = visible
             .iter()
             .copied()
+            .map(|id| self.panels.owner(id))
             .filter(|&id| self.panels.window(id).is_some())
             .collect();
+        self.windows.visible.dedup();
         let preferred = self
             .last_conversation_window()
             .filter(|id| self.windows.visible.contains(id))
             .or_else(|| {
-                self.windows
-                    .visible
-                    .iter()
-                    .copied()
-                    .find(|&id| self.window_terminal(id).is_none())
+                self.windows.visible.iter().copied().find(|&id| {
+                    self.panels
+                        .window(id)
+                        .is_some_and(|v| matches!(v.resource, ResourceId::Conversation(_)))
+                })
             });
         self.panels.set_transcript(preferred);
         if let (Some(session), Some(id)) = (self.active, preferred) {
             self.windows.last.insert(session, id);
         }
         self.restore_focus(&visible);
+        let owner = self.panels.owner(self.panel());
+        if !visible.contains(&self.panel()) && self.windows.visible.contains(&owner) {
+            let saved = self.panels.window(owner).and_then(|view| view.child);
+            if let Some(id) = visible
+                .iter()
+                .copied()
+                .filter(|&id| self.panels.owner(id) == owner && self.panels.focusable(id))
+                .min_by_key(|&id| {
+                    let panel = self.panels.get(id).unwrap();
+                    (
+                        Some(id) != saved,
+                        panel.input.is_none() && panel.list.is_none() && !panel.scrollable,
+                    )
+                })
+            {
+                self.focus_panel(id);
+            }
+        }
         if !visible.contains(&self.panel())
             && let Some(id) = visible
                 .into_iter()
@@ -435,9 +469,7 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Update {
         let ignore = match &msg {
             Msg::Command(Command::FocusPanel(to)) => {
-                *to == self.panel()
-                    || self.panels.get(*to).is_none()
-                    || (self.panels.window(*to).is_some() && !self.windows.visible.contains(to))
+                *to == self.panel() || !self.panel_available(*to)
             }
             Msg::Command(Command::ScrollPanel { panel, .. }) => self.panels.get(*panel).is_none(),
             _ => false,
@@ -1432,6 +1464,11 @@ impl App {
             Command::TranscriptAction(session, value) => {
                 if self.current().is_some_and(|s| s.id == session) {
                     return Effect::Ui(UiEvent::TranscriptAction(value));
+                }
+            }
+            Command::ListKey(panel, keys) => {
+                if self.panel() == panel {
+                    return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
             Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),

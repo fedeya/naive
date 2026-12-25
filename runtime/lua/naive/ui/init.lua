@@ -26,6 +26,21 @@ end
 ui.row = constructor("row")
 ui.column = constructor("column")
 ui.list = constructor("list")
+ui.buffer = require("naive.ui.buffer")
+ui.diff = require("naive.ui.diff")
+
+function ui.markdown(text, width, opts)
+  local lines = naive.markdown.layout(text, width)
+  if opts then
+    for _, line in ipairs(lines) do
+      for _, part in ipairs(line) do
+        if opts.bold then part.bold = true end
+        if opts.styles then part.style = opts.styles[part.style or "text"] or part.style end
+      end
+    end
+  end
+  return lines
+end
 
 local input = constructor("input")
 function ui.input(spec)
@@ -49,16 +64,20 @@ ui.frame = constructor("frame")
 ui.field = constructor("field")
 ui.image = constructor("image")
 
-local function view(win)
-  return ui.surface(win.id)
+local function default_view(win)
+  return win:view()
 end
 
----@param render Naive.WindowRenderer
+---@param render? Naive.WindowRenderer
 ---@param visible Naive.WindowLeaf[]
 function ui._render_windows(render, visible)
-  for _, win in ipairs(visible) do win.view = view end
+  render = render or default_view
+  for _, win in ipairs(visible) do naive.resources._prepare(win) end
   local nodes = {}
-  for i, win in ipairs(visible) do nodes[i] = render(win, visible) end
+  for i, win in ipairs(visible) do
+    nodes[i] = render(win, visible)
+    assert(not win.view, "a split layout must include win:view()")
+  end
   return nodes
 end
 

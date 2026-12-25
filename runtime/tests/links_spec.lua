@@ -97,3 +97,38 @@ t.it("uses open for file links, paths and web links in the same reply", function
     t.eq({ "open", path }, opened)
   end
 end)
+
+t.it("preserves deep links and lets users open PRs externally", function(app)
+  app:open("/work/project")
+  local url = "https://github.com/example/repo/pull/42"
+  local opened = {}
+  naive.system = function(argv)
+    if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    t.eq("open", argv[1])
+    opened[#opened + 1] = argv[2]
+    return { code = 0 }
+  end
+  local links = require("naive.links")
+  links.open(url .. "#discussion_r123")
+  links.open(url .. "/files")
+  naive.g.github_review = false
+  links.open(url)
+  t.eq({ url .. "#discussion_r123", url .. "/files", url }, opened)
+end)
+
+t.it("lets a plugin claim a link ahead of the defaults and unregister", function()
+  local links = require("naive.links")
+  local seen = {}
+  links.external = function(url) seen[#seen + 1] = "external " .. url end
+  local remove = links.register(function(url)
+    if url == "test://case/17" then
+      seen[#seen + 1] = "test"
+      return true
+    end
+  end)
+  links.open("test://case/17")
+  links.open("https://example.org")
+  remove()
+  links.open("test://case/17")
+  t.eq({ "test", "external https://example.org", "external test://case/17" }, seen)
+end)

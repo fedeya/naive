@@ -243,7 +243,7 @@ fn parse(
                 scroll: None,
             };
             let image = FloatNode::Image {
-                thumbnail: crate::workspace::parse_thumbnail(&node, 128, 40)?,
+                thumbnail: crate::workspace::parse_thumbnail(&node.get("thumbnail")?, 128, 40)?,
                 clickable: target.click.is_some(),
             };
             View::Leaf((image, target))
@@ -284,7 +284,7 @@ fn parse(
 fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {
     // A wrapped preview can be longer than the dialog. Its owner bounds it.
     let limit = rows.max(1000);
-    let Value::Table(table) = &value else {
+    let Value::Table(_) = &value else {
         let Value::String(text) = &value else {
             return Err(Error::runtime("Expected text or an array of lines"));
         };
@@ -293,6 +293,7 @@ fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {
             .lines()
             .take(limit.into())
             .map(|text| Line {
+                pixels: None,
                 spans: vec![Span {
                     text: text.replace(char::is_control, " "),
                     ..Default::default()
@@ -301,18 +302,5 @@ fn text_lines(value: Value, rows: u16) -> Result<Vec<Line>> {
             })
             .collect());
     };
-    let backgrounds = table
-        .clone()
-        .sequence_values::<Value>()
-        .take(limit.into())
-        .map(|row| match row? {
-            Value::Table(row) => row.get("background"),
-            _ => Ok(None),
-        })
-        .collect::<Result<Vec<Option<String>>>>()?;
-    Ok(lines(value, limit)?
-        .into_iter()
-        .zip(backgrounds)
-        .map(|(spans, background)| Line { spans, background })
-        .collect())
+    lines(value, limit)
 }

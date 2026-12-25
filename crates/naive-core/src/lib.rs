@@ -21,6 +21,8 @@ pub enum ResourceId {
     Draft(SessionId),
     /// A live PTY in this client. A new process always gets a fresh identity.
     Terminal(u64),
+    /// A plugin owns the contents. Each window owns its widgets.
+    Plugin(u64),
 }
 
 impl SessionId {

@@ -39,6 +39,7 @@ local lent = ...
 ---@field backend? {id: integer, from: string, name: string, remember: boolean}
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
 ---@field focus? integer
+---@field list_cursor? {list: string, id: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
@@ -46,7 +47,7 @@ local lent = ...
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -63,6 +64,10 @@ function lent.follow(target)
   return function() request("window", { action = "follow", target = target }) end
 end
 
+function naive.ui.set_cursor(list, id)
+  request("list_cursor", { list = list, id = id })
+end
+
 function naive.quit()
   request("quit", true)
 end
@@ -76,6 +81,16 @@ function naive.sleep(ms)
     -- Reset the same timer so cancellation also releases its keep-alive.
     return function() naive.defer(0, done) end
   end)
+end
+
+naive.image = {}
+function naive.image.decode(bytes)
+  local poll = lent.decode_image(bytes)
+  while true do
+    local done, image = poll()
+    if done then return image end
+    naive.sleep(10)
+  end
 end
 
 naive.fs = {}
@@ -97,7 +112,7 @@ function naive.restart(opts)
   opts = opts or {}
   assert(opts.data == nil or (type(opts.data) == "string" and #opts.data <= 65536
     and not opts.data:find("%z")), "invalid restart data")
-  request("restart", opts)
+  request("restart", { force = opts.force, data = naive.resources._pack(opts.data) })
 end
 
 naive.instructions = require("naive.instructions")
@@ -176,11 +191,12 @@ local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
+  assert(not (opts.binary and opts.on_stdout), "binary and on_stdout are mutually exclusive")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
-    on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
+    binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
   return setmetatable({ id = processes, writable = opts.stdin == true }, Process)
@@ -221,7 +237,7 @@ end
 
 ---@param resource Naive.TerminalResource
 function naive.terminals.title(resource)
-  return assert(lent.title, "call from a text renderer")(resource)
+  return lent.title and lent.title(resource)
 end
 
 ---@param opts? Naive.TerminalOptions
@@ -256,6 +272,9 @@ function naive.after_action(callback)
   pending.commit = pending.commit or {}
   table.insert(pending.commit, callback)
 end
+function naive.windows.resource(key)
+  return assert(lent.window_resource, "call from an action callback")(key)
+end
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
 
@@ -275,13 +294,29 @@ local function hook(name)
   end
 end
 
-naive.on_restart = hook("restart")
-naive.windows.on_open = hook("open")
-naive.windows.on_close = hook("close")
+naive.on_restart = hook("restart_data")
+function hooks.restart(data)
+  local payload = naive.resources._unpack(data)
+  if payload and hooks.restart_data then hooks.restart_data(payload) end
+end
+-- Keep the synchronous layout policy separate from asynchronous observers.
+naive.windows.on_open = hook("open_group")
+naive.windows.on_close = hook("close_group")
+function hooks.open(session, key, startup)
+  naive.emit("window.open", { session = session, key = key, startup = startup })
+  if hooks.open_group then hooks.open_group(session, key, startup) end
+end
+function hooks.close(session, key)
+  naive.emit("window.close", { session = session, key = key })
+  if hooks.close_group then hooks.close_group(session, key) end
+end
 naive.sessions.on_enter = hook("enter")
 naive.sessions.on_delete = hook("delete")
 naive.terminals.on_toggle = hook("toggle")
 
+naive.resources = require("naive.resources")(lent, function(spec)
+  request("window", spec)
+end)
 naive.tabs = require("naive.tabpages")
 
 ---@param direction Naive.Split
@@ -303,7 +338,7 @@ function naive.windows.resize(amount)
     "expected an integer percentage from -100 to 100")
   request("window", { action = "resize", amount = amount })
 end
-for _, action in ipairs({ "close", "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
+for _, action in ipairs({ "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
   naive.windows[action] = function() request("window", { action = action }) end
 end
 
@@ -542,7 +577,7 @@ function naive.try_action(callback)
   if not ok then pending = previous end
   -- A plugin can also change Lua state read by the root layout.
   pending.redraw = true
-  local busy = pending.float or pending.window or pending.focus or pending.open
+  local busy = pending.float or pending.window or pending.focus or pending.list_cursor or pending.open
     or pending.discover or pending.draft or pending.response
   return ok, value, not not busy
 end
