@@ -82,6 +82,7 @@
 ---@field requested fun(self: Naive.Run, id: string, description: string) Legacy decline-only adapter.
 ---@field resolved fun(self: Naive.Run, id: string)
 ---@field finish fun(self: Naive.Run, status: Naive.Outcome, reason?: string)
+---@field background fun(self: Naive.Run, count: integer) Report work that outlives the turn, even after finish.
 
 ---@class Naive.HistoricalTurn
 ---@field prompt string

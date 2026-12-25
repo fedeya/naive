@@ -125,6 +125,7 @@
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
 ---@field links table<string, string> Plugin-defined link keys and states.
 ---@field busy boolean
+---@field background integer Commands and subagents that the latest turn left running.
 ---@field has_draft boolean
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
@@ -485,7 +486,8 @@
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
----| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.finish"|"session.idle", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: string, callback: function, opts?: Naive.ListenerOptions): fun())
 

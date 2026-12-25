@@ -152,6 +152,7 @@ Store the run handle with its corresponding remote turn. The host binds the hand
 - Use [interactive requests](#interactive-requests) to offer a choice during a turn.
 - Use `run:notice(message)` for a nonfatal issue.
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
+- If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `session.finish` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.
 
 ### Transcript items
 
@@ -275,7 +276,7 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 - **Questions and plans.** Each question is a request with its options. A plan appears as a message with three choices.
 - **History.** The CLI has no command for this, so the [reader](../runtime/lua/naive/backends/claude/history.lua) opens the file under `~/.claude/projects`. Its format is undocumented and can change with a release.
 
-**Not yet available.** You cannot choose several options for one question. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The work of subagents shows as one item.
+**Not yet available.** You cannot choose several options for one question. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The completion sound waits for that reply. A command that never ends, such as a development server, silences the turn that started it but not later ones. The work of subagents shows as one item.
 
 ## OpenCode
 

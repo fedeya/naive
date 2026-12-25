@@ -225,6 +225,91 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
 }
 
 #[test]
+fn agents_are_idle_once_their_background_work_ends() {
+    let mut rt = parse(
+        r#"
+        naive.g.sounds = false
+        naive.g.github = false
+        events = {}
+        for _, name in ipairs({ "finish", "background", "idle" }) do
+          naive.on("session." .. name, function(event)
+            table.insert(events, name .. "/" .. event.session.background)
+          end)
+        end
+        "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    let submit = |rt: &mut Runtime, app: &mut App| {
+        let text = "test".into();
+        app.dispatch(Command::SetDraft { session, text });
+        let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+            panic!()
+        };
+        let reference = naive_client::ConversationRef {
+            provider: "claude".into(),
+            native_id: "a".into(),
+        };
+        let run = submission.run;
+        let change = Change::Started(reference);
+        rt.update(app, Msg::Agent(AgentEvent::Turn { run, change }));
+        run
+    };
+    let settle = |rt: &mut Runtime, app: &mut App| -> String {
+        while rt.keep_alive() {
+            rt.update(app, Msg::Timer);
+        }
+        let take = "local all = table.concat(events, ' ') events = {} return all";
+        rt.lua.load(take).eval().unwrap()
+    };
+    let finished = || Change::Finished(naive_client::Outcome::Completed);
+
+    let first = submit(&mut rt, &mut app);
+    for count in [1, 1] {
+        rt.update(
+            &mut app,
+            Msg::Agent(AgentEvent::Background { run: first, count }),
+        );
+    }
+    let change = finished();
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn { run: first, change }),
+    );
+    assert_eq!(settle(&mut rt, &mut app), "background/1 finish/1");
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Background {
+            run: first,
+            count: 0,
+        }),
+    );
+    assert_eq!(settle(&mut rt, &mut app), "background/0 idle/0");
+
+    // The next prompt starts over and ignores what the previous one reports.
+    let second = submit(&mut rt, &mut app);
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Background {
+            run: first,
+            count: 3,
+        }),
+    );
+    let change = finished();
+    rt.update(
+        &mut app,
+        Msg::Agent(AgentEvent::Turn {
+            run: second,
+            change,
+        }),
+    );
+    assert_eq!(settle(&mut rt, &mut app), "finish/0 idle/0");
+}
+
+#[test]
 fn turn_listeners_skip_duplicate_requests_and_stale_events() {
     let mut rt = parse(
         r#"
