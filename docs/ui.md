@@ -231,7 +231,7 @@ end
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
 - `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
-- Set `opts.expanded = true` to use most of the screen and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`. To adjust just one picker, return its bounds from `opts.layout(ctx, bounds)` after the shared layout runs.
+- Set `opts.expanded = true` to use most of the screen and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
@@ -521,7 +521,7 @@ A program has no terminal, so interactive ones belong in `naive.terminals.open`.
 
 UI plugins can use the same [JSON helpers](backends.md#processes) as backend workers. For example, use `naive.json.decode(result.stdout)` to read `gh pr list --json number,title` or decode individual lines in `on_stdout` for a JSON-RPC server. Invalid JSON returns nil and an error string. The [usage dialog](../runtime/lua/naive/usage.lua) shows both forms.
 
-The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen. Call `naive.ui.is_open()` without an argument to check for any open dialog.
+The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen.
 
 ## Text panels available today
 
@@ -702,9 +702,12 @@ end, { desc = "Careful mode" })
 
 The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt. For approvals, click an action or focus the list and press `Enter`. In normal mode, `<leader>r` opens pending requests for the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the inline view and keep the picker.
 
-Questions show up to two lines of text and one row of clickable answers. Click the question or **View options**, or press `<leader>r`, to read the full text, filter choices, see descriptions or skip. A batch shows progress such as **2/5**. Answering in the picker opens the next question in the same batch. Press `Ctrl-c` to return to the draft without answering. Independent pending questions each have their own row in the picker.
+The chat shows the current question and a row of clickable answers. Click a choice to answer that page, or click the question or press `<leader>r` to open the questionnaire. If several independent requests are pending, first select a request. The dialog keeps the full question, numbered options and optional text field together.
 
-Choose **Other…** to type your own answer. For an open question, click **Write answer…** or press `<leader>r` to go straight to the field. Press `Enter` to submit a nonblank answer and continue to the next question. `Esc` or `Ctrl-c` closes the field and leaves the question pending. Your chat draft stays intact. When available, `Ctrl-s` skips the question in Codex or cancels the batch in Claude Code.
+- Use the up and down arrows, a number from 1 to 9 or a click to select an option. Start typing to write your own answer. Press `Tab` first if your answer starts with an option number. A question without choices goes straight to the field.
+- Press `Enter` or click **Next** to continue. Use `Shift-Tab` or **Back** to revise earlier answers. The counter and dots show your position. Scroll long questions with the mouse wheel or `Ctrl-b` and `Ctrl-f`.
+- Press `Esc` or `Ctrl-c` to pause. Reopen with `<leader>r` to resume in the same client. Your chat draft stays intact. Codex also allows `Ctrl-s` to skip a question.
+- Confirm the final page to send the whole batch. A single question sends its answer immediately when you click an inline choice or confirm the dialog.
 
 The inline question uses the active colorscheme’s accent to tint its background and choices. Override `question` and `question.choice` to change those backgrounds. The batch counter and shortcut use `question.progress` and `question.hint`.
 

@@ -189,11 +189,29 @@ Use nonempty strings for IDs, kind, title and labels. The request description an
 
 Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
 
-Use the optional `data` table for JSON metadata your UI can read on the request. For example, a review plugin can attach file locations. For a series of questions, set `kind = "question"` and `data = { index = 1, total = 5, next_request = "survey:2" }`. Supply the next request ID only when there is another question. Issue it from the response handler. The picker follows that ID in the same session and turn for up to 1.5 seconds, provided no other dialog has opened.
+Use the optional `data` table for JSON metadata your UI can read on the request. For example, a review plugin can attach file locations and send a comment via `naive.requests.respond(item, "review", text)`. The backend receives `respond(run, request_id, "review", text)`.
 
-To collect text, include an action such as `{ id = "write", label = "Other…" }` and set `data.text_action = "write"` on a question. The default UI opens a text field for that action. If the question has no other action besides an optional `decline`, the field opens directly from the picker. A custom UI can use `naive.requests.respond(item, "write", text)`. The backend receives `respond(run, request_id, "write", text)`. Other kinds of requests can use the same optional argument, for example to attach a comment to a review decision.
+Use `kind = "question"` for a single question with ordinary actions. Set `data.text_action` to the ID of an offered action to show an editable field alongside the choices.
 
-Codex and Claude Code present one question at a time and send the answers together after the last response. Each answer is a single option label or the text you entered. Questions with missing, null or empty options accept text directly. Codex hides **Other…** for fixed choices with `isOther = false`. **Skip** leaves that question unanswered in Codex. Claude Code cancels the batch on **Skip**.
+For a batch, send one request with all the questions. The [question dialog](ui.md#interactive-requests) keeps answers in memory while the user moves between pages. Each page needs a title and an array of options. Set `write = true` to allow text, including for pages with an empty options array.
+
+```lua
+run:request {
+  id = "export", kind = "question", title = "Which format?",
+  data = {
+    questions = {
+      { title = "Which format?", options = { { label = "CSV" }, { label = "PDF" } }, write = true },
+      { title = "Who should receive the report?", options = {}, write = true },
+    },
+    skip = true,
+  },
+  actions = { { id = "submit", label = "Submit" }, { id = "decline", label = "Cancel" } },
+}
+```
+
+On confirmation, the dialog calls `naive.requests.respond(item, "submit", naive.json.encode(answers))`. Each position in the JSON array contains a one-based option number, a typed string or `false` for a skipped page when `data.skip` is enabled. For example, `[2,"Design team"]` chooses PDF and supplies the recipient. Validate the array against the original questions in the backend. The `decline` action cancels the whole request.
+
+Codex and Claude Code accept one answer per question. Both map option numbers back to the original labels. Missing, null or empty options allow text directly. Codex disables text for fixed choices with `isOther = false` and omits skipped answers. Claude Code requires an answer to every question.
 
 Naive enables `features.default_mode_request_user_input` when starting or resuming a Codex thread unless the Codex settings report it as disabled. This lets Codex ask questions outside plan mode. Secret questions are unsupported.
 

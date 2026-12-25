@@ -74,9 +74,6 @@
 ---@field id Naive.RpcId
 ---@field method string
 ---@field params Naive.CodexEvent
----@field specs? Naive.RequestSpec[]
----@field index? integer
----@field answers? table<string, {answers: string[]}>
 
 ---@class Naive.CodexTurnState: Naive.CodexOpening
 ---@field turn? string
@@ -169,16 +166,6 @@ local function error_message(err, fallback)
   return type(err) == "table" and type(err.message) == "string" and err.message or fallback
 end
 
----@param a Naive.CodexTurnState
----@param request Naive.CodexRequest
----@param index integer
-local function ask(a, request, index)
-  local spec = request.specs[index]
-  request.index = index
-  a.requests[spec.id] = request
-  a.run:request(spec)
-end
-
 ---@param rpc Naive.Rpc
 ---@return Naive.Handlers
 local function connect(rpc)
@@ -254,24 +241,22 @@ local function connect(rpc)
       end
     end
     if id ~= nil then
+      local key = worker.json.encode(id)
+      if a.requests[key] then return end
       if method == "item/tool/requestUserInput" then
-        local specs = survey.build(p.questions, "id", worker.json.encode(id))
-        if not specs then
+        local spec = survey.build(p.questions, "id", key)
+        if not spec then
           unsupported()
           return run:notice("Unsupported Codex question format")
         end
-        for _, pending in pairs(a.requests) do
-          if pending.id == id then return end
-        end
-        return ask(a, { id = id, method = method, params = p, specs = specs, answers = {} }, 1)
+        a.requests[key] = { id = id, method = method, params = p }
+        return run:request(spec)
       end
       local label = description(method, p, type(p.itemId) == "string" and a.edits[p.itemId] or nil)
       if not label then
         unsupported()
         return run:notice("Unsupported request · " .. method)
       end
-      local key = worker.json.encode(id)
-      if a.requests[key] then return end
       a.requests[key] = { id = id, method = method, params = p }
       run:request({
         id = key,
@@ -373,15 +358,11 @@ local function connect(rpc)
     local a = active[threads[run.session]]
     local request = a and a.run == run and a.requests[key]
     if not request then return end
-    if request.specs then
-      local index = request.index
-      local question = request.params.questions[index]
-      local answer = survey.answer(question, action, text)
-      if answer then request.answers[question.id] = { answers = { answer } } end
+    if request.method == "item/tool/requestUserInput" then
+      local answers = survey.answers(request.params.questions, "id", action, text)
       a.requests[key] = nil
       run:resolved(key)
-      if request.specs[index + 1] then return ask(a, request, index + 1) end
-      return rpc:reply(request.id, { answers = request.answers })
+      return rpc:reply(request.id, { answers = answers or {} })
     end
     local result = decision(request, action)
     if not result then return end

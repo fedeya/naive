@@ -1,63 +1,64 @@
--- Validate the whole batch before asking for the first answer.
-local worker = naive --[[@as Naive.Worker]]
-
+-- A provider receives the whole questionnaire in one response.
+local json = naive.json
 local M = {}
 
 local function present(value)
   return type(value) == "string" and value:find("%S") ~= nil
 end
 
+local function writable(question)
+  return not json.is_array(question.options) or #question.options == 0 or question.isOther ~= false
+end
+
 ---@param questions table?
 ---@param field "id"|"question" Key used in the provider's answer map.
----@param prefix string
----@return Naive.RequestSpec[]?
-function M.build(questions, field, prefix)
-  if not worker.json.is_array(questions) or #questions == 0 then return end
-  local specs, seen = {}, {}
+---@param id string
+---@return Naive.RequestSpec?
+function M.build(questions, field, id)
+  if not json.is_array(questions) or #questions == 0 then return end
+  local pages, seen = {}, {}
   for index, question in ipairs(questions) do
     if type(question) ~= "table" or not present(question.question) or question.isSecret == true
         or not present(question[field]) or seen[question[field]] then return end
+    seen[question[field]] = true
     local options = question.options
-    if options == nil or options == worker.json.null then
+    if options == nil or options == json.null then
       options = {}
-    elseif not worker.json.is_array(options) then
+    elseif not json.is_array(options) then
       return
     end
-    seen[question[field]] = true
-    local actions = {}
+    local choices = {}
     for i, option in ipairs(options) do
       if type(option) ~= "table" or not present(option.label) then return end
-      actions[i] = {
-        id = "option-" .. i, label = option.label,
-        detail = present(option.description) and option.description or nil,
-      }
+      choices[i] = { label = option.label, detail = present(option.description) and option.description or nil }
     end
-    local data = {}
-    if #options == 0 or question.isOther ~= false then
-      data.text_action = "write"
-      actions[#actions + 1] = { id = "write", label = #options == 0 and "Write answer…" or "Other…" }
-    end
-    actions[#actions + 1] = { id = "decline", label = "Skip" }
-    if #questions > 1 then
-      data.index, data.total = index, #questions
-      if index < #questions then data.next_request = prefix .. ":" .. (index + 1) end
-    end
-    specs[index] = {
-      id = prefix .. ":" .. index, kind = "question", title = question.question, actions = actions,
-      data = data,
-    }
+    pages[index] = { title = question.question, options = choices, write = writable(question) }
   end
-  return specs
+  return {
+    id = id, kind = "question", title = pages[1].title,
+    data = { questions = pages, skip = field == "id" },
+    actions = { { id = "submit", label = "Submit" }, { id = "decline", label = "Cancel" } },
+  }
 end
 
----@param question table
----@param action string
----@param text? string
----@return string?
-function M.answer(question, action, text)
-  if action == "write" and present(text) then return text end
-  local index = tonumber(action:match("^option%-(%d+)$"))
-  if index then return question.options[index].label end
+-- Validate against the provider's original options, never the UI's labels.
+function M.answers(questions, field, action, text)
+  if action ~= "submit" or not text then return end
+  local values = json.decode(text)
+  if not json.is_array(values) or #values ~= #questions then return end
+  local answers = {}
+  for i, question in ipairs(questions) do
+    local value = values[i]
+    if type(value) == "number" and json.is_array(question.options) and question.options[value] then
+      value = question.options[value].label
+    elseif value == false and field == "id" then
+      value = nil
+    elseif not present(value) or not writable(question) then
+      return
+    end
+    if value then answers[question[field]] = field == "id" and { answers = { value } } or value end
+  end
+  return answers
 end
 
 return M

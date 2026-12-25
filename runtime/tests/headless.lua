@@ -409,19 +409,28 @@ local questions = naive.headless.new({ width = 96, height = 21 })
 questions:open("/work/chat")
 questions:submit("Add an export")
 questions:lua('naive.sessions.set_draft(1, "keep my draft")')
-local function question(id, data, title)
+questions:lua([[
+  local respond = naive.requests.respond
+  function naive.requests.respond(item, action, text)
+    submitted = text or action
+    respond(item, action, text)
+  end
+]])
+local function questionnaire(id)
+  local pages = {
+    { title = "Which export format should we use for the weekly activity report?", write = true, options = {
+      { label = "CSV", detail = "For spreadsheets" }, { label = "JSON", detail = "Nested data" },
+      { label = "PDF", detail = "Ready to print" }, { label = "Markdown", detail = "Easy to edit" },
+    } },
+    { title = "Who should receive the report?", write = true, options = {} },
+    { title = "Which timezone?", options = { { label = "UTC" }, { label = "Local" } } },
+  }
   questions:notify("request", { session = 1, request = {
-    id = id, data = data, kind = "question", title = title or "Which export format should we use for the weekly activity report?",
-    actions = {
-      { id = "a", label = "CSV", detail = "For spreadsheets" },
-      { id = "b", label = "JSON", detail = "Nested data" },
-      { id = "c", label = "PDF", detail = "Ready to print" },
-      { id = "d", label = "Markdown", detail = "Easy to edit" },
-      { id = "decline", label = "Skip" },
-    },
+    id = id, kind = "question", title = pages[1].title, data = { questions = pages, skip = true },
+    actions = { { id = "submit", label = "Submit" }, { id = "decline", label = "Cancel" } },
   } })
 end
-question("first", { index = 1, total = 3, next_request = "second" })
+questionnaire("first")
 for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
   questions:resize(size[1], size[2])
   local text = questions:screen()
@@ -450,89 +459,54 @@ questions:lua([[naive.colorscheme("naive", { overrides = {
 } })]])
 local panel, choice = question_colors()
 assert(panel == "#123456" and choice == "#654321")
--- Click the fourth label. An inline answer must not open a picker.
+-- An inline choice starts the same editable batch. Nothing is sent before the last page.
 questions:click(31, 9)
-assert(not questions:screen():find("1/3") and questions:screen():find("keep my draft"))
-question("second", { index = 2, total = 3, next_request = "third" },
-  "Which format should we use for entries with missing descriptions or invalid project codes?")
-questions:wait(20)
-assert(questions:inspect().mode == "Normal" and questions:screen():find("View options"), questions:screen())
-questions:click(8, 9)
-assert(questions:screen():find("Question 2 of 3") and questions:screen():find("project codes", 1, true), questions:screen())
-questions:resize(110, 24)
-questions:type("JSON")
-assert(questions:screen():find("Nested data") and not questions:screen():find("For spreadsheets"))
+assert(questions:screen():find("Question 2 of 3") and questions:screen():find("Type your answer…"), questions:screen())
 questions:feed("<CR>")
-question("third", { index = 3, total = 3 })
-eventually(questions, function() return questions:screen():find("Question 3 of 3") end)
-assert(questions:screen():find("For spreadsheets"), "filter leaked between questions")
-questions:feed("<C-c>")
-assert(questions:screen():find("3/3") and questions:screen():find("keep my draft"))
-
--- Independent questions stay separate instead of interleaving all their options.
-question("other", nil, "Another format?")
+assert(questions:screen():find("Question 2 of 3"))
+questions:type("Equipo de diseño")
+questions:feed("<S-Tab>")
+questions:resize(96, 24)
+local first = questions:screen()
+assert(first:find("› 4  Markdown") and first:find("Easy to edit"), first)
+assert(first:find("Write your own answer…") and not first:find("Other…") and not first:find("Filter…"))
+questions:type("Parquet")
+assert(questions:screen():find("Nested data") and not questions:screen():find("› 4"))
+questions:feed("<CR>")
+assert(questions:inspect().dialog == "Equipo de diseño")
+questions:feed("<Esc>")
+assert(questions:screen():find("2/3") and questions:screen():find("keep my draft"), questions:screen())
 questions:feed("<leader>r")
-assert(questions:screen():find("Another format") and not questions:screen():find("Nested data"))
-questions:type("Another")
-questions:feed("<CR>")
-assert(questions:screen():find("Choose an answer"), questions:screen())
-questions:feed("<CR>")
-assert(questions:screen():find("3/3"))
-questions:feed("<leader>r<CR>")
-assert(not questions:screen():find("3/3") and questions:screen():find("keep my draft"))
+assert(questions:inspect().dialog == "Equipo de diseño")
+questions:feed("<S-Tab>")
+assert(questions:inspect().dialog == "Parquet")
+questions:feed("<CR><CR>")
+assert(questions:screen():find("Submit") and not questions:screen():find("Write your own answer…"))
+assert(questions:lua("=submitted == nil") == "true")
+questions:feed("<Down><CR>")
+assert(questions:lua([=[=submitted == '["Parquet","Equipo de diseño",2]']=]) == "true")
+assert(questions:screen():find("keep my draft") and not questions:screen():find("3/3"))
 
--- Free text is a response to the pending request, independent of the chat draft.
-questions:resize(48, 15)
-local function written(id, index, next_id, title, choice)
-  local actions = {
-    { id = "custom", label = choice and "Other…" or "Write answer…" },
-    { id = "decline", label = "Skip" },
-  }
-  if choice then table.insert(actions, 1, { id = "csv", label = "CSV" }) end
+-- Number shortcuts and skipping work without opening another picker.
+questionnaire("second")
+questions:feed("<leader>r2<CR><C-s>2<CR>")
+assert(questions:lua([=[=submitted == '[2,false,2]']=]) == "true", questions:screen())
+
+-- Unrelated questions remain separate. Plain action IDs still work for plugins.
+for _, title in ipairs({ "Another format?", "Which theme?" }) do
   questions:notify("request", { session = 1, request = {
-    id = id, kind = "question", title = title, actions = actions,
-    data = { index = index, total = 3, next_request = next_id, text_action = "custom" },
+    id = title, kind = "question", title = title, actions = { { id = "default", label = "Default" } },
   } })
 end
-written("format", 1, "recipient", "Which format?", true)
-assert(questions:screen():find("Other…"))
-questions:click(11, 9)
-assert(questions:screen():find("Type your answer…"), questions:screen())
-questions:type("  ")
-questions:feed("<CR>")
-assert(questions:inspect().dialog == "  ")
-questions:feed("<Esc>")
-assert(questions:screen():find("keep my draft") and questions:screen():find("1/3"))
 questions:feed("<leader>r")
-questions:type("Other")
+assert(questions:screen():find("Pending requests"))
+questions:type("Another")
 questions:feed("<CR>")
-assert(questions:inspect().dialog == "" and questions:screen():find("Which format?"))
-questions:type("Parquet")
+assert(questions:screen():find("Another format") and not questions:screen():find("Pending requests"))
 questions:feed("<CR>")
-written("recipient", 2, "backup", "Who should receive the report?")
-eventually(questions, function() return questions:screen():find("Question 2 of 3") end)
-assert(questions:screen():find("Type your answer…"), questions:screen())
-questions:feed("<C-c>")
-assert(questions:screen():find("Write answer…") and questions:screen():find("keep my draft"))
-questions:feed("<leader>r")
-questions:type("Equipo de diseño")
-assert(questions:inspect().dialog == "Equipo de diseño")
-questions:feed("<CR>")
-written("backup", 3, nil, "Which backup format?", true)
-eventually(questions, function() return questions:screen():find("Question 3 of 3") end)
-assert(questions:screen():find("Filter…") and questions:inspect().dialog == "")
-questions:feed("<CR>")
-assert(questions:screen():find("keep my draft") and not questions:screen():find("3/3"))
-questions:resize(110, 24)
-
--- A late continuation cannot replace a dialog the user opened in the meantime.
-question("waiting", { index = 1, total = 2, next_request = "late" })
-questions:feed("<leader>r<CR><leader>s")
-question("late", { index = 2, total = 2 })
-questions:wait(20)
-assert(questions:screen():find("Sessions") and not questions:screen():find("Question 2 of 2"), questions:screen())
-questions:feed("<C-c>")
-assert(questions:screen():find("2/2"))
+assert(questions:lua('=submitted == "default"') == "true")
+assert(questions:screen():find("Which theme"))
+questions:feed("<leader>r<CR>")
 
 local split = naive.headless.new({ width = 100, height = 24 })
 split:open("/work/chat")

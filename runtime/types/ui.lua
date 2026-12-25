@@ -212,7 +212,6 @@
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
----@field layout? fun(ctx: Naive.PickerContext, bounds: Naive.PickerLayout): Naive.PickerLayout
 ---@field expanded? boolean Use most of the screen and put details below labels.
 ---@field on_move? fun(item: T) The cursor reached another item.
 ---@field on_empty? fun() Filtering removed the last match.
@@ -307,7 +306,7 @@
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
 ---@field close fun() Close the dialog.
----@field is_open fun(spec?: Naive.Float): boolean Whether this dialog or any dialog is open.
+---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
 ---@field image fun(spec: {thumbnail: Naive.Thumbnail, width?: integer, height?: integer, on_click?: fun(row: integer)}): Naive.Node Float only.
 ---@field rule fun(): Naive.Node

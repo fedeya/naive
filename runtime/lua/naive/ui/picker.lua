@@ -322,7 +322,6 @@ function Picker:render(ctx)
   ctx.total, ctx.loading, ctx.preview = #self.items, self.loading, opts.preview ~= nil
   ctx.expanded = opts.expanded == true
   local bounds = M.layout(ctx)
-  if opts.layout then bounds = opts.layout(ctx, bounds) end
   local dialog_width = math.max(3, math.min(ctx.width, ui.cells(bounds.width, ctx.width)))
   local dialog_height = math.max(3, math.min(ctx.height, ui.cells(bounds.height, ctx.height)))
   local style = editing and "accent" or "info"

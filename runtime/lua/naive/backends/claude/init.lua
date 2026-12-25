@@ -62,10 +62,6 @@
 ---@field permission_suggestions? table[]
 ---@field suppress_always_allow_rule? boolean
 
----@class Naive.ClaudeQuestion
----@field question string
----@field options? {label: string, description?: string}[]
-
 ---@class Naive.ClaudePending
 ---@field id string The control request to answer.
 ---@field decide fun(action: string, text?: string): table?
@@ -356,36 +352,21 @@ local function connect()
     turn.run:request(spec)
   end
 
-  -- One request per question. Claude gets the answers together.
   ---@param conversation Naive.ClaudeConversation
   ---@param id string
   ---@param input table
   local function questions(conversation, id, input)
     local turn = assert(conversation.turn)
-    local specs = survey.build(input.questions, "question", id)
-    if not specs then
+    local spec = survey.build(input.questions, "question", id)
+    if not spec then
       return reply(conversation, id, { behavior = "deny", message = "Unsupported question format." })
     end
-    ---@type table<string, string>
-    local answers = {}
-    ---@param index integer
-    local function ask(index)
-      ---@type Naive.ClaudeQuestion?
-      local question = input.questions[index]
-      if not question then
-        input.answers = answers
-        return { behavior = "allow", updatedInput = input }
-      end
-      offer(turn, specs[index].id, { id = id, decide = function(action, text)
-        local answer = survey.answer(question, action, text)
-        if not answer then
-          return { behavior = "deny", message = "The user skipped this question." }
-        end
-        answers[question.question] = answer
-        return ask(index + 1)
-      end }, specs[index])
-    end
-    ask(1)
+    offer(turn, id, { id = id, decide = function(action, text)
+      local answers = survey.answers(input.questions, "question", action, text)
+      if not answers then return { behavior = "deny", message = "The user cancelled the questions." } end
+      input.answers = answers
+      return { behavior = "allow", updatedInput = input }
+    end }, spec)
   end
 
   ---@param conversation Naive.ClaudeConversation

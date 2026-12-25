@@ -394,23 +394,12 @@ fn questions_and_plans_become_requests() {
         {"question":"Which?","options":[{"label":"a"},{"label":"b"}]},
         {"question":"Where?"}]});
     agent.ask("ask", "tool", "AskUserQuestion", &input, json!({}));
-    let count = agent.sent.len();
-    assert_eq!(agent.turn().requests[0].title, "Indent?");
-    assert_eq!(
-        agent.turn().requests[0].actions[0].detail.as_deref(),
-        Some("Wide")
-    );
-    assert_eq!(
-        agent.actions(),
-        ["option-1", "option-2", "write", "decline"]
-    );
-    agent.respond("option-2");
-    assert_eq!(agent.sent.len(), count, "wait for the last answer");
-    assert_eq!(agent.turn().requests.len(), 1);
-    agent.respond_with_text("write", Some("Both"));
-    assert_eq!(agent.sent.len(), count);
-    assert_eq!(agent.actions(), ["write", "decline"]);
-    agent.respond_with_text("write", Some("São Paulo"));
+    let request = &agent.turn().requests[0];
+    assert_eq!(request.title, "Indent?");
+    assert_eq!(request.data["questions"][0]["options"][0]["detail"], "Wide");
+    assert_eq!(request.data["questions"][2]["write"], true);
+    assert_eq!(agent.actions(), ["submit", "decline"]);
+    agent.respond_with_text("submit", Some(r#"[2,"Both","São Paulo"]"#));
     assert_eq!(
         agent.decision()["updatedInput"]["answers"],
         json!({"Indent?":"Spaces","Which?":"Both","Where?":"São Paulo"})

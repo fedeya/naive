@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
 local pickers = require("naive.pickers")
+local questions = require("naive.ui.questions")
 local width = naive.str.width
 
 local function link(text, style, callback)
@@ -9,34 +10,22 @@ local function link(text, style, callback)
 end
 
 -- Only present direct answers when the whole question and all labels fit.
----@param item Naive.Request
----@param room integer
----@param keys? string
----@param clipped boolean
-local function answers(item, room, keys, clipped)
+local function answers(item, page, room, keys, clipped)
   local choices = { ui.span("  ") }
-  local text_action = type(item.data) == "table" and item.data.text_action
-  local only_text = type(text_action) == "string"
   local shortcut = keys and width(keys) + 2 or 0
   local used = 0
-  for _, action in ipairs(item.actions) do
-    if action.id ~= "decline" then
-      if action.id ~= text_action then only_text = false end
-      local label = " " .. action.label:gsub("%s+", " ") .. " "
-      if used > 0 then
-        choices[#choices + 1] = ui.span(" ")
-        used = used + 1
-      end
-      choices[#choices + 1] = link(label, "question.choice", function()
-        if action.id == text_action then return pickers.question(item, true) end
-        naive.requests.respond(item, action.id)
-      end)
-      used = used + width(label)
+  for i, option in ipairs(page.options) do
+    local label = " " .. option.label:gsub("%s+", " ") .. " "
+    if used > 0 then
+      choices[#choices + 1] = ui.span(" ")
+      used = used + 1
     end
+    choices[#choices + 1] = link(label, "question.choice", function() questions.open(item, i) end)
+    used = used + width(label)
   end
-  if used == 0 or used > room or (clipped and not only_text) then
-    local open = naive.str.truncate(only_text and " Answer… " or " View options → ", room)
-    choices = { ui.span("  "), link(open, "question.choice", pickers.requests) }
+  if used == 0 or used > room or clipped then
+    local open = naive.str.truncate(used == 0 and " Write answer… " or " View options → ", room)
+    choices = { ui.span("  "), link(open, "question.choice", function() questions.open(item) end) }
     used = width(open)
   end
   if keys and used + shortcut <= room then
@@ -53,15 +42,15 @@ end
 local function question(ctx, item, hint)
   local leader = naive.g.mapleader
   local keys = hint and hint:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
-  local data = type(item.data) == "table" and item.data or {}
-  local progress = data.index and data.total and ("%s/%s"):format(data.index, data.total)
+  local page, index, total = questions.current(ctx.session.id, item)
+  local progress = total > 1 and ("%d/%d"):format(index, total)
   -- One cell outside and two inside on each side.
   local inner = math.max(1, ctx.width - 6)
   local room = math.max(1, inner - (progress and width(progress) + 2 or 0))
   if #ctx.session.requests > 1 then
     keys = "+" .. (#ctx.session.requests - 1) .. (keys and "  " .. keys or "")
   end
-  local title = item.title:gsub("%s+", " ")
+  local title = page.title:gsub("%s+", " ")
   local lines = ui.markdown(title, room)
   if #lines == 0 then lines = { { ui.span(naive.str.truncate(title, room)) } } end
   local count = math.min(#lines, 2, math.max(1, ctx.height - 7))
@@ -86,7 +75,7 @@ local function question(ctx, item, hint)
   end
   if ctx.height > 7 then
     if ctx.height >= 18 then rows[#rows + 1] = {} end
-    rows[#rows + 1] = answers(item, inner, keys, count < #lines)
+    rows[#rows + 1] = answers(item, page, inner, keys, count < #lines)
   end
   if ctx.height >= 14 then
     table.insert(rows, 1, {})
