@@ -1,0 +1,17 @@
+#!/bin/sh
+# Export the current preview without changing the shared scenario.
+set -eu
+cd "$(dirname "$0")/../../../.."
+tmp=${TMPDIR:-/tmp}
+dir=$(mktemp -d "${tmp%/}/naive-preview.XXXXXXXX")
+svg="$dir/frame.svg"
+png="$dir/frame.png"
+scripts/preview "$@" screen --svg > "$svg"
+
+if command -v rsvg-convert >/dev/null && rsvg-convert -o "$png" "$svg"; then
+    printf '%s\n' "$png"
+elif command -v sips >/dev/null && sips -s format png "$svg" --out "$png" >/dev/null; then
+    printf '%s\n' "$png"
+else
+    printf '%s\n' "$svg"
+fi

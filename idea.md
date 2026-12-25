@@ -43,6 +43,18 @@ The goal is to spend the day working without opening Herdr or tmux. That include
 8. **Great out of the box, potentially unrecognizable after years of use.** Every default should be good and replaceable. It should be possible to build distributions like LazyVim and AstroNvim.
 9. **Agents can modify Naive.** Configuration is code and can reload while Naive runs. An agent can edit the environment you're using to direct it. If something breaks, clean mode starts without plugins.
 
+## Design references
+
+When a design choice affects how people use or extend Naive, compare the relevant interaction or API with a familiar tool. Check how it works before relying on the comparison. Explain what fits Naive and where its session model calls for a different choice.
+
+| Reference | Questions to ask |
+|---|---|
+| Neovim | Can a plugin combine motions, modes and actions? Can a local setting override a global default? |
+| T3 Code | When does a reference become context? Which gesture sends work to an agent, and what carries over when switching agents? |
+| tmux | Which session owns a split? Where does focus return when a pane closes? |
+| OpenCode | Does scrolling stay responsive in long conversations? Can you tell when input has been accepted? |
+| Minimal Neovim layouts | Can you find the active pane and mode at a glance? Which labels or separators can disappear on a narrow screen? |
+
 ## Boundaries
 
 ### Core
