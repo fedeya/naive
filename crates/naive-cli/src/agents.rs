@@ -35,7 +35,7 @@ pub struct Agents {
 }
 
 enum Place {
-    Local(Local),
+    Local(Box<Local>),
     #[cfg(unix)]
     Shared(link::Links),
 }
@@ -68,7 +68,7 @@ impl Agents {
         };
         let agents = Self {
             registry,
-            place: Place::Local(local),
+            place: Place::Local(Box::new(local)),
         };
         Ok((agents, events, calls))
     }

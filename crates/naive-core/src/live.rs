@@ -78,17 +78,19 @@ impl LiveTurn {
     }
 
     pub fn apply(&mut self, change: Change) {
-        match self.turn.update(change) {
-            Ok(_) => {}
-            Err(Change::Started(reference)) => {
+        let Err(change) = self.turn.update(change) else {
+            return;
+        };
+        match *change {
+            Change::Started(reference) => {
                 self.conversation = Some(reference);
                 self.turn.accept();
             }
-            Err(Change::Steered(result)) => {
+            Change::Steered(result) => {
                 self.turn.settle_steer(result);
             }
-            Err(Change::Finished(outcome)) => self.outcome = Some(outcome),
-            Err(_) => {}
+            Change::Finished(outcome) => self.outcome = Some(outcome),
+            _ => {}
         }
     }
 }

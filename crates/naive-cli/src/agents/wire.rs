@@ -108,7 +108,7 @@ mod tests {
                 action: "a".into(),
                 text: None
             })),
-            action(ws.load_history(id).map_or(Action::Interrupt(run), |a| a)),
+            action(Action::Interrupt(run)),
             Request::Forget(uuid, 0),
             Request::Stop,
         ]);

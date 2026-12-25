@@ -321,7 +321,7 @@ impl Turn {
     }
 
     /// Apply a change that concerns only this turn. Return any other.
-    pub(crate) fn update(&mut self, change: Change) -> Result<bool, Change> {
+    pub(crate) fn update(&mut self, change: Change) -> Result<bool, Box<Change>> {
         match change {
             Change::Progress(key) if self.progress.is_some() => self.progress = Some(key),
             Change::Progress(_) => return Ok(false),
@@ -346,7 +346,7 @@ impl Turn {
                 self.notice = Some(reason);
             }
             Change::Notice(message) => self.notice = Some(message),
-            change => return Err(change),
+            change => return Err(Box::new(change)),
         }
         Ok(true)
     }
@@ -556,7 +556,7 @@ impl Session {
                 self.revision += u64::from(changed);
                 return changed;
             }
-            Err(change) => change,
+            Err(change) => *change,
         };
         match change {
             Change::Started(reference) if turn.status == Status::Sending => {
