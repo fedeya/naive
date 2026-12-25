@@ -61,6 +61,15 @@ pub trait Workspace {
     /// The dialog above the workspace. An invalid one closes itself.
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView>;
 
+    /// Passive views in paint order and an optional delay until the next frame.
+    fn passive_floats(
+        &self,
+        app: &mut App,
+        width: u16,
+        height: u16,
+        prefix: Option<(&str, bool)>,
+    ) -> (Vec<FloatView>, Option<std::time::Duration>);
+
     /// None selects the shared identity layout. A new token invalidates cached turns.
     fn transcript_view(&self, window: PanelId) -> Option<u64>;
 
@@ -97,21 +106,6 @@ pub trait Workspace {
 
     /// Select a formatter without sending the output to Lua.
     fn transcript_body(&self, item: &naive_client::Item, expanded: bool, width: usize) -> ToolBody;
-
-    /// A transient, non-focusable view above the workspace.
-    fn key_preview(
-        &self,
-        app: &App,
-        prefix: &str,
-        global: bool,
-        width: u16,
-        height: u16,
-    ) -> Option<Overlay>;
-}
-
-pub struct Overlay {
-    pub title: String,
-    pub lines: Vec<Vec<Span>>,
 }
 
 /// Painted in order, so a frame comes before the views inside it.

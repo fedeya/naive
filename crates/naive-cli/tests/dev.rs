@@ -143,9 +143,11 @@ fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
         ":luascratch<CR>",
     ] {
         run(&["fixture", scenario]);
-        run(&["keys", keys]);
-        let state: Value = serde_json::from_str(&run(&["inspect"])).unwrap();
-        assert_eq!(state["notice"], "Use preview lua to run trusted code");
+        let screen = run(&["keys", keys]);
+        assert!(
+            screen.contains("Use preview lua to run trusted code"),
+            "{screen}"
+        );
     }
 }
 

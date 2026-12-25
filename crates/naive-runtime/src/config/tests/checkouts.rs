@@ -103,7 +103,7 @@ fn here_before_the_first_prompt_allows_a_shell_without_a_checkout() {
     write(&mut app, "later");
     let shell = leader_callback(&parse("").unwrap().keymap, 't');
     assert_eq!(run(&mut runtime, &mut app, shell.clone()), Effect::None);
-    assert!(app.notice().unwrap().contains(":here"));
+    assert!(notification(&runtime).unwrap().contains(":here"));
 
     let effect = run(&mut runtime, &mut app, here());
     assert_eq!(resolve(&mut runtime, &mut app, effect), Effect::None);
@@ -151,7 +151,7 @@ fn the_composer_queues_the_draft_but_lua_decides_when_to_prepare() {
     runtime.compose(&mut app, 100, 16);
     assert_ne!(app.panel(), app.panels.native_prompt());
     submit(&mut runtime, &mut app);
-    assert_eq!(app.notice(), Some("Queued for 1"));
+    assert_eq!(notification(&runtime).as_deref(), Some("Queued for 1"));
     assert_eq!(step(&app), "deferred");
     assert!(runtime.process_requests().is_empty());
 
@@ -325,7 +325,10 @@ fn a_failed_worktree_keeps_the_session_to_retry_or_work_in_the_project() {
     runtime.process_requests();
     let key = leader_callback(&parse("").unwrap().keymap, 't');
     assert_eq!(run(&mut runtime, &mut app, key), Effect::None);
-    assert_eq!(app.notice(), Some("This session is not ready yet"));
+    assert_eq!(
+        notification(&runtime).as_deref(),
+        Some("This session is not ready yet")
+    );
 
     assert_eq!(app.current().unwrap().draft, "fix it");
     assert!(app.current().unwrap().turns.is_empty());

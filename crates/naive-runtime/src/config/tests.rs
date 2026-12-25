@@ -5,6 +5,14 @@ use naive_client::{
 };
 use naive_ui::{FloatNode, Workspace};
 
+fn notification(runtime: &Runtime) -> Option<String> {
+    runtime
+        .lua
+        .load("return require('naive.notifications').latest()")
+        .eval()
+        .unwrap()
+}
+
 #[test]
 fn invalid_theme_values_fail_before_entering_the_workspace() {
     for setting in [
@@ -543,7 +551,7 @@ fn lua_errors_do_not_apply_pending_opens_or_break_the_next_callback() {
     assert_eq!(run(runtime, &mut app, Command::Callback(id)), Effect::None);
     assert!(app.notice().unwrap().contains("bad plugin"));
     run(runtime, &mut app, Command::Callback(id));
-    assert_eq!(app.notice(), Some("recovered"));
+    assert_eq!(notification(runtime).as_deref(), Some("recovered"));
     assert!(app.panels.iter().any(|(_, p)| p.title == "OK"));
 }
 
@@ -573,7 +581,7 @@ fn a_plain_discovery_can_open_a_selector_with_its_results() {
     discovered(runtime, &mut app, 1, "", &["/alpha", "/beta"]);
     filter(runtime, &mut app, "bt");
     press(runtime, &mut app, "<CR>");
-    assert_eq!(app.notice(), Some("/beta"));
+    assert_eq!(notification(runtime).as_deref(), Some("/beta"));
     assert!(app.float().is_none());
 }
 

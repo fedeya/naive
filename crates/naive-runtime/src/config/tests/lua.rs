@@ -192,7 +192,11 @@ impl UserData for TestApp {
             this.dispatch(command)
         });
         methods.add_method("notice", |_, this, ()| {
-            Ok(this.app.notice().map(str::to_owned))
+            Ok(this
+                .app
+                .notice()
+                .map(str::to_owned)
+                .or_else(|| notification(&this.runtime)))
         });
         methods.add_method_mut(
             "dialog",
@@ -237,29 +241,27 @@ impl UserData for TestApp {
             .ok_or_else(|| Error::runtime("no clickable dialog row"))?;
             this.dispatch(command)
         });
-        methods.add_method(
+        methods.add_method_mut(
             "key_preview",
             |lua, this, (prefix, global, width, height): (String, Option<bool>, Option<u16>, Option<u16>)| {
-                let preview = this.runtime.key_preview(
-                    &this.app,
-                    &prefix,
-                    global.unwrap_or(false),
-                    width.unwrap_or(90),
-                    height.unwrap_or(16),
+                let (views, _) = this.runtime.passive_floats(
+                    &mut this.app, width.unwrap_or(90), height.unwrap_or(16),
+                    Some((&prefix, global.unwrap_or(false))),
                 );
-                let Some(view) = preview else {
-                    return Ok(None);
-                };
+                this.check_error()?;
+                let Some(view) = views.last() else { return Ok(None) };
+                let mut title = String::new();
+                let mut text = String::new();
+                for (_, node) in &view.views {
+                    match node {
+                        FloatNode::Frame {title: spans, ..} => title.extend(spans.iter().map(|s| s.text.as_str())),
+                        FloatNode::Text {lines, ..} => text.extend(lines.iter().flat_map(|l| &l.spans).map(|s| s.text.as_str())),
+                        _ => {}
+                    }
+                }
                 let table = lua.create_table()?;
-                table.set("title", view.title)?;
-                table.set(
-                    "text",
-                    view.lines
-                        .into_iter()
-                        .flatten()
-                        .map(|s| s.text)
-                        .collect::<String>(),
-                )?;
+                table.set("title", title.trim())?;
+                table.set("text", text)?;
                 Ok(Some(table))
             },
         );

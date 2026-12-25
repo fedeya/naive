@@ -37,8 +37,10 @@ local function display(keys)
 end
 
 ---@param ctx Naive.KeyContext
----@return Naive.Overlay?
+---@return Naive.FloatView?
 return function(ctx)
+  if ctx.width < 24 or ctx.height < 7 then return end
+  local available, capacity = ctx.width - 4, ctx.height - 4
   ---@type table<string, string>
   local groups = {}
   for keys, name in pairs(naive.g.which_key_groups or {}) do
@@ -98,8 +100,8 @@ return function(ctx)
   ---@type Naive.Span[][]
   local lines = {}
   local column = key_width + 2 + label_width + 3
-  local columns = math.min(math.ceil(#entries / ctx.height), math.max(1, (ctx.width + 3) // column))
-  local rows = math.min(ctx.height, math.ceil(#entries / columns))
+  local columns = math.min(math.ceil(#entries / capacity), math.max(1, (available + 3) // column))
+  local rows = math.min(capacity, math.ceil(#entries / columns))
   local limit = rows * columns
   for i, entry in ipairs(entries) do
     local row = (i - 1) % rows + 1
@@ -119,5 +121,18 @@ return function(ctx)
     line[#line + 1] = ui.span(entry.name .. string.rep(" ", key_width - width(entry.name) + 2), "accent")
     line[#line + 1] = ui.span(entry.label, entry.group and "info" or "text")
   end
-  return { title = title, lines = lines }
+  local cells = width(title) + 2
+  for _, line in ipairs(lines) do
+    local n = 0
+    for _, span in ipairs(line) do n = n + width(span.text) end
+    cells = math.max(cells, n)
+  end
+  return {
+    anchor = "bottom-right", y = 1,
+    width = math.min(cells, available) + 4, height = #lines + 2,
+    view = ui.frame {
+      title = { ui.span(" " .. title .. " ", "info", true) }, style = "line",
+      ui.row { ui.text("", { width = 1 }), ui.text(lines), ui.text("", { width = 1 }) },
+    },
+  }
 end

@@ -26,7 +26,7 @@ pub struct Dialog {
 
 pub fn draw(
     frame: &mut Frame,
-    float: &Float,
+    float: Option<&Float>,
     view: &FloatView,
     editors: &mut Editors,
     palette: &Palette,
@@ -129,6 +129,7 @@ pub fn draw(
                 }
             }
             FloatNode::Field { placeholder } => {
+                let Some(float) = float else { continue };
                 dialog.field = true;
                 editors.float(float).draw(
                     frame,
@@ -349,7 +350,7 @@ mod tests {
             .draw(|frame| {
                 draw(
                     frame,
-                    &float,
+                    Some(&float),
                     &view,
                     &mut Editors::default(),
                     &Palette(Default::default()),

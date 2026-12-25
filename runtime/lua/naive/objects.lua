@@ -36,14 +36,14 @@ local function resolve(key, a, b)
   for _, item in ipairs(naive.sessions.list()) do
     if item.active then session = item break end
   end
-  if not session then return naive.notify("Open a session first") end
+  if not session then naive.notify("Open a session first") return end
   local opts = { output = spec.output }
   if not spec.all then opts.through, opts.last = b, b - a + 1 end
   local turns, reason = naive.sessions.turns(session.id, opts)
-  if not turns or #turns == 0 then return naive.notify(reason or "No loaded turns") end
+  if not turns or #turns == 0 then naive.notify(reason or "No loaded turns") return end
   local text = spec.read(turns, session)
   assert(text == nil or type(text) == "string", "object reader must return text or nil")
-  if not text or text == "" then return naive.notify("No matching content") end
+  if not text or text == "" then naive.notify("No matching content") return end
   return {
     kind = key, text = text, session = session.id, uuid = session.uuid, root = session.root,
     first = turns[1].index, last = turns[#turns].index,

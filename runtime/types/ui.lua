@@ -8,7 +8,7 @@
 ---@alias Naive.Lines string|Naive.Line[]
 ---@alias Naive.Component fun(ctx: Naive.Context): Naive.Node?
 ---@alias Naive.Root fun(ctx: Naive.Context): Naive.Node
----@alias Naive.KeyPreview fun(ctx: Naive.KeyContext): Naive.Overlay?
+---@alias Naive.KeyPreview fun(ctx: Naive.KeyContext): Naive.FloatView?
 
 ---@class Naive.Span
 ---@field text string
@@ -150,10 +150,6 @@
 ---@field width integer
 ---@field height integer
 
----@class Naive.Overlay
----@field title? string
----@field lines Naive.Lines
-
 ---@class Naive.Components
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
@@ -174,6 +170,7 @@
 ---@field mode "insert"|"normal"
 
 ---@class Naive.FloatView: Naive.Rect
+---@field anchor? "top-left"|"top-right"|"bottom-left"|"bottom-right" Offsets count inward from this corner.
 ---@field view Naive.Node Built from row, column, frame, rule, field and text.
 
 ---@class Naive.FloatKeys Key sequences such as `gg`, `<C-n>`, `<CR>` or `<S-Tab>`.
@@ -242,6 +239,28 @@
 ---@field backgrounds table<string, string> Named background colors in #RRGGBB.
 ---@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
 
+---@class Naive.NotificationOptions: Naive.Size
+---@field kind? "info"|"loading"|"success"|"error"
+---@field duration? integer Milliseconds until dismissal. Zero keeps the toast open.
+
+---@class Naive.Notification
+---@field update fun(self: Naive.Notification, content: string|Naive.Node, opts?: Naive.NotificationOptions)
+---@field close fun(self: Naive.Notification)
+
+---@class Naive.PassiveContext
+---@field width integer
+---@field height integer
+---@field elapsed_ms integer Monotonic time since workspace startup.
+---@field dialog boolean Whether a dialog owns focus.
+---@field keys? Naive.KeyContext Pending mapping after the preview delay.
+
+---@class Naive.PassiveFloat
+---@field focusable false
+---@field render fun(ctx: Naive.PassiveContext): Naive.FloatView?, integer? Return a view and optional redraw delay in milliseconds.
+
+---@class Naive.StaticFloat: Naive.FloatView
+---@field focusable? boolean
+
 ---@class Naive.UI
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
@@ -264,14 +283,13 @@
 ---@field fold fun(spec: Naive.Fold): Naive.Node
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
----@field float fun(spec: Naive.Float) Open a dialog, replacing the current one.
+---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
 ---@field close fun() Close the dialog.
 ---@field is_open fun(spec: Naive.Float): boolean Whether this dialog is still on screen.
 ---@field frame fun(spec: Naive.Frame): Naive.Node
 ---@field image fun(spec: {thumbnail: Naive.Thumbnail, width?: integer, height?: integer, on_click?: fun(row: integer)}): Naive.Node Float only.
 ---@field rule fun(): Naive.Node
 ---@field field fun(spec: Naive.Field): Naive.Node
----@field key_preview? Naive.KeyPreview
 local ui = {}
 
 ---@generic T

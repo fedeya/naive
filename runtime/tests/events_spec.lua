@@ -81,6 +81,7 @@ t.describe("Event listeners", function()
   t.it("reads sound commands and honors individual mutes and group removal", function()
     local sounds = require("naive.sounds")
     naive.group("github"):clear()
+    naive.group("notifications"):clear()
     local commands = {}
     naive.system = function(command) table.insert(commands, command) end
     sounds.request = { "player", "/my sounds/input.wav" }

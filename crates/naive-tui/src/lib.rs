@@ -194,7 +194,7 @@ impl Tui {
         let current = self.pending.prefix().len();
         if current == 0 {
             self.cancel_prefix();
-            return self.hits.overlay.is_some();
+            return self.hits.prefix_visible;
         }
         if previous == 0 && !self.appearance.key_preview_delay.is_zero() {
             self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
@@ -264,14 +264,14 @@ impl Tui {
         if self.screen.is_empty() {
             // A half-typed sequence belongs to whoever left.
             self.cancel_prefix();
-            self.hits.overlay = None;
+            self.hits.prefix_visible = false;
             return;
         }
         if !self.pending.is_global()
             && (app.mode() != Mode::Normal || app.float().is_some() || app.terminal().is_some())
         {
             self.cancel_prefix();
-            self.hits.overlay = None;
+            self.hits.prefix_visible = false;
         }
         self.screen.draw(|frame| {
             self.hits = view::render(
@@ -283,19 +283,31 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
-            if self.preview_at.is_none() && !self.pending.prefix().is_empty() {
-                self.hits.overlay = view::key_preview(
-                    frame,
-                    app,
-                    workspace,
-                    self.pending.prefix(),
-                    self.pending.is_global(),
-                );
+            let prefix = (self.preview_at.is_none() && !self.pending.prefix().is_empty())
+                .then(|| (self.pending.prefix(), self.pending.is_global()));
+            if self.hits.completion.is_none() || prefix.is_some() {
+                let area = frame.area();
+                let (views, delay) = workspace.passive_floats(app, area.width, area.height, prefix);
+                if let Some(delay) = delay {
+                    self.hits.redraw_after(delay);
+                }
+                self.hits.prefix_visible = prefix.is_some() && !views.is_empty();
+                let palette = palette::Palette(workspace.theme());
+                let graphics = match &mut self.hits.dialog {
+                    Some(dialog) => &mut dialog.graphics,
+                    None => &mut self.hits.graphics,
+                };
+                for view in views {
+                    let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
+                    self.hits.passive.push(layer.area);
+                    graphics.retain(|strip| !strip.area.intersects(layer.area));
+                    graphics.extend(layer.graphics);
+                }
             }
             // Rendering can move the focus away from a panel that disappeared.
             let keys =
                 (app.terminal().is_some() || app.mode() == Mode::Terminal) && app.float().is_none();
-            let graphics = if self.hits.overlay.is_none() && self.hits.completion.is_none() {
+            let graphics = if self.hits.completion.is_none() {
                 if let Some(dialog) = &mut self.hits.dialog {
                     std::mem::take(&mut dialog.graphics)
                 } else {
@@ -353,7 +365,7 @@ impl Tui {
         loop {
             // Keep the deadline across iterations of the host's select loop.
             // Streaming messages must neither postpone nor reveal a preview.
-            if self.hits.overlay.is_some() && self.pending.prefix().is_empty() {
+            if self.hits.prefix_visible && self.pending.prefix().is_empty() {
                 return None;
             }
             // A failed page leaves the revision unchanged. Wait for an explicit
@@ -466,9 +478,15 @@ impl Tui {
                 }
                 return Some(Command::ToggleTerminal);
             }
-            // Dismiss a preview without activating a hidden control or PTY.
-            if self.hits.over_overlay(&event) {
-                if !matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
+            // Never pass a covered click through to a dialog, control or PTY.
+            if let Event::Mouse(mouse) = &event
+                && self
+                    .hits
+                    .passive
+                    .iter()
+                    .any(|area| area.contains((mouse.column, mouse.row).into()))
+            {
+                if !self.pending.prefix().is_empty() && mouse.kind != MouseEventKind::Moved {
                     self.cancel_prefix();
                     return None;
                 }
