@@ -530,6 +530,7 @@ end
 
 ---@param id Naive.SessionId
 ---@param title string
+---@return string title As stored, without the spaces around it.
 function naive.sessions.set_title(id, title)
   assert(type(title) == "string", "expected a title")
   title = title:match("^%s*(.-)%s*$")
@@ -539,6 +540,7 @@ function naive.sessions.set_title(id, title)
   assert(pending, "call this function from an action callback")
   pending.titles = pending.titles or {}
   table.insert(pending.titles, { id = session_id(id), title = title })
+  return title
 end
 
 ---@param id Naive.SessionId

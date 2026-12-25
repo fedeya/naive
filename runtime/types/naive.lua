@@ -201,7 +201,7 @@
 ---@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Request a live snapshot of an idle provider thread with follow.
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
----@field set_title fun(id: Naive.SessionId, title: string) Rename with a single line of up to 80 characters.
+---@field set_title fun(id: Naive.SessionId, title: string): string Rename with a single line of up to 80 characters. Returns the title as stored.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
 ---@field follow_up fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Send without changing focus or draft. Requires a loaded, idle conversation.
 ---@field steer fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Add to the running turn without changing focus or draft. Requires steerable.

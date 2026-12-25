@@ -374,7 +374,7 @@ Call `set_stage(id)` without a name to clear it. A session has one stage at a ti
 
 ### Session titles
 
-`naive.sessions.set_title(id, title)` renames a session from an action and saves the title. It accepts a single line of up to 80 characters and raises an error for anything else. The bundled [titles plugin](persistence.md#session-titles) uses it with the answer of an agent. This command renames the current session.
+`naive.sessions.set_title(id, title)` renames a session from an action and saves the title. It accepts a single line of up to 80 characters, returns it without the spaces around it and raises an error for anything else. The bundled [titles plugin](persistence.md#session-titles) uses it with the answer of an agent, and agents call it through the [`rename_session` tool](agent-tools.md#session-titles). This command renames the current session.
 
 ```lua
 naive.commands.add("rename", function()
