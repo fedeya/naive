@@ -8,8 +8,8 @@ use naive_client::{
     Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
 };
 use naive_ui::{
-    Activity, Bounds, Extent, FloatView, InputView, Node, Pane, Span, TextFormat, ToolBody, View,
-    Workspace,
+    Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, TextFormat,
+    ToolBody, View, Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -79,6 +79,7 @@ impl UserData for Resource {
 #[derive(Default)]
 pub(crate) struct Scene {
     size: Option<(u16, u16)>,
+    cursor: DraftCursor,
     terminal_revision: u64,
     setup_seconds: Option<u64>,
     pub(super) requests: Option<Table>,
@@ -189,8 +190,8 @@ impl Scene {
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
         let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
         let mut seen = HashSet::new();
-        let tree = parse_node(root, &mut seen, 0)?;
-        let mut layout = layout_nodes(app, tree, width, height)?;
+        let tree = parse_node(app, root, &mut seen, 0)?;
+        let mut layout = layout_nodes(app, tree, width, height, self.cursor)?;
         // Process in display order, expanding groups before their next sibling.
         layout.reverse();
         let mut surfaces: HashMap<_, _> = app
@@ -273,7 +274,15 @@ impl Scene {
                             continue;
                         };
                         let node = views.raw_get(index + 1)?;
-                        let children = layout_window(app, node, &mut seen, id, area, &projection)?;
+                        let children = layout_window(
+                            app,
+                            node,
+                            &mut seen,
+                            id,
+                            area,
+                            &projection,
+                            self.cursor,
+                        )?;
                         layout.extend(children.into_iter().rev());
                     }
                     continue;
@@ -335,11 +344,9 @@ impl Scene {
                     )
                 }
                 Leaf::Input(mut spec) => {
-                    if let Some(session) = spec.draft {
-                        let current = app
-                            .current()
-                            .filter(|s| s.id == session)
-                            .ok_or_else(|| Error::runtime("Draft belongs to another session"))?;
+                    if spec.draft.is_some()
+                        && let Some(current) = app.current()
+                    {
                         spec.complete(&current.draft)?;
                     }
                     spec.layout(bounds)?;
@@ -625,12 +632,30 @@ impl Workspace for Runtime {
         app: &mut App,
         width: u16,
         height: u16,
+        cursor: DraftCursor,
         title: &mut dyn FnMut(ResourceId) -> Option<String>,
     ) -> &[Pane] {
         self.bind_hooks(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
         scene.span_actions.clear();
+        // Moving across a concealed boundary can change the measured height.
+        if scene.cursor != cursor {
+            if scene
+                .panes
+                .iter()
+                .filter_map(|p| p.input.as_ref())
+                .any(|input| {
+                    input
+                        .conceal
+                        .iter()
+                        .any(|span| scene.cursor.reveals(span) != cursor.reveals(span))
+                })
+            {
+                scene.size = None;
+            }
+            scene.cursor = cursor;
+        }
         // The host redraws during setup even when no input or process event arrives.
         let elapsed = app.current().and_then(|s| match &s.setup {
             Some(Setup::Running { since, .. }) => Some(since.elapsed().as_secs()),
@@ -1106,9 +1131,10 @@ fn layout_window(
     id: PanelId,
     area: Bounds,
     render: &Option<Function>,
+    cursor: DraftCursor,
 ) -> Result<Vec<(Leaf, Bounds)>> {
-    let tree = parse_node(node, seen, 0)?;
-    let mut children = layout_nodes(app, tree, area.width, area.height)?;
+    let tree = parse_node(app, node, seen, 0)?;
+    let mut children = layout_nodes(app, tree, area.width, area.height, cursor)?;
     let mut mounted = false;
     for (child, rect) in &mut children {
         match child {
@@ -1137,6 +1163,7 @@ fn layout_nodes(
     tree: Node<Leaf>,
     width: u16,
     height: u16,
+    cursor: DraftCursor,
 ) -> Result<Vec<(Leaf, Bounds)>> {
     tree.layout_measured(width, height, |leaf, columns| {
         let Leaf::Input(spec) = leaf else { return None };
@@ -1145,7 +1172,8 @@ fn layout_nodes(
         }
         let limit = spec.max_rows?.max(1);
         let inner = columns.saturating_sub(2 * spec.view.inset());
-        let rows = naive_ui::draft_rows(&app.current()?.draft, inner)
+        let (text, _) = cursor.display(&app.current()?.draft, &spec.view.conceal);
+        let rows = naive_ui::draft_rows(&text, inner)
             .take(limit.into())
             .count();
         Some((rows as u16).saturating_add(spec.view.extra_rows()))
@@ -1169,7 +1197,7 @@ pub(crate) fn node_extent(node: &Table, key: &str) -> Result<Option<Extent>> {
     node.get::<Option<f64>>(key)?.map(extent).transpose()
 }
 
-fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
+fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node<Leaf>> {
     if depth > 32 {
         return Err(Error::runtime("Workspace layout exceeds 32 levels"));
     }
@@ -1179,7 +1207,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
             let children = node
                 .clone()
                 .sequence_values::<Table>()
-                .map(|value| parse_node(value?, seen, depth + 1))
+                .map(|value| parse_node(app, value?, seen, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
             if kind == "row" {
                 View::Row(children)
@@ -1229,7 +1257,7 @@ fn parse_node(node: Table, seen: &mut HashSet<String>, depth: u8) -> Result<Node
                     }
                 }
                 "list" => Leaf::List(Box::new(ListSpec::parse(&node, key, title)?)),
-                "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title)?)),
+                "input" => Leaf::Input(Box::new(InputSpec::parse(&node, key, title, app)?)),
                 _ => Leaf::Text {
                     key,
                     title,

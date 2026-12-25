@@ -37,7 +37,9 @@ return function(ctx, status)
     return { right = right }
   end
 
-  local suggest = engine:provider({ session = session, cwd = session.ready and session.cwd or session.root })
+  local suggest = engine:provider({
+    session = session, sessions = ctx.sessions, cwd = session.ready and session.cwd or session.root,
+  })
   local function complete(text)
     local matches, hint = suggest(text)
     return matches, hint and { ui.span(hint, "muted") }
@@ -58,6 +60,7 @@ return function(ctx, status)
     background = "composer",
     footer = footer,
     complete = complete,
+    conceal = require("naive.sources.sessions").conceal,
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
     ---@param text string
     on_submit = function(text)
@@ -69,7 +72,7 @@ return function(ctx, status)
           first.run()
           return "consume"
         end
-        if text == "/set" or text:match("^/set%s") then
+        if naive.commands.is_setting(text) then
           if first then naive.sessions.set_draft(id, "/" .. first.text, { undo = true })
           else naive.notify(reason or "Unknown session option") end
           return

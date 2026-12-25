@@ -272,6 +272,52 @@ fn resizing_a_custom_root_retires_the_field_without_touching_drafts() {
 }
 
 #[test]
+fn conceal_remeasures_a_modal_input_when_the_cursor_enters_a_range() {
+    use naive_ui::DraftCursor;
+    let mut runtime = parse(
+        r#"
+        require("naive.defaults").setup { composer = function(ctx)
+          return naive.ui.input {
+            key = "draft", buffer = ctx.draft, vim = true, max_rows = 5,
+            conceal = function(text)
+              return { { start = 0, finish = #text - 1, text = "🍊" } }
+            end,
+            on_submit = print,
+          }
+        end }
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    let session = app.current().unwrap().id;
+    let text = "x".repeat(60);
+    run(
+        &mut runtime,
+        &mut app,
+        Command::SetDraft {
+            session,
+            text: text.clone(),
+        },
+    );
+    let mut height = |cursor| {
+        runtime
+            .compose_with_titles(&mut app, 40, 20, cursor, &mut |_| None)
+            .iter()
+            .find(|pane| pane.input.is_some())
+            .unwrap()
+            .bounds
+            .height
+    };
+    assert_eq!(height(DraftCursor::At(60)), 1);
+    assert_eq!(height(DraftCursor::At(20)), 2);
+    assert_eq!(height(DraftCursor::At(59)), 1);
+    assert_eq!(height(DraftCursor::Selecting(59)), 2);
+    assert_eq!(app.current().unwrap().draft, text);
+}
+
+#[test]
 fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     let mut runtime = parse("").unwrap().runtime;
     let mut app = App::default();

@@ -5,6 +5,8 @@ return require("naive.completion").new({
     require("naive.references").source,
     agents,
     { name = "spawn", trigger = "/spawn ", scope = "start", complete = agents.complete },
+    require("naive.sources.sessions"),
+    require("naive.sources.files"),
     (require("naive.sources.commands")),
   },
 })

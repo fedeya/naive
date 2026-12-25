@@ -1,5 +1,15 @@
 ---@class Naive.Commands
 local M = {}
+local draft_options = require("naive.options")
+local settings = {
+  set = "Change an option",
+  setlocal = "Change an option for this draft",
+  setglobal = "Change a default for drafts",
+}
+
+function M.is_setting(text)
+  return settings[text:match("^/?(%S+)")] ~= nil
+end
 
 ---@class Naive.Completion
 ---@field text string Full command line after completion, without the colon.
@@ -21,7 +31,7 @@ function M.add(name, run, opts)
   assert(desc == nil or type(desc) == "string", "expected a command description")
   assert(type(name) == "string" and name:match("^[%a][%w_-]*!?$"), "expected a command name")
   assert(type(run) == "function", "expected a command callback")
-  assert(name ~= "set", "set is a built-in command")
+  assert(not settings[name], name .. " is a built-in command")
   for _, command in ipairs(commands) do
     assert(command.name ~= name, "duplicate command: " .. name)
   end
@@ -68,7 +78,8 @@ end
 ---@param options? Naive.SessionOption[] Available when completing from a render callback.
 ---@param prompt? boolean Complete a slash command in the composer.
 ---@return Naive.Completion[], string? empty
-function M.complete(text, options, prompt)
+---@param draft? Naive.SessionId
+function M.complete(text, options, prompt, draft)
   ---@type Naive.Completion[]
   local items = {}
   -- Prefer an exact match even when a longer name was registered first.
@@ -82,10 +93,9 @@ function M.complete(text, options, prompt)
     end
   end
 
-  local args = text:match("^set%s+(.*)$")
-  if not args then
-    offer(text, { text = "set ", label = "set", detail = "Change an option" })
-    local name, tail = text:match("^(%S+)%s+(.*)$")
+  local name, tail = text:match("^(%S+)%s+(.*)$")
+  if not settings[name] then
+    offer(text, { text = "set ", label = "set", detail = settings.set })
     for _, command in ipairs(commands) do
       if prompt and not command.prompt then goto continue end
       if command.args and command.name == name then
@@ -101,23 +111,34 @@ function M.complete(text, options, prompt)
       })
       ::continue::
     end
+    for _, scope in ipairs({ "setlocal", "setglobal" }) do
+      offer(text, { text = scope .. " ", label = scope, detail = settings[scope] })
+    end
     return items, "Unknown command"
   end
 
+  local args = tail
+  if not options then
+    local id = naive.windows.session()
+    if id > 0 then draft = id end
+  end
   local session = options ~= nil or naive.projects.current() ~= nil
   options = options or (session and naive.sessions.options() or {})
 
   -- Accept both set option=value and set option value.
   local key, value = args:match("^([^%s=]+)%s*=%s*(.*)$")
   if not key then key, value = args:match("^(%S+)%s+(.*)$") end
+  if name == "setlocal" and args:sub(-1) == "<" then
+    key, value = args:sub(1, -2), "inherit"
+  end
   local function setting(id, current, choices, apply)
-    local assignment = "set " .. id .. "="
+    local assignment = name .. " " .. id .. "="
     if not key then
       offer(args, { text = assignment, label = id, detail = current })
     elseif key == id then
       for _, choice in ipairs(choices) do
         offer(value, {
-          text = assignment .. choice.id, label = choice.id,
+          text = args == id .. "<" and text or assignment .. choice.id, label = choice.id,
           detail = choice.label ~= choice.id and choice.label or choice.detail,
           current = choice.id == current,
           run = function() apply(choice) end,
@@ -127,8 +148,14 @@ function M.complete(text, options, prompt)
     end
   end
 
+  if name ~= "set" then
+    local reason = draft_options.settings(name, draft, setting)
+    return items, reason or "Unknown draft option"
+  end
+
   for _, option in ipairs(options) do
-    local id = option.id == "verbosity" and "agent.verbosity" or option.id
+    local id = option.id
+    if id == "verbosity" or id == "conceallevel" or id == "concealcursor" then id = "agent." .. id end
     if setting(id, option.value, option.choices, function(choice)
       naive.sessions.set_option(option.id, choice.id)
     end) then return items, "No matching value for " .. id end
@@ -138,6 +165,8 @@ function M.complete(text, options, prompt)
   if setting("verbosity", current, choices, function(choice)
     naive.transcript.render = choice.render
   end) then return items, "No matching value for verbosity" end
+  local reason = draft_options.settings(name, draft, setting)
+  if reason then return items, reason end
   if not session then return items, "Open a session first" end
   if #options == 0 then return items, "The agent has not listed its options yet" end
   return items, "Unknown session option"

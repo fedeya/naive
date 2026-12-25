@@ -28,6 +28,10 @@ for _, name in ipairs({ "list_sessions", "search_sessions", "read_session" }) do
 end
 ```
 
+### Session references
+
+Use [`@` in the prompt](ui.md#chat-references) to reference another session. The composer shows its title and sends `@[title](session:UUID)`. Pass that UUID to `read_session` as `session_id`. For a mention from another project, pass `all_projects = true`. Mentions leave the history tools' scope and permissions unchanged. Removing `read_session` also hides session suggestions.
+
 ## Pull requests
 
 When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request. Neither tool creates, modifies or merges a PR on GitHub.

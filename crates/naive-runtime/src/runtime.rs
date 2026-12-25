@@ -265,6 +265,7 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
+        lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")

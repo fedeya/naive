@@ -2,7 +2,7 @@
 use super::Resource;
 use mlua::{AnyUserData, Error, Function, Result, Table};
 use naive_client::{Keymap, ResourceId, SessionId};
-use naive_ui::{Bounds, Completion, Footer, InputView, Span};
+use naive_ui::{Bounds, Completion, Conceal, Footer, InputView, Span};
 use std::collections::BTreeMap;
 
 pub(super) struct InputSpec {
@@ -30,8 +30,59 @@ fn text(node: &Table, key: &str, default: &str) -> Result<String> {
         .replace(char::is_control, " "))
 }
 
+fn conceal(node: &Table, app: &naive_client::App, vim: bool) -> Result<std::rc::Rc<[Conceal]>> {
+    let Some(callback) = node.get::<Option<Function>>("conceal")? else {
+        return Ok(Default::default());
+    };
+    if !vim {
+        return Err(Error::runtime("Conceal requires a modal draft"));
+    }
+    let session = app
+        .current()
+        .ok_or_else(|| Error::runtime("Missing draft"))?;
+    let source = &session.draft;
+    let mode = if app.mode() == naive_client::Mode::Insert {
+        "i"
+    } else {
+        "n"
+    };
+    let (rows, keep) =
+        callback.call::<(Option<Table>, bool)>((source.as_str(), session.id.index() + 1, mode))?;
+    let Some(rows) = rows else {
+        return Ok(Default::default());
+    };
+    let mut spans = Vec::new();
+    let mut previous = 0;
+    for row in rows.sequence_values::<Table>() {
+        let row = row?;
+        let start = row.get::<usize>("start")?;
+        let end = row.get::<usize>("finish")?;
+        if start < previous
+            || start >= end
+            || !source.is_char_boundary(start)
+            || !source.is_char_boundary(end)
+        {
+            return Err(Error::runtime(
+                "Expected ordered, non-overlapping UTF-8 conceal ranges",
+            ));
+        }
+        spans.push(Conceal {
+            range: start..end,
+            keep,
+            text: text(&row, "text", "")?,
+        });
+        previous = end;
+    }
+    Ok(spans.into())
+}
+
 impl InputSpec {
-    pub fn parse(node: &Table, key: String, title: String) -> Result<Self> {
+    pub fn parse(
+        node: &Table,
+        key: String,
+        title: String,
+        app: &naive_client::App,
+    ) -> Result<Self> {
         let draft = node
             .get::<Option<AnyUserData>>("buffer")?
             .map(|handle| match handle.borrow::<Resource>()?.0 {
@@ -45,6 +96,11 @@ impl InputSpec {
         let vim = node.get::<bool>("vim")?;
         if vim && draft.is_none() {
             return Err(Error::runtime("Vim editing needs a draft buffer"));
+        }
+        if let Some(id) = draft
+            && app.current().is_none_or(|s| s.id != id)
+        {
+            return Err(Error::runtime("Draft belongs to another session"));
         }
         let badge = if let Some(span) = node.get::<Option<Table>>("badge")? {
             Some(Span {
@@ -77,6 +133,7 @@ impl InputSpec {
         Ok(Self {
             view: InputView {
                 vim,
+                conceal: conceal(node, app, vim)?,
                 completions: Default::default(),
                 completion_hint: Vec::new(),
                 controls: controls.keys().copied().collect(),

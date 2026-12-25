@@ -12,6 +12,7 @@ use super::Edit;
 use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
+use naive_ui::{Conceal, DraftCursor};
 use ratatui::{Frame, layout::Rect, style::Stylize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -843,18 +844,31 @@ impl Vim {
         Some(false)
     }
 
+    pub fn draft_cursor(&self, mode: Option<Mode>) -> DraftCursor {
+        match mode {
+            None => DraftCursor::Inactive,
+            Some(Mode::Insert) => DraftCursor::At(self.state.at),
+            Some(_) if self.visual() => {
+                DraftCursor::Selecting(normal(&self.state.text, self.state.at))
+            }
+            Some(_) => DraftCursor::At(normal(&self.state.text, self.state.at)),
+        }
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame,
         area: Rect,
         hint: &str,
-        focused: bool,
-        insert: bool,
+        mode: Option<Mode>,
+        conceal: &[Conceal],
         palette: &Palette,
     ) {
         if area.is_empty() {
             return;
         }
+        let focused = mode.is_some();
+        let insert = mode == Some(Mode::Insert);
         if !focused || !insert {
             self.completion = 0;
         }
@@ -868,12 +882,9 @@ impl Vim {
         if !focused {
             self.inserting = false;
         }
-        let s = &self.state.text;
-        let at = if insert {
-            self.state.at
-        } else {
-            normal(s, self.state.at)
-        };
+        let cursor = self.draft_cursor(mode);
+        let (display, at) = cursor.display(&self.state.text, conceal);
+        let s = display.as_ref();
         let width = usize::from(area.width);
         let lines: Vec<_> = naive_ui::draft_rows(s, area.width).collect();
         let row = lines
@@ -886,7 +897,7 @@ impl Vim {
             .min(cursor.0)
             .min(lines.len().saturating_sub(h))
             .max((cursor.0 + 1).saturating_sub(h));
-        if s.is_empty() {
+        if self.state.text.is_empty() {
             frame.render_widget(hint.fg(palette.fg("muted")), area);
         }
         let selection = self.selection(at);
@@ -1186,7 +1197,7 @@ mod tests {
         term.draw(|frame| {
             editor
                 .vim
-                .draw(frame, frame.area(), "", true, false, &palette);
+                .draw(frame, frame.area(), "", Some(Mode::Normal), &[], &palette);
         })
         .unwrap();
         let buffer = term.backend().buffer();

@@ -106,6 +106,7 @@
 ---@field hint? string
 ---@field insert_keys? table<string, fun(text: string)>
 ---@field complete? fun(text: string): Naive.Completion[]?, Naive.Line? Optional hint in the top margin for an empty list.
+---@field conceal? fun(text: string): {start: integer, finish: integer, text?: string}[]? Display replacements with zero-based, end-exclusive byte offsets.
 ---@field on_submit fun(text: string): "consume"? Return "consume" to clear a handled draft.
 
 ---@class Naive.RowState

@@ -53,7 +53,7 @@ For both maps, `ctx.prefix` starts with the configured leader character. The ren
 
 Press `:` in normal mode to open the floating command line. Type a command and press `Enter`, or use the suggestions as you go.
 
-1. Type `:set ` with a trailing space to see [transcript verbosity](transcript.md#choosing-which-blocks-to-show), the active session’s [backend options](backends.md#session-options) and their current values.
+1. Type `:set ` with a trailing space to see [draft display options](#draft-display-options), [transcript verbosity](transcript.md#choosing-which-blocks-to-show), the active session’s [backend options](backends.md#session-options) and their current values.
 2. Type `rea` and press `Tab` to complete `:set reasoning=`. A dot marks the current value.
 3. Choose a level with the arrow keys or `Ctrl-n` and `Ctrl-p`. Press `Enter` to apply it. You can also type `:set reasoning=high` or `:set reasoning high` if the model supports that level.
 
@@ -62,6 +62,34 @@ Press `:` in normal mode to open the floating command line. Type a command and p
 Use `:set verbosity=compact` to group successful tool calls immediately. This setting works before opening a session. If a backend also supplies a `verbosity` option, use `:set agent.verbosity=` for that option.
 
 Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. `:quit` behaves like `q` in normal mode.
+
+### Draft display options
+
+A draft inherits each option from the workspace until you override it. Each session has one draft, so its local settings follow it across views. These settings last for the lifetime of the workspace. Put defaults in `init.lua` to keep them across restarts.
+
+| Command | Effect |
+| --- | --- |
+| `:setlocal conceallevel=0` | Show original text in this draft only. |
+| `:setglobal conceallevel=1` | Use display labels by default. Preserve all local overrides. |
+| `:setlocal conceallevel<` | Remove this draft's override and follow future global changes. You can also use `=inherit`. |
+| `:set conceallevel=1` | Change the default and clear the current draft's override. Leave other overrides in place. |
+| `:setlocal concealcursor=ni` | Keep labels under the cursor in Normal and Insert modes in this draft. |
+
+`conceallevel` accepts `0` (source) or `1` (labels, the default). `concealcursor` accepts `n`, `i`, `ni` or `none` (the default). Visual mode always reveals the source. Even with a label visible, edits act on the underlying text. Use `/set`, `/setlocal` and `/setglobal` in the prompt for the same commands. The scoped commands apply only to draft display options.
+
+```lua
+naive.o.conceallevel = 1
+naive.o.concealcursor = "" -- reveal the source at the cursor
+
+naive.commands.add("show-source", function()
+  naive.bo.conceallevel = 0
+end)
+naive.commands.add("inherit-display", function()
+  naive.bo.conceallevel = nil
+end)
+```
+
+In an action, `naive.bo` refers to the current session's draft. Use `naive.bo[id]` for a specific session, including `naive.bo[ctx.active]` during layout. Reading a local option returns its effective value. Setting it to `nil` restores inheritance.
 
 ### Run Lua
 
@@ -898,6 +926,7 @@ require("naive.defaults").setup {
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text, opts?)` replaces the active session's draft and schedules persistence. Pass `{ undo = true }` for a single undoable edit in a modal input, such as a structured put or a command completion. By default, replacing the text resets undo history. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
 - A modal input can supply a read-only `complete(text)` callback. Return a list of suggestions with replacement `text`, an optional `label` and optional `detail`. Suggestions appear in insert mode at the end of the draft. Accepting one replaces the entire draft in a single undo step. Return `nil` or an empty list to hide the menu. With an empty list, you can return a second value with plain text or an array of spans, for example `return {}, { ui.span("No matches", "muted") }`. This hint uses the first row of `margin_top` while editing at the end of the draft. It takes no input and stays hidden when there is no margin.
+- A modal input can supply `conceal(text)` to display shorter labels for ranges of the draft, such as session mentions or Markdown links. Return sorted, non-overlapping `{ start, finish, text? }` records. Use zero-based UTF-8 byte offsets with an exclusive end. Omitting `text` hides the range. Return `nil` or an empty list to leave the draft unchanged. Wrapping and cursor placement follow the visible text. By default, moving the cursor into a range reveals its source. See [draft display options](#draft-display-options). Visual mode reveals all ranges so selections, yanks and edits use the original text. Saving and submitting always use the full draft.
 - A draft's `on_submit` can return `"consume"` after handling a local command. This clears the originating draft before applying the command's requests, even when the command opens a picker or switches sessions. A callback error leaves the draft in place.
 - In `init.lua` or an action callback, use `naive.keymap.set("i", "jk", "<Esc>")` to leave insert mode in any modal draft. The action can also be a Lua function, for example `naive.keymap.set("i", ";;", require("naive.pickers").projects)`. Only printable sequences are supported. A partial match waits up to `naive.g.insert_timeout` milliseconds (default 300) for each next key. Unmatched characters become draft text. Pasting bypasses mappings. Remove a mapping with `naive.keymap.del("i", "jk")`. Normal mappings, dialogs, plain fields and terminals are independent.
 - `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
@@ -906,6 +935,11 @@ require("naive.defaults").setup {
 The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix without sending. See [sessions, resources and views](resources.md) for the ownership model.
 
 ### Chat references
+
+Type `@` at the start of a word to search files and other sessions. Matching agent names appear first and stay in the prompt. Press `Tab` or click to insert a result. For example, type `/spawn codex Review @composer` and choose `composer.lua` to give Codex a relative path in a background task.
+
+- [Files](../runtime/lua/naive/sources/files.lua) use [FFF](https://github.com/dmtrKovalenko/fff) to search relative paths in the session directory. For example, `@cmpsr` can find `src/composer.lua`. Naive displays up to 50 matches in FFF order and inserts the path without uploading any contents. The source shares an index per directory, caches results for three seconds and drops its index reference after one idle minute.
+- [Sessions](../runtime/lua/naive/sources/sessions.lua) match a title or project name, most recently updated first. The composer shows `@Review the picker` and stores `@[Review the picker](session:UUID)`. The UUID keeps the reference stable across title changes. Move the cursor into the mention to inspect or edit the full text. The agent can request [recent messages](agent-tools.md#session-references) during this turn. The menu hides sessions when the tool is disabled.
 
 Type `#` at the start of a word at the end of the draft. Choose `#pr:` or `#issue:`, then narrow the list with a number or a word from the title. For example, try `Review #pr:42`. Press `Tab` or click a result to insert its URL. You can keep writing and add more references. The agent receives the visible text. Choosing a PR leaves [session tracking](projects.md#track-github-pull-requests) unchanged.
 
@@ -925,6 +959,18 @@ table.insert(require("naive.references").sources, {
 ```
 
 The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and use `naive.defer` to schedule any I/O. An optional `enabled()` callback can hide a source.
+
+### Search files from Lua
+
+`naive.fs.index(directory)` starts a background FFF index and returns a reusable search function. Pass a query and a positive result limit. The search waits inside a suspendable action and returns an ordered array of relative paths. Wrap the call in `pcall` to handle indexing errors. A plugin can use the same function in a picker or a completion source. Keep it while you need the filesystem watcher and release all references when finished.
+
+```lua
+naive.commands.add("find-composer", function()
+  local search = naive.fs.index(naive.projects.current())
+  local paths = search("cmpsr", 10)
+  naive.notify(paths[1] or "No files found")
+end)
+```
 
 ### Completion without an input
 
@@ -958,7 +1004,7 @@ To add the same source to the [default composer](../runtime/lua/naive/defaults/c
 
 #### Asynchronous results
 
-Use a separate engine per independent consumer. The [GitHub source](../runtime/lua/naive/sources/github.lua) accepts a working directory without a session. The [agent](../runtime/lua/naive/sources/agents.lua) and [command](../runtime/lua/naive/sources/commands.lua) sources can be used independently too.
+Use a separate engine per independent consumer. The [GitHub source](../runtime/lua/naive/sources/github.lua) accepts a working directory without a session. The [file source](../runtime/lua/naive/sources/files.lua) also accepts `cwd`. For session suggestions, pass the current `session` and the `sessions` array from the layout context. The [agent](../runtime/lua/naive/sources/agents.lua) and [command](../runtime/lua/naive/sources/commands.lua) sources can be used independently too.
 
 ```lua
 local completion = require("naive.completion")

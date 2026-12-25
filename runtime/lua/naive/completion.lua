@@ -19,6 +19,7 @@
 ---@field text string
 ---@field cursor? integer
 ---@field session? Naive.Session
+---@field sessions? Naive.Session[]
 ---@field cwd? string
 
 ---@class Naive.CompletionQuery: Naive.CompletionContext
@@ -109,7 +110,7 @@ function Engine:complete(ctx, on_update)
 end
 
 ---Adapt range edits to the whole-draft replacements used by ui.input.
----@param context? {session?: Naive.Session, cwd?: string}
+---@param context? {session?: Naive.Session, sessions?: Naive.Session[], cwd?: string}
 function Engine:provider(context)
   return function(text)
     local result = self:complete(setmetatable({ text = text }, { __index = context }))

@@ -8,6 +8,7 @@ publish.workspace = true
 live-lua = []
 
 [dependencies]
+fff-search.workspace = true
 mlua = { workspace = true, features = ["serde"] }
 serde_json.workspace = true
 naive-backend.workspace = true
