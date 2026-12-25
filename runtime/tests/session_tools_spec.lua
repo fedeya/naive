@@ -70,6 +70,8 @@ t.it("searches titles, branches and linked pull requests", function()
     local files = { ["/one/worktree-3/.git"] = "gitdir: ../repo", ["/one/worktree-3/../repo/HEAD"] = "ref: refs/heads/fix/render\n" }
     if files[path] then return setmetatable({ read = function() return files[path] end }, { __close = function() end }) end
   end
+  t.eq(1, #call("list_sessions", { branch = "fix/render" }).sessions)
+  t.eq(0, #call("search_sessions", { branch = "main", query = "task" }).sessions)
   sessions[3].links["https://github.com/example/test/pull/98"] = "open"
   for query, field in pairs({ ["#98"] = "pull_request", ["fix/render"] = "branch", ["task 3"] = "title" }) do
     t.eq(field, call("search_sessions", { query = query }).sessions[1].match)
@@ -106,4 +108,22 @@ t.it("searches beyond a saved session's first page and reports missing histories
   naive.sessions.turns = function() end
   naive.sessions.load = function(_, done) return done() end
   t.eq(1, call("search_sessions", { query = "absent" }).unavailable)
+end)
+
+t.it("selects one project by root or unique name before paging and reading history", function()
+  local call, sessions = fixture()
+  assert(not pcall(call, "list_sessions", { project = "same-name" }))
+  assert(not pcall(call, "list_sessions", { project = "/one", all_projects = true }))
+  t.eq(0, #call("list_sessions", { project = "unknown" }).sessions)
+  t.eq(2, #call("list_sessions", { project = "/one" }).sessions)
+  sessions[2].project, sessions[2].provider, sessions[2].status = "other", "claude", "working"
+  local rows = call("list_sessions", { project = "other", backend = "claude", status = "working", limit = 1 })
+  t.eq(sessions[2].uuid, rows.sessions[1].session_id)
+  assert(not rows.next_offset)
+  t.eq(0, #call("list_sessions", { project = "other", backend = "codex" }).sessions)
+  t.eq(0, #call("list_sessions", { project = "other", status = "done" }).sessions)
+  local row = call("search_sessions", { project = "/two", query = "task" }).sessions[1]
+  t.eq("/two", row.root)
+  t.eq(0, #call("read_session", { project = "other", session_id = row.session_id }).turns)
+  assert(not pcall(call, "read_session", { project = "/one", session_id = row.session_id }))
 end)

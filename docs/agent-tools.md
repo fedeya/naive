@@ -10,7 +10,9 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 
 Ask an agent to find a past decision, look up the session for a PR or read another agent's latest reply. These [Lua tools](../runtime/lua/naive/defaults/session_tools.lua) use Naive's session list and the provider's saved history. They leave focus and drafts alone. They do not scan other conversations stored outside Naive.
 
-All three tools default to the calling session's project root, including its separate worktrees. An agent can explicitly pass `all_projects = true` on any call, including a read. The default scope is a filter. If a provider should never receive other sessions' content, remove the tools in `init.lua`.
+All three tools default to the calling session's project root, including its separate worktrees. To select another project, pass its exact display name or absolute root as `project`. Use the root when names overlap. To include every project, pass `all_projects = true` instead. Repeat the scope when reading a result or requesting another page.
+
+`list_sessions` and `search_sessions` also accept exact `branch`, `backend` and `status` filters. Naive applies all filters before pagination and history reads. For example, `{"project":"naive","backend":"codex","status":"working"}` lists active Codex work in Naive. The default scope is a filter. If a provider should never receive other sessions' content, remove the tools in `init.lua`.
 
 | Tool | Arguments and results |
 | --- | --- |

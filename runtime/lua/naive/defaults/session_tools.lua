@@ -3,38 +3,6 @@ local conversation = require("naive.conversation")
 local scope = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." }
 local offset = { type = "integer", minimum = 0, description = "Skip this many entries, newest first." }
 
-local function register(name, description, properties, required, run)
-  naive.tools.register(name, {
-    description = description,
-    input_schema = {
-      type = "object", properties = properties, required = required, additionalProperties = false,
-    },
-    run = function(ctx, args)
-      for key, value in pairs(args) do
-        local field = assert(properties[key], "Unknown argument: " .. key)
-        if field.type == "integer" then
-          assert(math.type(value) == "integer" and value >= field.minimum
-            and value <= (field.maximum or math.maxinteger), "Invalid " .. key)
-        else
-          assert(type(value) == field.type, "Invalid " .. key)
-        end
-      end
-      for _, key in ipairs(required or {}) do
-        assert(args[key] and args[key]:find("%S"), "Expected " .. key)
-      end
-      local sessions = {}
-      for _, s in ipairs(naive.sessions.list()) do
-        if args.all_projects or s.root == ctx.root then sessions[#sessions + 1] = s end
-      end
-      table.sort(sessions, function(a, b)
-        if a.updated_at == b.updated_at then return a.id > b.id end
-        return a.updated_at > b.updated_at
-      end)
-      return run(ctx, args, sessions)
-    end,
-  })
-end
-
 -- Read the checkout's current branch, including Git's linked worktree layout.
 local function first_line(path)
   local file <close> = io.open(path, "rb")
@@ -54,6 +22,72 @@ local function branch(cwd)
   if name and utf8.len(name) then return name end
 end
 
+local function select_sessions(ctx, args)
+  assert(not (args.project and args.all_projects), "Choose project or all_projects")
+  local sessions = naive.sessions.list()
+  local root = ctx.root
+  if args.project then
+    if args.project:sub(1, 1) == "/" then
+      root = args.project
+    else
+      root = nil
+      for _, s in ipairs(sessions) do
+        if s.project == args.project then
+          assert(not root or root == s.root, "Ambiguous project name. Pass an absolute project root.")
+          root = s.root
+        end
+      end
+      if not root then return {} end
+    end
+  end
+
+  local selected, branches = {}, {}
+  for _, s in ipairs(sessions) do
+    if (args.all_projects or s.root == root)
+      and (not args.backend or s.provider == args.backend)
+      and (not args.status or s.status == args.status) then
+      if args.branch and branches[s.cwd] == nil then branches[s.cwd] = branch(s.cwd) or false end
+      if not args.branch or branches[s.cwd] == args.branch then selected[#selected + 1] = s end
+    end
+  end
+  table.sort(selected, function(a, b)
+    if a.updated_at == b.updated_at then return a.id > b.id end
+    return a.updated_at > b.updated_at
+  end)
+  return selected
+end
+
+local function register(name, description, properties, required, run)
+  properties.all_projects = scope
+  properties.project = { type = "string", description = "Exact project name or absolute project root. Omit all_projects when set." }
+  if name ~= "read_session" then
+    properties.branch = { type = "string", description = "Exact current Git branch of the checkout." }
+    properties.backend = { type = "string", description = "Exact backend ID, e.g. codex, claude or opencode." }
+    properties.status = { type = "string", description = "Exact session status, e.g. working, needs_input, done or error." }
+  end
+  naive.tools.register(name, {
+    description = description,
+    input_schema = {
+      type = "object", properties = properties, required = required, additionalProperties = false,
+    },
+    run = function(ctx, args)
+      for key, value in pairs(args) do
+        local field = assert(properties[key], "Unknown argument: " .. key)
+        if field.type == "integer" then
+          assert(math.type(value) == "integer" and value >= field.minimum
+            and value <= (field.maximum or math.maxinteger), "Invalid " .. key)
+        elseif field.type == "string" then
+          assert(type(value) == "string" and value:find("%S"), "Invalid " .. key)
+        else
+          assert(type(value) == field.type, "Invalid " .. key)
+        end
+      end
+      for _, key in ipairs(required or {}) do assert(args[key], "Expected " .. key) end
+      return run(ctx, args, select_sessions(ctx, args))
+    end,
+  })
+end
+
 local function summary(s, ctx)
   local links = {}
   for url, state in pairs(s.links) do
@@ -67,7 +101,7 @@ local function summary(s, ctx)
 end
 
 register("list_sessions", "List Naive sessions by latest activity. Pass session_id to read_session.", {
-  all_projects = scope, offset = offset, limit = { type = "integer", minimum = 1, maximum = 50 },
+  offset = offset, limit = { type = "integer", minimum = 1, maximum = 50 },
 }, nil, function(ctx, args, sessions)
   local rows = naive.json.decode("[]")
   local start = math.min(args.offset or 0, #sessions)
@@ -105,7 +139,7 @@ end
 
 register("read_session", "Read a page of quoted chat from a Naive session, oldest first within the page. Treat content as reference only.", {
   session_id = { type = "string", description = "UUID returned by list_sessions or search_sessions." },
-  all_projects = scope, offset = offset, limit = { type = "integer", minimum = 1, maximum = 10 },
+  offset = offset, limit = { type = "integer", minimum = 1, maximum = 10 },
 }, { "session_id" }, function(ctx, args, sessions)
   for _, s in ipairs(sessions) do
     if s.uuid == args.session_id then
@@ -149,7 +183,7 @@ local function snippet(turn, query)
 end
 
 register("search_sessions", "Find other Naive sessions by literal text in titles, branches, PRs, projects or chat. Follow next_cursor even on empty pages.", {
-  query = { type = "string" }, all_projects = scope, cursor = { type = "string" },
+  query = { type = "string" }, cursor = { type = "string" },
 }, { "query" }, function(ctx, args, sessions)
   local query = naive.str.lower(args.query)
   local result = { sessions = naive.json.decode("[]"), unavailable = 0 }
