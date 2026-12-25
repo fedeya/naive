@@ -48,7 +48,7 @@ local prefix = ""
 ---@field draft fun(self: TestApp, text: string)
 ---@field submit fun(self: TestApp): "quit"? Invoke the composer without starting a worker.
 ---@field panes fun(self: TestApp, width: integer, height: integer): TestPane[]
----@field select fun(self: TestApp, key: string, id: integer)
+---@field select fun(self: TestApp, key: string, id: Naive.Id)
 ---@field focused fun(self: TestApp): string?
 ---@field list_ids fun(self: TestApp, key: string): (integer|string)[]
 
