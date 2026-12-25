@@ -1,12 +1,12 @@
 local conversation = require("naive.conversation")
 local engine = require("naive.defaults.completion")
+local pickers = require("naive.pickers")
 local side = require("naive.side")
 local ui = require("naive.ui")
 
 ---@param ctx Naive.Context
----@param status? Naive.Node
 ---@return Naive.Node?
-return function(ctx, status)
+return function(ctx)
   local id = ctx.active
   if not id then return nil end
   local session = ctx.session
@@ -15,24 +15,29 @@ return function(ctx, status)
   ---@param width integer
   ---@return Naive.InputFooter
   local function footer(width)
-    local compact = status and status.shows_agent
-    local fields = compact and {} or { conversation.agent_label(session) }
-    for _, option in ipairs(session.options) do
-      if not compact or (option.id ~= "model" and option.id ~= "reasoning") then
-        fields[#fields + 1] = option.label or option.value
-      end
+    local fields = {}
+    local function add(text, open)
+      local span = ui.span(text, "muted")
+      -- Pickers change the focused session. Elsewhere a click focuses the draft.
+      if session.active then span.on_click = open end
+      fields[#fields + 1] = span
     end
-    if #fields == 0 then return {} end
+    add(conversation.agent_label(session), pickers.agent)
+    for _, option in ipairs(session.options) do
+      add(option.label or option.value, function() pickers.options(option.id) end)
+    end
     local first = #fields
-    width = width - naive.str.width(fields[first])
+    width = width - naive.str.width(fields[first].text)
     while first > 1 do
-      width = width - naive.str.width(fields[first - 1]) - 3
+      width = width - naive.str.width(fields[first - 1].text) - 3
       if width < 0 then break end
       first = first - 1
     end
-    local right = { ui.span(fields[first], "special") }
+    fields[first].style = "special"
+    local right = { fields[first] }
     for i = first + 1, #fields do
-      right[#right + 1] = ui.span(" · " .. fields[i], "muted")
+      right[#right + 1] = ui.span(" · ", "muted")
+      right[#right + 1] = fields[i]
     end
     return { right = right }
   end

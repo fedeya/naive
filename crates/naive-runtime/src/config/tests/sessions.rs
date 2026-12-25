@@ -29,6 +29,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         parent_uuid: None,
         stage: None,
         links: Default::default(),
+        context: None,
         deleted: false,
     });
     let (mut app, first) = App::restore(SavedState {

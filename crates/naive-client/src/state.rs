@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use naive_core::{Record, Segment, Uuid};
 
-use super::{Anchor, App, Command, ConversationRef, Effect, ResourceId, SessionId, Settings};
+use super::{
+    Anchor, App, Command, ContextWindow, ConversationRef, Effect, ResourceId, SessionId, Settings,
+};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SavedState {
@@ -40,6 +42,7 @@ pub struct SavedSession {
     pub backend: Option<String>,
     pub stage: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub context: Option<ContextWindow>,
     pub deleted: bool,
 }
 
@@ -107,6 +110,7 @@ impl App {
                 parent,
                 stage: record.stage,
                 links: record.links,
+                context: record.context,
                 deleted: record.deleted,
             },
         );
@@ -167,6 +171,7 @@ impl App {
                             .and_then(|uuid| self.session_by_uuid(uuid)),
                         stage: record.stage,
                         links: record.links,
+                        context: record.context,
                         deleted: false,
                     },
                 ) {
@@ -325,6 +330,7 @@ impl App {
                     parent_uuid: s.parent.map(|id| self.sessions()[id.index()].uuid),
                     stage: s.stage.clone(),
                     links: s.links.clone(),
+                    context: s.context,
                     deleted: s.deleted,
                     anchor: self.anchor(s.id),
                     anchor_item_id: self.anchor(s.id).and_then(|a| {
@@ -384,6 +390,7 @@ mod tests {
                     parent_uuid: None,
                     stage: None,
                     links: Default::default(),
+                    context: None,
                     deleted: false,
                 }],
                 active: Some(0),

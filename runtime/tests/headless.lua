@@ -1193,7 +1193,7 @@ do
   app:feed("<C-h>")
   assert(status():find("Working") and not status():find("1 running"), app:screen())
   app:feed("<C-l>")
-  assert(status():find("Done") and status():find("Codex"), app:screen())
+  assert(status():find("Done") and not status():find("Codex") and app:screen():find("Codex"), app:screen())
 end
 
 -- Enter changes only the resource. A new tab keeps an independent selection.

@@ -45,6 +45,18 @@ impl TextSpec {
     }
 }
 
+/// Collect one optional click action per span of a line.
+pub(super) fn span_actions(row: &Value, actions: &mut Vec<Option<Function>>) -> Result<()> {
+    if let Value::Table(parts) = row {
+        for span in parts.sequence_values::<Table>() {
+            actions.push(span?.get::<Option<Function>>("on_click")?);
+        }
+    } else {
+        actions.push(None);
+    }
+    Ok(())
+}
+
 pub(super) fn styled_text(
     rows: Table,
     height: u16,
@@ -54,16 +66,12 @@ pub(super) fn styled_text(
     for row in rows.sequence_values::<Value>().take(height.into()) {
         let row = row?;
         let pixels = super::list::pixels(&row)?;
-        let spans = line(row.clone())?;
-        let mut background = None;
-        if let Value::Table(parts) = row {
-            background = parts.get("background")?;
-            for span in parts.sequence_values::<Table>() {
-                actions.push(span?.get::<Option<Function>>("on_click")?);
-            }
-        } else {
-            actions.push(None);
-        }
+        span_actions(&row, actions)?;
+        let background = match &row {
+            Value::Table(parts) => parts.get("background")?,
+            _ => None,
+        };
+        let spans = line(row)?;
         text.lines.push(Line {
             spans,
             background,

@@ -197,6 +197,12 @@ impl Scene {
             return Some((actions.get(*index as usize)?.clone()?, None));
         }
         let source = self.sources.iter().find(|s| s.id == panel)?;
+        if let Some(input) = &source.actions {
+            let ItemId::Integer(index) = key? else {
+                return None;
+            };
+            return Some((input.footer.get(*index as usize)?.clone()?, None));
+        }
         let list = source.list.as_ref()?;
         match key {
             Some(key) => Some((list.activate.clone(), Some(list.items.get(key)?.clone()))),
@@ -1285,6 +1291,16 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("busy", s.busy())?;
     item.set("steerable", app.steerable(s.id))?;
     item.set("background", s.background())?;
+    // A pending switch starts or resumes another conversation.
+    let selected = |r: &naive_client::ConversationRef| r.provider == app.backend(s.id);
+    if let Some(context) = s.context
+        && s.conversation.as_ref().is_some_and(selected)
+    {
+        let window = lua.create_table()?;
+        window.set("used", context.used)?;
+        window.set("limit", context.limit)?;
+        item.set("context", window)?;
+    }
     item.set("has_draft", !s.draft.is_empty())?;
     let text = s
         .latest()
@@ -1349,6 +1365,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("sessions", sessions)?;
     let surfaces = lua.create_table()?;
     surfaces.set("header", app.panels.header().get())?;
+    surfaces.set("mode", app.panels.mode().get())?;
     surfaces.set("statusline", app.panels.statusline().get())?;
     surfaces.set("transcript", app.panels.native_transcript().get())?;
     if let Some(session) = active {

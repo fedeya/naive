@@ -129,6 +129,7 @@
 ---@field busy boolean
 ---@field steerable boolean Another message can join the running turn.
 ---@field background integer Commands and subagents that the latest turn left running.
+---@field context? {used: integer, limit: integer} Tokens in the conversation and in the model's window, once the agent reports them. Absent while a switch to another agent is pending.
 ---@field has_draft boolean
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 

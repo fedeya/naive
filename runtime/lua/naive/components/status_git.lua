@@ -4,31 +4,45 @@ local current
 
 local function refresh()
   local snapshot = current
-  local opts = { cwd = snapshot.cwd, timeout = 2000 }
+  -- Later steps get nothing when a command fails.
+  local function git(args, done)
+    naive.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
+      if current == snapshot then done(not result.error and result.code == 0 and result.stdout or nil) end
+    end)
+  end
   local function finish(delay)
-    if current ~= snapshot then return end
     naive.defer(delay, function() snapshot.expired = true end)
   end
-  naive.system({ "git", "branch", "--show-current" }, opts, function(branch)
-    if current ~= snapshot then return end
-    if branch.error or branch.code ~= 0 then
-      snapshot.branch, snapshot.added, snapshot.removed = nil, nil, nil
+  git({ "branch", "--show-current" }, function(branch)
+    if not branch then
+      snapshot.branch, snapshot.added, snapshot.removed, snapshot.ahead = nil, nil, nil, nil
       return finish(30000)
     end
-    local name = branch.stdout:match("^[^\r\n]+") or "HEAD"
+    local name = branch:match("^[^\r\n]+") or "HEAD"
     -- Match the unstaged diff opened by the branch action.
-    naive.system({ "git", "diff", "--no-ext-diff", "--no-textconv", "--numstat" }, opts, function(diff)
-      if current ~= snapshot then return end
+    git({ "diff", "--no-ext-diff", "--no-textconv", "--numstat" }, function(diff)
+      if snapshot.branch ~= name then snapshot.ahead = nil end
       snapshot.branch, snapshot.added, snapshot.removed = name, nil, nil
-      if not diff.error and diff.code == 0 then
+      if diff then
         local added, removed = 0, 0
-        for line in diff.stdout:gmatch("[^\n]+") do
+        for line in diff:gmatch("[^\n]+") do
           local a, r = line:match("^(%d+)\t(%d+)\t")
           if a then added, removed = added + tonumber(a), removed + tonumber(r) end
         end
         snapshot.added, snapshot.removed = added, removed
       end
-      finish(5000)
+      -- Compare with every remote branch, since a new branch has no upstream.
+      -- Without remotes there is nowhere to push.
+      git({ "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes" }, function(remote)
+        if not remote or remote == "" then
+          snapshot.ahead = nil
+          return finish(5000)
+        end
+        git({ "rev-list", "--count", "HEAD", "--not", "--remotes" }, function(count)
+          snapshot.ahead = tonumber(count or "")
+          finish(5000)
+        end)
+      end)
     end)
   end)
 end
