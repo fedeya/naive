@@ -702,6 +702,8 @@ end, { desc = "Careful mode" })
 
 The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt in the conversation pane. Click an action or focus the list and press `Enter`. In normal mode, `<leader>r` searches actions across all pending requests in the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the list and keep the picker.
 
+For questions, the list wraps the question above the choices and shows each action’s `detail` beside its label. Use `<leader>r` to filter the choices and read longer descriptions in the preview when space allows.
+
 Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
 
 ```lua

@@ -180,16 +180,18 @@ run:request {
   description = "Choose the case for the reply",
   actions = {
     { id = "upper", label = "Uppercase" },
-    { id = "lower", label = "Lowercase" },
+    { id = "lower", label = "Lowercase", detail = "Hello becomes hello" },
   },
 }
 ```
 
-Use nonempty strings for IDs, kind, title and labels. The description is optional. Supply at least one action with a unique ID within the request. Request IDs belong to one run. Repeating an ID in that run has no effect, even after resolution.
+Use nonempty strings for IDs, kind, title and labels. The request description and each action’s `detail` are optional. Use `detail` to explain that choice in the list and the response picker. Supply at least one action with a unique ID within the request. Request IDs belong to one run. Repeating an ID in that run has no effect, even after resolution.
 
 Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
 
-Several questions in a row work the same way. The Claude Code adapter opens the next one from its `respond` handler and answers the agent after the last.
+Codex and Claude Code present one question at a time and send the answers together after the last choice. Both support a single selection per question. Codex uses the question ID and the original option label. **Skip** leaves that question unanswered. Claude Code cancels the batch on **Skip**.
+
+Naive enables `features.default_mode_request_user_input` when starting or resuming a Codex thread unless the Codex settings report it as disabled. This lets Codex ask questions outside plan mode. Secret and free-text-only questions are unsupported.
 
 The default `<leader>ay` and `n` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 

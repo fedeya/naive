@@ -349,6 +349,7 @@ impl UserData for Run {
                 }
                 actions.push(RequestAction {
                     id,
+                    detail: entry.get("detail")?,
                     label: required(&entry, "label")?,
                 });
             }
@@ -383,6 +384,7 @@ impl UserData for Run {
                     description,
                     actions: vec![RequestAction {
                         id: "decline".into(),
+                        detail: None,
                         label: "Decline".into(),
                     }],
                     responding: false,

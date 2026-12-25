@@ -60,6 +60,7 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
             let choice = lua.create_table()?;
             choice.set("id", action.id.as_str())?;
             choice.set("label", action.label.as_str())?;
+            choice.set("detail", action.detail.as_deref())?;
             actions.raw_push(choice)?;
         }
         item.set("actions", actions)?;

@@ -2299,6 +2299,7 @@ mod async_tests {
                     description: "Pick one".into(),
                     actions: vec![RequestAction {
                         id: "later".into(),
+                        detail: None,
                         label: "Later".into()
                     }],
                     responding: false,

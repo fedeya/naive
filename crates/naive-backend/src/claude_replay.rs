@@ -390,7 +390,10 @@ fn questions_and_plans_become_requests() {
     agent.ask("ask", "tool", "AskUserQuestion", &input, json!({}));
     let count = agent.sent.len();
     assert_eq!(agent.turn().requests[0].title, "Indent?");
-    assert_eq!(agent.turn().requests[0].description, "Tabs · Wide");
+    assert_eq!(
+        agent.turn().requests[0].actions[0].detail.as_deref(),
+        Some("Wide")
+    );
     assert_eq!(agent.actions(), ["option-1", "option-2", "decline"]);
     agent.respond("option-2");
     assert_eq!(agent.sent.len(), count, "wait for the last answer");

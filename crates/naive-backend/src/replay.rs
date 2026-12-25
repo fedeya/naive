@@ -262,6 +262,109 @@ fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
 }
 
 #[test]
+fn codex_questions_collect_one_answer_per_id_and_expire_with_the_server_request() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let ask = |id: Value| {
+        json!({"id":id,"method":"item/tool/requestUserInput","params":{
+            "threadId":"a","turnId":"current","itemId":"ask","isBlocking":false,
+            "questions":[
+                {"id":"format","header":"Format","question":"Which format?","isOther":true,
+                 "options":[{"label":"CSV","description":"Spreadsheet"},{"label":"JSON","description":"Nested"}]},
+                {"id":"scope","header":"Scope","question":"Which entries?","options":[{"label":"All"}]}
+            ]
+        }})
+    };
+    let respond = |id: &str, action: &str| {
+        Action::Respond(naive_core::Response {
+            run,
+            request: id.into(),
+            action: action.into(),
+        })
+    };
+    let mut skipped = ask(json!(8));
+    skipped["params"]["questions"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    let out = p.receive(skipped);
+    let [
+        Output::Event(AgentEvent::Turn {
+            change: Change::Requested(only),
+            ..
+        }),
+    ] = &out[..]
+    else {
+        panic!()
+    };
+    let out = p.command(respond(&only.id, "decline"));
+    assert!(
+        matches!(out.last(), Some(Output::Send(reply)) if reply == &json!({"id":8, "result":{"answers":{}}}))
+    );
+
+    for id in [json!(0), json!("0")] {
+        let out = p.receive(ask(id.clone()));
+        let [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Requested(first),
+                ..
+            }),
+        ] = &out[..]
+        else {
+            panic!()
+        };
+        assert_eq!(first.kind, "question");
+        assert_eq!(first.title, "Which format?");
+        assert_eq!(first.actions[1].detail.as_deref(), Some("Nested"));
+        assert!(p.command(respond(&first.id, "approve")).is_empty());
+        let out = p.command(respond(&first.id, "option-2"));
+        let [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Resolved(done),
+                ..
+            }),
+            Output::Event(AgentEvent::Turn {
+                change: Change::Requested(next),
+                ..
+            }),
+        ] = &out[..]
+        else {
+            panic!()
+        };
+        assert_eq!(done, &first.id);
+        assert_ne!(first.id, next.id);
+        assert_eq!(next.title, "Which entries?");
+        assert!(p.receive(ask(id.clone())).is_empty());
+        assert!(p.command(respond(&first.id, "option-1")).is_empty());
+        if id.is_string() {
+            let out = p.receive(
+                json!({"method":"serverRequest/resolved","params":{"threadId":"a","requestId":id}}),
+            );
+            assert!(
+                matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Resolved(key),..})] if key==&next.id)
+            );
+        } else {
+            let out = p.command(respond(&next.id, "option-1"));
+            let [
+                Output::Event(AgentEvent::Turn {
+                    change: Change::Resolved(_),
+                    ..
+                }),
+                Output::Send(reply),
+            ] = &out[..]
+            else {
+                panic!()
+            };
+            assert_eq!(
+                reply,
+                &json!({"id":id,"result":{"answers":{"format":{"answers":["JSON"]},"scope":{"answers":["All"]}}}})
+            );
+        }
+        assert!(p.command(respond(&next.id, "option-1")).is_empty());
+    }
+}
+
+#[test]
 fn an_edit_shows_its_diff_before_asking_and_after_restarting() {
     let (mut p, _) = starting();
     p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
@@ -372,6 +475,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
     describe(
         &mut p,
         json!({"model_reasoning_summary":"none",
+            "features":{"default_mode_request_user_input":false},
             "sandbox_workspace_write":{"network_access":true,"writable_roots":["/cache"]}}),
         json!({"id":2,"error":{"code":1,"message":"offline"}}),
     );
@@ -403,6 +507,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             ("permissions", "read-only"),
         ],
     );
+    assert!(start["params"]["config"]["features.default_mode_request_user_input"].is_null());
     assert_eq!(start["params"]["model"], "small");
     assert_eq!(start["params"]["sandbox"], "read-only");
     assert_eq!(start["params"]["approvalPolicy"], "on-request");
@@ -1055,6 +1160,10 @@ fn codex_injects_the_session_server_on_start_and_resume() {
         };
         assert_eq!(req["method"], method);
         assert_eq!(req["params"]["config"]["mcp_servers.naive"], server);
+        assert_eq!(
+            req["params"]["config"]["features.default_mode_request_user_input"],
+            true
+        );
         assert_eq!(req["params"]["developerInstructions"], "Session rules");
     }
 }

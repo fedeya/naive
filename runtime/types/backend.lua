@@ -48,6 +48,7 @@
 ---@class Naive.RequestAction
 ---@field id string
 ---@field label string
+---@field detail? string
 
 ---@class Naive.RequestSpec
 ---@field id string Unique for this run.

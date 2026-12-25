@@ -220,6 +220,7 @@ fn leader_ay_approves_only_requests_that_offer_it() {
             responding: false,
             actions: vec![naive_client::RequestAction {
                 id: action.into(),
+                detail: None,
                 label: action.into(),
             }],
         })

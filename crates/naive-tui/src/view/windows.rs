@@ -1048,10 +1048,12 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
             actions: vec![
                 RequestAction {
                     id: "inspect".into(),
+                    detail: None,
                     label: "Inspect".into(),
                 },
                 RequestAction {
                     id: "decline".into(),
+                    detail: None,
                     label: "Decline".into(),
                 },
             ],

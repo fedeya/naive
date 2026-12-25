@@ -346,6 +346,39 @@ local function pane(app, title)
   return match
 end
 
+local questions = naive.headless.new({ width = 96, height = 21 })
+questions:open("/work/chat")
+questions:submit("Add an export")
+questions:lua('naive.sessions.set_draft(1, "keep my draft")')
+local function question(id)
+  questions:notify("request", { session = 1, request = {
+    id = id, kind = "question", title = "Which export format should we use for the weekly activity report?",
+    actions = {
+      { id = "a", label = "CSV", detail = "For spreadsheets" },
+      { id = "b", label = "JSON", detail = "Nested data" },
+      { id = "c", label = "PDF", detail = "Ready to print" },
+      { id = "d", label = "Markdown", detail = "Easy to edit" },
+      { id = "decline", label = "Skip" },
+    },
+  } })
+end
+question("first")
+for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
+  questions:resize(size[1], size[2])
+  local text = questions:screen()
+  assert(text:find("report?", 1, true) and text:find("Markdown +Easy to edit") and text:find("Skip"), text)
+end
+local options = pane(questions, "Requests").bounds
+questions:click(options[1] + 5, options[2] + 3)
+assert(not pane(questions, "Requests") and questions:screen():find("keep my draft"))
+question("second")
+questions:resize(110, 24)
+questions:feed("<leader>r")
+questions:type("JSON")
+assert(questions:screen():find("Nested data") and not questions:screen():find("For spreadsheets"))
+questions:feed("<CR>")
+assert(not pane(questions, "Requests") and questions:screen():find("keep my draft"))
+
 local split = naive.headless.new({ width = 100, height = 24 })
 split:open("/work/chat")
 split:submit("Inspect")

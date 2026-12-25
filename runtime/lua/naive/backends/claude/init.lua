@@ -361,6 +361,10 @@ local function connect()
   ---@param input table
   local function questions(conversation, id, input)
     local turn = assert(conversation.turn)
+    local specs = require("naive.backends.questions")(input.questions, "question", id)
+    if not specs then
+      return reply(conversation, id, { behavior = "deny", message = "Unsupported question format." })
+    end
     ---@type table<string, string>
     local answers = {}
     ---@param index integer
@@ -371,26 +375,14 @@ local function connect()
         input.answers = answers
         return { behavior = "allow", updatedInput = input }
       end
-      ---@type Naive.RequestAction[], string[]
-      local actions, details = {}, {}
-      for i, option in ipairs(question.options) do
-        actions[i] = { id = "option-" .. i, label = option.label }
-        if str(option.description) then
-          details[#details + 1] = option.label .. " · " .. option.description
-        end
-      end
-      actions[#actions + 1] = { id = "decline", label = "Skip" }
-      offer(turn, id .. ":" .. index, { id = id, decide = function(action)
+      offer(turn, specs[index].id, { id = id, decide = function(action)
         local option = question.options[tonumber(action:match("^option%-(%d+)$"))]
         if not option then
           return { behavior = "deny", message = "The user skipped this question." }
         end
         answers[question.question] = option.label
         return ask(index + 1)
-      end }, {
-        id = id, kind = "question", title = question.question,
-        description = table.concat(details, "\n"), actions = actions,
-      })
+      end }, specs[index])
     end
     ask(1)
   end

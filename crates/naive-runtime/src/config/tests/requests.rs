@@ -98,6 +98,7 @@ fn pending_request(id: &str) -> Change {
         responding: false,
         actions: vec![naive_client::RequestAction {
             id: "inspect".into(),
+            detail: None,
             label: "Inspect".into(),
         }],
     })

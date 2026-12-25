@@ -152,6 +152,7 @@ pub struct Request {
 pub struct RequestAction {
     pub id: String,
     pub label: String,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

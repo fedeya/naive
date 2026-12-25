@@ -39,6 +39,7 @@
 ---@field error? Naive.RpcError
 
 ---@class Naive.CodexEvent
+---@field questions? {id: string, options: {label: string}[]}[]
 ---@field threadId? string
 ---@field turnId? string
 ---@field turn? Naive.CodexTurn
@@ -61,6 +62,7 @@
 
 ---@class Naive.CodexConfig
 ---@field developer? string
+---@field questions? boolean
 ---@field workspace? table
 ---@field summary? string
 
@@ -68,11 +70,19 @@
 ---@field run Naive.Run
 ---@field cancelled? boolean
 
+---@class Naive.CodexRequest
+---@field id Naive.RpcId
+---@field method string
+---@field params Naive.CodexEvent
+---@field specs? Naive.RequestSpec[]
+---@field index? integer
+---@field answers? table<string, {answers: string[]}>
+
 ---@class Naive.CodexTurnState: Naive.CodexOpening
 ---@field turn? string
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
----@field requests table<string, {id: Naive.RpcId, method: string, params: Naive.CodexEvent}>
+---@field requests table<string, Naive.CodexRequest>
 ---@field thoughts table<string, Naive.Thought>
 ---@field edits table<string, string> Titles of patches by item ID.
 
@@ -158,6 +168,16 @@ local function error_message(err, fallback)
   return type(err) == "table" and type(err.message) == "string" and err.message or fallback
 end
 
+---@param a Naive.CodexTurnState
+---@param request Naive.CodexRequest
+---@param index integer
+local function ask(a, request, index)
+  local spec = request.specs[index]
+  request.index = index
+  a.requests[spec.id] = request
+  a.run:request(spec)
+end
+
 ---@param rpc Naive.Rpc
 ---@return Naive.Handlers
 local function connect(rpc)
@@ -210,10 +230,12 @@ local function connect(rpc)
     end
     local run = a.run
     if method == "serverRequest/resolved" then
-      local key = worker.json.encode(p.requestId)
-      if a.requests[key] then
-        a.requests[key] = nil
-        run:resolved(key)
+      for key, request in pairs(a.requests) do
+        if request.id == p.requestId then
+          a.requests[key] = nil
+          run:resolved(key)
+          break
+        end
       end
       return
     end
@@ -231,6 +253,17 @@ local function connect(rpc)
       end
     end
     if id ~= nil then
+      if method == "item/tool/requestUserInput" then
+        local specs = require("naive.backends.questions")(p.questions, "id", worker.json.encode(id))
+        if not specs then
+          unsupported()
+          return run:notice("Codex needs a question with selectable options")
+        end
+        for _, pending in pairs(a.requests) do
+          if pending.id == id then return end
+        end
+        return ask(a, { id = id, method = method, params = p, specs = specs, answers = {} }, 1)
+      end
       local label = description(method, p, type(p.itemId) == "string" and a.edits[p.itemId] or nil)
       if not label then
         unsupported()
@@ -338,6 +371,16 @@ local function connect(rpc)
     local a = active[threads[run.session]]
     local request = a and a.run == run and a.requests[key]
     if not request then return end
+    if request.specs then
+      local index = request.index
+      local question = request.params.questions[index]
+      local option = question.options[tonumber(action:match("^option%-(%d+)$"))]
+      if option then request.answers[question.id] = { answers = { option.label } } end
+      a.requests[key] = nil
+      run:resolved(key)
+      if request.specs[index + 1] then return ask(a, request, index + 1) end
+      return rpc:reply(request.id, { answers = request.answers })
+    end
     local result = decision(request, action)
     if not result then return end
     a.requests[key] = nil
@@ -385,10 +428,13 @@ local function connect(rpc)
     threads[session] = nil
     local params = options.thread(chosen)
     params.cwd = cwd
+    -- Expose questions in default mode unless explicitly disabled in Codex.
+    params.config = {}
+    if config.questions ~= false then params.config["features.default_mode_request_user_input"] = true end
     if integration then
       -- A single app-server serves multiple threads. Scope the override to
       -- this start/resume and leave the user's other MCP servers intact.
-      if integration.server then params.config = { ["mcp_servers.naive"] = integration.server } end
+      if integration.server then params.config["mcp_servers.naive"] = integration.server end
       if integration.instructions then
         params.developerInstructions = (config.developer and config.developer .. "\n\n" or "")
           .. integration.instructions
