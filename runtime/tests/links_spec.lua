@@ -67,8 +67,10 @@ t.it("leaves the picker closed without a session or supported links", function(a
   t.eq(nil, app:dialog())
 end)
 
-t.it("uses open for file links, paths and web links in the same reply", function(app)
+t.it("uses open for file links, paths and web links without an editor", function(app)
   app:open("/work/project")
+  local editor = require("naive.editor")
+  editor.open = function() return false end
   naive.sessions.turns = function()
     local text = table.concat({
       "[report](file:///tmp/A%20%26%20B.pdf)",
@@ -83,12 +85,15 @@ t.it("uses open for file links, paths and web links in the same reply", function
   local opened
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    if argv[1] == "sh" then return { code = 0, stdout = "text\n" } end
     opened = argv
     return { code = 0 }
   end
+  -- Each cited line is its own destination.
   local expected = {
-    "/tmp/A & B.pdf", "/work/project/src/main.rs", "/tmp/Meeting notes (draft).md",
-    "/work/project/README.md", "/tmp/output.png", "https://example.org/a_(b)#L3", "/work/project/-a",
+    "/tmp/A & B.pdf", "/work/project/src/main.rs", "/work/project/src/main.rs",
+    "/tmp/Meeting notes (draft).md", "/work/project/README.md", "/work/project/README.md",
+    "/tmp/output.png", "https://example.org/a_(b)#L3", "/work/project/-a",
   }
   for row, path in ipairs(expected) do
     app:feed(" u")

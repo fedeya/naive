@@ -222,8 +222,13 @@ assert(screen:find("First reply") and screen:find("Next draft"), screen)
 local links = naive.headless.new({ width = 80, height = 20 })
 links:open("/work/links")
 links:lua([[
+  require("naive.editor").open = function(path, position)
+    opened = path .. ":" .. position.line
+    return true
+  end
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    if argv[1] == "sh" then return { code = 0, stdout = "text\n" } end
     assert(argv[1] == "open" and #argv == 2)
     opened = argv[2]
     return { code = 0 }
@@ -243,9 +248,9 @@ local function click_glyph(symbol, expected, offset)
   end
   error(links:screen())
 end
-click_glyph("G", '"/work/links/docs/start.md"')
+click_glyph("G", '"/work/links/docs/start.md:4"')
 click_glyph("G", "nil", -1)
-click_glyph("F", '"/work/links/src/File.rs"')
+click_glyph("F", '"/work/links/src/File.rs:3"')
 click_glyph("Z", '"' .. url .. '"')
 click_glyph("Z", "nil", 1)
 click_glyph("W", '"https://example.org/Q"')
