@@ -82,6 +82,12 @@
 ---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: "draft"|"conversation"})
 ---@field hint fun(action: Naive.Mapping): string?
 
+---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
+---@class Naive.RuntimePath
+---@field add fun(path: string) Append an existing directory. Accepts an absolute path or one starting with `~/`. Backends only see directories added while init.lua runs.
+---@field list fun(): string[] Directories in search order. Bundled modules come after them and have no directory.
+---@field find fun(pattern: string): string[] Existing paths that match in every directory, in search order. `*` matches within one name, as in `doc/*.md`.
+
 ---@class Naive.Project
 ---@field name string
 ---@field path string
@@ -543,6 +549,7 @@
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
+---@field runtimepath Naive.RuntimePath
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
 ---@field resources Naive.Resources

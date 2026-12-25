@@ -486,7 +486,12 @@ pub struct InMemory(Protocol);
 impl InMemory {
     pub fn new(lua: Lua, name: String, module: String) -> Result<Self> {
         let path = lua.globals().get::<Table>("package")?.get("path")?;
-        let provider = Provider { name, module, path };
+        let provider = Provider {
+            name,
+            module,
+            path,
+            dirs: crate::runtimepath::dirs(&lua),
+        };
         let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
         if backend.command.is_some() || !backend.ready() || !backend.drain().is_empty() {
             return Err(mlua::Error::runtime(
