@@ -47,12 +47,15 @@ impl Input {
             .set_macos_option_as_alt(key::OptionAsAlt::True);
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
+                // Crossterm decodes a legacy Ctrl-backslash (0x1c) as Ctrl-4.
                 if let Some(prefix) = self.prefix.take() {
                     if k.code == KeyCode::Char('n') && k.modifiers == Mods::CONTROL {
                         return Ok(Action::Hide);
                     }
                     self.encode_key(&prefix, &mut bytes)?;
-                } else if k.code == KeyCode::Char('\\') && k.modifiers == Mods::CONTROL {
+                } else if matches!(k.code, KeyCode::Char('\\' | '4'))
+                    && k.modifiers == Mods::CONTROL
+                {
                     self.prefix = Some(*k);
                     return Ok(Action::Ignore);
                 }
@@ -273,10 +276,11 @@ mod tests {
                 Action::Write(vec![ch as u8 & 31])
             );
         }
-        let prefix = KeyCode::Char('\\');
-        assert_eq!(press(prefix, Mods::CONTROL), Action::Ignore);
-        assert_eq!(press(KeyCode::Char('n'), Mods::CONTROL), Action::Hide);
-        assert_eq!(press(prefix, Mods::CONTROL), Action::Ignore);
+        for ch in ['4', '\\'] {
+            assert_eq!(press(KeyCode::Char(ch), Mods::CONTROL), Action::Ignore);
+            assert_eq!(press(KeyCode::Char('n'), Mods::CONTROL), Action::Hide);
+        }
+        assert_eq!(press(KeyCode::Char('4'), Mods::CONTROL), Action::Ignore);
         assert_eq!(
             press(KeyCode::Char('5'), Mods::CONTROL),
             Action::Write(vec![28, 29])
