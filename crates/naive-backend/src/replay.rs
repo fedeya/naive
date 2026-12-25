@@ -516,6 +516,8 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             run,
             change: Change::Finished(Outcome::Completed),
         });
+        // Later turns work somewhere else, in the same open thread.
+        ws.relocate(session, "/trees/one".into());
         request
     };
     let start = send(
@@ -547,6 +549,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
         json!({"type":"workspaceWrite","networkAccess":true,"writableRoots":["/cache"],
             "excludeSlashTmp":false,"excludeTmpdirEnvVar":false})
     );
+    assert_eq!(turn["params"]["cwd"], "/trees/one");
     let turn = send(&mut p, &[("permissions", "full")]);
     assert_eq!(turn["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
     assert_eq!(turn["params"]["approvalPolicy"], "never");

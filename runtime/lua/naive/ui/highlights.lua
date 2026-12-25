@@ -18,7 +18,8 @@ return function(c, light)
   groups["question.choice"] = { fg = "text", bg = blend(c.accent, c.base, light and 0.2 or 0.24), bold = true }
   groups["question.shortcut"] = { fg = "muted", bg = groups["question.choice"].bg }
   groups["question.hint"] = { fg = "muted" }
-  groups["text.selected"] = { bg = blend(c.text, c.base, light and 0.22 or 0.31) }
+  -- Text is selected on any background. The composer is the closest one.
+  groups["text.selected"] = { bg = light and blend(c.text, c.surface, 0.3) or blend(c.text, c.base, 0.31) }
   groups.code = { bg = blend(c.surface, c.base, 0.7) }
   groups["review.heading"] = { bg = blend(c.accent, c.panel, light and 0.1 or 0.12) }
   groups["review.code"] = { bg = blend(c.text, c.panel, 0.06) }

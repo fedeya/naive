@@ -2,7 +2,7 @@
 use super::{Output, Protocol};
 use crate::{Provider, process};
 use naive_core::{
-    Action, ConversationRef, ItemStatus, Outcome, Record, Response, Status, Workspace,
+    Action, AgentEvent, ConversationRef, ItemStatus, Outcome, Record, Response, Status, Workspace,
 };
 use serde_json::{Value, json};
 
@@ -95,8 +95,15 @@ fn apply(ws: &mut Workspace, output: Vec<Output>) -> Vec<Value> {
     let mut messages = vec![];
     for item in output {
         match item {
+            Output::Event(AgentEvent::Directory { path, .. }) => {
+                messages.push(json!({"directory": path}));
+            }
             Output::Event(event) => assert!(ws.apply(event)),
             Output::Process(process::Request::Send(_, message)) => messages.push(message),
+            // Every turn ends by asking where the session is.
+            Output::Process(process::Request::Start(_, spec)) => {
+                assert_eq!(spec.argv[..3], ["opencode", "api", "GET"]);
+            }
             Output::Process(
                 process::Request::Close(_)
                 | process::Request::CloseAfter(..)
@@ -479,6 +486,114 @@ fn load_in_original_directory_and_resume_without_replaying_twice() {
             .unwrap(),
     );
     assert_eq!(ws.get(id).unwrap().draft, "three");
+}
+
+#[test]
+fn resume_follows_a_session_that_opencode_moved_to_another_project() {
+    for moves_again in [false, true] {
+        let mut p = Agent::new();
+        let (mut ws, id) = saved_session();
+        let output = p.command(ws.load_history(id).unwrap()).unwrap();
+        let request = page_request(&output, "order=desc&limit=3");
+        let loaded = page(&mut p.protocol, request, json!([]), Value::Null);
+        apply(&mut ws, loaded);
+        ws.set_draft(id, "continue".into());
+        let submission = ws.submit(id).unwrap();
+        let resume = p.begin(Action::Submit(submission), true, &mut ws);
+        assert_eq!(resume["params"]["cwd"], "/other");
+
+        // Recorded from OpenCode 2.6.7 after `POST /api/session/s/move`.
+        let rejection = |request: &Value, directory: &str| {
+            let cwd = &request["params"]["cwd"];
+            json!({"id":request["id"],"error":{"code":-32602,
+                "message":format!("Invalid params: session s does not belong to cwd: {}", cwd.as_str().unwrap()),
+                "data":{"sessionId":"s","cwd":cwd,"directory":directory}}})
+        };
+        let retry = send(&mut ws, p.receive(rejection(&resume, "/moved")).unwrap());
+        assert_eq!(retry["method"], "session/resume");
+        assert_eq!(
+            retry["params"],
+            json!({"cwd":"/moved","sessionId":"s","mcpServers":[]})
+        );
+
+        if moves_again {
+            let output = p.receive(rejection(&retry, "/again")).unwrap();
+            assert!(apply(&mut ws, output).is_empty());
+            let session = ws.get(id).unwrap();
+            assert!(matches!(
+                session.latest().unwrap().status,
+                Status::Finished(Outcome::Failed(_))
+            ));
+            assert_eq!(session.draft, "continue");
+        } else {
+            let output = p.receive(json!({"id":retry["id"],"result":{}})).unwrap();
+            let sent = apply(&mut ws, output);
+            assert_eq!(sent[0], json!({"directory":"/moved"}));
+            assert_eq!(sent[1]["method"], "session/prompt");
+            assert_eq!(sent[1]["params"]["sessionId"], "s");
+        }
+    }
+}
+
+#[test]
+fn a_finished_turn_reports_where_opencode_works_now() {
+    for (location, expected) in [
+        (
+            json!({"data":{"location":{"directory":"/project-wt"}}}),
+            Some("/project-wt"),
+        ),
+        (json!({"data":{"location":{"directory":"/project"}}}), None),
+        (json!({"error":"unknown request"}), None),
+    ] {
+        let mut p = Agent::new();
+        let mut ws = Workspace::default();
+        let id = ws.open("/project".into());
+        ws.set_draft(id, "work".into());
+        let submission = ws.submit(id).unwrap();
+        let run = submission.run;
+        let new = p.begin(Action::Submit(submission), true, &mut ws);
+        let prompt = send(
+            &mut ws,
+            p.receive(json!({"id":new["id"],"result":{"sessionId":"s"}}))
+                .unwrap(),
+        );
+        let end = p
+            .receive(json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}))
+            .unwrap();
+        let (process, spec) = end
+            .iter()
+            .find_map(|output| match output {
+                Output::Process(process::Request::Start(id, spec)) => Some((*id, spec)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            spec.argv,
+            ["opencode", "api", "GET", "/api/session/s", "--standalone"]
+        );
+        p.protocol
+            .process(process, process::Event::Message(location))
+            .unwrap();
+        let output = p
+            .protocol
+            .process(process, process::Event::Exited(Default::default()))
+            .unwrap();
+        let expected: Vec<_> = expected
+            .map(|path| AgentEvent::Directory {
+                run,
+                path: path.into(),
+            })
+            .into_iter()
+            .collect();
+        let events: Vec<_> = output
+            .into_iter()
+            .map(|output| match output {
+                Output::Event(event) => event,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(events, expected);
+    }
 }
 
 #[test]

@@ -82,6 +82,7 @@
 ---@field requested fun(self: Naive.Run, id: string, description: string) Legacy decline-only adapter.
 ---@field resolved fun(self: Naive.Run, id: string)
 ---@field finish fun(self: Naive.Run, status: Naive.Outcome, reason?: string)
+---@field directory fun(self: Naive.Run, path: string) Report the absolute directory where the agent works now, even after finish.
 ---@field background fun(self: Naive.Run, count: integer) Report work that outlives the turn, even after finish.
 ---@field context fun(self: Naive.Run, used: integer, limit: integer) Report the tokens in the conversation and in the model's window.
 

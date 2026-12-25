@@ -1,6 +1,6 @@
 # Terminal engine evaluation
 
-Naive now uses [libghostty-vt for embedded terminals](../../docs/terminal.md#how-the-terminal-works-today). The vt100 measurements below describe the pre-migration implementation. This isolated Cargo project also tests image handling, which remains disabled in Naive. The probe never writes graphics commands to the user's terminal.
+Naive now uses [libghostty-vt for embedded terminals](../../docs/terminal.md#how-the-terminal-works-today). The vt100 measurements below describe the pre-migration implementation. This isolated Cargo project also tests image handling, which informed [images in embedded terminals](../../docs/terminal.md#show-images-in-a-terminal). The probe never writes graphics commands to the user's terminal.
 
 ## Reproduce
 
@@ -51,5 +51,5 @@ The [Ghostty probe](src/main.rs) exercised more of the API we need. The existing
 
 1. Implemented in the TUI. Naive keeps the PTY transport, bounded queues, lifecycle and Lua actions. The UI thread uses Ghostty for text, styles, cursor, scrollback, [key and mouse encoders](https://lib.ghostty.org/vt/guide-input.html) and application replies.
 2. Test hidden terminals, resize, focus changes, paste, continuous build output and Neovim with a real user config. Compare CPU, frame latency and memory with the current implementation on macOS and Linux. This probe makes no performance claim.
-3. Measure the outer cell geometry, propagate pixel dimensions to both the PTY and the emulator, and probe the actual outer connection. Keep graphics disabled when the renderer cannot deliver them. Accept direct transfers first. Allocate outer IDs per terminal and image, clip placements and remove only owned images on hide or exit. Never relay arbitrary control sequences.
-4. Exercise a real outer terminal with a native image and an embedded image simultaneously. Switch, resize, scroll and delete one image. Verify the other survives and that no stale pixels cover the status line. Only then enable graphics by default.
+3. Implemented in the TUI with inline, temporary-file and shared-memory transfers. The attaching client reports the outer cell geometry from its environment and window size, without probing the connection. Pixel dimensions reach both the PTY and the emulator, graphics stay disabled when no attached terminal draws them, each outer terminal allocates its own IDs, and placements are clipped to the pane and removed on hide or exit. No control sequence is relayed.
+4. Exercise a real outer terminal with a native image and an embedded image simultaneously. Switch, resize, scroll and delete one image. Verify the other survives and that no stale pixels cover the status line. Tests cover this with a headless emulator as the outer terminal. A Ghostty 1.4.0 window on macOS showed the images of a program in a tab and in a split and removed them on a session switch. An image of the transcript next to one of a program is still unchecked in a desktop window.
