@@ -1425,7 +1425,8 @@ fn a_recognized_prompt_folds_in_every_view_until_its_delivery_fails() {
         screen.keys("G");
         screen.keys("za");
         let open = text(&mut screen);
-        assert!(open.contains("open release") && open.contains("line two"));
+        assert!(open.contains("open release"), "{open}");
+        assert!(open.contains(" │ line one") && open.contains(" ╰ line two"));
         let block = |screen: &Screen| {
             let panel = screen.app.panel();
             screen.app.panels.window(panel).unwrap().block.unwrap()

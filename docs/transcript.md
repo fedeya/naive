@@ -188,7 +188,7 @@ end)
 naive.transcript.formats.build = "markdown"
 ```
 
-Only `title` is required. `status` defaults to `completed` and `text`, the body, to the whole prompt. The item uses the [renderer](#rendering-tools), [body](#tool-bodies) and [format](#text-formats) of its kind in every view. The agent still receives the original text, and yanking the prompt copies it. Since the text is all that the agent's history keeps, recognize a prompt by its wording. If several functions accept the same prompt, the first kind in alphabetical order wins. A prompt that could not be delivered is shown in full.
+Only `title` is required. `status` defaults to `completed` and `text`, the body, to the whole prompt. An open body has a guide on its left, which separates it from the reply. The item uses the [renderer](#rendering-tools), [body](#tool-bodies) and [format](#text-formats) of its kind in every view. The agent still receives the original text, and yanking the prompt copies it. Since the text is all that the agent's history keeps, recognize a prompt by its wording. If several functions accept the same prompt, the first kind in alphabetical order wins. A prompt that could not be delivered is shown in full.
 
 Call `naive.transcript.prompt_item(text)` to get the same item elsewhere, such as in a preview. The bundled [reports](../runtime/lua/naive/reports.lua) use this for the results of [delegated tasks](agent-tools.md#delegate-tasks). To see those prompts as they were sent, set `naive.transcript.prompts.report = nil`.
 

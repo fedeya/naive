@@ -105,8 +105,15 @@ fn body(at: Anchor, lines: Vec<TextRow>) -> impl Iterator<Item = Row> {
     })
 }
 
-fn output(at: Anchor, format: ToolBody, text: &str, width: usize, preview: bool) -> Vec<Row> {
-    let framed = width >= 10 && !matches!(format, ToolBody::Text(_));
+fn output(
+    at: Anchor,
+    format: ToolBody,
+    text: &str,
+    width: usize,
+    preview: bool,
+    guide: bool,
+) -> Vec<Row> {
+    let framed = width >= 10 && (guide || !matches!(format, ToolBody::Text(_)));
     let width = if framed { width - 3 } else { width };
     let image = matches!(format, ToolBody::Image(_));
     let lines = format.rows(if image && preview { "" } else { text }, width);
@@ -433,7 +440,7 @@ fn append_tool(
     if item.info.status == ItemStatus::Completed {
         let formatter = ui.transcript_body(item, mode, width);
         if matches!(formatter, ToolBody::Image(_)) {
-            rows.extend(output(anchor, formatter, &item.text, width, true));
+            rows.extend(output(anchor, formatter, &item.text, width, true, false));
         }
     } else if format == TextFormat::Diff && item.info.status == ItemStatus::Running {
         if item.text.is_empty() {
@@ -477,7 +484,7 @@ fn append_tool(
         }
         let formatter = ui.transcript_body(item, mode, width);
         if !matches!(formatter, ToolBody::Text(TextFormat::Plain)) {
-            for mut row in output(anchor, formatter, tail, width, true) {
+            for mut row in output(anchor, formatter, tail, width, true, false) {
                 row.anchor.offset += start;
                 rows.push(row);
             }
@@ -602,7 +609,10 @@ impl Layout {
                 let value = item.text.strip_suffix('\n').unwrap_or(&item.text);
                 let text = if value.is_empty() { "No output" } else { value };
                 let format = ui.transcript_body(item, ToolMode::Expanded, width);
-                cached.rows = output(header, format, text, width, false);
+                // The reply below a prompt can use the same format, so mark
+                // where the body of the prompt ends.
+                let guide = matches!(row.part, Part::Card(_));
+                cached.rows = output(header, format, text, width, false, guide);
                 for body in &mut cached.rows {
                     body.anchor.offset += row.anchor.offset;
                 }
