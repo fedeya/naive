@@ -54,6 +54,53 @@ A file with the name of a bundled module takes its place. For example, `~/.confi
 
 Naive loads many of its modules before `init.lua`. A directory added there can no longer replace those, and `naive doctor` says so. Put the replacement beside `init.lua` instead. If a replacement prevents Naive from starting, run `naive --clean`.
 
+## Files and directories
+
+A plugin chooses its own format. Naive gives it a private directory and the operations to use it. This example adds a line to a task list that survives restarts.
+
+```lua
+local function add(title)
+  local file = naive.fs.join(naive.paths.data("board"), "tasks.json")
+  local lock <close> = assert(naive.fs.lock(file .. ".lock"))
+  local text, reason, code = naive.fs.read(file)
+  if not text and code ~= "not_found" then error(reason) end
+  local tasks = text and assert(naive.json.decode(text)) or {}
+  tasks[#tasks + 1] = { title = title }
+  assert(naive.fs.write(file, naive.json.encode(tasks)))
+end
+```
+
+| Function | Directory | Use it for |
+|---|---|---|
+| `naive.paths.data("board")` | `~/.local/share/naive/plugins/board` | Files to keep |
+| `naive.paths.state("board")` | `~/.local/state/naive/board` | Logs and other files that are safe to lose |
+| `naive.paths.cache("board")` | `~/.cache/naive/board` | Files that the plugin can create again |
+| `naive.paths.config()` | `~/.config/naive` | The default location of `init.lua`, even with `--config` |
+
+With a name, the first three create the directory for your user only. Without one, they return Naive's own directory and create nothing. They follow the `XDG_*_HOME` variables. If `NAIVE_DATA_DIR` is an absolute path, data, state and cache stay inside it, so a test never touches your files.
+
+[`naive.fs`](../crates/naive-backend/src/fs.rs) runs at once, without suspending. You can use it in `init.lua`, in [agent tools](agent-tools.md#register-a-tool) and in actions. Keep it out of rendering, and run a program for large trees or slow network drives. Changes to files stay even if the callback fails later.
+
+| Function | Behavior |
+|---|---|
+| `read(path)` | Returns all the bytes of a regular file. |
+| `write(path, data, opts)` | Replaces the file in one step, so a reader never sees half of it. Keeps its symlink and permissions. `append = true` adds to the end. `exclusive = true` fails with `exists` if there is a file. `mode = "600"` sets permissions. |
+| `list(path)` | Returns `{ name, type }` for each direct entry, sorted by name. |
+| `stat(path, opts)` | Returns `type`, `size`, `mode` and `mtime`. `follow = false` describes a symlink itself. |
+| `mkdir(path, opts)` | Creates a directory and its parents. An existing one is fine. |
+| `tempdir(parent, prefix)` | Creates a private directory with a unique name and returns it. Remove it when you finish. |
+| `remove(path, opts)` | Removes a file, a symlink or an empty directory. `recursive = true` removes everything below. Never follows a symlink. |
+| `rename(from, to)`, `copy(from, to)` | `rename` replaces a file at the destination. `copy` takes one regular file. |
+| `symlink(target, path)`, `readlink(path)`, `realpath(path)`, `chmod(path, mode)` | As in the shell. |
+| `lock(path)` | Takes a lock that other workspaces respect if they call it too. Fails at once with `locked`. Call `lock:release()` or use a `<close>` variable. The system releases it if Naive stops. Leave the lock file in place. |
+| `join`, `normalize`, `dirname`, `basename`, `extension`, `relative` | Handle paths as text. `normalize(path, base)` expands `~` and resolves a relative path. |
+| `root(path, markers)` | Finds the nearest directory that contains a marker such as `.git`. |
+
+- **Paths are absolute.** The workspace runs in the background, so a relative path fails with `invalid`. Use `naive.fs.normalize(path, session.cwd)`.
+- **Failures are values.** They return nil, a message and a code. Codes are `not_found`, `exists`, `denied`, `not_empty`, `not_directory`, `is_directory`, `other_device`, `locked`, `invalid` and `other`. Wrong argument types raise an error.
+- **More than one workspace can run.** Without a lock, two of them can read the same file and the last write wins. For queries or many writers, use a database through `naive.system`.
+- **Plugins are trusted code.** These functions have the same access as your user.
+
 ## Key preview
 
 Pause after a partial normal-mode mapping or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
