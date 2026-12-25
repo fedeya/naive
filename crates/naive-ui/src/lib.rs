@@ -44,6 +44,14 @@ pub enum TranscriptBlock {
     },
 }
 
+/// A folded tool can preview the latest result while its turn is active.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolMode {
+    Folded,
+    LivePreview,
+    Expanded,
+}
+
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
     fn theme(&self) -> std::rc::Rc<Theme>;
@@ -97,7 +105,7 @@ pub trait Workspace {
     fn transcript_summary(
         &self,
         item: &naive_client::Item,
-        expanded: bool,
+        mode: ToolMode,
         width: u16,
     ) -> Option<Vec<Span>>;
 
@@ -108,7 +116,7 @@ pub trait Workspace {
     fn transcript_actions(&self, kind: &str, text: &str) -> Vec<TextAction>;
 
     /// Select a formatter without sending the output to Lua.
-    fn transcript_body(&self, item: &naive_client::Item, expanded: bool, width: usize) -> ToolBody;
+    fn transcript_body(&self, item: &naive_client::Item, mode: ToolMode, width: usize) -> ToolBody;
 }
 
 /// Painted in order, so a frame comes before the views inside it.
