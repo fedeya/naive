@@ -30,6 +30,24 @@ for x, y, symbol, fg, bg in cells do
 end
 assert(count == 64 * 16 and styled)
 
+-- Live changes repaint existing rows and stay local to this client.
+do
+  local function has_background(app, color)
+    for _, _, _, _, bg in app:cells() do
+      if bg == color then return true end
+    end
+    return false
+  end
+  a:feed("<Esc>:colorscheme paper<CR>")
+  assert(has_background(a, "#ffffff") and not has_background(b, "#ffffff"))
+  a:lua([[naive.colorscheme("naive", { overrides = { ["sidebar.current"] = { bg = "#123456" } } })]])
+  assert(has_background(a, "#123456"))
+  a:feed(":colorscheme<CR>paper<C-c>")
+  assert(has_background(a, "#123456"))
+  a:feed(":colorscheme naive<CR>")
+  assert(not has_background(a, "#123456"))
+end
+
 -- Actions run inside the chosen UI state and go through normal dispatch.
 assert(a:lua("probe = 12; print('hi'); return naive.projects.current()") == 'hi\n"/work/project"')
 assert(a:lua("=probe") == "12" and b:lua("=probe") == "nil")

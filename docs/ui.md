@@ -433,7 +433,7 @@ end
 `render(ctx)` runs for every frame and can read `naive.sessions.list` and `turns`. It receives the screen `width` and `height`, the field's `text` and the current `mode`. Return a `view` and set `width` and `height` in cells or fractions of the screen, for example `width = 0.8, height = 12`. The dialog is centered by default and supports the same [anchors and offsets](#passive-floats) as passive floats. Build the view from `ui.row`, `ui.column` and these nodes.
 
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
-- `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to `"selected"`, `"code"`, `"added"` or `"removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.
+- `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.
 - `ui.markdown(text, width)` and `ui.diff(text, width)` return styled lines for `ui.text`, already wrapped to that width.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
@@ -725,17 +725,61 @@ A keybinding or picker callback can read the last displayed snapshot with `naive
 
 ### Colors and message layout
 
-Edit `init.lua` and restart Naive to change the appearance. The host resolves the [Lua theme](../runtime/lua/naive/ui/theme.lua) once at startup. A color or background is a `#RRGGBB` string. A style refers to a named color and can add bold or italic text. Tool summaries, list rows, input footers and code tokens share these names.
+Run `:colorscheme` to preview a scheme as you move with the arrow keys or filter by name. Enter accepts it and Ctrl-c restores your previous colors, including overrides. Choose directly with `:colorscheme paper`. The bundled dark schemes are `naive` (default), `tokyonight`, `catppuccin` and `rose-pine`. The light schemes are `dawn` and `paper`. The named palettes are Naive adaptations.
+
+A live choice lasts for the workspace. To set your startup scheme, put this in `init.lua`:
+
+```lua
+naive.colorscheme("tokyonight", {
+  overrides = {
+    ["sidebar.selected"] = { bg = "#283457" },
+    ["syntax.keyword"] = { italic = false, bold = true },
+    composer = { bg = "#181825" },
+  },
+})
+```
+
+Call `naive.colorscheme()` to read the current name. Switching schemes starts fresh, including the optional overrides. An invalid color, unknown link or link cycle leaves the current colors in place. The embedded terminal still honors the colors requested by its programs.
+
+#### Write a scheme
+
+Save a module such as `lua/colors/lagoon.lua` next to `init.lua`. Choose it with `naive.colorscheme("lagoon")` or `:colorscheme lagoon`. The picker lists bundled schemes and the current custom scheme. Use a unique name with letters, digits, underscores or hyphens.
+
+```lua
+local accent = "#79e3db"
+return {
+  background = "dark",
+  colors = { accent = accent, base = "#102025", sea = "#58acbd" },
+  highlights = {
+    ["syntax.keyword"] = { fg = "sea", bold = true },
+    ["tabs.active"] = { link = "syntax.keyword", underline = true },
+    code = { bg = naive.ui.color.darken(accent, 0.84) },
+  },
+}
+```
+
+Missing palette entries inherit from the dark or light base. See [bundled palettes](../runtime/lua/naive/ui/schemes.lua) and [default groups](../runtime/lua/naive/ui/highlights.lua). Colors are `#RRGGBB` strings. Use `ui.color.blend(fg, bg, amount)` with a foreground fraction from 0 to 1, or `ui.color.lighten(hex, amount)` and `ui.color.darken(hex, amount)`.
+
+#### Style a plugin
 
 ```lua
 local ui = naive.ui
-ui.theme.colors.aqua = "#79e3db"
-ui.theme.styles["syntax.keyword"] = { color = "aqua", bold = true }
-ui.theme.backgrounds.code = "#162629"
-ui.theme.backgrounds.composer = "#243537"
+ui.highlight.defaults {
+  ["marks.title"] = { link = "accent", bold = true },
+}
+local title = ui.span("Bookmarks", "marks.title")
+local paint = ui.highlight.get("marks.title")
+```
 
+Naive applies built-in groups, plugin defaults, scheme highlights and user overrides in order. Each layer can change individual fields. A new `link` replaces the previous definition and inherits the target group's final fields. Use `fg` and `bg` for palette names or hex values, and booleans for `bold`, `italic`, `underline`, `reverse` and `strikethrough`. A span can also request bold or italic directly. Line and panel backgrounds read only the group's `bg`. `ui.highlight.get(name)` returns a copy of the resolved fields or nil.
+
+**Migration.** Replace assignments to `ui.theme.colors`, `ui.theme.styles` and `ui.theme.backgrounds` with `naive.colorscheme(name, { overrides = ... })`. Use `{ fg = ... }` for text and `{ bg = ... }` for surfaces. Diff backgrounds are now `diff.added` and `diff.removed`.
+
+#### Message layout
+
+```lua
 local prompt = naive.transcript.blocks.prompt
-prompt.prefix = ui.span("You  ", "aqua", true)
+prompt.prefix = naive.ui.span("You  ", "accent", true)
 prompt.top, prompt.bottom = 0, 0
 naive.transcript.blocks.message.before = 1
 ```
@@ -1107,7 +1151,7 @@ Each snapshot has a stable, one-based `id`, `active`, `project` (short name), `r
 
 - Each `ui.list` needs a unique string `key`, an array of `items`, a `render(item, state)` function, and an `on_activate(item)` function. Item IDs must be unique integers or nonempty strings within the list. Different lists can contain the same items. Removing a list retires its panel ID.
 - Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
-- The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. The styles are `text`, `muted`, `accent`, `info`, and `warning`. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
+- The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
 - Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `G` goes to the last item. Enter and a left click invoke the same callback. Global `[s` and `]s` cycle through open sessions in sidebar order.
 - Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.
 

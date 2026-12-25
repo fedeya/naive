@@ -34,8 +34,8 @@ impl Hunk {
     }
 }
 
-const ADDED: TextStyle = TextStyle::tone("accent");
-const REMOVED: TextStyle = TextStyle::tone("removed");
+const ADDED: TextStyle = TextStyle::tone("diff.added");
+const REMOVED: TextStyle = TextStyle::tone("diff.removed");
 const FILE: TextStyle = TextStyle {
     tone: "info",
     bold: true,
@@ -79,8 +79,8 @@ pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
         let header = ["+++ ", "--- ", "diff ", "index "];
         let (style, background) = match sign {
             _ if hunk.is_none() && header.iter().any(|h| line.starts_with(h)) => (MUTED, None),
-            '+' => (ADDED, Some("added")),
-            '-' => (REMOVED, Some("removed")),
+            '+' => (ADDED, Some("diff.added")),
+            '-' => (REMOVED, Some("diff.removed")),
             ' ' => (TextStyle::default(), None),
             _ if hunk.is_none() => (FILE, None),
             '\\' => (MUTED, None),
@@ -167,7 +167,10 @@ mod tests {
         let diff = "/app/a.rs\n@@ -1 +1 @@\n-let x = 1;\n+let x = 2;\n--- a/b.py\n+++ b/b.py\n@@ -0,0 +1 @@\n+def run():\n/app/c.unknown\n@@ -0,0 +1 @@\n+def run():";
         let rows = TextFormat::Diff.rows(diff, 30);
         ordered(&rows);
-        for (row, sign, tone) in [(&rows[2], "-", "removed"), (&rows[3], "+", "accent")] {
+        for (row, sign, tone) in [
+            (&rows[2], "-", "diff.removed"),
+            (&rows[3], "+", "diff.added"),
+        ] {
             let spans: Vec<_> = row.spans().map(|(s, style)| (s, style.tone)).collect();
             assert_eq!(
                 &spans[..3],
@@ -209,9 +212,12 @@ mod tests {
             ]
         );
         let backgrounds: Vec<_> = rows.iter().filter_map(|r| r.background).collect();
-        assert_eq!(backgrounds, ["removed", "added", "added"]);
+        assert_eq!(backgrounds, ["diff.removed", "diff.added", "diff.added"]);
         let signs: Vec<_> = rows[5].spans().map(|(t, s)| (t, s.tone)).collect();
-        assert_eq!(signs, [("10 ", "muted"), ("-", "removed"), ("-- old", "")]);
+        assert_eq!(
+            signs,
+            [("10 ", "muted"), ("-", "diff.removed"), ("-- old", "")]
+        );
     }
 
     #[test]
@@ -220,7 +226,7 @@ mod tests {
         ordered(&rows);
         let wrapped = ["1 +01234567890123456", "  78901"];
         assert_eq!(texts(&rows)[2..], wrapped);
-        assert_eq!(rows[3].background, Some("added"));
+        assert_eq!(rows[3].background, Some("diff.added"));
         // Without room for numbers, or without a header, the text remains.
         assert_eq!(
             texts(&TextFormat::Diff.rows("@@ -1 +1 @@\n-a", 11))[1],

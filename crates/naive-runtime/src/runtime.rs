@@ -61,7 +61,7 @@ struct Timer {
 pub struct Runtime {
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) started: Instant,
-    pub(crate) theme: std::rc::Rc<naive_ui::Theme>,
+    pub(crate) theme: std::rc::Rc<std::cell::RefCell<std::rc::Rc<naive_ui::Theme>>>,
     pub(crate) lua: Lua,
     pub(crate) scene: Scene,
     /// Private host state shared with the Lua runtime.

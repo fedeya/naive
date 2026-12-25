@@ -1,38 +1,138 @@
--- Shared by the workspace, conversation and floating views.
-local theme = {
-  colors = {
-    text = "#e2e3ec", muted = "#979bb1", accent = "#6be5bb", special = "#c1a3ff",
-    info = "#85c6ff", warning = "#ffc476", removed = "#ff8791", line = "#3f4352",
-  },
-  backgrounds = {
-    base = "#16151d", panel = "#1f1e29", selected = "#393149",
-    prompt = "#24232f", composer = "#2f2e3c", code = "#20202d",
-    added = "#18332b", removed = "#3e212a",
-  },
-  styles = {
-    normal = { color = "info" }, insert = { color = "accent" },
-    visual = { color = "special" }, terminal = { color = "warning" },
-    ["syntax.keyword"] = { color = "special" },
-    ["syntax.section"] = { color = "special", bold = true },
-    ["syntax.function"] = { color = "info" },
-    ["syntax.property"] = { color = "info" },
-    ["syntax.string"] = { color = "accent" },
-    ["syntax.inserted"] = { color = "accent" },
-    ["syntax.number"] = { color = "warning" },
-    ["syntax.constant"] = { color = "warning" },
-    ["syntax.escape"] = { color = "warning" },
-    ["syntax.type"] = { color = "removed" },
-    ["syntax.deleted"] = { color = "removed" },
-    ["syntax.error"] = { color = "removed" },
-    ["syntax.comment"] = { color = "muted", italic = true },
-  },
-}
+local color = require("naive.ui.color")
+local schemes = require("naive.ui.schemes")
+local highlights = require("naive.ui.highlights")
+local M = {}
+local defaults, active, resolved, publish = {}, nil, {}, nil
 
--- Powerline glyphs use the neighboring section's background as ink.
-theme.backgrounds.status_git = "#343047"
-theme.backgrounds.status_agent = "#ebbcba"
-theme.colors.status_git = theme.backgrounds.status_git
-theme.colors.status_agent = theme.backgrounds.status_agent
-theme.colors.status_panel = theme.backgrounds.panel
-theme.colors.status_ink = theme.backgrounds.base
-return theme
+local function copy(t)
+  local result = {}
+  for k, v in pairs(t) do result[k] = v end
+  return result
+end
+
+local flags = { bold = true, italic = true, underline = true, strikethrough = true, reverse = true }
+
+local function overlay(groups, layer)
+  for name, spec in pairs(layer) do
+    assert(type(name) == "string" and type(spec) == "table", "Expected a named highlight table")
+    local group = not spec.link and groups[name] or {}
+    for key, value in pairs(spec) do
+      if flags[key] then
+        assert(type(value) == "boolean", name .. "." .. key .. " must be boolean")
+      else
+        assert((key == "fg" or key == "bg" or key == "link") and type(value) == "string",
+          "Invalid highlight field " .. name .. "." .. tostring(key))
+      end
+      group[key] = value
+    end
+    groups[name] = group
+  end
+end
+
+local function resolve(state, plugins)
+  local scheme = state.scheme
+  local light = scheme.background == "light"
+  assert(light or scheme.background == nil or scheme.background == "dark", "Expected light or dark")
+  local colors = copy(schemes[light and "paper" or "naive"].colors)
+  colors.border = nil
+  for key, hex in pairs(scheme.colors or {}) do
+    color.rgb(hex)
+    colors[key] = hex
+  end
+  local groups = highlights(colors, light)
+  overlay(groups, plugins)
+  overlay(groups, scheme.highlights or {})
+  overlay(groups, state.overrides)
+
+  local result, visiting = {}, {}
+  local function get(name)
+    if result[name] then return result[name] end
+    assert(not visiting[name], "Highlight cycle at " .. name)
+    local spec = assert(groups[name], "Unknown highlight " .. name)
+    visiting[name] = true
+    local paint = spec.link and copy(get(spec.link)) or {}
+    for key, value in pairs(spec) do
+      if key == "fg" or key == "bg" then
+        if value:sub(1, 1) == "#" then
+          color.rgb(value)
+          paint[key] = value
+        else
+          paint[key] = assert(colors[value], "Unknown color " .. value .. " for " .. name)
+        end
+      elseif flags[key] then
+        paint[key] = value
+      end
+    end
+    visiting[name], result[name] = nil, paint
+    return paint
+  end
+  for name in pairs(groups) do get(name) end
+  -- Powerline edges use the final surface color, including local overrides.
+  for _, section in ipairs({ "panel", "statusline.agent", "statusline.git" }) do
+    result[section .. ".edge"] = { fg = get(section).bg }
+  end
+  return result
+end
+
+local function apply(state, plugins)
+  local next_groups = resolve(state, plugins)
+  if publish then publish(next_groups) end
+  active, defaults, resolved = state, plugins, next_groups
+end
+
+function M._attach(callback)
+  callback(resolved)
+  publish = callback
+end
+
+function M.defaults(groups)
+  local next_defaults = copy(defaults)
+  for name, spec in pairs(groups) do next_defaults[name] = copy(spec) end
+  apply(active, next_defaults)
+end
+
+function M.get(name)
+  if resolved[name] then return copy(resolved[name]) end
+end
+
+function naive.colorscheme(name, opts)
+  if not name then return active.name end
+  assert(name:match("^[%w_-]+$"), "Invalid colorscheme name")
+  local scheme = schemes[name] or require("colors." .. name)
+  assert(type(scheme) == "table", "Expected a colorscheme table")
+  apply({ name = name, scheme = scheme, overrides = opts and opts.overrides or {} }, defaults)
+end
+
+function M.command(name)
+  if name then
+    local ok, err = pcall(naive.colorscheme, name)
+    if not ok then
+      local detail = tostring(err):match("^[^\n]*"):gsub("^.-:%d+: ", "")
+      if detail:find("module 'colors." .. name .. "' not found", 1, true) then
+        detail = "Unknown colorscheme " .. name
+      end
+      naive.notify(detail, { kind = "error" })
+    end
+    return
+  end
+  local previous = active
+  local names = {}
+  for key in pairs(schemes) do names[#names + 1] = key end
+  if not schemes[previous.name] then names[#names + 1] = previous.name end
+  table.sort(names)
+  local function restore() apply(previous, defaults) end
+  local function preview(key)
+    if not key or key == previous.name then return restore() end
+    naive.colorscheme(key)
+  end
+  naive.ui.select(names, {
+    prompt = "Colorscheme", start_on_marked = true, on_move = preview, on_empty = restore,
+    format_item = function(key)
+      local scheme = schemes[key] or previous.scheme
+      return key, scheme.background or "dark", key == previous.name
+    end,
+  }, preview)
+end
+
+naive.colorscheme("naive")
+return M

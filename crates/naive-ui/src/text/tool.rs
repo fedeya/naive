@@ -211,7 +211,7 @@ fn diagnostic(line: &str) -> TextStyle {
     } else if line.starts_with("warning:") {
         "warning"
     } else if line.starts_with("test result: ok") || line.ends_with(" ... ok") {
-        "accent"
+        "success"
     } else {
         ""
     };
@@ -277,7 +277,7 @@ impl vte::Perform for Ansi {
                 [39] => self.style.tone = "",
                 [n @ (30..=37 | 90..=97)] => {
                     self.style.tone = [
-                        "muted", "removed", "accent", "warning", "info", "special", "info", "text",
+                        "muted", "removed", "success", "warning", "info", "special", "info", "text",
                     ][(n % 10) as usize];
                 }
                 // Skip extended color arguments as a unit.
@@ -325,7 +325,7 @@ mod tests {
             .iter()
             .map(|r| r.spans().next().unwrap().1.tone)
             .collect();
-        assert_eq!(tones, ["warning", "accent", "removed"]);
+        assert_eq!(tones, ["warning", "success", "removed"]);
         let code = ToolBody::Code("rs".into()).rows("fn foo() {\n\tlet a = 1;\n}", 9);
         ordered(&code);
         assert!(

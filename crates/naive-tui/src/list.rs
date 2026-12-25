@@ -64,7 +64,9 @@ pub fn draw(
             area.width,
             list.row_height,
         );
-        let bg = if focused && nav.selected == row.key {
+        let bg = if let Some(name) = &row.background {
+            palette.bg(name)
+        } else if focused && nav.selected == row.key {
             palette.fg("line")
         } else if row.active {
             palette.bg("selected")

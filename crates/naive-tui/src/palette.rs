@@ -15,7 +15,12 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 
 impl Palette {
     pub fn pixel(&self, [r, g, b, alpha]: [u8; 4]) -> Color {
-        let base = self.0.backgrounds.get("base").copied().unwrap_or_default();
+        let base = self
+            .0
+            .styles
+            .get("base")
+            .and_then(|p| p.bg)
+            .unwrap_or_default();
         let alpha = u16::from(alpha);
         let blend =
             |c: u8, bg: u8| ((u16::from(c) * alpha + u16::from(bg) * (255 - alpha)) / 255) as u8;
@@ -26,15 +31,16 @@ impl Palette {
         self.0
             .styles
             .get(name)
-            .or_else(|| self.0.styles.get("text"))
-            .map_or(Color::Reset, |paint| rgb(paint.color))
+            .and_then(|p| p.fg)
+            .or_else(|| self.0.styles.get("text")?.fg)
+            .map_or(Color::Reset, rgb)
     }
 
     pub fn bg(&self, name: &str) -> Color {
         self.0
-            .backgrounds
+            .styles
             .get(name)
-            .copied()
+            .and_then(|paint| paint.bg)
             .map_or(Color::Reset, rgb)
     }
 
@@ -62,7 +68,23 @@ impl Palette {
             .styles
             .get(tone)
             .or_else(|| self.0.styles.get("text"));
-        let mut span = text.fg(paint.map_or(Color::Reset, |p| rgb(p.color)));
+        let mut span = text.fg(paint
+            .and_then(|p| p.fg)
+            .map_or_else(|| self.fg("text"), rgb));
+        if let Some(p) = paint {
+            if let Some(bg) = p.bg {
+                span = span.bg(rgb(bg));
+            }
+            if p.underline {
+                span = span.underlined();
+            }
+            if p.strikethrough {
+                span = span.crossed_out();
+            }
+            if p.reverse {
+                span = span.reversed();
+            }
+        }
         if bold || paint.is_some_and(|p| p.bold) {
             span = span.bold();
         }
@@ -70,5 +92,35 @@ impl Palette {
             span = span.italic();
         }
         span
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Modifier;
+
+    #[test]
+    fn spans_combine_inline_modifiers_with_group_colors_and_decoration() {
+        let mut theme = Theme::default();
+        theme.styles.entry("text".into()).or_default().fg = Some([4, 5, 6]);
+        theme.styles.insert(
+            "badge".into(),
+            naive_ui::Paint {
+                bg: Some([1, 2, 3]),
+                underline: true,
+                reverse: true,
+                strikethrough: true,
+                ..Default::default()
+            },
+        );
+        let palette = Palette(theme.into());
+        let span = palette.styled("test", "badge", true, false);
+        assert_eq!(span.style.bg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(span.style.fg, Some(Color::Rgb(4, 5, 6)));
+        assert_eq!(
+            span.style.add_modifier,
+            Modifier::BOLD | Modifier::UNDERLINED | Modifier::REVERSED | Modifier::CROSSED_OUT
+        );
     }
 }

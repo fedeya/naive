@@ -1,6 +1,7 @@
 ---@type Naive.UI
 local ui = naive.ui
-ui.theme = require("naive.ui.theme")
+ui.color = require("naive.ui.color")
+ui.highlight = require("naive.ui.theme")
 ---@type Naive.Root
 local root
 

@@ -257,7 +257,7 @@ local function highlight(line, text, entry, offset, style, bold)
   local run, matched = "", false
   local function flush()
     if run ~= "" then
-      line[#line + 1] = ui.span(run, matched and "accent" or style, matched or bold)
+      line[#line + 1] = ui.span(run, matched and "picker.match" or style, matched or bold)
     end
   end
   for i, char in ipairs(fuzzy.chars(text)) do
@@ -283,7 +283,7 @@ function M.row(entry, selected, columns, label_width, stacked)
     ui.span((selected and "▌" or " ") .. (stacked and " " or ""), "accent"),
     entry.icon, ui.span(" "),
   }
-  line.background = selected and "selected" or nil
+  line.background = selected and "picker.selected" or nil
   local room = math.max(0, columns - (stacked and 5 or 3))
   local shows_detail = not stacked and entry.detail ~= "" and room >= 42
   local label = naive.str.truncate(entry.label, shows_detail and label_width or room)
@@ -308,7 +308,7 @@ end
 local function detail_row(entry, selected, columns)
   ---@type Naive.StyledLine
   local line = { ui.span(selected and "▌   " or "    ", "accent") }
-  line.background = selected and "selected" or nil
+  line.background = selected and "picker.selected" or nil
   local detail = naive.str.truncate(entry.detail, math.max(0, columns - 5))
   highlight(line, detail, entry, #fuzzy.chars(entry.label) + 1, "muted", false)
   return line
@@ -350,7 +350,7 @@ function Picker:render(ctx)
   end
 
   local prompt = opts.prompt or "Select"
-  local title = { ui.span(" " .. (opts.header or prompt) .. " ", "info", true) }
+  local title = { ui.span(" " .. (opts.header or prompt) .. " ", "picker.title", true) }
   local count = (" %d/%d "):format(#self.matches, #self.items)
   if self.loading then count = " … " end
   if opts.header and opts.header ~= prompt
