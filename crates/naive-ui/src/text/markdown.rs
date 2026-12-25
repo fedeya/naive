@@ -7,7 +7,7 @@ use pulldown_cmark::{
 };
 
 use super::{
-    Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, joined, tabs, wrap,
+    Cells, Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, joined, tabs, wrap,
 };
 
 const MARKER: TextStyle = TextStyle::tone("accent");
@@ -581,18 +581,29 @@ impl<'a> Renderer<'a> {
             let line: Vec<_> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
             format!("{left}{}{right}", line.join(middle))
         };
-        self.push(
-            source,
-            &first,
-            [(rule("┌", "┬", "┐").as_str(), MUTED)],
-            None,
-        );
+        // Copying a selection takes the text of the cells and leaves the box.
+        let indent = self::cells(&rest);
+        let mut start = indent + 2;
+        let columns: Vec<_> = (widths.iter())
+            .map(|width| {
+                let column = start..start + width;
+                start += width + 3;
+                column
+            })
+            .collect();
+        let border = |renderer: &mut Self, prefix: &[Part], line: String, row: usize| {
+            renderer.push(source, prefix, [(line.as_str(), MUTED)], None);
+            renderer.writer.rows.last_mut().unwrap().cells = Some(Cells {
+                row,
+                columns: Vec::new(),
+            });
+        };
+        border(self, &first, rule("┌", "┬", "┐"), 0);
         for (index, (row, wrapped)) in rows.iter().zip(&lines).enumerate() {
             let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             for line in 0..height {
                 let mut parts: Vec<(String, TextStyle)> = vec![("│ ".into(), MUTED)];
                 let mut at = None;
-                let mut offset = self::cells(&rest) + 2;
                 let mut targets = Vec::new();
                 for (column, width) in widths.iter().enumerate() {
                     let range = wrapped.get(column).and_then(|c| c.get(line)).cloned();
@@ -605,13 +616,12 @@ impl<'a> Renderer<'a> {
                         _ => 0,
                     };
                     if !self.actions.is_empty() {
-                        targets.push((offset + left, text));
-                        offset += width + 3;
+                        targets.push((columns[column].start + left, text));
                     }
                     parts.push((" ".repeat(left), TextStyle::default()));
                     parts.extend(text.iter().map(|g| (g.text.to_owned(), g.style)));
                     parts.push((" ".repeat(space - left), TextStyle::default()));
-                    let border = if column + 1 < columns {
+                    let border = if column + 1 < widths.len() {
                         " │ "
                     } else {
                         " │"
@@ -620,16 +630,20 @@ impl<'a> Renderer<'a> {
                 }
                 let parts = parts.iter().map(|(text, style)| (text.as_str(), *style));
                 self.push(at.unwrap_or(source), &rest, parts, None);
-                let row = self.writer.rows.last_mut().unwrap();
+                let drawn = self.writer.rows.last_mut().unwrap();
                 for (offset, text) in targets {
-                    row.map_actions(self.actions, text, offset);
+                    drawn.map_actions(self.actions, text, offset);
                 }
+                drawn.cells = Some(Cells {
+                    row: index,
+                    columns: columns.clone(),
+                });
             }
             if index + 1 < rows.len() && (tall || (index == 0 && table.header)) {
-                self.push(source, &rest, [(rule("├", "┼", "┤").as_str(), MUTED)], None);
+                border(self, &rest, rule("├", "┼", "┤"), index);
             }
         }
-        self.push(source, &rest, [(rule("└", "┴", "┘").as_str(), MUTED)], None);
+        border(self, &rest, rule("└", "┴", "┘"), rows.len() - 1);
     }
 
     /// A table too narrow for its columns lists the cells of each row under the
@@ -905,6 +919,30 @@ mod tests {
                 .spans()
                 .any(|(text, style)| text.starts_with("a long") && !style.bold)
         );
+        // A selection reads the cells of a row, on however many lines.
+        let cells = |row: usize| rows[row].cells.clone().unwrap();
+        let columns = vec![2..10, 13..18];
+        assert_eq!((cells(0).row, cells(2).row, cells(5).row), (0, 0, 1));
+        assert!(
+            [0, 2, 5, 7]
+                .iter()
+                .all(|row| cells(*row).columns.is_empty())
+        );
+        assert_eq!(
+            cells(3),
+            Cells {
+                row: 1,
+                columns: columns.clone()
+            }
+        );
+        assert_eq!(
+            cells(4),
+            Cells {
+                row: 1,
+                columns: columns.clone()
+            }
+        );
+        assert_eq!(cells(6), Cells { row: 2, columns });
         // A header alone, as it arrives, and a list marker before the box.
         assert_eq!(
             texts(&render("- | a | b |\n  |:-:|---|", 20)),
@@ -971,6 +1009,7 @@ mod tests {
             ("a long ", TextStyle::default()),
         ]));
         assert_eq!(rows[0].offset, text.find("a long").unwrap() + 1);
+        assert!(rows.iter().all(|row| row.cells.is_none()));
         // Without names or rows to put under them, the cells stand alone.
         assert_eq!(
             texts(&render("| Name | Count |\n|---|---|", 9)),
