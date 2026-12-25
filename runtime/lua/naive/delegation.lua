@@ -1,19 +1,15 @@
 -- Let an agent work with other agents and models. A task is a child session
--- that reports back. Links record what the parent still has to hear and where
--- a session came from, so both survive a restart.
+-- that reports back. A link records what the parent still has to hear, so it
+-- survives a restart.
 local checkouts = require("naive.checkouts")
 
 local M = {
-  max_depth = 1, -- Sessions started by an agent cannot start more by default.
-  max_running = 6, -- Started by the same session and still working.
-  max_relays = 4, -- Agent messages in a row without a prompt from the user.
   wait_seconds = 20, -- Default for wait_task.
   report_bytes = 24000, -- Shared by the results in one message.
   max_choices = 30, -- Per option in list_agents.
 }
 
-local subagent, report = "naive:subagent", "naive:report"
-local depth, origin, isolation = "naive:depth", "naive:origin", "naive:isolation"
+local subagent, report, isolation = "naive:subagent", "naive:report", "naive:isolation"
 
 ---Where an isolated session works, starting at the commit its creator has.
 ---@param base string
@@ -136,8 +132,6 @@ function M.agents(ctx, args)
   return { agents = rows }
 end
 
-local function level(session) return tonumber(session.links[depth]) or 0 end
-
 ---@param ctx Naive.AgentContext
 ---@param args {agent?: string, model?: string, options?: table<string,string>, title?: string, isolation?: string}
 ---@param prompt string
@@ -147,14 +141,7 @@ local function start(ctx, args, prompt, reports)
   known(agent)
   assert(not args.isolation or args.isolation == "worktree" or args.isolation == "none",
     "Expected worktree or none for isolation")
-  local sessions = naive.sessions.list()
-  local session = assert(by_id(sessions, ctx.session), "Unknown session")
-  assert(level(session) < M.max_depth, "An agent started this session, so it cannot start others")
-  local running = 0
-  for _, other in ipairs(sessions) do
-    if other.links[origin] == session.uuid and (other.busy or other.queued) then running = running + 1 end
-  end
-  assert(running < M.max_running, "Already running " .. running .. " sessions. Wait for one to finish.")
+  local session = assert(by_id(naive.sessions.list(), ctx.session), "Unknown session")
 
   local chosen = {}
   for id, value in pairs(args.options or {}) do
@@ -178,7 +165,6 @@ local function start(ctx, args, prompt, reports)
     title = args.title and naive.str.truncate((args.title:gsub("%s+", " ")), 64),
     options = chosen, prepare = isolated, detached = not reports,
     links = {
-      [depth] = tostring(level(session) + 1), [origin] = session.uuid,
       [isolation] = isolated and session.cwd or nil,
       [subagent] = reports and "spawn" or nil, [report] = reports and "pending" or nil,
     },
@@ -237,25 +223,11 @@ end
 -- Messages for a turn that cannot take them yet, and those already added to
 -- one, in case the provider rejects them.
 local waiting, added = {}, {}
--- Agent messages in a row, by the session that received the last one.
-local relays, automatic = {}, {}
 
 local function post(list, id, text)
   list[id] = list[id] or {}
   table.insert(list[id], text)
 end
-
----Start a turn that the user did not write.
-local function continue(id, text)
-  automatic[id] = true
-  naive.sessions.follow_up(id, text)
-end
-
-group:on("session.before_submit", function(event)
-  local id = event.session.id
-  if not automatic[id] then relays[id] = nil end
-  automatic[id] = nil
-end, { desc = "Notice prompts from the user" })
 
 ---A message must not reach more than the sender could do by itself.
 local function reaches(session, target)
@@ -282,10 +254,7 @@ function M.send(ctx, args)
 
   local id, text = target.id, args.message
   local own = target.parent == session.id and target.links[report] ~= nil
-  local count = 0
   if not own then
-    count = (relays[session.id] or 0) + 1
-    assert(count <= M.max_relays, "Too many messages between agents. Ask the user to continue.")
     text = ("Naive: message from another agent, not from the user. Session %s (session_id %s).\n\n%s"):format(
       session.title or "without a title", session.uuid, args.message)
   end
@@ -294,7 +263,7 @@ function M.send(ctx, args)
     next = own and "Naive will send you the result in a new message. Do not poll." or nil,
   }
   local function relay()
-    if own then naive.sessions.set_link(id, report, "pending") else relays[id] = count end
+    if own then naive.sessions.set_link(id, report, "pending") end
   end
 
   if target.busy then
@@ -318,7 +287,7 @@ function M.send(ctx, args)
     assert(turns and turns[1], "Could not load that conversation")
     naive.defer(0, function()
       relay()
-      continue(id, text)
+      naive.sessions.follow_up(id, text)
     end, true)
     reply.status = "sent"
     return reply
@@ -348,25 +317,46 @@ function M.flush(id)
     naive.notify("Discarded a message for a stopped session")
     return false
   end
-  continue(id, table.concat(texts, "\n\n"))
+  naive.sessions.follow_up(id, table.concat(texts, "\n\n"))
   return true
+end
+
+---Tasks of a session that it still has to hear about.
+local function pending(sessions, id)
+  local tasks = {}
+  for _, child in ipairs(sessions) do
+    if child.parent == id and child.links[report] == "pending" then tasks[#tasks + 1] = child end
+  end
+  return tasks
 end
 
 ---@param ctx Naive.AgentContext
 ---@param args {session_id: string}
 function M.stop(ctx, args)
   local child = task(ctx, args.session_id)
-  if not child.busy then return { session_id = child.uuid, status = child.status } end
-  assert(child.ready, "This task is still preparing its worktree. Try again shortly.")
-  naive.defer(0, function()
-    -- The parent asked for this, so it needs no report.
-    if naive.sessions.interrupt(child.id) then
-      waiting[child.id], added[child.id] = nil, nil
-      naive.sessions.set_link(child.id, report, "stopped")
-    else
-      naive.notify("Could not stop the delegated task")
-    end
-  end, true)
+  local sessions = naive.sessions.list({ writable = true })
+  if not child.busy and #pending(sessions, child.id) == 0 then
+    return { session_id = child.uuid, status = child.status }
+  end
+  -- Include the tasks below it. Their results would wake it again.
+  local tasks = { child }
+  for _, stopping in ipairs(tasks) do
+    assert(stopping.ready or not stopping.busy, "A task is still preparing its worktree. Try again shortly.")
+    table.move(pending(sessions, stopping.id), 1, #sessions, #tasks + 1, tasks)
+  end
+  -- Their parents asked for this, so they need no report. An action can only
+  -- interrupt one session.
+  for _, stopping in ipairs(tasks) do
+    naive.defer(0, function()
+      local now = by_id(naive.sessions.list({ writable = true }), stopping.id)
+      if not now then return end
+      if now.busy and not naive.sessions.interrupt(now.id) then
+        return naive.notify("Could not stop the delegated task")
+      end
+      waiting[now.id], added[now.id] = nil, nil
+      naive.sessions.set_link(now.id, report, "stopped")
+    end, true)
+  end
   return { session_id = child.uuid, status = "stopping" }
 end
 
@@ -389,12 +379,13 @@ local function answer(child, budget)
   return text
 end
 
----Tasks of a session that ended without being reported.
+---Tasks of a session that ended without being reported. One that waits for its
+---own tasks has not ended, because their results start another turn in it.
 local function finished(id)
-  local children = {}
-  for _, child in ipairs(naive.sessions.list({ writable = true })) do
-    if child.parent == id and child.links[report] == "pending" and not child.busy
-      and not waiting[child.id] and outcomes[child.status] then
+  local children, sessions = {}, naive.sessions.list({ writable = true })
+  for _, child in ipairs(pending(sessions, id)) do
+    if not child.busy and not waiting[child.id] and outcomes[child.status]
+      and (child.status ~= "done" or #pending(sessions, child.id) == 0) then
       children[#children + 1] = child
     end
   end
@@ -424,9 +415,8 @@ function M.wait(ctx, args)
         end
       end
     end
-    for _, child in ipairs(naive.sessions.list()) do
-      if child.parent == ctx.session and child.links[report] == "pending"
-        and (not wanted or wanted[child.uuid]) and not by_id(done, child.id) then
+    for _, child in ipairs(pending(naive.sessions.list(), ctx.session)) do
+      if (not wanted or wanted[child.uuid]) and not by_id(done, child.id) then
         running[#running + 1] = { session_id = child.uuid, title = child.title, status = child.status }
       end
     end
@@ -492,7 +482,7 @@ function M.deliver(id)
   -- Links apply before the prompt leaves. A report sent twice could wake the
   -- parent forever, so one that the provider refuses is left to read_session.
   for _, child in ipairs(children) do naive.sessions.set_link(child.id, report, "sent") end
-  continue(id, table.concat(parts, "\n\n"))
+  naive.sessions.follow_up(id, table.concat(parts, "\n\n"))
 end
 
 group:on("session.finish", function(event)

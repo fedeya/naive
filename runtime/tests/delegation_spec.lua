@@ -51,20 +51,6 @@ t.it("never grants a task more than its parent has", function()
   assert(not pcall(free, { options = { permissions = "full" } }))
 end)
 
-t.it("limits how many tasks run and who can delegate", function()
-  local run, sessions = fixture("full", { "full" })
-  for i = 2, delegation.max_running + 1 do
-    sessions[i] = { id = i, parent = 1, busy = true, options = {}, links = { ["naive:origin"] = "p" } }
-  end
-  assert(not pcall(run, {}))
-  sessions[2].busy = false
-  assert(run({}))
-  sessions[1].links["naive:depth"] = "1"
-  assert(not pcall(run, {}))
-  delegation.max_depth = 2
-  assert(run({}))
-end)
-
 t.it("lists only the permissions and models an agent can pick", function()
   fixture("workspace", { "read-only", "workspace", "full" })
   local ctx = { session = 1, backend = "codex" }

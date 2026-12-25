@@ -1651,12 +1651,6 @@ fn an_agent_delegates_to_another_model_and_hears_back() {
         &mut app,
         turn(task.run, Change::Started(thread("claude", "c"))),
     );
-    // A delegated task cannot delegate again.
-    let nested = args(serde_json::json!({}));
-    assert!(
-        rt.call_tool(&mut app, task.run.session, "delegate_task", nested)
-            .is_err()
-    );
     let answer = message("answer", "Two bugs\nin main.rs");
     rt.update(&mut app, turn(task.run, Change::Item(answer)));
     rt.update(

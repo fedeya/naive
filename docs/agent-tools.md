@@ -41,7 +41,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 | `list_agents` | Returns registered agents, models and other option choices. Pass `agent` and `model` to see the options that depend on a model, or `search` to filter long model lists. `loading` means that the agent is still starting. |
 | `delegate_task` | Requires `task`. Optional `agent`, `model`, `options`, `isolation` and `title`. Returns the child's `session_id` at once. Without a model, a task for the same agent keeps the parent's model and another agent uses your default. |
 | `wait_task` | Waits up to `seconds` (45 at most) for the first results, for an agent that cannot continue without them. Results read this way are not sent again. |
-| `stop_task` | Interrupts a running task. The parent gets no report. |
+| `stop_task` | Interrupts a running task and the tasks below it. The parent gets no report. |
 | `send_message` | Sends a `message` to a `session_id`. See [messages between sessions](#messages-between-sessions). |
 | `create_session` | Requires `prompt` and accepts the same options as `delegate_task`. Starts an independent session that does not report back. |
 
@@ -72,18 +72,12 @@ delegation.checkout = function(commit) return checkouts.worktrunk({ base = commi
 - An idle session starts a new turn. A task then reports its new result. Other sessions do not reply by themselves, but their agent can send a message back.
 - Other sessions see that the message comes from an agent and which session sent it.
 - The target cannot have broader permissions than the sender.
-- After four messages in a row between agents, one of them needs a prompt from you.
 
-### Limits
+### Usage and permissions
 
-By default a session can run six tasks or sessions at once, and the ones it starts cannot start more. Change the limits or remove tools in `init.lua`.
+Naive does not limit how many tasks run, how deep they nest or how often agents message each other. Each one uses your provider's quota. A task that delegates reports after its own tasks finish, and stopping it stops them too. To take a tool away from agents, remove it in `init.lua`.
 
 ```lua
-local delegation = require("naive.delegation")
-delegation.max_running = 3
-delegation.max_depth = 2
-delegation.max_relays = 2
-
 for _, name in ipairs({ "create_session", "send_message" }) do
   naive.tools.remove(name)
 end
@@ -106,14 +100,8 @@ Run `:schedules` to see the schedules of every session. Press `Enter` on one to 
 - Each run is a normal turn in the session and uses its options. A run that is due during a turn starts when the turn ends.
 - Schedules survive a restart. They keep a detached workspace running, but nothing runs while Naive is stopped. Afterwards a missed schedule runs once.
 - [Settling a session](projects.md#clean-up-the-sidebar) pauses its schedules. Deleting it removes them.
-- A session can have five schedules, at least five minutes apart. Sessions started by another agent cannot schedule prompts.
 
-```lua
-local schedules = require("naive.schedules")
-schedules.min_minutes = 15
-schedules.max_schedules = 2
-naive.g.schedules = false -- Run none.
-```
+Set `naive.g.schedules = false` in `init.lua` to disable them.
 
 ## Pull requests
 

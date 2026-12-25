@@ -276,8 +276,8 @@ fn waiting_for_a_task_returns_its_result_once() {
 }
 
 #[test]
-fn an_independent_session_never_reports_and_agents_cannot_talk_forever() {
-    let mut team = Team::new("require('naive.delegation').max_relays = 1");
+fn an_independent_session_never_reports_but_can_answer() {
+    let mut team = Team::new("");
     let (reply, other) = team.spawn("create_session", json!({"prompt":"New work"}));
     let session = &team.app.sessions()[other.run.session.index()];
     assert_eq!(session.parent, None);
@@ -302,8 +302,51 @@ fn an_independent_session_never_reports_and_agents_cannot_talk_forever() {
     assert!(asked.text.contains("not from the user") && asked.text.contains(&mine));
     team.start(asked.run);
     let back = json!({"session_id":mine,"message":"Fine. You?"});
-    let error = team
-        .call(asked.run.session, "send_message", back)
-        .unwrap_err();
-    assert!(error.contains("Too many messages"), "{error}");
+    let _reply = team.call(asked.run.session, "send_message", back).unwrap();
+    let effects = team.settle();
+    assert!(
+        matches!(&effects[..], [Effect::Agent(Action::Steer { run, .. })] if *run == work.run),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_task_reports_after_its_own_tasks_and_stops_with_them() {
+    let mut team = Team::new("");
+    let (_, middle) = team.spawn("delegate_task", json!({"task":"Coordinate"}));
+    team.start(middle.run);
+    let lead = std::mem::replace(&mut team.lead, middle.run.session);
+    let (_, leaf) = team.spawn("delegate_task", json!({"task":"Work"}));
+    team.start(leaf.run);
+    team.finish(team.turn, "Waiting");
+    team.finish(middle.run, "Started one");
+    assert_eq!(team.settle(), [], "the middle task still waits");
+    team.finish(leaf.run, "Leaf result");
+    let wake = team.submitted();
+    assert_eq!(wake.run.session, middle.run.session);
+    team.start(wake.run);
+    team.finish(wake.run, "Combined");
+    let report = team.submitted();
+    assert_eq!(report.run.session, lead);
+    assert!(report.text.contains("> Combined"), "{}", report.text);
+    team.start(report.run);
+
+    team.lead = lead;
+    let (reply, middle) = team.spawn("delegate_task", json!({"task":"Again"}));
+    team.start(middle.run);
+    team.lead = middle.run.session;
+    let (_, leaf) = team.spawn("delegate_task", json!({"task":"Work"}));
+    team.start(leaf.run);
+    let id = json!({"session_id":reply["session_id"]});
+    let _reply = team.call(lead, "stop_task", id).unwrap();
+    let mut stopped = team.settle();
+    for run in [middle.run, leaf.run] {
+        let interrupt = Effect::Agent(Action::Interrupt(run));
+        assert!(stopped.contains(&interrupt), "{stopped:?}");
+        stopped.retain(|effect| *effect != interrupt);
+        team.change(run, Change::Finished(Outcome::Interrupted));
+    }
+    assert_eq!(stopped, []);
+    team.finish(report.run, "Stopped");
+    assert_eq!(team.settle(), []);
 }

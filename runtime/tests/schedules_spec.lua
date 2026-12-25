@@ -36,21 +36,16 @@ t.it("finds the next local run and skips the ones that were missed", function()
   t.eq(nil, schedules.after({}, at(12)))
 end)
 
-t.it("rejects unclear, frequent and excessive schedules", function()
-  local session = fixture()
+t.it("rejects unclear schedules", function()
+  fixture()
   for _, args in ipairs({
-    {}, { every_minutes = 10, time = "10:00" }, { every_minutes = 1 }, { time = "25:00" }, { time = "9" },
+    {}, { every_minutes = 10, time = "10:00" }, { every_minutes = 0 }, { time = "25:00" }, { time = "9" },
     { every_minutes = 10, days = { 1 } }, { time = "10:00", days = { 8 } },
     { run_at = "tomorrow" }, { run_at = "2026-03-02 11:00" },
   }) do
     args.prompt = "Check"
     assert(not pcall(schedules.add, ctx, args), naive.json.encode(args))
   end
-  assert(not pcall(schedules.add, ctx, { prompt = ("x"):rep(schedules.max_bytes + 1), every_minutes = 10 }))
-  for _ = 1, schedules.max_schedules do schedules.add(ctx, { prompt = "Check", every_minutes = 10 }) end
-  assert(not pcall(schedules.add, ctx, { prompt = "Check", every_minutes = 10 }))
-  session.links = { ["naive:depth"] = "1" }
-  assert(not pcall(schedules.add, ctx, { prompt = "Check", every_minutes = 10 }))
 end)
 
 t.it("runs once per due time, waits for the turn and stops with the session", function()

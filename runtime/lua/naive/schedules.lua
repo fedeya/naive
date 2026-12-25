@@ -1,10 +1,6 @@
 -- Send a prompt to a session later or repeatedly. Each schedule is a link of
 -- its session, so it survives a restart and goes away with the session.
-local M = {
-  min_minutes = 5, -- Shortest interval.
-  max_schedules = 5, -- Per session.
-  max_bytes = 8000,
-}
+local M = {}
 local prefix = "naive:schedule:"
 
 local function decode(session, key)
@@ -84,15 +80,12 @@ end
 function M.add(ctx, args)
   local session, now = current(ctx), os.time()
   assert(naive.g.schedules ~= false, "The user has disabled scheduled prompts")
-  assert(not session.links["naive:depth"], "An agent started this session, so it cannot schedule prompts")
-  assert(#M.list(session) < M.max_schedules, "This session has too many schedules")
-  assert(#args.prompt <= M.max_bytes, "The prompt is too long")
   assert((args.every_minutes and 1 or 0) + (args.time and 1 or 0) + (args.run_at and 1 or 0) == 1,
     "Choose every_minutes, time or run_at")
   assert(not args.days or args.time, "Days require a time")
   local item = { prompt = args.prompt }
   if args.every_minutes then
-    assert(args.every_minutes >= M.min_minutes, "The shortest interval is " .. M.min_minutes .. " minutes")
+    assert(args.every_minutes > 0, "Expected at least one minute")
     item.every = args.every_minutes
     item.next = M.after(item, now)
   elseif args.time then
