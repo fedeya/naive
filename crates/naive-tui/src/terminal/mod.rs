@@ -10,9 +10,10 @@ use std::{
     thread,
 };
 
-use crossterm::event::Event;
+use crossterm::{cursor::SetCursorStyle, event::Event};
 use ghostty_vt::{
-    Event as VtEvent, Terminal as Emulator, TerminalOptions, terminal::ClipboardWritePolicy,
+    Event as VtEvent, Terminal as Emulator, TerminalOptions,
+    terminal::{ClipboardWritePolicy, CursorStyle},
 };
 use naive_client::TerminalSpec;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -75,6 +76,9 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         .set_kitty_image_from_shared_mem_allowed(false)?;
     term.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
     term.set_size_reports(false);
+    // Programs cannot request a hollow block, so it marks a cursor whose shape
+    // is still up to the outer terminal.
+    term.set_default_cursor_style(Some(CursorStyle::BlockHollow))?;
     Ok(term)
 }
 
@@ -219,6 +223,7 @@ impl Terminal {
         Ok(())
     }
 
+    /// Return the shape the program chose for the cursor placed here, if any.
     pub fn draw(
         &mut self,
         frame: &mut Frame,
@@ -226,19 +231,23 @@ impl Terminal {
         spec: &TerminalSpec,
         presentation: Presentation,
         palette: &crate::palette::Palette,
-    ) {
+    ) -> Option<SetCursorStyle> {
         let bar = presentation == Presentation::Fullscreen || self.warning.is_some();
         let cursor = !matches!(presentation, Presentation::Window { captured: false });
         if let Err(e) = self.resize(content_size(area.as_size(), bar)) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
-        if let Err(e) = self.renderer.draw(frame, area, &self.emulator, cursor) {
-            self.warning = Some(format!("Render failed · {e}"));
+        let shape = match self.renderer.draw(frame, area, &self.emulator, cursor) {
+            Ok(shape) => shape,
+            Err(e) => {
+                self.warning = Some(format!("Render failed · {e}"));
+                None
+            }
+        };
+        if presentation == Presentation::Fullscreen || self.warning.is_some() {
+            render::bar(frame, area, spec, self.warning.as_deref(), palette);
         }
-        if presentation != Presentation::Fullscreen && self.warning.is_none() {
-            return;
-        }
-        render::bar(frame, area, spec, self.warning.as_deref(), palette);
+        shape
     }
 
     pub fn reset_prefix(&mut self) {
@@ -307,6 +316,39 @@ mod tests {
         assert_eq!(replies(&mut term), b"\x1b[1;6R\x1b[?62;22c");
         assert!(!term.has_events());
         assert_eq!(text(&term), "hello");
+    }
+
+    #[test]
+    fn programs_choose_the_cursor_shape_only_while_they_have_the_keyboard() {
+        use SetCursorStyle::*;
+        let mut term = emulator(size(Size::new(20, 5))).unwrap();
+        let mut renderer = render::Renderer::new().unwrap();
+        let backend = ratatui::backend::TestBackend::new(20, 5);
+        let mut tui = ratatui::Terminal::new(backend).unwrap();
+        let mut shape = |bytes: &str, captured| {
+            term.vt_write(bytes.as_bytes());
+            let mut shape = None;
+            tui.draw(|frame| {
+                shape = renderer.draw(frame, frame.area(), &term, captured).unwrap();
+            })
+            .unwrap();
+            shape
+        };
+        assert_eq!(shape("$ ", true), None);
+        for (request, expected) in [
+            ("\x1b[1 q", Some(BlinkingBlock)),
+            ("\x1b[2 q", Some(SteadyBlock)),
+            ("\x1b[3 q", Some(BlinkingUnderScore)),
+            ("\x1b[4 q", Some(SteadyUnderScore)),
+            ("\x1b[5 q", Some(BlinkingBar)),
+            ("\x1b[6 q", Some(SteadyBar)),
+        ] {
+            assert_eq!(shape(request, true), expected);
+            assert_eq!(shape("", false), None);
+        }
+        assert_eq!(shape("\x1b[0 q", true), None);
+        // A full reset also forgets the shape.
+        assert_eq!(shape("\x1b[6 q\x1bc", true), None);
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub fn render(
     if let Some(live) = app.terminal()
         && let Some(child) = children.get_mut(&live.resource)
     {
-        child.draw(
+        hits.cursor_shape = child.draw(
             frame,
             area,
             &live.spec,
@@ -73,7 +73,8 @@ pub fn render(
             let captured =
                 app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
             let presentation = crate::terminal::Presentation::Window { captured };
-            child.draw(frame, area, &live.spec, presentation, palette);
+            let shape = child.draw(frame, area, &live.spec, presentation, palette);
+            hits.cursor_shape = hits.cursor_shape.or(shape);
         }
     }
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {

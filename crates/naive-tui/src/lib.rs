@@ -316,7 +316,9 @@ impl Tui {
             } else {
                 Vec::new()
             };
-            (keys, graphics)
+            // Naive's own inputs keep the shape the user configured outside.
+            let shape = self.hits.cursor_shape.filter(|_| keys);
+            (keys, shape, graphics)
         });
         let captured = if app.float().is_some() {
             None

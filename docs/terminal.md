@@ -2,6 +2,8 @@
 
 Naive runs interactive programs in splits or full screen inside the TUI. Each has its own pseudoterminal (PTY), screen, cursor and a scrollback budget of roughly 2,000 lines or 10 MB. Ghostty prunes whole pages, so these are estimates. The [terminal host](../crates/naive-tui/src/terminal/mod.rs) keeps reading output while the process is hidden. Agent events continue to arrive while you edit.
 
+The cursor follows the shape and blinking that the focused program requests, for example from a zsh vi-mode plugin or Neovim. Until a program chooses one, and in Naive's own inputs, your outer terminal's default applies.
+
 ## Work in tabs
 
 By default, sessions start in the agent tab. Try this while editing a draft. Press `Ctrl-a c`, start a dev server, and press `Ctrl-a c` again to run tests. Press `Ctrl-a 1` to return to your draft. The server keeps running. Switch sessions with `Ctrl-a Space` and come back to the same tabs. Without a session, the first tab is Home and new shells start in the launch directory.
