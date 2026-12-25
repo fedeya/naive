@@ -79,6 +79,7 @@ local function refresh(pr)
       local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
       if changed then
         pr.files, pr.threads, pr.pending, pr.errors = nil, nil, {}, {}
+        order.cancel(pr)
         pr.open_threads, pr.guide = nil, nil
         for _, view in pairs(resources.states(pr.resource)) do
           if view.cursors then view.cursors.Diff, view.last_thread = nil, nil end
@@ -206,6 +207,8 @@ local function review(uri)
       resource:on("visible", function() if model.expired then refresh(model) end end)
       resource:on("dispose", function()
         model.closed = true
+        -- Stopping a task needs an action.
+        naive.defer(0, function() order.cancel(model) end)
         model.gallery.close()
       end)
     end,
@@ -301,7 +304,8 @@ local function reading_order(pr, item)
     -- Titles only exist in one of them.
     return item and item.step and pr.files[item.file].key or nil
   end
-  if guide and guide.status == "loading" or #pr.files == 0 then return end
+  if order.cancel(pr.model) then return invalidate(pr.model) end
+  if #pr.files == 0 then return end
   pr.patch_order = false
   local model = pr.model
   order.find(model, function() invalidate(model) end)
@@ -326,7 +330,9 @@ function M.menu()
     items[#items + 1] = { tab.name, function() select_tab(pr, tab.name) end, tab.key }
   end
   if pr.tab == "Diff" then
-    items[#items + 1] = { order.shown(pr) and "Patch order" or "Reading order", reading_order, "gk" }
+    local asking = pr.guide and pr.guide.status == "loading"
+    local label = asking and "Cancel reading order" or order.shown(pr) and "Patch order" or "Reading order"
+    items[#items + 1] = { label, reading_order, "gk" }
   end
   items[#items + 1] = { "Refresh", pr.refresh, "R" }
   items[#items + 1] = { "Open on GitHub", browser }
@@ -524,9 +530,12 @@ function M.view(pr, width, height)
     },
   }
   local threads = pr.tab == "Diff" or pr.tab == "Comments"
-  local message = pr.error or (threads and pr.errors.threads) or pr.message
+  local message, style = pr.error or (threads and pr.errors.threads), "warning"
+  if not message and pr.tab == "Diff" then message, style = order.status(pr) end
+  message = message or pr.message
   if message and height >= 5 then
-    panel[#panel + 1] = ui.text({ { ui.span(" " .. message:gsub("%c", " "), "warning") } }, { height = 1 })
+    local text = naive.str.truncate(" " .. message:gsub("%c", " "), width)
+    panel[#panel + 1] = ui.text({ { ui.span(text, style or "warning") } }, { key = "review-status", height = 1 })
   end
   panel[#panel + 1] = footer(pr, width)
   return ui.column(panel)

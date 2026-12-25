@@ -225,20 +225,9 @@ local function wrap(value, cells)
   return lines
 end
 
-local function order_status(pr, add, cells)
-  local guide, label, style = pr.guide, nil, "muted"
-  if guide.status == "loading" then label = "Asking " .. guide.agent .. " for a reading order…"
-  elseif guide.status == "failed" then label, style = "Reading order · " .. guide.error, "warning"
-  elseif guide.partial and order.shown(pr) then label = "The agent saw only part of this diff" end
-  if not label then return end
-  for i, line in ipairs(wrap((label:gsub("%c", " ")), math.max(1, cells - 3))) do
-    add("   " .. line, style, nil, "order:" .. i)
-  end
-end
-
 local function files(pr, add, cells, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
-  if pr.guide then order_status(pr, add, cells) end
+  if order.shown(pr) and pr.guide.partial then add("   The agent saw only part of this diff", "muted", nil, "order") end
   local anchors = {}
   for _, thread in ipairs(pr.threads or {}) do
     if not thread.isOutdated then

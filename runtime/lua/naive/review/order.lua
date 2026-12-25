@@ -77,19 +77,49 @@ end
 ---@param pr table The shared model of the review.
 ---@param changed fun()
 function M.find(pr, changed)
-  local guide = { status = "loading", agent = naive.agent.default() }
+  local guide = { status = "loading", agent = naive.agent.default(), started = os.time() }
+  local input, partial = M.input(pr)
   pr.guide = guide
   changed()
-  local input, partial = M.input(pr)
-  local answer, err = naive.agent.ask {
-    prompt = M.prompt, input = input, schema = M.schema, timeout = M.timeout,
-  }
-  -- A new revision or a closed review drops the question.
-  if pr.closed or pr.guide ~= guide then return end
-  guide.steps, guide.partial = answer and M.parse(pr, answer), partial
-  guide.status = guide.steps and "ready" or "failed"
-  guide.error = err or guide.agent .. " gave no usable order"
-  changed()
+  -- Each tick redraws the elapsed time.
+  local function tick()
+    if pr.guide == guide and guide.status == "loading" then naive.defer(1000, tick) end
+  end
+  tick()
+  guide.task = naive.task.spawn(function()
+    local answer, err = naive.agent.ask {
+      prompt = M.prompt, input = input, schema = M.schema, timeout = M.timeout,
+    }
+    if pr.guide ~= guide then return end
+    guide.steps, guide.partial = answer and M.parse(pr, answer), partial
+    guide.status = guide.steps and "ready" or "failed"
+    guide.error = err or guide.agent .. " gave no usable order"
+    if not guide.steps then naive.notify("Reading order · " .. guide.error) end
+    changed()
+  end)
+end
+
+---Stop a question on its way, along with its program. Call from an action.
+---@return boolean stopped
+function M.cancel(pr)
+  local guide = pr.guide
+  if not guide or guide.status ~= "loading" then return false end
+  pr.guide = nil
+  guide.task:cancel()
+  return true
+end
+
+---What to pin below the list while there is no order to show.
+---@return string? text
+---@return string? style
+function M.status(pr)
+  local guide = pr.guide
+  if not guide then return end
+  if guide.status == "loading" then
+    local seconds = os.time() - guide.started
+    return ("◷ Asking %s for a reading order… %ds · gk cancels"):format(guide.agent, seconds), "muted"
+  end
+  if guide.status == "failed" then return "Reading order · " .. guide.error, "warning" end
 end
 
 ---The steps this view shows, or nil while it follows the patch.

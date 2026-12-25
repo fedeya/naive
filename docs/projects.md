@@ -186,7 +186,7 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `gs` / `gb` | Switch to Checks or Overview. |
 | `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
 | `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
-| `gk` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order). Afterwards, switch between it and the patch order. |
+| `gk` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order), or cancel while it works. Afterwards, switch between it and the patch order. |
 | `[k` / `]k` | In a reading order, jump to the previous or next step, wrapping at the ends. |
 | `[c` / `]c` | In Diff, jump to the previous or next hunk on screen, expanding folded files and wrapping at the ends. |
 | `c` | Write a single-line PR comment. Enter posts it to the conversation. Esc cancels. |
@@ -205,7 +205,9 @@ GitHub lists files alphabetically. Press `gk` in **Diff** to ask an agent for th
 
 Every file stays in the list. Those the agent left out appear under **Other files**.
 
-Nothing is sent until you press `gk`. The [plugin](../runtime/lua/naive/review/order.lua) then sends the title, description, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the agent saw only part of the diff. The order lasts until the head or base commit changes. After a failure, press `gk` to try again.
+Nothing is sent until you press `gk`. The [plugin](../runtime/lua/naive/review/order.lua) then sends the title, description, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the agent saw only part of the diff. The order lasts until the head or base commit changes.
+
+While the agent works, a line below the list shows the elapsed time and you can keep reading. The cursor stays on the same row when the steps arrive. Press `gk` to cancel. Closing the review or a new commit cancels too. After a failure, the reason stays on that line and `gk` tries again.
 
 The author of a pull request can write text that influences the titles and the order, so treat them as a guide. To change how it groups files, edit the prompt.
 

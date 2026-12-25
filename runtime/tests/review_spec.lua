@@ -391,7 +391,7 @@ end)
 
 -- Keymaps belong to the startup configuration. Each case supplies the actions.
 local act = {}
-for key, name in pairs({ P = "open", T = "answer", Q = "refresh", Z = "find" }) do
+for key, name in pairs({ P = "open", T = "answer", Q = "refresh", Z = "find", L = "later" }) do
   naive.keymap.set("n", key, function() act[name]() end)
 end
 
@@ -403,10 +403,15 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   end
   local function connection(nodes) return { pageInfo = { hasNextPage = false }, nodes = nodes } end
   naive.agent.defaults.agent = "test"
-  naive.agent.providers.test = function()
+  local stopped = 0
+  local function waiting()
     asked = asked + 1
-    return naive.task.wait(function(done) answers[#answers + 1] = done end)
+    return naive.task.wait(function(done)
+      answers[#answers + 1] = done
+      return function() stopped = stopped + 1 end
+    end)
   end
+  naive.agent.providers.test = waiting
   naive.system = function(argv, opts, done)
     local reply = { files }
     if argv[3] == "graphql" then
@@ -424,7 +429,7 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   local review = require("naive.review")
   local answer, model
   act.open = function() review.open("https://github.com/demo/app/pull/1") end
-  act.answer = function() table.remove(answers, 1)(answer) end
+  act.answer = function() table.remove(answers)(answer) end
   act.refresh = function() model.refresh() end
   app:feed("P")
   app:panes(120, 40)
@@ -448,14 +453,14 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   app:panes(120, 40)
   app:feed("gd")
   assert(content():find("two.lua", 1, true), content())
-  app:feed("]k")
-  t.eq(0, asked)
-  app:feed("gk")
-  assert(content():find("Asking test", 1, true), content())
-  app:feed("gk")
-  t.eq(1, asked)
-  answer = { steps = { { title = "Hold the lock", files = { 2 } }, { title = "Use it", files = { 3 } } } }
-  app:feed("T")
+  -- The line pinned below the list, outside its rows.
+  local function status()
+    for _, pane in ipairs(app:panes(120, 40)) do
+      local text = ""
+      for _, part in ipairs(pane.spans or {}) do text = text .. part.text end
+      if text:find("Asking", 1, true) or text:find("Reading order ·", 1, true) then return text end
+    end
+  end
   local function expect(...)
     local text, from = content(), 1
     for _, value in ipairs({ ... }) do
@@ -463,6 +468,19 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
       from = assert(last, value .. "\n" .. text)
     end
   end
+  app:feed("]k")
+  t.eq(0, asked)
+  app:feed("gk")
+  assert(status():find("Asking test for a reading order… 0s · gk cancels", 1, true), status())
+  expect("one.lua", "two.lua", "three.lua")
+  -- Pressing it again stops the question and its program.
+  app:feed("gk")
+  assert(stopped == 1 and not status() and not model.guide)
+  app:feed("gk")
+  t.eq(2, asked)
+  answer = { steps = { { title = "Hold the lock", files = { 2 } }, { title = "Use it", files = { 3 } } } }
+  app:feed("T")
+  assert(not status())
   expect("▾ 1  Hold the lock", "two.lua", "▾ 2  Use it", "three.lua", "▾ 3  Other files", "one.lua")
   app:feed("]k")
   app:feed("\t")
@@ -473,26 +491,40 @@ t.it("asks for a reading order once, switches back to the patch and drops it wit
   assert(not content():find("Hold the lock", 1, true), content())
   app:feed("gk")
   expect("▸ 1  Hold the lock")
-  t.eq(1, asked)
+  t.eq(2, asked)
   head = "c"
   app:feed("Q")
   expect("one.lua", "two.lua", "three.lua")
   assert(not content():find("Hold the lock", 1, true), content())
-  -- An answer about the previous revision arrives late.
+  -- A new revision stops a question about the previous one.
   app:feed("gk")
-  t.eq(2, asked)
+  t.eq(3, asked)
   head = "d"
   app:feed("Q")
-  app:feed("T")
-  assert(not content():find("Hold the lock", 1, true), content())
+  assert(stopped == 2 and not status() and not model.guide)
   -- A failure stays visible and can be retried.
   naive.agent.providers.test = function() return nil, "Not signed in" end
   app:feed("gk")
-  expect("Reading order · Not signed in", "one.lua")
+  assert(status():find("Reading order · Not signed in", 1, true), status())
+  assert(app:notice():find("Not signed in", 1, true))
   naive.agent.providers.test = function() return { steps = {} } end
   app:feed("gk")
-  expect("Reading order · test gave no usable order", "one.lua")
+  assert(status():find("test gave no usable order", 1, true), status())
   naive.agent.providers.test = function() return answer end
   app:feed("gk")
+  assert(not status())
   expect("▾ 1  Hold the lock", "two.lua")
+  -- Closing the review stops a question too.
+  head = "e"
+  app:feed("Q")
+  naive.agent.providers.test = waiting
+  local defer = naive.defer
+  local later = {}
+  naive.defer = function(ms, run, ...) if ms == 0 then later[#later + 1] = run else defer(ms, run, ...) end end
+  act.later = function() for _, run in ipairs(later) do run() end end
+  app:feed("gk")
+  app:feed("q")
+  app:panes(120, 40)
+  app:feed("L")
+  t.eq(3, stopped)
 end)
