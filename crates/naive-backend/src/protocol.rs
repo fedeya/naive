@@ -406,6 +406,14 @@ impl UserData for Run {
             push(lua, Output::Event(AgentEvent::Background { run, count }));
             Ok(())
         });
+        methods.add_method("directory", |lua, run, path: String| {
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err(mlua::Error::runtime("Expected an absolute directory"));
+            }
+            let run = run.id;
+            push(lua, Output::Event(AgentEvent::Directory { run, path }));
+            Ok(())
+        });
         methods.add_method("finish", |lua, run, (status, error)| {
             run.emit(lua, Change::Finished(outcome(status, error)?))
         });

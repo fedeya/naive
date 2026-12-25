@@ -834,6 +834,7 @@ fn window_key(map: &Keymap, keys: &str) -> Command {
 mod checkouts;
 mod delegation;
 mod lua;
+mod moves;
 mod options;
 mod picker;
 mod process;

@@ -83,6 +83,17 @@ local checkouts = require("naive.checkouts")
 delegation.checkout = function(commit) return checkouts.worktrunk({ base = commit }) end
 ```
 
+### Move the session to a worktree
+
+Tell an agent to "continue this in a worktree" and it calls `move_to_worktree`, which takes no arguments. Naive creates a branch and a worktree at the session's last commit. When the turn ends, it [moves the session](projects.md#when-a-session-moves) there and sends the agent a message to continue. That message takes one row, such as `▸ ↳ Moved to /path/to/worktree`.
+
+- Uncommitted files stay in the original directory. The tool result and the message say how many. Ask the agent to commit first what it needs.
+- Commands in the background do not move. Claude Code stops them, because it restarts in the new directory.
+- The session must be in its project directory. A session that already has a worktree stays there.
+- If Git cannot create the worktree, the agent gets the reason and keeps working where it was. If you interrupt the turn, the session stays and a notice names the worktree that was kept.
+
+It uses the same `delegation.checkout` as [delegated tasks](#give-a-task-its-own-worktree). To take it away from agents, call `naive.tools.remove("move_to_worktree")`. The [moves module](../runtime/lua/naive/moves.lua) contains these rules.
+
 ### Messages between sessions
 
 `send_message` reaches the agent's own tasks and any other session of the same project.

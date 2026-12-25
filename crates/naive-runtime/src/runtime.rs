@@ -87,6 +87,7 @@ pub struct Runtime {
     discovery: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
     attaching: HashMap<u64, Function>,
+    moving: HashMap<u64, Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
     clipboard: Option<String>,
@@ -402,6 +403,7 @@ impl Runtime {
             cell: None,
             discovery: None,
             attaching: HashMap::new(),
+            moving: HashMap::new(),
             processes: HashMap::new(),
             requested: vec![],
             clipboard: None,
@@ -625,6 +627,19 @@ impl Runtime {
         }
     }
 
+    fn emit_move(&self, app: &App, moved: &naive_client::Move) -> mlua::Result<()> {
+        let session = &app.sessions()[moved.session.index()];
+        let event = self.lua.create_table()?;
+        event.set(
+            "session",
+            crate::workspace::session_item(&self.lua, app, session, &app.label(session))?,
+        )?;
+        event.set("from", moved.from.as_path())?;
+        event.set("followed", moved.followed)?;
+        let api: Table = self.lua.globals().get("naive")?;
+        api.get::<Function>("emit")?.call(("session.moved", event))
+    }
+
     fn emit_terminal(&self, app: &App, event: &TerminalEvent) -> mlua::Result<()> {
         let live = app
             .terminals()
@@ -688,6 +703,16 @@ impl Runtime {
             }
         }
         let event = turn_event(app, &msg);
+        // Only the latest run knows where the agent is.
+        let reported = match &msg {
+            Msg::Agent(naive_client::AgentEvent::Directory { run, path }) => app
+                .sessions()
+                .get(run.session.index())
+                .filter(|s| s.is_latest_run(*run) && s.setup.is_none() && !s.deleted)
+                .filter(|s| s.directory != std::path::Path::new(path))
+                .map(|s| (s.id.index(), path.clone())),
+            _ => None,
+        };
         let background = match &msg {
             Msg::Agent(naive_client::AgentEvent::Background { run, .. }) => {
                 let index = run.session.index();
@@ -700,6 +725,22 @@ impl Runtime {
             && app.sessions()[index].background() != before
         {
             self.emit_session(app, "session.background", index, None);
+        }
+        if let Some((index, path)) = reported {
+            self.emit_session(app, "session.directory", index, Some(path));
+        }
+        for (token, result) in app.take_moves() {
+            // Listeners hear about the move before its callback goes on.
+            if let Ok(Some(moved)) = &result
+                && let Err(error) = self.emit_move(app, moved)
+            {
+                app.notify(format!("Lua · {error}"));
+            }
+            match self.finish_move(app, token, result.err()) {
+                Ok(Effect::None) => {}
+                Ok(effect) => self.deferred.push_back(effect),
+                Err(error) => app.notify(format!("Lua · {error}")),
+            }
         }
         if let Some((name, index, value)) = event {
             self.emit_session(app, name, index, Some(value));
@@ -806,6 +847,23 @@ impl Runtime {
                 self.call(app, done, item)
             }
             Err(reason) => self.call(app, done, (mlua::Value::Nil, reason)),
+        }
+    }
+
+    /// Without a callback, only a failure needs reporting.
+    fn finish_move(
+        &mut self,
+        app: &mut App,
+        token: u64,
+        failure: Option<String>,
+    ) -> mlua::Result<Effect> {
+        match (self.moving.remove(&token), failure) {
+            (Some(done), failure) => self.call(app, done, (failure.is_none(), failure)),
+            (None, Some(reason)) => {
+                app.notify(format!("Could not move session · {reason}"));
+                Ok(Effect::None)
+            }
+            (None, None) => Ok(Effect::None),
         }
     }
 
@@ -1567,6 +1625,27 @@ impl Runtime {
             }
             let id = session_id(app, place.get("id")?)?;
             app.place(id, place.get("cwd")?, project_path(&place)?)
+        } else if let Some(to) = pending.get::<Option<Table>>("move")? {
+            if open.is_some() || float.is_some() || discover.is_some() {
+                return Err(mlua::Error::runtime(
+                    "Cannot move a session and open another view together",
+                ));
+            }
+            let id = session_id(app, to.get("id")?)?;
+            let done = to.get::<Option<Function>>("done")?;
+            match (app.relocate(id, to.get("cwd")?, to.get("followed")?), done) {
+                (Ok((token, effect)), done) => {
+                    if let Some(done) = done {
+                        self.moving.insert(token, done);
+                    }
+                    effect
+                }
+                (Err(reason), Some(done)) => self.call(app, done, (false, reason))?,
+                (Err(reason), None) => {
+                    app.notify(format!("Could not move session · {reason}"));
+                    Effect::None
+                }
+            }
         } else if let Some(open) = open {
             if float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
