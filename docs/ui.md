@@ -54,6 +54,53 @@ A file with the name of a bundled module takes its place. For example, `~/.confi
 
 Naive loads many of its modules before `init.lua`. A directory added there can no longer replace those, and `naive doctor` says so. Put the replacement beside `init.lua` instead. If a replacement prevents Naive from starting, run `naive --clean`.
 
+## Files and directories
+
+A plugin chooses its own format. Naive gives it a private directory and the operations to use it. This example adds a line to a task list that survives restarts.
+
+```lua
+local function add(title)
+  local file = naive.fs.join(naive.paths.data("board"), "tasks.json")
+  local lock <close> = assert(naive.fs.lock(file .. ".lock"))
+  local text, reason, code = naive.fs.read(file)
+  if not text and code ~= "not_found" then error(reason) end
+  local tasks = text and assert(naive.json.decode(text)) or {}
+  tasks[#tasks + 1] = { title = title }
+  assert(naive.fs.write(file, naive.json.encode(tasks)))
+end
+```
+
+| Function | Directory | Use it for |
+|---|---|---|
+| `naive.paths.data("board")` | `~/.local/share/naive/plugins/board` | Files to keep |
+| `naive.paths.state("board")` | `~/.local/state/naive/board` | Logs and other files that are safe to lose |
+| `naive.paths.cache("board")` | `~/.cache/naive/board` | Files that the plugin can create again |
+| `naive.paths.config()` | `~/.config/naive` | The default location of `init.lua`, even with `--config` |
+
+With a name, the first three create the directory for your user only. Without one, they return Naive's own directory and create nothing. They follow the `XDG_*_HOME` variables. If `NAIVE_DATA_DIR` is an absolute path, data, state and cache stay inside it, so a test never touches your files.
+
+[`naive.fs`](../crates/naive-backend/src/fs.rs) runs at once, without suspending. You can use it in `init.lua`, in [agent tools](agent-tools.md#register-a-tool) and in actions. Keep it out of rendering, and run a program for large trees or slow network drives. Changes to files stay even if the callback fails later.
+
+| Function | Behavior |
+|---|---|
+| `read(path)` | Returns all the bytes of a regular file. |
+| `write(path, data, opts)` | Replaces the file in one step, so a reader never sees half of it. Keeps its symlink and permissions. `append = true` adds to the end. `exclusive = true` fails with `exists` if there is a file. `mode = "600"` sets permissions. |
+| `list(path)` | Returns `{ name, type }` for each direct entry, sorted by name. |
+| `stat(path, opts)` | Returns `type`, `size`, `mode` and `mtime`. `follow = false` describes a symlink itself. |
+| `mkdir(path, opts)` | Creates a directory and its parents. An existing one is fine. |
+| `tempdir(parent, prefix)` | Creates a private directory with a unique name and returns it. Remove it when you finish. |
+| `remove(path, opts)` | Removes a file, a symlink or an empty directory. `recursive = true` removes everything below. Never follows a symlink. |
+| `rename(from, to)`, `copy(from, to)` | `rename` replaces a file at the destination. `copy` takes one regular file. |
+| `symlink(target, path)`, `readlink(path)`, `realpath(path)`, `chmod(path, mode)` | As in the shell. |
+| `lock(path)` | Takes a lock that other workspaces respect if they call it too. Fails at once with `locked`. Call `lock:release()` or use a `<close>` variable. The system releases it if Naive stops. Leave the lock file in place. |
+| `join`, `normalize`, `dirname`, `basename`, `extension`, `relative` | Handle paths as text. `normalize(path, base)` expands `~` and resolves a relative path. |
+| `root(path, markers)` | Finds the nearest directory that contains a marker such as `.git`. |
+
+- **Paths are absolute.** The workspace runs in the background, so a relative path fails with `invalid`. Use `naive.fs.normalize(path, session.cwd)`.
+- **Failures are values.** They return nil, a message and a code. Codes are `not_found`, `exists`, `denied`, `not_empty`, `not_directory`, `is_directory`, `other_device`, `locked`, `invalid` and `other`. Wrong argument types raise an error.
+- **More than one workspace can run.** Without a lock, two of them can read the same file and the last write wins. For queries or many writers, use a database through `naive.system`.
+- **Plugins are trusted code.** These functions have the same access as your user.
+
 ## Key preview
 
 Pause after a partial normal-mode mapping or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
@@ -405,6 +452,21 @@ end, { desc = "Mark for review" })
 
 Call `set_stage(id)` without a name to clear it. A session has one stage at a time.
 
+### Session titles
+
+`naive.sessions.set_title(id, title)` renames a session from an action and saves the title. It accepts a single line of up to 80 characters, returns it without the spaces around it and raises an error for anything else. The bundled [titles plugin](persistence.md#session-titles) uses it with the answer of an agent, and agents call it through the [`rename_session` tool](agent-tools.md#session-titles). This command renames the current session.
+
+```lua
+naive.commands.add("rename", function()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then
+      local title = naive.ui.input("Title")
+      if title and title:find("%S") then naive.sessions.set_title(session.id, title) end
+    end
+  end
+end, "Rename session")
+```
+
 ### Session links and timers
 
 `session.links` maps a string key to its last recorded state. In an action callback, call `naive.sessions.set_link(id, key, state)` to add or update a link. Omit the state to remove it. The host saves the strings unchanged. The [GitHub module](../runtime/lua/naive/github.lua) uses PR URLs as keys and `open`, `merged` and `closed` as states. A plugin can use its own keys and states.
@@ -452,6 +514,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `backend.options` | `backend` | The named backend published its option catalog. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
+| `session.start` | `session`, `untitled` | The agent accepted a prompt. `untitled` is true when the session had no title and Naive took one from this prompt. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
 | `session.idle` | `session`, `outcome`, `delegated` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back, unless `delegated` is true. In that case the parent session was waiting for the turn. |
@@ -483,7 +546,7 @@ naive.emit("review.ready", { branch = "feature" })
 
 #### Copy text
 
-Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
+Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. A table in a reply leaves out its box. Each row is copied as one line with a tab between its cells, so it pastes into a spreadsheet, and a cell that wraps is copied whole. A drag that starts and ends in the same column copies only that column, which also selects one cell of several lines. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
 
 A [bundled listener](../runtime/lua/naive/clipboard.lua) decides what to do with the text. Replace it to change the message or to use the text for something else, such as quoting it in the draft.
 
@@ -630,9 +693,9 @@ local branch, status = naive.task.all({
 
 - `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
-- With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues UTF-8 text exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
+- With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues bytes exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
-- `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. It excludes `opts.on_stdout`. Stderr stays text. Use binary capture for Git blobs or screenshots.
+- `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. Add `opts.on_stdout` to receive the bytes as they arrive, in one string split anywhere. Protocols such as LSP, whose messages do not end in a newline, need this. Stderr stays text. Use binary capture for Git blobs or screenshots.
 - From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). It returns nil for unsupported or oversized data or a full queue. The bytes can come from any source.
 - `naive.image.original(thumbnail)` waits in the same way and returns a copy of the thumbnail with all the pixels of its source, for `ui.image` with a `zoom`. Show the preview until it is ready. It returns nil if the workspace no longer has the source. Call `image.graphic:release()` when you finish, because the pixels can take up to 24 MiB. See the [viewer](../runtime/lua/naive/images.lua) for an example.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
@@ -654,6 +717,47 @@ A program has no terminal, so interactive ones belong in `naive.terminals.open`.
 UI plugins can use the same [JSON helpers](backends.md#processes) as backend workers. For example, use `naive.json.decode(result.stdout)` to read `gh pr list --json number,title` or decode individual lines in `on_stdout` for a JSON-RPC server. Invalid JSON returns nil and an error string. The [usage dialog](../runtime/lua/naive/usage.lua) shows both forms.
 
 The [run example](../examples/run.lua) asks for a command and follows its output in a dialog. `naive.ui.is_open(spec)` tells a late callback whether its dialog is still on screen.
+
+## Ask an agent
+
+`naive.agent.ask` sends one question to an agent CLI you already use and waits for its answer in a [suspendable action](#async-actions). A plugin can use it to rank, classify or summarize something. The answer never appears as a session.
+
+```lua
+naive.keymap.set("n", "<leader>gm", function()
+  local diff = naive.system({ "git", "diff", "--staged", "--stat" })
+  local answer, err = naive.agent.ask {
+    prompt = "Suggest a Conventional Commit subject for this change.",
+    input = { files = diff.stdout },
+    schema = {
+      type = "object", required = { "subject" }, additionalProperties = false,
+      properties = { subject = { type = "string" } },
+    },
+  }
+  naive.notify(answer and answer.subject or err)
+end, { desc = "Suggest a commit subject" })
+```
+
+- `prompt` holds your instructions. `input` takes any JSON-compatible value and is marked as data for the agent. This makes instructions hidden in a diff or a comment less effective, but it cannot rule them out. Check the answer before acting on it.
+- With `schema`, the answer is a decoded table. Codex needs `additionalProperties = false` and every property in `required`. Pass the schema as JSON text when the order of its properties matters. Without a schema, the answer is text. On failure, `ask` returns nil and a reason you can show.
+- `agent` defaults to `naive.agent.defaults.agent`, or `naive.g.backend` when that is unset. `model` needs an explicit `agent`. `timeout` defaults to 60 seconds.
+- The bundled providers run `claude --print` with Haiku and `codex exec` with `gpt-6-luna`, without a project, built-in tools or a saved conversation. Change the models in `naive.agent.defaults.models`. Each question uses your account and can consume quota.
+- OpenCode has no provider yet. `ask` fails instead of sending the input to a different agent. If OpenCode is your default, set `naive.agent.defaults.agent = "claude"`.
+
+For work that needs tools or files, [start a session](#start-agents-from-a-plugin) with `naive.sessions.create` instead.
+
+A provider is a function that receives `{ text, schema, model, timeout }`, with the schema as JSON text. It can wait like any action and returns the answer, or nil and a reason. Replace a bundled one or add your own.
+
+```lua
+naive.agent.providers.llm = function(question)
+  local result = naive.system({ "llm", "--no-stream" }, { stdin = question.text, timeout = question.timeout })
+  if result.code ~= 0 then return nil, result.error or result.stderr end
+  if question.schema then return (naive.json.decode(result.stdout)) end
+  return result.stdout
+end
+naive.agent.defaults.agent = "llm"
+```
+
+The [review panel](projects.md#read-a-diff-in-order) uses `ask` to put the files of a diff in reading order, and [session titles](persistence.md#session-titles) come from it too.
 
 ## Start agents from a plugin
 
@@ -686,6 +790,111 @@ naive.keymap.set("n", "<leader>b", function() launch(1) end, { desc = "Start the
 - A choice in `options` must be one that the backend has already listed. Call `naive.sessions.connect(name)` first if no session has used that backend yet.
 - Typing cancels a new session while its directory resolves, but not if you set `prompt`, `background` or a callback.
 - [Agent tools](agent-tools.md#create-a-child-from-a-tool) can only create children of their own session.
+
+## Connect to other programs
+
+`naive.net` opens TCP, UDP and Unix sockets. A plugin can talk to a debugger or a local service, or let another program send it work. This [example](../examples/net.lua) shows a notification for each line that it receives.
+
+```lua
+naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
+  on_connection = function(socket)
+    local rest = ""
+    return {
+      on_data = function(data)
+        rest = rest .. data
+        for line in rest:gmatch("([^\n]*)\n") do naive.notify(line) end
+        rest = rest:match("[^\n]*$")
+      end,
+      on_end = function()
+        socket:write("ok\n")
+        socket:close()
+      end,
+    }
+  end,
+  on_close = function(reason) if reason then naive.notify(reason) end end,
+})
+```
+
+- Call both functions from an action. In `init.lua`, wrap them in `naive.defer(0, callback)`.
+- `naive.net.connect(address, handlers)` returns a socket at once. You can write before `on_open(address)` runs. A failed connection only calls `on_close(reason)`.
+- `naive.net.listen(address, handlers)` calls `on_open(address)` with the actual address, such as the port chosen for `port = 0`. Return handlers from `on_connection(socket)` to accept a connection, or nothing to refuse it. Closing the listener keeps accepted connections open.
+- An address has a `port` and an optional `host`, which defaults to `127.0.0.1`, or an absolute `path` for a Unix socket.
+- Set `tls = true` to encrypt a connection to a `host` and `port`. Naive checks the server's certificate against the ones that your system trusts, and sends nothing to a server that fails. A listener cannot use TLS.
+- `on_data(data)` receives bytes split anywhere. Join them until you have a full message, as above. If a handler suspends, the next event can run before it resumes.
+- `on_end()` means that the other side sends nothing more but may wait for an answer. Without this handler the socket closes after its queued writes.
+- `socket:close()` sends what is queued, for up to five seconds. `on_close(reason)` always runs once and is the last event. The reason is nil after a normal close.
+- A socket closes with an error if more than 16 MiB wait to be sent.
+- Set `keep_alive = true` to keep a detached workspace running while the socket is open. Sockets never block quitting, and a restart closes them. [Previews](preview.md) disable them.
+- [Agent tools](agent-tools.md#register-a-tool) cannot open a socket directly. Schedule it with `naive.defer(0, callback)`.
+
+**Datagrams.** `naive.net.udp(address, handlers)` opens a UDP socket. It has no connection, so it sends to any peer and hears from any. This action counts a deploy in a StatsD server on your machine.
+
+```lua
+local metrics = naive.net.udp({ port = 0 }, {
+  on_error = function(reason) naive.notify(reason) end,
+})
+metrics:send("deploys:1|c", { port = 8125 })
+```
+
+- `socket:send(data, address)` queues one datagram for a `host` and `port`, even before `on_open(address)` reports the port that the system chose.
+- `on_message(data, from)` receives each datagram whole, with the `host` and `port` that sent it. Answer with `socket:send(reply, from)`.
+- `on_error(reason)` reports a datagram that could not be sent, such as one for an unknown host or one that is too large. The socket stays open. Nothing reports a datagram that the network loses.
+- With the default host, the socket only reaches your machine. Set `host = "0.0.0.0"` to reach others, which also lets them send to it. Add `broadcast = true` to send to a broadcast address.
+- To find devices with SSDP or mDNS, send the query to its multicast address. The answers come back to the socket. It cannot join a multicast group to hear what others ask.
+- `close`, `keep_alive` and the 16 MiB limit work as they do for the other sockets.
+
+**Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP or UDP port, and a web page can reach a TCP port through your browser. A datagram can also lie about who sent it. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
+
+Use `naive.net.request` for HTTP and HTTPS, and [`naive.websocket`](#use-websockets) for a server that sends events.
+
+### Send HTTP requests
+
+`naive.net.request(url, opts, done)` sends one request. Without `done`, the action waits for the response while Naive keeps running.
+
+```lua
+naive.keymap.set("n", "<leader>z", function()
+  local response = naive.net.request("https://api.github.com/zen", { timeout = 5000 })
+  if response.error then return naive.notify(response.error) end
+  naive.notify(response.status == 200 and response.body or "GitHub answered " .. response.status)
+end, { desc = "Show a line of GitHub wisdom" })
+```
+
+- `opts` accepts `method`, `headers`, `body`, `timeout`, `max_bytes` and `redirect`. The method defaults to `POST` with a body and to `GET` without one. Encode JSON with `naive.json.encode` and set its `content-type`.
+- The response has `status`, `headers` with lowercase names, `body` and the final `url`. Any status is a response, including 404 and 500. `error` is set only if the request failed, and then `body` is empty.
+- With `done`, the call returns at once. `request:cancel()` stops it, and `done` still runs with an error. A task that is cancelled while it waits also stops its request.
+- A request fails after 30 seconds or if the body passes 16 MiB. Change this with `timeout` in milliseconds and `max_bytes`.
+- Set `on_data(data, response)` to receive the body as it arrives, for example from a server that streams events. The bytes are split anywhere. `timeout` then covers only the wait for the response to start, and `max_bytes` does not apply.
+- Requests follow the system's proxy and trust its certificates. They use HTTP/1.1, keep no cookies and do not decompress bodies. The `user-agent` is `naive/<version>` unless you set one.
+- A detached workspace waits for a pending request, except for streams. Set `keep_alive` to change either. A restart cancels requests. [Previews](preview.md) answer them with an error.
+- [Agent tools](agent-tools.md#register-a-tool) must schedule a request with `naive.defer(0, callback)`.
+
+**Protect credentials.** Naive follows up to 10 redirects and refuses one from HTTPS to HTTP. On a redirect to another host it drops standard headers such as `Authorization` and `Cookie`, but keeps custom ones such as `X-Api-Key`. Set `redirect = false` when you send a secret in a custom header, or to check each address yourself. Error text never includes the address.
+
+### Use WebSockets
+
+A chat service, a browser's debugger and most APIs that send events use WebSockets. [`naive.websocket`](../runtime/lua/naive/websocket.lua) is a Lua module on top of `naive.net.connect`. This [example](../examples/websocket.lua) adds `:echo`, which sends text to a public server and shows what comes back.
+
+```lua
+local websocket = require("naive.websocket")
+
+naive.keymap.set("n", "<leader>z", function()
+  local socket
+  socket = websocket.connect("wss://chat.example.com/events", {
+    headers = { Authorization = "Bearer " .. os.getenv("CHAT_TOKEN") },
+    on_message = function(data) naive.notify(naive.json.decode(data).text) end,
+    on_close = function(code, reason) naive.notify("Chat closed · " .. code .. " " .. reason) end,
+  })
+  socket:send(naive.json.encode({ type = "subscribe", channel = "builds" }))
+end, { desc = "Follow the builds channel" })
+```
+
+- The address starts with `wss://` for TLS or `ws://` without it. `headers` and `protocols` go with the request, and `on_open(protocol)` runs once the server accepts. `timeout` and `keep_alive` work as in `naive.net.connect`.
+- `socket:send(data)` sends text. Add `{ binary = true }` for bytes. A message sent before the server accepts waits for it.
+- `on_message(data, binary)` receives each message whole. Text is valid UTF-8. A message above 16 MiB closes the connection. Change `websocket.max_message` to allow more.
+- `socket:close(code, reason)` says goodbye and gives the server five seconds to answer. `on_close(code, reason)` always runs once and is the last event. The code 1006 means that no goodbye arrived, and the reason says why, such as a refused connection or a server that answered `403`.
+- Pings from the server are answered for you. `socket:ping()` sends one, which keeps an idle connection open. Nothing reports its answer, so send a message of your own to learn whether the server is still there.
+- The module does not reconnect, compress messages or use the system's proxy. Connect again from `on_close`.
+- Call it from an action, like the sockets. In `init.lua`, wrap it in `naive.defer(0, callback)`.
 
 ## Text panels available today
 

@@ -11,8 +11,8 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    DiffLine, Graphic, HtmlRows, PixelRow, Section, TAB, TextAction, TextFormat, TextRow,
-    TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows, parse_diff,
+    Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction, TextFormat,
+    TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 

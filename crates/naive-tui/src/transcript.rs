@@ -835,11 +835,18 @@ impl Transcripts {
             };
             hits.bindings.push((window, binding, command));
         }
+        // Rows of a table follow each other, and their numbers only grow.
+        let (mut table, mut table_row) = (0, None);
         for (index, rect) in area.rows().enumerate() {
             if top + index >= rows.len {
                 break;
             }
             let row = rows.get(top + index);
+            let cells = row.line.cells.as_ref().map(|cells| cells.row);
+            if cells.is_some_and(|row| table_row.is_none_or(|last| row < last)) {
+                table += 1;
+            }
+            table_row = cells;
             let label = row.line.text.as_str();
             let source = projection.source(row.anchor);
             let item = source
@@ -935,13 +942,33 @@ impl Transcripts {
                     content.width
                 };
                 let inset = (row.line.inset as u16).min(width);
-                hits.lines.push(crate::selection::TextLine {
-                    area: Rect::new(content.x + inset, content.y, width - inset, 1),
+                let text = |start: u16, end: u16, cell| crate::selection::TextLine {
+                    area: Rect::new(content.x + start, content.y, end - start, 1),
                     join: row.line.join.clone(),
                     tabs: (row.line.tabs.iter())
                         .map(|column| content.x + *column as u16)
                         .collect(),
-                });
+                    cell,
+                };
+                match &row.line.cells {
+                    None => hits.lines.push(text(inset, width, None)),
+                    Some(cells) => {
+                        let cell = |column| crate::selection::Cell {
+                            table,
+                            row: cells.row,
+                            column,
+                        };
+                        // A border is there to be seen, not copied.
+                        if cells.columns.is_empty() {
+                            hits.lines.push(text(0, 0, Some(cell(0))));
+                        }
+                        for (column, range) in cells.columns.iter().enumerate() {
+                            let end = (range.end.min(width.into())) as u16;
+                            let start = (range.start as u16).min(end);
+                            hits.lines.push(text(start, end, Some(cell(column))));
+                        }
+                    }
+                }
             }
             for action in &row.line.actions {
                 let start = action.range.start.min(content.width.into()) as u16;

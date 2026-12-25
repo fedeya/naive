@@ -1000,7 +1000,8 @@ pub(crate) fn parse_thumbnail(
             key,
             width: data.width,
             height: data.height,
-            png: data.png,
+            pixels: naive_ui::Pixels::Png,
+            data: data.png,
         }));
     }
     Ok(image)

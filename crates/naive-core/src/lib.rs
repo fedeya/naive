@@ -365,6 +365,15 @@ pub fn title_from_prompt(prompt: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
+/// What a plugin or an agent may store as a title.
+pub fn valid_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
+        return None;
+    }
+    Some(title.to_owned())
+}
+
 /// What survives a restart, apart from the directory.
 #[derive(Debug, Default)]
 pub struct Record {
@@ -474,6 +483,12 @@ impl Workspace {
     pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) {
         if let Some(session) = self.sessions.get_mut(id.0) {
             session.stage = stage;
+        }
+    }
+
+    pub fn set_title(&mut self, id: SessionId, title: String) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.title = Some(title);
         }
     }
 
@@ -942,6 +957,18 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accept_only_short_single_line_titles() {
+        assert_eq!(
+            valid_title("  SQLite session titles ").as_deref(),
+            Some("SQLite session titles")
+        );
+        assert_eq!(valid_title(&"ñ".repeat(80)), Some("ñ".repeat(80)));
+        for invalid in ["", "   ", "Title\nMore", "a\x1b[0m", &"x".repeat(81)] {
+            assert_eq!(valid_title(invalid), None);
+        }
+    }
 
     #[test]
     fn an_unavailable_previous_thread_can_be_retried_without_losing_the_new_one() {

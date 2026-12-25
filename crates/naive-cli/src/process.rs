@@ -32,7 +32,7 @@ type Events = mpsc::Sender<(u64, ProcessEvent)>;
 struct Handle {
     /// Dropping the sender stops the process. Send a reason on failure.
     stop: Option<oneshot::Sender<String>>,
-    input: Option<mpsc::Sender<String>>,
+    input: Option<mpsc::Sender<Vec<u8>>>,
 }
 
 pub struct Processes {
@@ -82,11 +82,11 @@ impl Processes {
                     let _ = events.send((id, ProcessEvent::Exited(result))).await;
                 });
             }
-            ProcessRequest::Write(id, text) => {
+            ProcessRequest::Write(id, data) => {
                 // Never block the UI or silently skip part of a live protocol.
                 if let Some(handle) = self.live.get_mut(&id)
                     && let Some(input) = &handle.input
-                    && let Err(mpsc::error::TrySendError::Full(_)) = input.try_send(text)
+                    && let Err(mpsc::error::TrySendError::Full(_)) = input.try_send(data)
                     && let Some(stop) = handle.stop.take()
                 {
                     handle.input = None;
@@ -180,7 +180,7 @@ async fn execute(
     base: PathBuf,
     events: &Events,
     stopped: oneshot::Receiver<String>,
-    writes: Option<mpsc::Receiver<String>>,
+    writes: Option<mpsc::Receiver<Vec<u8>>>,
 ) -> io::Result<ProcessResult> {
     let cwd = spec.cwd.as_deref().unwrap_or(Path::new("."));
     let cwd = projects::resolve(&base, cwd)
@@ -212,9 +212,9 @@ async fn execute(
         if let Some(ProcessInput::Text(text)) = spec.stdin {
             let _ = pipe.write_all(text.as_bytes()).await;
         } else if let Some(mut writes) = writes {
-            while let Some(text) = writes.recv().await {
+            while let Some(data) = writes.recv().await {
                 // The program can exit or close its input before reading everything.
-                if pipe.write_all(text.as_bytes()).await.is_err() {
+                if pipe.write_all(&data).await.is_err() {
                     break;
                 }
             }
@@ -224,10 +224,12 @@ async fn execute(
     let stdout = read(
         child.stdout.take().unwrap(),
         report(Stream::Stdout, spec.stream_stdout),
+        spec.binary,
     );
     let stderr = read(
         child.stderr.take().unwrap(),
         report(Stream::Stderr, spec.stream_stderr),
+        false,
     );
     let mut output = pin!(async {
         let (stdout, stderr) = tokio::try_join!(stdout, stderr)?;
@@ -294,17 +296,18 @@ fn signal(_: ExitStatus) -> Option<i32> {
     None
 }
 
-/// Collect a stream, or report its complete lines as they arrive.
+/// Collect a stream, or report its complete lines or raw bytes as they arrive.
 async fn read(
     mut pipe: impl AsyncRead + Unpin,
     report: Option<(u64, Stream, Events)>,
+    raw: bool,
 ) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     loop {
         buffer.reserve(8 << 10);
         let ended = pipe.read_buf(&mut buffer).await? == 0;
         if let Some((id, stream, events)) = &report {
-            let end = if ended {
+            let end = if raw || ended {
                 buffer.len()
             } else {
                 buffer
@@ -314,10 +317,13 @@ async fn read(
             };
             if end > 0 {
                 let rest = buffer.split_off(end);
-                let text = String::from_utf8_lossy(&buffer);
-                let lines = text.lines().map(Into::into).collect();
-                buffer = rest;
-                let event = ProcessEvent::Output(*stream, lines);
+                let data = std::mem::replace(&mut buffer, rest);
+                let event = if raw {
+                    ProcessEvent::Data(data)
+                } else {
+                    let text = String::from_utf8_lossy(&data);
+                    ProcessEvent::Output(*stream, text.lines().map(Into::into).collect())
+                };
                 let _ = events.send((*id, event)).await;
             }
         }
@@ -390,6 +396,7 @@ printf '%s\n' "$@"
             timeout: None,
             stream_stdout: false,
             stream_stderr: false,
+            binary: false,
         }
     }
 
@@ -399,6 +406,7 @@ printf '%s\n' "$@"
         loop {
             match processes.next().await.1 {
                 ProcessEvent::Output(_, more) => lines.extend(more),
+                ProcessEvent::Data(_) => panic!("unexpected raw output"),
                 ProcessEvent::Exited(result) => return (lines, result),
             }
         }
@@ -409,6 +417,25 @@ printf '%s\n' "$@"
         let mut processes = Processes::new();
         let (_, result) = finish(&mut processes, shell(r"printf '\000\377abc'")).await;
         assert_eq!(result.stdout, b"\0\xffabc");
+    }
+
+    #[tokio::test]
+    async fn raw_output_arrives_without_waiting_for_a_line() {
+        let mut processes = Processes::new();
+        let mut spec = shell(r"printf '\000\377{}'; read -r reply; printf %s $reply");
+        spec.stdin = Some(ProcessInput::Pipe);
+        spec.stream_stdout = true;
+        spec.binary = true;
+        processes.apply(ProcessRequest::Start(1, spec), Path::new("/"));
+        let (_, event) = processes.next().await;
+        assert_eq!(event, ProcessEvent::Data(b"\0\xff{}".to_vec()));
+        processes.apply(ProcessRequest::Write(1, b"done\n".to_vec()), Path::new("/"));
+        let (_, event) = processes.next().await;
+        assert_eq!(event, ProcessEvent::Data(b"done".to_vec()));
+        let (_, ProcessEvent::Exited(result)) = processes.next().await else {
+            panic!()
+        };
+        assert_eq!((result.code, result.stdout), (Some(0), vec![]));
     }
 
     #[tokio::test]
@@ -452,6 +479,7 @@ printf '%s\n' "$@"
         loop {
             match processes.next().await.1 {
                 ProcessEvent::Output(_, lines) => output.extend(lines),
+                ProcessEvent::Data(_) => panic!("unexpected raw output"),
                 ProcessEvent::Exited(result) => {
                     assert_eq!(result.code, Some(0));
                     break;

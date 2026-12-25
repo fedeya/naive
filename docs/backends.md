@@ -81,7 +81,6 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `program` | Optional executable for `naive doctor` to look for when there is no `command`. |
 | `capabilities` | Set `history`, `steer`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
 | `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
-| `title(model, project, prompt)` | Optional job specification for [AI titles](persistence.md#session-titles). Runs in a fresh Lua state by default. Set `output` to a JSON filename or omit it for JSON on stdout. See the [Codex example](../runtime/lua/naive/backends/codex/title.lua). |
 
 | Handler | Responsibility |
 |---|---|
@@ -93,7 +92,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id, text)` | Deliver the selected action and optional text to the original request and call `run:resolved(request_id)` when settled. |
 
-On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text. Both fields are optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
+On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text, including the list of [shared skills](agent-tools.md#share-skills). Both fields are optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
 
 The first request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
 
@@ -148,7 +147,7 @@ Store the run handle with its corresponding remote turn. The host binds the hand
 
 - While waiting for confirmation, call `run:progress(key)` to report a delivery step for a prompt or follow-up. Use a nonempty string such as `"connecting"`, `"resuming"` or `"working"`, or define your own key. The default is `"sending"`. The [UI maps keys to labels](ui.md#colors-and-message-layout). Progress updates leave the saved draft intact and stop applying once the agent confirms delivery or the turn ends.
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment clears the progress label from the activity row. The editor is already available for the next draft.
-- If the agent generates a title itself, omit the module’s `title` job. When `run.wants_title` is true, call `run:title(text)` after `run:started`. The first valid suggestion can replace the initial local title even after `run:finish`.
+- If the agent generates a title itself, call `run:title(text)` after `run:started` when `run.wants_title` is true. The first valid suggestion can replace the initial local title even after `run:finish`. Otherwise, register a [provider for questions](ui.md#ask-an-agent) under the backend’s name in the UI configuration, and the bundled [titles plugin](persistence.md#session-titles) asks it.
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
 - Publish a [transcript item](#transcript-items) with `run:item(snapshot)`.
 - Use [interactive requests](#interactive-requests) to offer a choice during a turn.
@@ -255,7 +254,7 @@ end
 
 ### File metadata
 
-Backend plugins can call `naive.fs.stat(path)` to inspect a file or directory. It follows symlinks and returns `nil` if the metadata lookup fails. The result contains `type` (`"file"`, `"directory"` or `"other"`), `size` in bytes and `mtime` in nanoseconds since the Unix epoch. The timestamp is absent when unavailable or outside the range of a Lua integer.
+Backend plugins have the same [`naive.fs` functions](ui.md#files-and-directories) as UI plugins, except for `index`. `naive.fs.stat(path)` follows symlinks and returns `nil`, a message and a code if the lookup fails. The result contains `type` (`"file"`, `"directory"` or `"other"`), `size` in bytes, octal `mode` and `mtime` in nanoseconds since the Unix epoch. The timestamp is absent when unavailable or outside the range of a Lua integer.
 
 A file picker can use `type` to distinguish directories from files. The video plugin compares `size` and `mtime` for the same path before reusing a frame. It skips caching when the timestamp is unavailable.
 
