@@ -88,61 +88,43 @@ t.it("forgets a schedule after its only run", function()
   t.eq({ 1, nil }, { #sent, next(session.links) })
 end)
 
-t.it("holds a prompt for a trigger that a plugin adds", function()
+t.it("holds a prompt until a plugin reports what it waits for", function()
   local session, sent, pass = fixture()
-  local looks = {}
-  schedules.triggers.build = {
-    argument = "Run once when this build ends.",
-    start = function(_, target)
-      assert(target ~= "none", "Unknown build")
-      return { key = target, name = "build " .. target, note = "Builds take a while." }
-    end,
-    describe = function(item, ids) return "when " .. (ids and item.key or item.name) .. " ends" end,
-    problem = function(item) return item.state and "stuck" or nil end,
-    watch = function(waits)
-      looks[#looks + 1] = #waits
-      -- Remember something across restarts.
-      if not waits[1].state then
-        waits[1].state = { seen = true }
-        schedules.save(waits[1].session.id, waits[1])
-      end
-      return 30, false
-    end,
-  }
-  schedules.triggers.broken = {
-    describe = function() return "never" end,
-    watch = function() error("boom") end,
-  }
-  local notices = {}
-  naive.notify = function(text) notices[#notices + 1] = text end
-
-  for _, args in ipairs({ { build = "none" }, { build = "app", time = "10:00" } }) do
-    args.prompt = "Check"
-    assert(not pcall(schedules.add, ctx, args), naive.json.encode(args))
-  end
-  local item = schedules.add(ctx, { prompt = "Deploy", build = "app" })
-  t.eq({ "when app ends", nil, "Builds take a while." }, { item.when, item.next_run, item.note })
+  session.id = 1
+  local item = schedules.wait(1, {
+    prompt = "Deploy", on = "build", key = "app", name = "build app", when = "when the build of app ends",
+  })
+  t.eq({ "when the build of app ends", nil }, { item.when, item.next_run })
   assert(item.next:find("Do not poll", 1, true))
-  -- A plugin can also start a wait from its own tool, without an argument.
-  schedules.wait(1, { prompt = "Tell the user", on = "broken", key = "x" })
-  t.eq("waits build app +1", schedules.label(session))
-  pass()
-  t.eq({ 0, "stuck", 1 }, { #sent, schedules.show(ctx).schedules[1].problem, looks[1] })
-  -- A trigger that fails says so once and leaves the others alone.
-  pass()
-  t.eq({ 1, "Schedule trigger broken failed" }, { #notices, notices[1]:match("^[%a ]+ failed") })
+  schedules.wait(1, { prompt = "Tell the user", on = "build", key = "docs" })
+  assert(not pcall(schedules.wait, 1, { prompt = "Deploy", on = "build" }))
+  assert(not pcall(schedules.wait, 9, { prompt = "Deploy", on = "build", key = "app" }))
+  t.eq({ "waits build app +1", "when docs happens" }, { schedules.label(session), schedules.show(ctx).schedules[2].when })
+  -- Nothing runs or keeps a timer while it waits.
+  t.eq({ 0, 0 }, { pass(at(18)), #sent })
 
+  -- The plugin finds its waits, remembers what it needs and says why one is stuck.
+  local waiting = schedules.waiting("build")
+  t.eq({ 2, "app", session, 0 }, { #waiting, waiting[1].key, waiting[1].session, #schedules.waiting("other") })
+  waiting[1].state, waiting[1].problem = { seen = true }, "The server is down"
+  schedules.save(1, waiting[1])
+  t.eq({ true, "The server is down" }, { schedules.waiting("build")[1].state.seen, schedules.show(ctx).schedules[1].problem })
+  session.stage = "settled"
+  t.eq(0, #schedules.waiting("build"))
+
+  -- What happened reaches a settled session too, and runs once it is open and idle.
   t.eq({ 0, 1 }, { schedules.happened("build", "other", "No."), schedules.happened("build", "app", "It passed.", "app passed") })
-  session.busy = true
   pass()
-  t.eq({ 0, "waits x" }, { #sent, schedules.label(session) })
+  session.stage, session.busy = "active", true
+  pass()
+  t.eq({ 0, "waits docs" }, { #sent, schedules.label(session) })
   session.busy = false
   pass()
   assert(sent[1]:find("scheduled prompt 1. It passed.\n\nDeploy", 1, true), sent[1])
   local row = naive.transcript.items.prompt({ status = "completed", data = { origin = sent.origin } },
     { width = 80, text = function() return sent[1] end })[1]
   t.eq({ "app passed  ", "Deploy" }, { row.summary[2].text, row.summary[3].text })
-  -- Without its plugin a wait stays listed and can be deleted.
-  schedules.triggers.broken = nil
-  t.eq("when x happens", schedules.show(ctx).schedules[1].when)
+  t.eq(1, schedules.happened("build", function(wait, owner) return wait.key == "docs" and owner == session end, "Done."))
+  pass()
+  t.eq({ 2, nil }, { #sent, next(session.links) })
 end)

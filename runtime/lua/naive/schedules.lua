@@ -3,28 +3,19 @@
 -- restart and goes away with the session.
 local ui = require("naive.ui")
 
----What a prompt can wait for. A trigger reports it with `happened`.
----@class Naive.ScheduleTrigger
----@field describe fun(item: Naive.Schedule, ids: boolean): string When the prompt runs, as in "when #12 merges". With ids, name things as an agent has to.
----@field argument? string Describes the `schedule_prompt` argument that has the trigger's name. Without one, only `wait` starts it.
----@field start? fun(session: Naive.Session, value: any): {key: string, name?: string, state?: table, note?: string} Check that argument for the session that asks. Raise to refuse it.
----@field problem? fun(item: Naive.Schedule): string? Why it cannot tell yet.
----@field watch? fun(waits: Naive.Schedule[], now: integer): integer?, boolean? Look for what no event reports, among the waits of sessions that are not settled. Returns the seconds until the next look and whether a detached workspace stays up for it.
-
 ---@class Naive.Schedule
 ---@field id string
 ---@field prompt string
 ---@field next? integer When it runs. A wait has none until what it waits for happens.
----@field on? string Name of the trigger that it waits for.
----@field key? string What it waits for, as the trigger names it.
+---@field on? string What kind of thing it waits for, named by the plugin that watches it.
+---@field key? string Which one, as that plugin names it.
 ---@field name? string The same for a person, short enough for the sidebar.
----@field state? table What the trigger remembers. Record a change with `save`.
----@field session? Naive.Session Whose it is, for a trigger that watches.
+---@field when? string When it runs, as in "when #12 merges".
+---@field state? table What the plugin remembers. Record a change with `save`.
+---@field problem? string Why nobody can tell yet whether it happened.
+---@field session? Naive.Session Whose it is, in `waiting`.
 
-local M = {
-  ---@type table<string, Naive.ScheduleTrigger>
-  triggers = {},
-}
+local M = {}
 local prefix = "naive:schedule:"
 
 local function decode(session, key)
@@ -92,41 +83,31 @@ function M.after(item, now)
   end
 end
 
----@param item Naive.Schedule
----@param ids boolean Name what it waits for as an agent has to, instead of as a person reads it.
-local function when(item, ids)
-  if item.every then return "every " .. item.every .. " minutes" end
-  if item.time then return (item.days and "weekly" or "daily") .. " at " .. item.time end
-  if not item.on then return "once" end
-  local trigger = M.triggers[item.on]
-  -- The plugin that started it may be gone. It can still be deleted.
-  return trigger and trigger.describe(item, ids) or "when " .. (item.name or item.key or item.on) .. " happens"
-end
-
-local function describe(item, ids)
-  local trigger = waits(item) and M.triggers[item.on]
-  return { schedule_id = item.id, prompt = item.prompt, when = when(item, ids), days = item.days,
+local function describe(item)
+  local when = item.every and "every " .. item.every .. " minutes"
+    or item.time and (item.days and "weekly" or "daily") .. " at " .. item.time
+    or item.on and (item.when or "when " .. (item.name or item.key or item.on) .. " happens") or "once"
+  return { schedule_id = item.id, prompt = item.prompt, when = when, days = item.days,
     next_run = item.next and os.date("%Y-%m-%d %H:%M", item.next) or nil,
-    problem = trigger and trigger.problem and trigger.problem(item) or nil }
+    problem = waits(item) and item.problem or nil }
 end
 
----Record a change to a schedule, such as what its trigger remembers.
+---Record a change to a schedule, such as what the plugin that watches it remembers.
 ---@param session Naive.SessionId
 ---@param item Naive.Schedule
 function M.save(session, item)
   local fields = {}
-  for _, key in ipairs({ "prompt", "every", "time", "days", "next", "on", "key", "name", "state",
-    "happened", "label" }) do
+  for _, key in ipairs({ "prompt", "every", "time", "days", "next", "on", "key", "name", "when", "state",
+    "problem", "happened", "label" }) do
     fields[key] = item[key]
   end
   naive.sessions.set_link(session, prefix .. item.id, naive.json.encode(fields))
 end
 
 local tick
----@param seconds number
----@param keep? boolean Keep a detached workspace running. A closed one cannot send anything.
-local function arm(seconds, keep)
-  naive.defer(math.max(0, seconds) * 1000, tick, keep ~= false)
+local function arm(seconds)
+  -- Keep a detached workspace running. A closed one cannot send anything.
+  naive.defer(math.max(0, seconds) * 1000, tick, true)
 end
 
 local function create(session, item)
@@ -135,31 +116,51 @@ local function create(session, item)
   item.id = tostring(id)
   M.save(session.id, item)
   arm(1)
-  return describe(item, true)
+  return describe(item)
 end
 
 ---Hold a prompt of a session until `happened` reports what it waits for.
 ---@param id Naive.SessionId
----@param opts {prompt: string, on: string, key: string, name?: string, state?: table}
+---@param opts {prompt: string, on: string, key: string, name?: string, when?: string, state?: table}
 ---@return table schedule As `list_schedules` returns it.
 function M.wait(id, opts)
   assert(naive.g.schedules ~= false, "The user has disabled scheduled prompts")
   assert(type(opts.prompt) == "string" and type(opts.on) == "string" and type(opts.key) == "string",
-    "Expected a prompt, a trigger and what to wait for")
+    "Expected a prompt, what kind of thing to wait for and which one")
   for _, session in ipairs(naive.sessions.list()) do
     if session.id == id then
-      return create(session, { prompt = opts.prompt, on = opts.on, key = opts.key, name = opts.name, state = opts.state })
+      local reply = create(session, {
+        prompt = opts.prompt, on = opts.on, key = opts.key, name = opts.name, when = opts.when, state = opts.state,
+      })
+      reply.next = "Naive sends you the prompt in a new message once that happens. Do not poll."
+      return reply
     end
   end
   error("Unknown session")
 end
 
--- A wait that happened during a pass still has to run after it.
-local woke = false
+---The prompts that still wait for a kind of thing, each with its `session`.
+---Settled sessions are left out, because their schedules are paused.
+---@param on string
+---@return Naive.Schedule[]
+function M.waiting(on)
+  local items = {}
+  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+    if session.stage ~= "settled" then
+      for _, item in ipairs(M.list(session)) do
+        if waits(item) and item.on == on then
+          item.session = session
+          items[#items + 1] = item
+        end
+      end
+    end
+  end
+  return items
+end
 
 ---Run the prompts that waited for something. Each one is due like any other
 ---schedule from then on, so it still waits for a turn to end and survives a restart.
----@param on string Name of the trigger.
+---@param on string
 ---@param match string|fun(item: Naive.Schedule, session: Naive.Session): boolean Their key, or which of them.
 ---@param happened string Tells the agent what happened, as a sentence.
 ---@param label? string Names the row in the transcript.
@@ -176,10 +177,7 @@ function M.happened(on, match, happened, label)
       end
     end
   end
-  if count > 0 then
-    woke = true
-    arm(1)
-  end
+  if count > 0 then arm(1) end
   return count
 end
 
@@ -191,32 +189,13 @@ local function current(ctx)
 end
 
 ---@param ctx Naive.AgentContext
----@param args {prompt: string, every_minutes?: integer, time?: string, days?: integer[], run_at?: string, [string]: any}
+---@param args {prompt: string, every_minutes?: integer, time?: string, days?: integer[], run_at?: string}
 function M.add(ctx, args)
   local session, now = current(ctx), os.time()
   assert(naive.g.schedules ~= false, "The user has disabled scheduled prompts")
-  local names, started = { "every_minutes", "time", "run_at" }, {}
-  for name, trigger in pairs(M.triggers) do
-    if trigger.start then started[#started + 1] = name end
-  end
-  table.sort(started)
-  table.move(started, 1, #started, #names + 1, names)
-  local chosen = {}
-  for _, name in ipairs(names) do
-    if args[name] ~= nil then chosen[#chosen + 1] = name end
-  end
-  assert(#chosen == 1, "Choose one of " .. table.concat(names, ", ", 1, #names - 1) .. " or " .. names[#names])
+  assert((args.every_minutes and 1 or 0) + (args.time and 1 or 0) + (args.run_at and 1 or 0) == 1,
+    "Choose every_minutes, time or run_at")
   assert(not args.days or args.time, "Days require a time")
-  local trigger = M.triggers[chosen[1]]
-  if trigger then
-    local wait = trigger.start(session, args[chosen[1]])
-    local reply = create(session, {
-      prompt = args.prompt, on = chosen[1], key = wait.key, name = wait.name, state = wait.state,
-    })
-    reply.note = wait.note
-    reply.next = "Naive sends you the prompt in a new message once that happens. Do not poll."
-    return reply
-  end
   local item = { prompt = args.prompt }
   if args.every_minutes then
     assert(args.every_minutes > 0, "Expected at least one minute")
@@ -241,7 +220,7 @@ end
 ---@param ctx Naive.AgentContext
 function M.show(ctx)
   local rows = naive.json.decode("[]")
-  for _, item in ipairs(M.list(current(ctx))) do rows[#rows + 1] = describe(item, true) end
+  for _, item in ipairs(M.list(current(ctx))) do rows[#rows + 1] = describe(item) end
   return { schedules = rows, now = os.date("%Y-%m-%d %H:%M, %A") }
 end
 
@@ -299,57 +278,29 @@ naive.transcript.origins["naive.schedule"] = function(item, view)
   } }
 end
 
--- A trigger that fails must not stop the other schedules. Say so once.
-local broken = {}
-
 function tick()
   if naive.g.schedules == false then return end
-  local now, nearest, keep = os.time(), nil, false
-  local function within(seconds, hold)
-    nearest, keep = math.min(nearest or seconds, seconds), keep or hold
-  end
-  woke = false
-  local waiting, names = {}, {}
+  local now, nearest = os.time(), nil
   for _, session in ipairs(naive.sessions.list({ writable = true })) do
-    -- Settled work is over. Reopening the session resumes its schedules.
-    if session.stage ~= "settled" then
-      for _, item in ipairs(M.list(session)) do
-        if waits(item) then
-          item.session = session
-          if not waiting[item.on] then
-            waiting[item.on] = {}
-            names[#names + 1] = item.on
-          end
-          table.insert(waiting[item.on], item)
-        elseif item.next <= now then
-          within(5, true)
-          if not session.busy then
-            naive.defer(0, function() run(session.id, item.id) end, true)
-            break
-          end
-        else
-          within(math.min(60, item.next - now), true)
+    for _, item in ipairs(M.list(session)) do
+      -- Whoever watches a wait reports it with `happened`. It has no time before.
+      if not item.next then break end
+      if session.stage == "settled" then
+        -- Settled work is over. Reopening the session resumes its schedules.
+        nearest = nearest or 60
+        break
+      elseif item.next > now then
+        nearest = math.min(nearest or 60, item.next - now)
+      else
+        nearest = math.min(nearest or 5, 5)
+        if not session.busy then
+          naive.defer(0, function() run(session.id, item.id) end, true)
+          break
         end
       end
-    elseif #M.list(session) > 0 then
-      within(60, true)
     end
   end
-  table.sort(names)
-  for _, name in ipairs(names) do
-    local trigger = M.triggers[name]
-    if trigger and trigger.watch then
-      local ok, seconds, hold = pcall(trigger.watch, waiting[name], now)
-      if ok and seconds then
-        within(math.max(1, seconds), hold ~= false)
-      elseif not ok and not broken[name] then
-        broken[name] = true
-        naive.notify("Schedule trigger " .. name .. " failed · " .. tostring(seconds))
-      end
-    end
-  end
-  if woke then within(1, true) end
-  if nearest then arm(nearest, keep) end
+  if nearest then arm(nearest) end
 end
 
 function M.pick()
@@ -359,7 +310,7 @@ function M.pick()
   end
   -- The prompt alone does not say whose it is or what it waits for.
   local function detail(entry)
-    local info = describe(entry.item, false)
+    local info = describe(entry.item)
     return info.when .. (info.next_run and " · next " .. info.next_run or "")
       .. (info.problem and " · " .. info.problem or "")
   end

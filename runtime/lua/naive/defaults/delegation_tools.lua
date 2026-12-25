@@ -1,7 +1,5 @@
 local delegation = require("naive.delegation")
 local schedules = require("naive.schedules")
-require("naive.waits.pull_request")
-require("naive.waits.session")
 
 local function text(description) return { type = "string", description = description } end
 local task_id = text("The session_id returned by delegate_task.")
@@ -72,20 +70,33 @@ register("send_message", "Send a message to one of your tasks or to another sess
 register("create_session", "Start an independent session for the user, outside this conversation. It does not report to you. Use it only when the user asks for separate sessions, and delegate_task otherwise.",
   target("prompt", "The first prompt. The session does not see this conversation."), { "prompt" }, delegation.create)
 
-local schedule = {
+-- A prompt runs at a time or once something happens. Each kind of wait has its
+-- own module, and this tool only chooses between them.
+local waits = {
+  pull_request = require("naive.waits.pull_request").wait,
+  session_id = require("naive.waits.session").wait,
+}
+
+local function schedule(ctx, args)
+  local count, wait = 0, nil
+  for _, name in ipairs({ "every_minutes", "time", "run_at", "pull_request", "session_id" }) do
+    if args[name] then count, wait = count + 1, waits[name] and name or wait end
+  end
+  assert(count == 1, "Choose one of every_minutes, time, run_at, pull_request or session_id")
+  assert(not args.days or args.time, "Days require a time")
+  if wait then return waits[wait](ctx, args.prompt, args[wait]) end
+  return schedules.add(ctx, args)
+end
+
+register("schedule_prompt", "Send a prompt to this session later, repeatedly, or once a pull request merges or another session finishes a turn. Returns at once. Pass exactly one of every_minutes, time, run_at, pull_request or session_id.", {
   prompt = text("What to do on each run."),
   every_minutes = { type = "integer", minimum = 1, description = "Interval in minutes." },
   time = text("Local time as HH:MM, every day or on the given days."),
   days = { type = "array", items = { type = "integer", minimum = 1, maximum = 7 }, description = "1 is Monday and 7 is Sunday. Requires time." },
   run_at = text("Run once at a local time, as YYYY-MM-DD HH:MM."),
-}
--- Each trigger that an agent can start adds its argument.
-for name, trigger in pairs(schedules.triggers) do
-  if trigger.argument and trigger.start then schedule[name] = text(trigger.argument) end
-end
-
-register("schedule_prompt", "Send a prompt to this session later, repeatedly, or once a pull request merges or another session finishes a turn. Returns at once. Pass exactly one of every_minutes, time, run_at, pull_request or session_id.",
-  schedule, { "prompt" }, schedules.add,
+  pull_request = text("Run once when this pull request merges or closes. Full https://github.com/owner/repo/pull/number URL."),
+  session_id = text("Run once when this session finishes a turn. From list_sessions or an @ mention."),
+}, { "prompt" }, schedule,
   [[Use schedule_prompt with every_minutes, time or run_at only when the user asks. When the work cannot continue until a pull request merges or another session finishes, pass pull_request or session_id with what to do next, then end your turn. Naive wakes you with that prompt. Do not poll or sleep.]])
 
 register("list_schedules", "List this session's scheduled prompts and the current local time.", {}, nil, schedules.show)
