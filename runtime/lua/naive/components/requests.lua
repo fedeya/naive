@@ -9,26 +9,47 @@ local function link(text, style, callback)
   return span
 end
 
+local function shortcut(id)
+  local action = ({ approve = naive.requests.approve, decline = naive.requests.decline })[id]
+  return action and naive.keymap.hint(action)
+end
+
+local function display_keys(keys)
+  local leader = naive.g.mapleader
+  return keys and keys:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
+end
+
 -- Only present direct answers when the whole question and all labels fit.
 local function answers(item, page, room, keys, clipped)
   local choices = { ui.span("  ") }
-  local shortcut = keys and width(keys) + 2 or 0
-  local used = 0
+  local hint_width = keys and width(keys) + 2 or 0
+  local buttons, used, extra = {}, 0, 0
   for i, option in ipairs(page.options) do
     local label = " " .. option.label:gsub("%s+", " ") .. " "
-    if used > 0 then
-      choices[#choices + 1] = ui.span(" ")
-      used = used + 1
-    end
-    choices[#choices + 1] = link(label, "question.choice", function() questions.open(item, i) end)
-    used = used + width(label)
+    local key = page.approval and display_keys(shortcut(option.id))
+    buttons[i] = { label = label, key = key }
+    used = used + width(label) + (i > 1 and 1 or 0)
+    if key then extra = extra + width(key) + 1 end
+    if page.approval and option.detail then clipped = true end
   end
   if used == 0 or used > room or clipped then
-    local open = naive.str.truncate(used == 0 and " Write answer… " or " View options → ", room)
-    choices = { ui.span("  "), link(open, "question.choice", function() questions.open(item) end) }
+    local label = used == 0 and " Write answer… " or " View options → "
+    local open = naive.str.truncate(page.approval and " Review → " or label, room)
+    choices[2] = link(open, "question.choice", function() questions.open(item) end)
     used = width(open)
+  else
+    local show_keys = used + extra + hint_width <= room
+    for i, button in ipairs(buttons) do
+      local function choose() questions.open(item, i) end
+      if i > 1 then choices[#choices + 1] = ui.span(" ") end
+      choices[#choices + 1] = link(button.label, "question.choice", choose)
+      if button.key and show_keys then
+        choices[#choices + 1] = link(button.key .. " ", "question.shortcut", choose)
+      end
+    end
+    if show_keys then used = used + extra end
   end
-  if keys and used + shortcut <= room then
+  if keys and used + hint_width <= room then
     choices[#choices + 1] = ui.span(string.rep(" ", room - used - width(keys)))
     choices[#choices + 1] = link(keys, "question.hint", pickers.requests)
   end
@@ -40,37 +61,38 @@ end
 ---@param item Naive.Request
 ---@param hint? string
 local function question(ctx, item, hint)
-  local leader = naive.g.mapleader
-  local keys = hint and hint:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
+  local keys = display_keys(hint)
   local page, index, total = questions.current(ctx.session.id, item)
   local progress = total > 1 and ("%d/%d"):format(index, total)
   -- One cell outside and two inside on each side.
   local inner = math.max(1, ctx.width - 6)
+  if page.approval and width(page.title) + width("  Approval") <= inner then progress = "Approval" end
   local room = math.max(1, inner - (progress and width(progress) + 2 or 0))
   if #ctx.session.requests > 1 then
     keys = "+" .. (#ctx.session.requests - 1) .. (keys and "  " .. keys or "")
   end
-  local title = page.title:gsub("%s+", " ")
-  local lines = ui.markdown(title, room)
+  local title = page.approval and page.title or page.title:gsub("%s+", " ")
+  local lines = questions.lines(page, title, room)
   if #lines == 0 then lines = { { ui.span(naive.str.truncate(title, room)) } } end
   local count = math.min(#lines, 2, math.max(1, ctx.height - 7))
   local rows = {}
+  local function open() questions.open(item) end
   for i = 1, count do
     local line = lines[i]
     if i == count and count < #lines then
       local parts = {}
       for _, span in ipairs(line) do parts[#parts + 1] = span.text end
-      line = { ui.span(naive.str.truncate(table.concat(parts) .. "…", room)) }
+      line = { ui.span(naive.str.truncate(table.concat(parts):gsub(" +$", "") .. "…", room)) }
     end
     if i == 1 and progress then
       local used = 0
       for _, span in ipairs(line) do used = used + width(span.text) end
       local gap = math.max(0, inner - used - width(progress))
       line[#line + 1] = ui.span(string.rep(" ", gap))
-      line[#line + 1] = ui.span(progress, "question.progress")
+      line[#line + 1] = ui.span(progress, page.approval and "warning" or "question.progress")
     end
     table.insert(line, 1, ui.span("  "))
-    for _, span in ipairs(line) do span.on_click = pickers.requests end
+    for _, span in ipairs(line) do span.on_click = open end
     rows[i] = line
   end
   if ctx.height > 7 then
@@ -99,7 +121,7 @@ return function(ctx)
 
   local item = requests[1]
   local hint = naive.keymap.hint(pickers.requests)
-  if item.kind == "question" and not item.responding then return question(ctx, item, hint) end
+  if questions.handles(item) and not item.responding then return question(ctx, item, hint) end
   local prefix = hint and ("  " .. hint .. " · ") or "  "
   if #requests > 1 then prefix = prefix .. "1/" .. #requests .. " · " end
   local title = item.title
@@ -119,8 +141,7 @@ return function(ctx)
     ---@param state Naive.RowState
     ---@return Naive.Line[]
     render = function(action, state)
-      local shortcut = ({ approve = naive.requests.approve, decline = naive.requests.decline })[action.id]
-      local key = shortcut and naive.keymap.hint(shortcut)
+      local key = shortcut(action.id)
       local label = (state.selected and "▸ " or "  ") .. (key and (key .. " ") or "") .. action.label
       if height == 1 then label = label .. " · " .. title end
       local line = { ui.span(naive.str.truncate(label, state.width), "warning", state.selected) }

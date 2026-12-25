@@ -535,6 +535,67 @@ assert(questions:lua('=submitted == "default"') == "true")
 assert(questions:screen():find("Which theme"))
 questions:feed("<leader>r<CR>")
 
+-- Approvals use the same card, but every dialog needs an explicit decision.
+local approvals = naive.headless.new({ width = 48, height = 15 })
+approvals:open("/work/chat")
+approvals:submit("Check the build")
+approvals:lua([[
+  local respond = naive.requests.respond
+  function naive.requests.respond(item, action, text)
+    assert(text == nil)
+    decision = item.id .. "/" .. action
+    respond(item, action)
+  end
+]])
+approvals:notify("approval", { session = 1, text = "Run tests?" })
+local card = approvals:screen()
+assert(card:find("Approve") and card:find("Decline") and card:find("Space r"), card)
+approvals:feed("<leader>r<CR>")
+assert(approvals:screen():find("Confirm") and approvals:lua("=decision == nil") == "true")
+approvals:feed("j")
+assert(approvals:screen():find("› 1  Approve"))
+approvals:feed("<Esc><leader>r<CR>")
+assert(approvals:lua("=decision == nil") == "true")
+approvals:feed("k<CR>")
+assert(approvals:lua('=decision == "approval-1/decline"') == "true")
+approvals:notify("approval", { session = 1, text = "Run tests?" })
+approvals:click(7, 9)
+assert(approvals:lua('=decision == "approval-2/approve"') == "true")
+
+local function permission(id, description, actions)
+  approvals:notify("request", { session = 1, request = {
+    id = id, kind = "approval", title = "Approval", description = description, actions = actions,
+  } })
+end
+local decline = { id = "decline", label = "Decline" }
+permission("cmd", [[echo **literal**
+cat [file](path)
+printf 'done']], {
+  { id = "approve", label = "Approve" },
+  { id = "approve_session", label = "Approve for this session" },
+  decline,
+})
+assert(approvals:screen():find("Review →") and not approvals:screen():find("Approve"), approvals:screen())
+approvals:resize(96, 24)
+approvals:feed("<leader>r")
+local command = approvals:screen()
+assert(command:find("**literal**", 1, true) and command:find("[file](path)", 1, true), command)
+assert(command:find("printf 'done'") and command:find("Approve for this session"))
+approvals:feed("2<CR>")
+assert(approvals:lua('=decision == "cmd/approve_session"') == "true")
+
+-- The pending picker groups actions by request, including decline-only prompts.
+permission("first", "Check settings", { { id = "approve", label = "Approve" }, decline })
+permission("second", "Unsupported form", { decline })
+approvals:feed("<leader>r")
+assert(approvals:screen():find("2/2"), approvals:screen())
+approvals:feed("<Down><CR>")
+assert(approvals:screen():find("Unsupported form") and not approvals:screen():find("2  Decline"))
+approvals:feed("1<CR>")
+assert(approvals:lua('=decision == "second/decline"') == "true")
+approvals:feed("<leader>ay")
+assert(approvals:lua('=decision == "first/approve"') == "true")
+
 local split = naive.headless.new({ width = 100, height = 24 })
 split:open("/work/chat")
 split:submit("Inspect")
@@ -544,17 +605,22 @@ split:feed("<prefix>%")
 local chat = pane(split, "Transcript").bounds
 local shell = pane(split, "Terminal").bounds
 assert(shell[1] == chat[1] + chat[3] and shell[4] == 23)
-for _, title in ipairs({ "Requests", "Prompt" }) do
-  local bounds = pane(split, title).bounds
-  assert(bounds[1] == chat[1] and bounds[3] == chat[3])
+local draft = pane(split, "Prompt").bounds
+assert(draft[1] == chat[1] and draft[3] == chat[3])
+local card_text = {}
+for x, y, symbol in split:cells() do
+  if x >= chat[1] and x < chat[1] + chat[3] and y >= chat[2] + chat[4] and y < draft[2] then
+    card_text[#card_text + 1] = symbol
+  end
 end
+assert(table.concat(card_text):find("Run tests?"), split:screen())
 assert(split:screen():find("Codex"))
 split:feed("<C-h>")
 assert(split:inspect().focused == pane(split, "Transcript").id)
 split:feed("<C-l>")
 assert(split:inspect().focused == pane(split, "Terminal").id and split:inspect().mode == "Terminal")
 split:feed("<prefix>wz")
-assert(not pane(split, "Prompt") and not pane(split, "Requests"))
+assert(not pane(split, "Prompt") and not split:screen():find("Run tests?"))
 assert(not split:screen():find("Codex") and not split:screen():find("keep this draft"))
 split:feed("<prefix>wz")
 assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))

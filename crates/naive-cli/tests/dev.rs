@@ -81,7 +81,7 @@ fn simulations_never_start_providers_or_plugin_processes() {
     run(&["fixture", scenario]);
     let requests = run(&["keys", "<prefix>sbeta<CR><leader>r"]);
     assert!(requests.contains("Approve") && requests.contains("Decline"));
-    run(&["keys", "<CR>"]);
+    run(&["keys", "1<CR>"]);
     let result = run(&["reply", "Testing 界A & <ok>"]);
     assert!(result.contains("界A & <ok>"));
     let svg = run(&["screen", "--svg"]);

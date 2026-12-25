@@ -165,20 +165,20 @@ end
 local questions_ui = require("naive.ui.questions")
 
 function M.requests()
-  local pending, questions = {}, false
+  local pending, dialogs = {}, false
   for _, item in ipairs(naive.requests.list()) do
     if not item.responding then
       pending[#pending + 1] = item
-      if item.kind == "question" then questions = true end
+      if questions_ui.handles(item) then dialogs = true end
     end
   end
   if #pending == 0 then return naive.notify("No pending requests") end
-  if questions and #pending == 1 then return questions_ui.open(pending[1]) end
+  if dialogs and #pending == 1 then return questions_ui.open(pending[1]) end
 
-  -- A question occupies one row even if it has many possible answers.
+  -- Keep all answers to a question or permission request together.
   local choices = {}
   for _, item in ipairs(pending) do
-    if item.kind == "question" then
+    if questions_ui.handles(item) then
       choices[#choices + 1] = { request = item }
     else
       for _, action in ipairs(item.actions) do
@@ -187,7 +187,7 @@ function M.requests()
     end
   end
   naive.ui.select(choices, {
-    header = "Pending requests", prompt = "Choose a response", action = questions and "select" or "respond",
+    header = "Pending requests", prompt = "Choose a response", action = dialogs and "select" or "respond",
     format_item = function(choice)
       local item = choice.request
       if not choice.action then return item.title, item.description end

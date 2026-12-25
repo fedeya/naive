@@ -18,8 +18,19 @@ local function track(session, item, state)
   drafts[session][item.id] = state
 end
 
+function M.handles(item)
+  return item.kind == "question" or item.kind == "approval"
+end
+
 -- A plugin can also offer a single question using ordinary request actions.
 local function pages(item)
+  if item.kind == "approval" then
+    local title = item.title
+    if item.description ~= "" then
+      title = title == "Approval" and item.description or title .. " · " .. item.description
+    end
+    return { { title = title, options = item.actions, approval = true } }
+  end
   local data = type(item.data) == "table" and item.data or {}
   if type(data.questions) == "table" and #data.questions > 0 then return data.questions, data.skip, true end
   local page = { title = item.title, options = {} }
@@ -55,12 +66,23 @@ local function progress(index, count, width)
   return dots
 end
 
+-- A command can contain Markdown punctuation. Render it literally on both surfaces.
+function M.lines(page, text, width)
+  if not page.approval then return ui.markdown(text, width) end
+  local literal = text:gsub("%c", function(c)
+    if c ~= "\n" and c ~= "\t" then return ("\\x%02x"):format(c:byte()) end
+  end)
+  local lines = ui.code(literal, "", width)
+  for _, line in ipairs(lines) do line.background = nil end
+  return lines
+end
+
 -- Wrap the complete text, keeping all lines of an option clickable.
 local function rows(page, selected, width, available)
   local lines = {}
   local function append(text, prefix, index, detail)
     local indent = string.rep(" ", naive.str.width(prefix))
-    local wrapped = ui.markdown(text, math.max(1, width - #indent - 1))
+    local wrapped = M.lines(page, text, math.max(1, width - #indent - 1))
     if #wrapped == 0 then wrapped = { { ui.span(naive.str.truncate(text, width)) } } end
     for i, line in ipairs(wrapped) do
       local active = index and selected == index
@@ -94,6 +116,9 @@ end
 ---@param item Naive.Request
 ---@param choice? integer Inline selection.
 function M.open(item, choice)
+  if choice and item.kind == "approval" then
+    return naive.requests.respond(item, item.actions[choice].id)
+  end
   local session = naive.windows.session()
   local state = draft(session, item)
   local questions, skip, batch = pages(item)
@@ -124,7 +149,9 @@ function M.open(item, choice)
     state.index = index
     local page = questions[index]
     local options = page.options
+    -- Reopening a permission prompt must require a fresh selection.
     local entry = state.entries[index] or { text = "", selected = #options > 0 and 1 or nil }
+    if page.approval then entry = { text = "" } end
     state.entries[index] = entry
     local last = index == #questions
     local function advance(skipped)
@@ -139,6 +166,7 @@ function M.open(item, choice)
     end
 
     local offset, follow = 0, entry.selected and entry.selected > 1
+    local scroll_step = 3
     local function scroll(step)
       offset = math.max(0, offset + step)
       follow = false
@@ -150,6 +178,7 @@ function M.open(item, choice)
     local function move(step)
       local count = #options + (page.write and 1 or 0)
       if count == 0 then return end
+      if not entry.selected and not page.write then return select_option(step > 0 and 1 or count) end
       local i = ((entry.selected or count) - 1 + step) % count + 1
       select_option(i <= #options and i or nil)
     end
@@ -167,7 +196,7 @@ function M.open(item, choice)
       ["<S-Tab>"] = back, ["<CR>"] = confirm,
       ["<Up>"] = function() move(-1) end, ["<Down>"] = function() move(1) end,
       ["<Tab>"] = function() if page.write and entry.selected then select_option(nil) else move(1) end end,
-      ["<C-b>"] = function() scroll(-3) end, ["<C-f>"] = function() scroll(3) end,
+      ["<C-b>"] = function() scroll(-scroll_step) end, ["<C-f>"] = function() scroll(scroll_step) end,
     }
     if skip then insert["<C-s>"] = function() advance(true) end end
     local normal = { ["<Esc>"] = pause }
@@ -191,6 +220,7 @@ function M.open(item, choice)
         local available = math.max(1, ctx.height - controls - (ctx.height >= 14 and 2 or 0))
         local lines = rows(page, entry.selected, inner - 2, available)
         local visible = math.min(#lines, available)
+        scroll_step = math.min(3, visible)
         local overflow = math.max(0, #lines - visible)
         if follow and entry.selected then
           for i = 1, #lines do
@@ -230,8 +260,10 @@ function M.open(item, choice)
         body[#body + 1] = ui.rule()
         local previous = width >= 46 and "  ← Back  ⇧Tab" or " ← Back"
         local next_label = last and " Submit ↵ " or " Next ↵ "
-        local action = { ui.span(next_label, "question.progress", true) }
-        action.background = "question.choice"
+        if page.approval then next_label = " Confirm ↵ " end
+        local ready = not page.approval or entry.selected
+        local action = { ui.span(next_label, ready and "question.progress" or "muted", true) }
+        if ready then action.background = "question.choice" end
         body[#body + 1] = ui.row {
           ui.text(index > 1 and { { ui.span(previous, "muted") } } or "", {
             width = math.min(naive.str.width(previous), math.max(1, inner - #next_label - 1)), on_click = back,
@@ -242,7 +274,9 @@ function M.open(item, choice)
           height = 1,
         }
         local title = #questions == 1 and " Question " or (" Question %d of %d "):format(index, #questions)
+        if page.approval then title = " Approval " end
         local footer = ctx.mode == "insert" and " Esc normal " or " Esc close "
+        if page.approval and width >= 35 then footer = " j/k select  " .. footer end
         if skip then footer = " Ctrl-s skip  " .. footer end
         if overflow > 0 then
           footer = width >= 47 and " Ctrl-b/f scroll  " .. footer or " Ctrl-b/f scroll "

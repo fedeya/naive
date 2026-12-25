@@ -700,7 +700,11 @@ end, { desc = "Careful mode" })
 
 ### Interactive requests
 
-The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt. For approvals, click an action or focus the list and press `Enter`. In normal mode, `<leader>r` opens pending requests for the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the inline view and keep the picker.
+The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt. In normal mode, `<leader>r` opens pending requests for the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the inline view and keep the picker.
+
+Approvals use the same card as questions. Click an inline action to respond immediately. When the request or its choices do not fit, click **Review** or press `<leader>r` to see the full request. Commands display as literal text. Each approval has one entry in the pending picker, including when the agent offers a session-wide permission.
+
+The approval dialog starts with no selection. Choose an action with `j` or `k`, the arrows, a number or a click. Press `Enter` or click **Confirm** to respond. `Esc` and `Ctrl-c` leave the request pending and clear the selection. Outside the dialog, `<leader>ay` and `<leader>an` still respond directly to the first request.
 
 The chat shows the current question and a row of clickable answers. Click a choice to answer that page, or click the question or press `<leader>r` to open the questionnaire. If several independent requests are pending, first select a request. The dialog keeps the full question, numbered options and optional text field together.
 
@@ -710,7 +714,7 @@ The chat shows the current question and a row of clickable answers. Click a choi
 - Press `Esc` in Normal mode or `Ctrl-c` in either mode to pause. Reopen with `<leader>r` to resume in the same client. Your chat draft stays intact. Codex also allows `Ctrl-s` to skip a question.
 - Confirm the final page to send the whole batch. A single question sends its answer immediately when you click an inline choice or confirm the dialog.
 
-The inline question uses the active colorscheme’s accent to tint its background and choices. Override `question` and `question.choice` to change those backgrounds. The batch counter and shortcut use `question.progress` and `question.hint`.
+Inline questions and approvals use the active colorscheme’s accent to tint the background and choices. Override `question` and `question.choice` to change those backgrounds. The batch counter and dialog shortcut use `question.progress` and `question.hint`. Inline approval shortcuts use `question.shortcut`.
 
 Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
 
