@@ -48,8 +48,10 @@
 ---@class Naive.RequestAction
 ---@field id string
 ---@field label string
+---@field detail? string
 
 ---@class Naive.RequestSpec
+---@field data? table Optional JSON metadata for UI plugins.
 ---@field id string Unique for this run.
 ---@field kind string
 ---@field title string
@@ -99,7 +101,7 @@
 ---@field history? fun(native_id: string, done: Naive.HistoryDone, cursor: string?, limit: integer, cwd: string?)
 ---@field steer? fun(run: Naive.Run, text: string, done: fun(error?: string))
 ---@field interrupt? fun(run: Naive.Run)
----@field respond? fun(run: Naive.Run, request_id: string, action_id: string)
+---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)
 ---@field decline? fun(run: Naive.Run, request_id: string)
 
 ---@class Naive.TitleJob

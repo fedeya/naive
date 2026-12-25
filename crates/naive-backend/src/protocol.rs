@@ -349,6 +349,7 @@ impl UserData for Run {
                 }
                 actions.push(RequestAction {
                     id,
+                    detail: entry.get("detail")?,
                     label: required(&entry, "label")?,
                 });
             }
@@ -361,6 +362,7 @@ impl UserData for Run {
             run.request(
                 lua,
                 Request {
+                    data: lua.from_value(spec.get("data")?)?,
                     id: required(&spec, "id")?,
                     kind: required(&spec, "kind")?,
                     title: required(&spec, "title")?,
@@ -378,11 +380,13 @@ impl UserData for Run {
                 lua,
                 Request {
                     id,
+                    data: Default::default(),
                     kind: "approval".into(),
                     title: "Approval".into(),
                     description,
                     actions: vec![RequestAction {
                         id: "decline".into(),
+                        detail: None,
                         label: "Decline".into(),
                     }],
                     responding: false,
@@ -748,6 +752,7 @@ impl Protocol {
                         handle.clone(),
                         response.request,
                         response.action,
+                        response.text,
                     ))?;
                 }
             }

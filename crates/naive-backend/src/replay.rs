@@ -238,6 +238,7 @@ fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
                 run,
                 request: r.id.clone(),
                 action: action.into(),
+                text: None,
             })
         };
         assert!(p.command(reply("accept")).is_empty());
@@ -258,6 +259,106 @@ fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
     let unknown=p.receive(json!({"id":9,"method":"item/tool/requestUserInput","params":{"threadId":"a","turnId":"current"}}));
     assert!(
         matches!(&unknown[..],[Output::Send(reply),Output::Event(AgentEvent::Turn{change:Change::Notice(_),..})] if reply.get("error").is_some())
+    );
+}
+
+#[test]
+fn codex_questions_collect_one_answer_per_id_and_expire_with_the_server_request() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let ask = |id: Value| {
+        json!({"id":id,"method":"item/tool/requestUserInput","params":{
+            "threadId":"a","turnId":"current","itemId":"ask","isBlocking":false,
+            "questions":[
+                {"id":"format","header":"Format","question":"Which format?","isOther":true,
+                 "options":[{"label":"CSV","description":"Spreadsheet"},{"label":"JSON","description":"Nested"}]},
+                {"id":"scope","header":"Scope","question":"Which entries?","options":[{"label":"All"}]}
+            ]
+        }})
+    };
+    let respond = |id: &str, action: &str, text: Option<&str>| {
+        Action::Respond(naive_core::Response {
+            run,
+            request: id.into(),
+            action: action.into(),
+            text: text.map(String::from),
+        })
+    };
+    for (id, values, expected) in [
+        (
+            7,
+            json!(["Parquet", "Café"]),
+            json!({"format":{"answers":["Parquet"]},"scope":{"answers":["Café"]}}),
+        ),
+        (8, json!([false, 1]), json!({"scope":{"answers":["All"]}})),
+        (9, json!([1, "invalid"]), json!({})),
+        (10, json!([1]), json!({})),
+        (
+            0,
+            json!([2, 1]),
+            json!({"format":{"answers":["JSON"]},"scope":{"answers":["All"]}}),
+        ),
+    ] {
+        let mut batch = ask(json!(id));
+        if id == 7 {
+            batch["params"]["questions"][1]["options"] = Value::Null;
+        } else {
+            batch["params"]["questions"][1]["isOther"] = json!(false);
+        }
+        let out = p.receive(batch.clone());
+        let [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Requested(request),
+                ..
+            }),
+        ] = &out[..]
+        else {
+            panic!()
+        };
+        assert_eq!(request.kind, "question");
+        assert_eq!(request.title, "Which format?");
+        assert_eq!(
+            request.data["questions"][0]["options"][1]["detail"],
+            "Nested"
+        );
+        assert_eq!(request.data["questions"][1]["write"], id == 7);
+        assert!(p.receive(batch).is_empty());
+        assert!(p.command(respond(&request.id, "approve", None)).is_empty());
+        let out = p.command(respond(&request.id, "submit", Some(&values.to_string())));
+        let [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Resolved(done),
+                ..
+            }),
+            Output::Send(reply),
+        ] = &out[..]
+        else {
+            panic!()
+        };
+        assert_eq!(done, &request.id);
+        assert_eq!(reply, &json!({"id":id,"result":{"answers":expected}}));
+        assert!(p.command(respond(&request.id, "decline", None)).is_empty());
+    }
+
+    let out = p.receive(ask(json!("0")));
+    let [
+        Output::Event(AgentEvent::Turn {
+            change: Change::Requested(request),
+            ..
+        }),
+    ] = &out[..]
+    else {
+        panic!()
+    };
+    let out = p.receive(
+        json!({"method":"serverRequest/resolved","params":{"threadId":"a","requestId":"0"}}),
+    );
+    assert!(
+        matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Resolved(key),..})] if key==&request.id)
+    );
+    assert!(
+        p.command(respond(&request.id, "submit", Some("[1,1]")))
+            .is_empty()
     );
 }
 
@@ -372,6 +473,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
     describe(
         &mut p,
         json!({"model_reasoning_summary":"none",
+            "features":{"default_mode_request_user_input":false},
             "sandbox_workspace_write":{"network_access":true,"writable_roots":["/cache"]}}),
         json!({"id":2,"error":{"code":1,"message":"offline"}}),
     );
@@ -403,6 +505,7 @@ fn every_turn_sends_the_chosen_options_and_never_guesses_permissions() {
             ("permissions", "read-only"),
         ],
     );
+    assert!(start["params"]["config"]["features.default_mode_request_user_input"].is_null());
     assert_eq!(start["params"]["model"], "small");
     assert_eq!(start["params"]["sandbox"], "read-only");
     assert_eq!(start["params"]["approvalPolicy"], "on-request");
@@ -660,6 +763,7 @@ fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
                 run,
                 request: "one".into(),
                 action: "a".into(),
+                text: None,
             }))
             .is_empty()
     );
@@ -700,6 +804,7 @@ fn older_decline_handlers_receive_only_the_original_request_id() {
         run,
         request: request.id.clone(),
         action: "decline".into(),
+        text: None,
     }));
     assert!(
         matches!(&events[..], [Output::Event(AgentEvent::Turn { change: Change::Resolved(id), .. })] if id == "old")
@@ -1055,6 +1160,10 @@ fn codex_injects_the_session_server_on_start_and_resume() {
         };
         assert_eq!(req["method"], method);
         assert_eq!(req["params"]["config"]["mcp_servers.naive"], server);
+        assert_eq!(
+            req["params"]["config"]["features.default_mode_request_user_input"],
+            true
+        );
         assert_eq!(req["params"]["developerInstructions"], "Session rules");
     }
 }

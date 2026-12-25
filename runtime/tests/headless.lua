@@ -435,6 +435,197 @@ local function pane(app, title)
   return match
 end
 
+local questions = naive.headless.new({ width = 96, height = 21 })
+questions:open("/work/chat")
+questions:submit("Add an export")
+questions:lua('naive.sessions.set_draft(1, "keep my draft")')
+questions:lua([[
+  local respond = naive.requests.respond
+  function naive.requests.respond(item, action, text)
+    submitted = text or action
+    respond(item, action, text)
+  end
+]])
+local function questionnaire(id)
+  local pages = {
+    { title = "Which export format should we use for the weekly activity report?", write = true, options = {
+      { label = "CSV", detail = "For spreadsheets" }, { label = "JSON", detail = "Nested data" },
+      { label = "PDF", detail = "Ready to print" }, { label = "Markdown", detail = "Easy to edit" },
+    } },
+    { title = "Who should receive the report?", write = true, options = {} },
+    { title = "Which timezone?", options = { { label = "UTC" }, { label = "Local" } } },
+  }
+  questions:notify("request", { session = 1, request = {
+    id = id, kind = "question", title = pages[1].title, data = { questions = pages, skip = true },
+    actions = { { id = "submit", label = "Submit" }, { id = "decline", label = "Cancel" } },
+  } })
+end
+questionnaire("first")
+for _, size in ipairs({ { 96, 21 }, { 48, 15 } }) do
+  questions:resize(size[1], size[2])
+  local text = questions:screen()
+  assert(text:find("1/3") and text:find("report?", 1, true) and text:find("CSV +JSON +PDF +Markdown"), text)
+  assert(not text:find("Easy to edit") and not text:find("<leader>r"), text)
+end
+-- Repaint a pending batch in place, including the clickable space around a choice.
+local function question_colors()
+  local cells = {}
+  for x, y, symbol, _, bg in questions:cells() do
+    if y == 9 then
+      if x == 1 then assert(symbol == " ", "Unexpected left border") end
+      cells[x] = bg
+    end
+  end
+  assert(cells[0] ~= cells[1] and cells[1] == cells[2] and cells[2] ~= cells[3])
+  assert(cells[3] == cells[4] and cells[3] == cells[31])
+  return cells[2], cells[3]
+end
+local dark, dark_choice = question_colors()
+questions:feed(":colorscheme paper<CR>")
+local light, light_choice = question_colors()
+assert(light ~= dark and light_choice ~= dark_choice)
+questions:lua([[naive.colorscheme("naive", { overrides = {
+  question = { bg = "#123456" }, ["question.choice"] = { bg = "#654321" },
+} })]])
+local panel, choice = question_colors()
+assert(panel == "#123456" and choice == "#654321")
+-- An inline choice starts the same editable batch. Nothing is sent before the last page.
+questions:click(31, 9)
+assert(questions:screen():find("Question 2 of 3") and questions:screen():find("Type your answer…"), questions:screen())
+questions:feed("<CR>")
+assert(questions:screen():find("Question 2 of 3"))
+questions:type("Equipo de diseño")
+questions:feed("<S-Tab>")
+questions:resize(96, 24)
+local first = questions:screen()
+assert(first:find("› 4  Markdown") and first:find("Easy to edit"), first)
+assert(first:find("Write your own answer…") and not first:find("Other…") and not first:find("Filter…"))
+questions:type("Parquet")
+assert(questions:screen():find("Nested data") and not questions:screen():find("› 4"))
+questions:feed("<CR>")
+assert(questions:inspect().dialog == "Equipo de diseño")
+questions:feed("<Esc>")
+assert(questions:inspect().mode == "Normal" and questions:inspect().dialog == "Equipo de diseño")
+questions:feed("<Esc>")
+assert(questions:screen():find("2/3") and questions:screen():find("keep my draft"), questions:screen())
+questions:feed("<leader>r")
+assert(questions:inspect().dialog == "Equipo de diseño")
+questions:feed("<S-Tab>")
+assert(questions:inspect().dialog == "Parquet")
+questions:feed("<CR><CR>")
+assert(questions:screen():find("Submit") and not questions:screen():find("Write your own answer…"))
+assert(questions:lua("=submitted == nil") == "true")
+questions:feed("<Down><CR>")
+assert(questions:lua([=[=submitted == '["Parquet","Equipo de diseño",2]']=]) == "true")
+assert(questions:screen():find("keep my draft") and not questions:screen():find("3/3"))
+
+-- Normal mode navigates choices. Switching modes alone keeps the current answer.
+questionnaire("second")
+questions:feed("<leader>r")
+assert(questions:inspect().mode == "Insert" and questions:screen():find("Esc normal"))
+questions:feed("<Esc>")
+assert(questions:screen():find("› 1  CSV") and questions:screen():find("Esc close"))
+questions:feed("2j")
+assert(questions:screen():find("› 3  PDF"))
+questions:feed("ki")
+assert(questions:inspect().mode == "Insert" and questions:screen():find("› 2  JSON"))
+questions:feed("<Esc><CR><C-s>2<CR>")
+assert(questions:lua([=[=submitted == '[2,false,2]']=]) == "true", questions:screen())
+
+-- A leading digit is text in Insert. Vim edits and undo use the same field.
+questionnaire("third")
+questions:feed("<leader>r2026<Space>weekly<Space>report<Esc>")
+assert(questions:inspect().dialog == "2026 weekly report")
+questions:feed("0wciwmonthly<Esc>")
+assert(questions:inspect().dialog == "2026 monthly report")
+questions:feed("0dw")
+assert(questions:inspect().dialog == "monthly report")
+questions:feed("u<C-c>")
+assert(questions:screen():find("keep my draft"))
+questions:feed("<leader>r")
+assert(questions:inspect().dialog == "2026 monthly report")
+questions:feed("<C-c>")
+assert(questions:screen():find("keep my draft"))
+questions:feed("<leader>r<Esc><CR><C-s><CR>")
+assert(questions:lua([=[=submitted == '["2026 monthly report",false,1]']=]) == "true")
+
+-- Unrelated questions remain separate. Plain action IDs still work for plugins.
+for _, title in ipairs({ "Another format?", "Which theme?" }) do
+  questions:notify("request", { session = 1, request = {
+    id = title, kind = "question", title = title, actions = { { id = "default", label = "Default" } },
+  } })
+end
+questions:feed("<leader>r")
+assert(questions:screen():find("Pending requests"))
+questions:type("Another")
+questions:feed("<CR>")
+assert(questions:screen():find("Another format") and not questions:screen():find("Pending requests"))
+questions:feed("<CR>")
+assert(questions:lua('=submitted == "default"') == "true")
+assert(questions:screen():find("Which theme"))
+questions:feed("<leader>r<CR>")
+
+-- Approvals use the same card, but every dialog needs an explicit decision.
+local approvals = naive.headless.new({ width = 48, height = 15 })
+approvals:open("/work/chat")
+approvals:submit("Check the build")
+approvals:lua([[
+  local respond = naive.requests.respond
+  function naive.requests.respond(item, action, text)
+    assert(text == nil)
+    decision = item.id .. "/" .. action
+    respond(item, action)
+  end
+]])
+approvals:notify("approval", { session = 1, text = "Run tests?" })
+local card = approvals:screen()
+assert(card:find("Approve") and card:find("Decline") and card:find("Space r"), card)
+approvals:feed("<leader>r<CR>")
+assert(approvals:screen():find("Confirm") and approvals:lua("=decision == nil") == "true")
+approvals:feed("j")
+assert(approvals:screen():find("› 1  Approve"))
+approvals:feed("<Esc><leader>r<CR>")
+assert(approvals:lua("=decision == nil") == "true")
+approvals:feed("k<CR>")
+assert(approvals:lua('=decision == "approval-1/decline"') == "true")
+approvals:notify("approval", { session = 1, text = "Run tests?" })
+approvals:click(7, 9)
+assert(approvals:lua('=decision == "approval-2/approve"') == "true")
+
+local function permission(id, description, actions)
+  approvals:notify("request", { session = 1, request = {
+    id = id, kind = "approval", title = "Approval", description = description, actions = actions,
+  } })
+end
+local decline = { id = "decline", label = "Decline" }
+permission("cmd", [[echo **literal**
+cat [file](path)
+printf 'done']], {
+  { id = "approve", label = "Approve" },
+  { id = "approve_session", label = "Approve for this session" },
+  decline,
+})
+assert(approvals:screen():find("Review →") and not approvals:screen():find("Approve"), approvals:screen())
+approvals:resize(96, 24)
+approvals:feed("<leader>r")
+local command = approvals:screen()
+assert(command:find("**literal**", 1, true) and command:find("[file](path)", 1, true), command)
+assert(command:find("printf 'done'") and command:find("Approve for this session"))
+approvals:feed("2<CR>")
+assert(approvals:lua('=decision == "cmd/approve_session"') == "true")
+
+-- The pending picker groups actions by request, including decline-only prompts.
+permission("first", "Check settings", { { id = "approve", label = "Approve" }, decline })
+permission("second", "Unsupported form", { decline })
+approvals:feed("<leader>r")
+assert(approvals:screen():find("2/2"), approvals:screen())
+approvals:feed("<Down><CR>")
+assert(approvals:screen():find("Unsupported form") and not approvals:screen():find("2  Decline"))
+approvals:feed("1<CR>")
+assert(approvals:lua('=decision == "second/decline"') == "true")
+approvals:feed("<leader>ay")
+assert(approvals:lua('=decision == "first/approve"') == "true")
+
 local split = naive.headless.new({ width = 100, height = 24 })
 split:open("/work/chat")
 split:submit("Inspect")
@@ -444,17 +635,22 @@ split:feed("<prefix>%")
 local chat = pane(split, "Transcript").bounds
 local shell = pane(split, "Terminal").bounds
 assert(shell[1] == chat[1] + chat[3] and shell[4] == 23)
-for _, title in ipairs({ "Requests", "Prompt" }) do
-  local bounds = pane(split, title).bounds
-  assert(bounds[1] == chat[1] and bounds[3] == chat[3])
+local draft = pane(split, "Prompt").bounds
+assert(draft[1] == chat[1] and draft[3] == chat[3])
+local card_text = {}
+for x, y, symbol in split:cells() do
+  if x >= chat[1] and x < chat[1] + chat[3] and y >= chat[2] + chat[4] and y < draft[2] then
+    card_text[#card_text + 1] = symbol
+  end
 end
+assert(table.concat(card_text):find("Run tests?"), split:screen())
 assert(split:screen():find("Codex"))
 split:feed("<C-h>")
 assert(split:inspect().focused == pane(split, "Transcript").id)
 split:feed("<C-l>")
 assert(split:inspect().focused == pane(split, "Terminal").id and split:inspect().mode == "Terminal")
 split:feed("<prefix>wz")
-assert(not pane(split, "Prompt") and not pane(split, "Requests"))
+assert(not pane(split, "Prompt") and not split:screen():find("Run tests?"))
 assert(not split:screen():find("Codex") and not split:screen():find("keep this draft"))
 split:feed("<prefix>wz")
 assert(split:screen():find("keep this draft") and split:screen():find("Run tests?"))

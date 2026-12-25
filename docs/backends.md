@@ -91,7 +91,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `history(native_id, done, cursor, limit, cwd)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
 | `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive shows the pending message immediately and updates its status in place. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
-| `respond(run, request_id, action_id)` | Deliver the selected action to the original request and call `run:resolved(request_id)` when settled. |
+| `respond(run, request_id, action_id, text)` | Deliver the selected action and optional text to the original request and call `run:resolved(request_id)` when settled. |
 
 On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text. Both fields are optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
 
@@ -180,16 +180,40 @@ run:request {
   description = "Choose the case for the reply",
   actions = {
     { id = "upper", label = "Uppercase" },
-    { id = "lower", label = "Lowercase" },
+    { id = "lower", label = "Lowercase", detail = "Hello becomes hello" },
   },
 }
 ```
 
-Use nonempty strings for IDs, kind, title and labels. The description is optional. Supply at least one action with a unique ID within the request. Request IDs belong to one run. Repeating an ID in that run has no effect, even after resolution.
+Use nonempty strings for IDs, kind, title and labels. The request description and each action’s `detail` are optional. Use `detail` to explain that choice in the list and the response picker. Supply at least one action with a unique ID within the request. Request IDs belong to one run. Repeating an ID in that run has no effect, even after resolution.
 
 Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
 
-Several questions in a row work the same way. The Claude Code adapter opens the next one from its `respond` handler and answers the agent after the last.
+Use the optional `data` table for JSON metadata your UI can read on the request. For example, a review plugin can attach file locations and send a comment via `naive.requests.respond(item, "review", text)`. The backend receives `respond(run, request_id, "review", text)`.
+
+Use `kind = "question"` for a single question with ordinary actions. Set `data.text_action` to the ID of an offered action to show an editable field alongside the choices.
+
+For a batch, send one request with all the questions. The [question dialog](ui.md#interactive-requests) keeps answers in memory while the user moves between pages. Each page needs a title and an array of options. Set `write = true` to allow text, including for pages with an empty options array.
+
+```lua
+run:request {
+  id = "export", kind = "question", title = "Which format?",
+  data = {
+    questions = {
+      { title = "Which format?", options = { { label = "CSV" }, { label = "PDF" } }, write = true },
+      { title = "Who should receive the report?", options = {}, write = true },
+    },
+    skip = true,
+  },
+  actions = { { id = "submit", label = "Submit" }, { id = "decline", label = "Cancel" } },
+}
+```
+
+On confirmation, the dialog calls `naive.requests.respond(item, "submit", naive.json.encode(answers))`. Each position in the JSON array contains a one-based option number, a typed string or `false` for a skipped page when `data.skip` is enabled. For example, `[2,"Design team"]` chooses PDF and supplies the recipient. Validate the array against the original questions in the backend. The `decline` action cancels the whole request.
+
+Codex and Claude Code accept one answer per question. Both map option numbers back to the original labels. Missing, null or empty options allow text directly. Codex disables text for fixed choices with `isOther = false` and omits skipped answers. Claude Code requires an answer to every question.
+
+Naive enables `features.default_mode_request_user_input` when starting or resuming a Codex thread unless the Codex settings report it as disabled. This lets Codex ask questions outside plan mode. Secret questions are unsupported.
 
 The default `<leader>ay` and `n` shortcuts select the actions with the IDs `approve` and `decline`. The bundled Codex adapter offers `approve`, `approve_session` and `decline` for commands, file changes and extra permissions. It leaves out approvals that Codex does not accept for a request. MCP forms with fields can only be declined. Older modules using `capabilities.decline`, `decline(run, id)` and `run:requested(id, description)` still work as single-action requests.
 
@@ -245,7 +269,7 @@ The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.
 - **Questions and plans.** Each question is a request with its options. A plan appears as a message with three choices.
 - **History.** The CLI has no command for this, so the [reader](../runtime/lua/naive/backends/claude/history.lua) opens the file under `~/.claude/projects`. Its format is undocumented and can change with a release.
 
-**Not yet available.** You cannot type your own answer to a question or choose several options. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The work of subagents shows as one item.
+**Not yet available.** You cannot choose several options for one question. MCP forms are declined. When a background command wakes Claude between turns, its reply appears after the history reloads, and it cannot ask for permission. The work of subagents shows as one item.
 
 ## OpenCode
 

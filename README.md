@@ -171,7 +171,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `n` | Decline the first pending request. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
-| `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
+| `<leader>r` | Review pending approvals and answer questions in the current session. |
 | `:images` | Browse [session images](docs/transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
 | `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
 | `<leader>ag` | Choose or switch agents between turns. |

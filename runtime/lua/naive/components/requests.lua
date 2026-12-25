@@ -1,5 +1,116 @@
 local ui = require("naive.ui")
 local pickers = require("naive.pickers")
+local questions = require("naive.ui.questions")
+local width = naive.str.width
+
+local function link(text, style, callback)
+  local span = ui.span(text, style)
+  span.on_click = callback
+  return span
+end
+
+local function shortcut(id)
+  local action = ({ approve = naive.requests.approve, decline = naive.requests.decline })[id]
+  return action and naive.keymap.hint(action)
+end
+
+local function display_keys(keys)
+  local leader = naive.g.mapleader
+  return keys and keys:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
+end
+
+-- Only present direct answers when the whole question and all labels fit.
+local function answers(item, page, room, keys, clipped)
+  local choices = { ui.span("  ") }
+  local hint_width = keys and width(keys) + 2 or 0
+  local buttons, used, extra = {}, 0, 0
+  for i, option in ipairs(page.options) do
+    local label = " " .. option.label:gsub("%s+", " ") .. " "
+    local key = page.approval and display_keys(shortcut(option.id))
+    buttons[i] = { label = label, key = key }
+    used = used + width(label) + (i > 1 and 1 or 0)
+    if key then extra = extra + width(key) + 1 end
+    if page.approval and option.detail then clipped = true end
+  end
+  if used == 0 or used > room or clipped then
+    local label = used == 0 and " Write answer… " or " View options → "
+    local open = naive.str.truncate(page.approval and " Review → " or label, room)
+    choices[2] = link(open, "question.choice", function() questions.open(item) end)
+    used = width(open)
+  else
+    local show_keys = used + extra + hint_width <= room
+    for i, button in ipairs(buttons) do
+      local function choose() questions.open(item, i) end
+      if i > 1 then choices[#choices + 1] = ui.span(" ") end
+      choices[#choices + 1] = link(button.label, "question.choice", choose)
+      if button.key and show_keys then
+        choices[#choices + 1] = link(button.key .. " ", "question.shortcut", choose)
+      end
+    end
+    if show_keys then used = used + extra end
+  end
+  if keys and used + hint_width <= room then
+    choices[#choices + 1] = ui.span(string.rep(" ", room - used - width(keys)))
+    choices[#choices + 1] = link(keys, "question.hint", pickers.requests)
+  end
+  return choices
+end
+
+-- The question stays above the draft without taking focus.
+---@param ctx Naive.Context
+---@param item Naive.Request
+---@param hint? string
+local function question(ctx, item, hint)
+  local keys = display_keys(hint)
+  local page, index, total = questions.current(ctx.session.id, item)
+  local progress = total > 1 and ("%d/%d"):format(index, total)
+  -- One cell outside and two inside on each side.
+  local inner = math.max(1, ctx.width - 6)
+  if page.approval and width(page.title) + width("  Approval") <= inner then progress = "Approval" end
+  local room = math.max(1, inner - (progress and width(progress) + 2 or 0))
+  if #ctx.session.requests > 1 then
+    keys = "+" .. (#ctx.session.requests - 1) .. (keys and "  " .. keys or "")
+  end
+  local title = page.approval and page.title or page.title:gsub("%s+", " ")
+  local lines = questions.lines(page, title, room)
+  if #lines == 0 then lines = { { ui.span(naive.str.truncate(title, room)) } } end
+  local count = math.min(#lines, 2, math.max(1, ctx.height - 7))
+  local rows = {}
+  local function open() questions.open(item) end
+  for i = 1, count do
+    local line = lines[i]
+    if i == count and count < #lines then
+      local parts = {}
+      for _, span in ipairs(line) do parts[#parts + 1] = span.text end
+      line = { ui.span(naive.str.truncate(table.concat(parts):gsub(" +$", "") .. "…", room)) }
+    end
+    if i == 1 and progress then
+      local used = 0
+      for _, span in ipairs(line) do used = used + width(span.text) end
+      local gap = math.max(0, inner - used - width(progress))
+      line[#line + 1] = ui.span(string.rep(" ", gap))
+      line[#line + 1] = ui.span(progress, page.approval and "warning" or "question.progress")
+    end
+    table.insert(line, 1, ui.span("  "))
+    for _, span in ipairs(line) do span.on_click = open end
+    rows[i] = line
+  end
+  if ctx.height > 7 then
+    if ctx.height >= 18 then rows[#rows + 1] = {} end
+    rows[#rows + 1] = answers(item, page, inner, keys, count < #lines)
+  end
+  if ctx.height >= 14 then
+    table.insert(rows, 1, {})
+    rows[#rows + 1] = {}
+  end
+  for _, row in ipairs(rows) do
+    row.background = "question"
+  end
+  return ui.row {
+    ui.text({}, { width = 1 }), ui.text(rows), ui.text({}, { width = 1 }),
+    height = #rows + (ctx.height >= 16 and 1 or 0),
+  }
+end
 
 -- One action list per session, shared by all of its transcript splits.
 ---@param ctx Naive.Context
@@ -10,6 +121,7 @@ return function(ctx)
 
   local item = requests[1]
   local hint = naive.keymap.hint(pickers.requests)
+  if questions.handles(item) and not item.responding then return question(ctx, item, hint) end
   local prefix = hint and ("  " .. hint .. " · ") or "  "
   if #requests > 1 then prefix = prefix .. "1/" .. #requests .. " · " end
   local title = item.title
@@ -29,11 +141,16 @@ return function(ctx)
     ---@param state Naive.RowState
     ---@return Naive.Line[]
     render = function(action, state)
-      local shortcut = ({ approve = naive.requests.approve, decline = naive.requests.decline })[action.id]
-      local key = shortcut and naive.keymap.hint(shortcut)
+      local key = shortcut(action.id)
       local label = (state.selected and "▸ " or "  ") .. (key and (key .. " ") or "") .. action.label
       if height == 1 then label = label .. " · " .. title end
-      return { { ui.span(label, "warning") } }
+      local line = { ui.span(naive.str.truncate(label, state.width), "warning", state.selected) }
+      if action.detail then
+        local used = naive.str.width(label)
+        local detail = "  " .. action.detail:gsub("%s+", " ")
+        line[2] = ui.span(naive.str.truncate(detail, math.max(0, state.width - used - 1)), "muted")
+      end
+      return { line }
     end,
     ---@param action Naive.RequestAction
     on_activate = function(action) naive.requests.respond(item, action.id) end,

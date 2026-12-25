@@ -65,6 +65,7 @@ function M.describe(rpc, state, publish)
   rpc:request("config/read", { includeLayers = false }, function(result)
     local config = type(result) == "table" and type(result.config) == "table" and result.config or {}
     state.developer = str(config.developer_instructions)
+    state.questions = type(config.features) ~= "table" or config.features.default_mode_request_user_input ~= false
     state.summary = str(config.model_reasoning_summary)
     state.workspace = type(config.sandbox_workspace_write) == "table" and config.sandbox_workspace_write or nil
     local wanted, effort = str(config.model), str(config.model_reasoning_effort)
