@@ -913,6 +913,20 @@ assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
 -- The divider is shared by both windows and joins splits on either side.
 views:feed("<leader>ws")
 assert(views:screen():find("─┤"), views:screen())
+
+-- Only the divider cells that touch the focused window use the active color.
+local function dividers(app)
+  local names, colors = { ["#6be5bb"] = "active", ["#3f4352"] = "idle" }, {}
+  for x, y, symbol, fg in app:cells() do
+    if symbol == "│" or symbol == "─" then colors[x .. "," .. y] = names[fg] or fg end
+  end
+  return colors
+end
+-- The lower left window has focus. Its top and right edges are active.
+local focus, marks = pane(views, "Prompt").bounds, dividers(views)
+local edge = focus[1] + focus[3]
+assert(marks[edge .. "," .. focus[2]] == "active", views:screen())
+assert(marks["0,8"] == "active" and marks[edge .. ",0"] == "idle", views:screen())
 views:feed("<C-l><leader>ws")
 assert(views:screen():find("─┼─"), views:screen())
 views:feed("<leader>wz")
