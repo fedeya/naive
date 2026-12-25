@@ -89,7 +89,7 @@ impl Agent {
 
     fn steer(&mut self, text: &str) -> String {
         self.workspace.set_draft(self.session, text.into());
-        let action = self.workspace.steer(self.session).unwrap();
+        let action = self.workspace.steer(self.session, None).unwrap();
         self.act(action);
         assert_eq!(self.sent.last().unwrap()["message"]["content"], text);
         self.prompt()
@@ -282,9 +282,22 @@ fn a_turn_streams_text_and_tools_and_ignores_other_turns() {
     agent.tool("mcp", "mcp__linear__get_issue", &json!({"id":"NAI-1"}));
     assert_eq!(agent.turn().items[3].info.title, "linear · get_issue");
     agent.output("mcp", "found", false, Value::Null);
+    // A message opens the session that received it, but did not start it.
+    let input = json!({"session_id":"0a-1","message":"Hi"});
+    for (id, server) in [("send", "naive"), ("other", "linear")] {
+        agent.tool(id, &format!("mcp__{server}__send_message"), &input);
+        agent.output(id, r#"{"session_id":"0a-1"}"#, false, Value::Null);
+    }
+    let items = &agent.turn().items;
+    assert_eq!(items[4].info.kind, "tool");
+    assert_eq!(
+        items[4].info.data["agent"],
+        json!({"session":"0a-1","spawn":false})
+    );
+    assert_eq!(items[5].info.data.get("agent"), None);
     agent.finish();
     assert_eq!(agent.outcome(), &Outcome::Completed);
-    assert_eq!(agent.turn().items.len(), 4);
+    assert_eq!(agent.turn().items.len(), 6);
 }
 
 #[test]

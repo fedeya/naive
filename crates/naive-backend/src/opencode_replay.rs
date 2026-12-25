@@ -235,6 +235,14 @@ fn configure_stream_approve_and_cancel() {
             "content":[{"type":"content","content":{"type":"image","mimeType":"image/png",
                 "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="}}]}),
     );
+    for change in [
+        json!({"sessionUpdate":"tool_call","toolCallId":"task","title":"naive_delegate_task","status":"pending","rawInput":{}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"task","status":"in_progress","rawInput":{"task":"Review"}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"task","title":"Delegate","status":"completed",
+            "content":[{"type":"content","content":{"type":"text","text":r#"{"agent":"claude","session_id":"0a-1"}"#}}]}),
+    ] {
+        update(&mut p, &mut ws, change);
+    }
     for text in ["a", "b"] {
         update(
             &mut p,
@@ -258,7 +266,10 @@ fn configure_stream_approve_and_cancel() {
     assert_eq!(turn.items[1].info.kind, "command");
     assert_eq!(turn.items[1].text, "/project");
     assert_eq!(turn.items[2].info.data["thumbnail"]["height"], 2);
-    assert_eq!(turn.items[3].text, "ab");
+    assert_eq!(turn.items[3].info.kind, "agent");
+    assert_eq!(turn.items[3].info.title, "Agent   Review · claude");
+    assert_eq!(turn.items[3].info.data["agent"]["session"], "0a-1");
+    assert_eq!(turn.items[4].text, "ab");
     assert!(turn.requests.is_empty());
 }
 
@@ -520,7 +531,7 @@ fn steering(supported: bool) -> (Agent, Workspace, naive_core::SessionId, Value,
         json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}),
     );
     ws.set_draft(id, "follow-up".into());
-    let output = p.command(ws.steer(id).unwrap()).unwrap();
+    let output = p.command(ws.steer(id, None).unwrap()).unwrap();
     (p, ws, id, prompt, output)
 }
 

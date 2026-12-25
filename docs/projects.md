@@ -38,11 +38,17 @@ Type `/spawn ` in the prompt, choose a registered agent with the arrow keys and 
 
 An agent mention alone stays in the current chat. For example, `@claude Review this` sends those words to the current agent.
 
-The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
+The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. To choose a model, add it after a colon, as in `/spawn claude:opus Review the error handling`. `Tab` completes the models that the agent offers.
+
+Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
+
+Agents can also [delegate to other agents and models](agent-tools.md#delegate-tasks) when you ask them to.
 
 ## Subagents
 
-Press `<leader>as` or run `:subagents` to search the loaded conversation for delegated work. The picker includes tasks started with `/spawn` and previously opened children. It refreshes as the backend reports changes, with active tasks first. Press `Enter` to show a resumable thread in the current window. Inside the picker, `Ctrl-v` opens the selected thread on the right, `Ctrl-s` opens it below and `Ctrl-t` opens a new tab. All three shortcuts work while filtering and in normal mode. In the composer, `Ctrl-v` still starts a block selection. You can also select its **Agent** row with `j` or `k` in the transcript. Use `za` there to read the tool result.
+Press `<leader>as` or run `:subagents` to search the loaded conversation for delegated work. The picker includes tasks started with `/spawn` and previously opened children. It refreshes as the backend reports changes, with active tasks first. Press `Enter` to show a resumable thread in the current window. Inside the picker, `Ctrl-v` opens the selected thread on the right, `Ctrl-s` opens it below and `Ctrl-t` opens a new tab. All three shortcuts work while filtering and in normal mode. In the composer, `Ctrl-v` still starts a block selection. You can also select its **Agent** row with `j` or `k` in the transcript and press `Enter`. Use `za` there to read the tool result.
+
+Tasks that an agent [delegates with Naive](agent-tools.md#delegate-tasks) have the same row and shortcuts with every agent. The row shows the task, agent and model. The row of a message to another session opens that session.
 
 The first time you open a native thread, Naive creates a child session in the same checkout. Each child has its own history and draft. The **Subagent** header shows the path back to the parent. The global status line follows the focused conversation. Click an ancestor or press `<leader>ab` to go up one level. Naive focuses an existing parent window, including in another tab, or shows the parent in place. While typing, use `<prefix>as` and `<prefix>ab`. Navigation leaves both conversations running.
 

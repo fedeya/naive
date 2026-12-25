@@ -101,6 +101,8 @@ A plugin can attach a provider thread to a new child or request a fresh snapshot
 
 The bundled subagent picker reads `data.agent = { provider = "codex", id = thread, title = task, spawn = true }` on transcript items. Use your backend's registered name and a resumable native conversation ID. Omit the ID and provider for a summary. Later status updates can reference the same thread without `spawn`.
 
+To open a session that a [Naive tool](agent-tools.md#create-a-child-from-a-tool) returned, use `data.agent = { session = uuid, title = task, spawn = true }` instead. Pass the finished item and its arguments to [`naive.backends.session`](../runtime/lua/naive/backends/session.lua) to add it.
+
 History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 
 ### Choosing a backend

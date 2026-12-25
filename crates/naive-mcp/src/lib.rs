@@ -182,7 +182,7 @@ impl ServerHandler for Bridge {
         self.tx
             .try_send(call)
             .map_err(|_| ErrorData::internal_error("Workspace unavailable", None))?;
-        let response = timeout(Duration::from_secs(30), result)
+        let response = timeout(Duration::from_secs(50), result)
             .await
             .map_err(|_| ErrorData::internal_error("Naive tool timed out", None))?
             .map_err(|_| ErrorData::internal_error("Naive tool cancelled", None))?;

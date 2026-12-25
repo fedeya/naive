@@ -37,9 +37,15 @@ pub struct ChildOptions {
     pub title: Option<String>,
     pub links: std::collections::BTreeMap<String, String>,
     pub backend: Option<String>,
+    /// Choices that replace the inherited ones.
+    pub options: Settings,
     pub prompt: Option<String>,
     pub consume: Option<String>,
     pub background: bool,
+    /// Wait for Lua to choose a directory instead of sharing the parent's.
+    pub prepare: bool,
+    /// Take the parent's directory and options without staying linked to it.
+    pub detached: bool,
 }
 
 pub enum SessionStart {
@@ -850,13 +856,14 @@ impl App {
 
     /// Reuse a resolved checkout. Only consume the exact draft that invoked
     /// the action, and only once creation is certain to succeed.
-    pub fn create_child(&mut self, parent: SessionId, opts: ChildOptions) -> Effect {
-        let Some(source) = self.workspace.get(parent) else {
-            return Effect::None;
-        };
+    pub fn create_child(
+        &mut self,
+        parent: SessionId,
+        opts: ChildOptions,
+    ) -> Result<(SessionId, Effect), String> {
+        let source = self.workspace.get(parent).ok_or("Unknown session")?;
         if source.setup.is_some() {
-            self.notify("Prepare the working directory first or use :here".into());
-            return Effect::None;
+            return Err("Prepare the working directory first or use :here".into());
         }
         let backend = opts
             .backend
@@ -870,9 +877,9 @@ impl App {
             if reference.native_id.trim().is_empty()
                 || opts.prompt.is_some()
                 || opts.consume.is_some()
+                || opts.prepare
             {
-                self.notify("Open an existing conversation without a new prompt".into());
-                return Effect::None;
+                return Err("Open an existing conversation without a new prompt".into());
             }
             // A thread belongs to one session, even after a backend switch.
             if self.live_sessions().any(|s| {
@@ -881,63 +888,86 @@ impl App {
                         .iter()
                         .any(|old| &old.conversation == reference)
             }) {
-                self.notify("Conversation already belongs to a session".into());
-                return Effect::None;
+                return Err("Conversation already belongs to a session".into());
             }
         }
         let draft = opts.prompt.unwrap_or_default();
         let send = !draft.trim().is_empty();
         if send && let Some(reason) = self.offline.get(backend) {
-            self.notify(reason.clone());
-            return Effect::None;
+            return Err(reason.clone());
         }
-        let directory = source.directory.clone();
+        let mut options = if backend == self.backend(parent) {
+            source.options.clone()
+        } else {
+            Settings::default()
+        };
+        options.extend(opts.options.clone());
+        // Validate only the new choices. An inherited one can be outdated.
+        let resolved = self.preview_options(backend, None, &options);
+        if opts.options.iter().any(|(key, value)| {
+            !resolved
+                .iter()
+                .any(|(spec, choice)| &spec.id == key && &choice.id == value)
+        }) {
+            return Err("These options are no longer available".into());
+        }
+        let (directory, project) = if opts.prepare {
+            (source.project().to_owned(), None)
+        } else {
+            (source.directory.clone(), source.project.clone())
+        };
         let existing_thread = conversation.is_some();
         let record = Record {
             conversation,
             title: opts.title,
             links: opts.links,
-            parent: Some(parent),
-            project: source.project.clone(),
+            parent: (!opts.detached).then_some(parent),
+            project,
+            pending: opts.prepare,
             backend: Some(backend.to_owned()),
-            options: if backend == self.backend(parent) {
-                source.options.clone()
-            } else {
-                Settings::default()
-            },
+            options,
             draft,
             ..Record::new()
         };
         if let Some(text) = opts.consume {
             if self.active != Some(parent) || source.draft != text {
-                self.notify("Session changed · draft preserved".into());
-                return Effect::None;
+                return Err("Session changed · draft preserved".into());
             }
             if !self.claim(parent) {
-                return Effect::None;
+                return Err(self.notice.clone().unwrap_or_default());
             }
             self.workspace.set_draft(parent, String::new());
         }
         let child = self.workspace.restore(directory, record);
+        if opts.prepare {
+            self.setup_events.push(SetupEvent::Created(child));
+        }
         if existing_thread {
-            return if opts.background {
+            let effect = if opts.background {
                 self.follow_history(child)
             } else {
                 self.focus_live(child)
             };
+            return Ok((child, effect));
         }
         if opts.background {
-            return if send && self.claim(child) {
-                self.send(child)
-            } else {
-                Effect::None
-            };
+            if !send || !self.claim(child) {
+                return Ok((child, Effect::None));
+            }
+            if opts.prepare {
+                if self.workspace.queue(child) {
+                    self.setup_events.push(SetupEvent::Submitted(child));
+                }
+                return Ok((child, Effect::None));
+            }
+            let effect = self.send(child);
+            return Ok((child, effect));
         }
-        let effect = self.focus_new(child);
+        let mut effect = self.focus_new(child);
         if send {
-            return self.dispatch(Command::SubmitDraft(child));
+            effect = self.dispatch(Command::SubmitDraft(child));
         }
-        effect
+        Ok((child, effect))
     }
 
     /// A live snapshot can replace only the history of a single writable thread.
@@ -1067,7 +1097,12 @@ impl App {
 
     /// The active turn available to interrupt through a key or a click.
     pub fn interrupt_target(&self) -> Option<RunId> {
-        let run = self.current()?.active_turn()?.id;
+        self.interruptible(self.active?)
+    }
+
+    /// The active turn of any session, unless its provider cannot stop it.
+    pub fn interruptible(&self, id: SessionId) -> Option<RunId> {
+        let run = self.workspace.get(id)?.active_turn()?.id;
         self.capabilities(run.session)
             .is_none_or(|c| c.interrupt)
             .then_some(run)
@@ -1281,6 +1316,23 @@ impl App {
         Effect::Agent(Action::Submit(submission))
     }
 
+    /// Whether another message can join this session's running turn.
+    pub fn steerable(&self, id: SessionId) -> bool {
+        self.capabilities(id).is_some_and(|c| c.steer)
+            && !self.read_only(id)
+            && self.workspace.get(id).is_some_and(Session::steerable)
+    }
+
+    /// Add to a running turn without focusing it or consuming its draft.
+    pub fn steer(&mut self, id: SessionId, text: String) -> Effect {
+        if !self.steerable(id) {
+            return Effect::None;
+        }
+        self.workspace
+            .steer(id, Some(text))
+            .map_or(Effect::None, Effect::Agent)
+    }
+
     pub fn load_older(&mut self, id: SessionId, limit: usize) -> Effect {
         self.workspace
             .load_older_page(id, limit)
@@ -1289,7 +1341,7 @@ impl App {
 
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
-            && let Some(action) = self.workspace.steer(id)
+            && let Some(action) = self.workspace.steer(id, None)
         {
             return Effect::Agent(action);
         }
@@ -1827,10 +1879,13 @@ impl App {
                 }
             }
             Command::Interrupt(run) => {
+                // The run names its session, so focus can move before this arrives.
                 if self
-                    .current()
+                    .workspace
+                    .get(run.session)
                     .and_then(Session::active_turn)
                     .is_some_and(|t| t.id == run)
+                    && !self.read_only(run.session)
                 {
                     return Effect::Agent(Action::Interrupt(run));
                 }
@@ -2048,11 +2103,11 @@ mod async_tests {
             ..Default::default()
         };
         assert!(matches!(
-            app.create_child(parent, create()),
+            app.create_child(parent, create()).unwrap().1,
             Effect::Agent(Action::LoadHistory { follow: true, .. })
         ));
         app.dispatch(Command::Focus(parent));
-        assert_eq!(app.create_child(parent, create()), Effect::None);
+        assert!(app.create_child(parent, create()).is_err());
         assert_eq!(app.current().unwrap().id, parent);
         assert_eq!(app.sessions().len(), 2);
     }
@@ -2077,10 +2132,10 @@ mod async_tests {
                 },
             )
         };
-        assert_eq!(launch(&mut app, "stale"), Effect::None);
+        assert!(launch(&mut app, "stale").is_err());
         assert_eq!(app.sessions().len(), 1);
         assert_eq!(app.current().unwrap().draft, "new draft");
-        let Effect::Agent(Action::Submit(child)) = launch(&mut app, "new draft") else {
+        let Ok((_, Effect::Agent(Action::Submit(child)))) = launch(&mut app, "new draft") else {
             panic!()
         };
         assert_eq!(child.text, "child task");

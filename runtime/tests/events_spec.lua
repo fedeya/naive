@@ -72,12 +72,13 @@ t.describe("Event listeners", function()
     app:feed(":")
     app:filter("events")
     app:feed("<CR>")
-    local rows = table.concat(app:dialog(120, 32).rows, "\n")
     for _, label in ipairs({ "sounds", "github", "auto_settle" }) do
+      app:filter(label)
+      local rows = table.concat(app:dialog(120, 32).rows, "\n")
       assert(rows:find(label, 1, true), rows)
     end
     app:filter("review.ready")
-    rows = table.concat(app:dialog(120, 32).rows, "\n")
+    local rows = table.concat(app:dialog(120, 32).rows, "\n")
     for _, label in ipairs({ "review.ready", "once", "Show review" }) do
       assert(rows:find(label, 1, true), rows)
     end
@@ -86,6 +87,7 @@ t.describe("Event listeners", function()
   t.it("reads sound commands and honors individual mutes and group removal", function()
     local sounds = require("naive.sounds")
     naive.group("github"):clear()
+    naive.group("delegation"):clear()
     naive.group("notifications"):clear()
     local commands = {}
     naive.system = function(command, _, done)

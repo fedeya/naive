@@ -935,11 +935,23 @@ fn mcp_calls_match_in_live_and_saved_turns() {
         "status":"failed","error":{"message":"Unavailable"},"result":null});
     let structured = json!({"type":"mcpToolCall","id":"links","server":"naive","tool":"list_links",
         "status":"completed","result":{"content":[],"structuredContent":{"links":{}}}});
-    for item in [&link, &failed, &structured] {
+    let task = json!({"type":"mcpToolCall","id":"task","server":"naive","tool":"delegate_task",
+        "arguments":{"task":"Review the\nparser"},"status":"completed","result":{"content":[],
+        "structuredContent":{"session_id":"0a-1","agent":"claude","model":"opus"}}});
+    for item in [&link, &failed, &structured, &task] {
         apply(&mut ws, p.receive(item_event("item/completed", item)));
     }
     let live = &ws.get(session).unwrap().latest().unwrap().items;
-    assert_eq!(live.len(), 3);
+    assert_eq!(live.len(), 4);
+    assert_eq!(live[3].info.kind, "agent");
+    assert_eq!(
+        live[3].info.title,
+        "Agent   Review the parser · claude opus"
+    );
+    assert_eq!(
+        live[3].info.data["agent"],
+        json!({"session":"0a-1","title":"Review the parser","spawn":true})
+    );
     assert_eq!(live[0].info.kind, "tool");
     assert_eq!(live[0].info.status, ItemStatus::Completed);
     assert_eq!(live[0].info.data["input"]["url"], url);
@@ -952,7 +964,7 @@ fn mcp_calls_match_in_live_and_saved_turns() {
     apply(
         &mut saved,
         p.receive(json!({"id":1,"result":{"data":[{"status":"completed",
-            "items":[link,failed,structured]}]}})),
+            "items":[link,failed,structured,task]}]}})),
     );
     let items = &saved.get(id).unwrap().turns[0].items;
     assert_eq!(items.len(), live.len());

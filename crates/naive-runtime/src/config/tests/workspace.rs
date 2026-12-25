@@ -1322,7 +1322,7 @@ fn shell_first_respects_saved_drafts_and_side_chats() {
     });
     assert!(matches!(app.open("/work".into()), Effect::Connect(_)));
     assert!(matches!(
-        app.create_child(session, Default::default()),
+        app.create_child(session, Default::default()).unwrap().1,
         Effect::Connect(_)
     ));
     assert_eq!(app.mode(), Mode::Insert);

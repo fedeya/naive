@@ -13,6 +13,7 @@
 ---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
 ---@field statusline_git? boolean Show the Git branch and unstaged line counts.
 ---@field sounds? boolean Play sounds for agent requests and successful turns.
+---@field schedules? boolean Let agents schedule prompts.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field github_review? boolean Open GitHub PR links inside Naive.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
@@ -125,6 +126,7 @@
 ---@field visited integer Higher for sessions focused more recently. Zero before the first visit.
 ---@field links table<string, string> Plugin-defined link keys and states.
 ---@field busy boolean
+---@field steerable boolean Another message can join the running turn.
 ---@field background integer Commands and subagents that the latest turn left running.
 ---@field has_draft boolean
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
@@ -159,8 +161,9 @@
 ---@field parent? Naive.SessionId
 ---@field project? string
 ---@field backend? string
----@field options? table<string,string> Initial backend choices with an explicit cwd.
----@field prepare? boolean
+---@field options? table<string,string> Initial backend choices. They replace the inherited ones without cwd.
+---@field prepare? boolean Let `naive.checkouts` choose the directory instead of sharing the parent's.
+---@field detached? boolean Inherit from parent without becoming its child.
 ---@field background? boolean Keep focus when creating a child in an inherited checkout.
 ---@field prompt? string Send on creation in an inherited checkout.
 ---@field consume? string Clear this exact active parent draft on creation.
@@ -177,7 +180,7 @@
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
 ---@field promote fun(id: Naive.SessionId) Remove the link to the parent.
----@field create fun(opts: Naive.CreateSession) Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
+---@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Without cwd, done receives the new child or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
 ---@field prepare fun(id: Naive.SessionId) Start the checkout source for a waiting session. Does nothing if already running or ready.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
@@ -189,7 +192,8 @@
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
 ---@field follow_up fun(id: Naive.SessionId, text: string) Send without changing focus or draft. Requires a loaded, idle conversation.
----@field interrupt fun(): boolean Whether an interrupt was requested for the current session's active turn.
+---@field steer fun(id: Naive.SessionId, text: string) Add to the running turn without changing focus or draft. Requires steerable.
+---@field interrupt fun(id?: Naive.SessionId): boolean Whether an interrupt was requested for the active turn of this session, or of the current one.
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
@@ -463,6 +467,9 @@
 ---@field resume? boolean Resume the selected agent's previous thread on a switch.
 ---@field cancelled? boolean Stop the submission.
 
+---@class Naive.PrepareEvent: Naive.SessionEvent
+---@field source Naive.CheckoutSource Replace it to choose the directory of this session.
+
 ---@class Naive.BackendEvent: Naive.SessionEvent
 ---@field from string
 
@@ -476,6 +483,7 @@
 
 ---@alias Naive.Listen
 ---| (fun(name: "backend.options", callback: fun(event: {backend: string}), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.before_prepare", callback: fun(event: Naive.PrepareEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())

@@ -699,8 +699,9 @@ impl Workspace {
         self.sessions.get_mut(id.0)?.submit(Some(text))
     }
 
-    pub fn steer(&mut self, id: SessionId) -> Option<Action> {
-        self.sessions.get_mut(id.0)?.steer()
+    /// Send the draft, or a prompt that leaves it alone, to the running turn.
+    pub fn steer(&mut self, id: SessionId, prompt: Option<String>) -> Option<Action> {
+        self.sessions.get_mut(id.0)?.steer(prompt)
     }
 
     /// Reserve a single reply until the provider resolves it or dispatch fails.

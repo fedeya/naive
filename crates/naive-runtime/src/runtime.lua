@@ -5,7 +5,7 @@
 ---@field hints table<Naive.Mapping, string>
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
----@field interrupt_index? integer
+---@field interruptible? fun(id: integer): integer?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
@@ -29,6 +29,7 @@ local lent = ...
 ---@field prepare? integer
 ---@field place? {id: integer, cwd: string, project?: string}
 ---@field setup? {id: integer, step?: string, reason?: string}
+---@field wait? {ms: integer, done: fun()}
 ---@field commit? function[]
 ---@field redraw? boolean
 ---@field clipboard? string
@@ -293,9 +294,13 @@ end
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
 
-function naive.sessions.interrupt()
-  if not lent.interrupt_index then return false end
-  request("interrupt", { id = lent.session, index = lent.interrupt_index })
+---@param id? Naive.SessionId
+---@return boolean
+function naive.sessions.interrupt(id)
+  id = id or lent.session
+  local index = id ~= 0 and assert(lent.interruptible, "call from an action callback")(id)
+  if not index then return false end
+  request("interrupt", { id = id, index = index })
   return true
 end
 
@@ -459,6 +464,13 @@ function naive.sessions.follow_up(id, text)
 end
 
 ---@param id Naive.SessionId
+---@param text string
+function naive.sessions.steer(id, text)
+  assert(type(text) == "string" and text:find("%S"), "expected a message")
+  request("draft", { id = session_id(id), steer = text })
+end
+
+---@param id Naive.SessionId
 function naive.sessions.draft(id)
   return assert(lent.draft, "sessions are only available while a callback runs")(session_id(id))
 end
@@ -537,7 +549,9 @@ function naive.sessions.connect(name)
 end
 
 ---@param opts Naive.CreateSession
-function naive.sessions.create(opts)
+---@param done? fun(session?: Naive.Session, reason?: string)
+function naive.sessions.create(opts, done)
+  assert(done == nil or type(done) == "function", "expected a creation callback")
   local parent = opts.parent and session_id(opts.parent)
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
   assert(not (opts.tab and opts.split), "choose a window or a split")
@@ -546,14 +560,16 @@ function naive.sessions.create(opts)
   end
   if opts.backend then check_backend(opts.backend) end
   if not opts.cwd then
-    assert(not opts.options, "options require an explicit directory")
-    assert(parent and not (opts.project or opts.prepare), "expected a directory or a parent session")
+    assert(parent and not opts.project, "expected a directory or a parent session")
     return request("open", {
       inherit = parent, backend = opts.backend, prompt = opts.prompt,
       native_id = opts.native_id, title = opts.title, links = opts.links,
-      consume = opts.consume, background = opts.background,
+      consume = opts.consume, background = opts.background, options = opts.options, done = done,
+      prepare = opts.prepare, detached = opts.detached,
     })
   end
+  assert(not done, "a creation callback requires an inherited directory")
+  assert(not opts.detached, "a detached session requires an inherited directory")
   assert(not (opts.prompt or opts.consume or opts.background or opts.native_id or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", {
     path = opts.cwd, create = true, parent = parent, project = opts.project,
@@ -623,6 +639,16 @@ function naive.try_action(callback)
   return ok, value, not not busy
 end
 
+local calling_tool = false
+-- Hold the reply of a tool call without stopping the workspace.
+---@param ms integer
+---@param done fun(): unknown
+function naive.tools.wait(ms, done)
+  assert(calling_tool, "call this function from a tool")
+  assert(math.type(ms) == "integer" and ms >= 0 and type(done) == "function", "expected a delay and a callback")
+  request("wait", { ms = ms, done = done })
+end
+
 ---@param callback function
 ---@param requests Naive.Request[]?
 ---@param float Naive.Float?
@@ -634,7 +660,9 @@ local function invoke(callback, requests, float, tool, ...)
   -- Tools use explicit history callbacks. Never suspend a tool on arbitrary tasks.
   local ok, value
   if tool then
+    calling_tool = true
     ok, value = pcall(callback, ...)
+    calling_tool = false
   else
     ok, value = pcall(tasks._invoke, callback, ...)
   end

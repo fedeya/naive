@@ -15,12 +15,18 @@ end
 ---@param draft? string
 local function spawn(id, args, draft)
   local agent, task = args:match("^%s*@?(%S+)%s*(.*)$")
-  if not agent then return naive.notify("Usage: /spawn <agent> <task>") end
+  if not agent then return naive.notify("Usage: /spawn <agent[:model]> <task>") end
+  local name, model = agent:match("^([^:]+):(.+)$")
+  agent = name or agent
   for _, backend in ipairs(naive.backends.list()) do
     if agent == backend then
-      if task == "" then return naive.notify("Add a task after " .. agent) end
+      if task == "" then return naive.notify("Add a task after " .. args:match("^%s*@?(%S+)")) end
+      if model and not require("naive.sources.agents").offers(agent, model) then
+        return naive.notify("Unknown model for " .. agent .. ": " .. model)
+      end
       return naive.sessions.create({
         parent = id, backend = agent, background = true, prompt = task, consume = draft,
+        options = model and { model = model } or nil,
         links = { ["naive:subagent"] = "spawn" },
       })
     end

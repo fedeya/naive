@@ -1122,8 +1122,10 @@ pub(super) fn lend<R>(
         )?;
         lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
-            "interrupt_index",
-            app.interrupt_target().map(|run| run.index),
+            "interruptible",
+            scope.create_function(|_, id: usize| {
+                Ok(app.interruptible(session(id)?.id).map(|run| run.index))
+            })?,
         )?;
         lent.set(
             "turns",
@@ -1145,7 +1147,7 @@ pub(super) fn lend<R>(
         lent.set("session", Value::Nil)?;
         lent.set("window_resource", Value::Nil)?;
         lent.set("windows", Value::Nil)?;
-        lent.set("interrupt_index", Value::Nil)?;
+        lent.set("interruptible", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
         result
@@ -1266,6 +1268,7 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
         lua.create_table_from(s.links.iter().map(|(k, v)| (k.as_str(), v.as_str())))?,
     )?;
     item.set("busy", s.busy())?;
+    item.set("steerable", app.steerable(s.id))?;
     item.set("background", s.background())?;
     item.set("has_draft", !s.draft.is_empty())?;
     let text = s

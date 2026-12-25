@@ -57,3 +57,26 @@ t.it("keeps the subagent picker compact and scrolls to later tasks", function(ap
   local narrow = app:dialog(48, 10)
   assert(narrow.width < 48 and narrow.height < 10)
 end)
+
+t.it("lists a session that an agent started once, with its current title", function()
+  local turns, sessions = naive.sessions.turns, naive.sessions.list
+  local function row(uuid, spawn)
+    return { id = uuid, status = "completed", data = { agent = { session = uuid, title = "Task", spawn = spawn } } }
+  end
+  naive.sessions.turns = function()
+    return { { items = { row("child", true), row("independent", true), row("deleted", true), row("messaged", false) } } }
+  end
+  naive.sessions.list = function()
+    return {
+      { id = 1, uuid = "lead", links = {} },
+      { id = 2, uuid = "child", parent = 1, title = "Renamed", status = "working", links = { ["naive:subagent"] = "spawn" } },
+      { id = 3, uuid = "independent", title = "Independent", status = "done", links = {} },
+      { id = 4, uuid = "messaged", title = "Messaged", status = "done", links = {} },
+    }
+  end
+  local items = agents.list(1)
+  naive.sessions.turns, naive.sessions.list = turns, sessions
+  t.eq({ "Renamed", "Independent" }, { items[1].title, items[2].title })
+  t.eq({ 2, 3, "working" }, { items[1].session, items[2].session, items[1].status })
+  t.eq(2, #items)
+end)

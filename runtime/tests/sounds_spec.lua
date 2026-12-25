@@ -12,6 +12,7 @@ end
 
 local function record()
   naive.group("github"):clear()
+  naive.group("delegation"):clear()
   naive.group("notifications"):clear()
   local commands, notices = {}, {}
   naive.system = function(command, _, done)

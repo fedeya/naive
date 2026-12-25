@@ -1,6 +1,7 @@
 -- ACP replays the same updates for session/load that it sends during a turn.
 local worker = naive --[[@as Naive.Worker]]
 local diff = require("naive.backends.diff")
+local session = require("naive.backends.session")
 local M = {}
 
 local function str(value)
@@ -20,6 +21,14 @@ local function tool(state, update)
     if state.turn then table.insert(state.turn.items, item) end
   end
   item.title = str(update.title) or item.title
+  -- The title of a call starts as the name of its tool.
+  local name = item.title:match("^naive_[%w_]+$")
+  if name then
+    item.data = item.data or {}
+    item.data.tool = name
+  end
+  local own = item.data and str(item.data.tool)
+  if own and type(update.rawInput) == "table" and next(update.rawInput) then item.data.input = update.rawInput end
   local output = update.rawOutput
   local metadata = type(output) == "table" and output.metadata
   local child = type(metadata) == "table" and str(metadata.sessionId)
@@ -59,6 +68,7 @@ local function tool(state, update)
     end
     if #lines > 0 then item.text = table.concat(lines, "\n") end
   end
+  if own then session(item, item.data.input) end
   if state.run then state.run:item(item) end
 end
 
