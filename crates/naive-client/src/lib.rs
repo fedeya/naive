@@ -10,14 +10,14 @@ mod windows;
 pub use float::{
     Float, FloatAction, FloatId, KeyMatch, Pointer, key_name, parse_keys, project_name,
 };
-pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
+pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
 pub use terminals::{
-    LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll, TerminalSpec,
-    TerminalSplit,
+    Foreground, LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll,
+    TerminalSpec, TerminalSplit,
 };
 use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};

@@ -776,6 +776,48 @@ assert(mapped:inspect().focused == pane(mapped, "Transcript").id)
 mapped:feed("<C-h>")
 assert(mapped:inspect().focused == pane(mapped, "Sessions").id)
 
+-- An expression picks the action from the program in front. Without one, the
+-- program receives the key. Nothing runs here, so the pane leaves typing instead.
+local expr = naive.headless.new({ width = 100, height = 24 })
+expr:open("/work/chat")
+expr:lua([[
+  assert(naive.terminals.current() == nil)
+  naive.keymap.set("t", "<C-h>", function()
+    local term = naive.terminals.current()
+    seen = term.process .. " " .. term.resource.uri
+    if term.process ~= "nvim" then return "panels.left" end
+  end, { expr = true })
+  naive.keymap.set("t", "<C-g>", function()
+    return function() naive.notify("chosen") end
+  end, { expr = true })
+  naive.terminals.open({ command = { "/usr/bin/nvim", "." }, split = "right" })
+]])
+local editor = expr:inspect().focused
+assert(expr:inspect().mode == "Terminal")
+expr:feed("<C-h>")
+assert(expr:lua("=seen"):find("nvim terminal://", 1, true), expr:lua("=seen"))
+assert(expr:inspect().focused == editor and expr:inspect().mode == "Normal")
+assert(expr:lua("=naive.terminals.current().process") == '"nvim"')
+expr:lua('naive.terminals.open({ split = "right", fresh = true })')
+expr:feed("<C-h>")
+assert(expr:lua("=seen"):find("sh terminal://", 1, true), expr:lua("=seen"))
+assert(expr:inspect().focused == editor)
+expr:feed("<C-g>")
+assert(expr:screen():find("chosen"), expr:screen())
+-- A broken expression reports the problem and never types the key.
+for body, message in pairs({
+  ['return "missing.command"'] = "Unknown command · missing.command",
+  ["return 42"] = "to return an action or nil, got integer",
+  ["naive.windows.close()"] = "from an action callback",
+}) do
+  local broken = naive.headless.new({ width = 100, height = 24 })
+  broken:open("/work/chat")
+  broken:lua(('naive.keymap.set("t", "<C-e>", function() %s end, { expr = true })'):format(body))
+  broken:feed("<prefix>%")
+  local ok, err = pcall(broken.feed, broken, "<C-e>")
+  assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+end
+
 -- Two views of the same stream share one draft, attached to the last focused view.
 local views = naive.headless.new({ width = 60, height = 18 })
 views:open("/work/chat")

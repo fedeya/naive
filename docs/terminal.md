@@ -65,6 +65,22 @@ naive.keymap.set("t", "<C-s>", require("naive.pickers").sessions)
 
 To share a shortcut between normal and terminal modes, pass both modes in one call, for example `naive.keymap.set({ "n", "t" }, "<C-r>", "panels.right")`. Mappings can also change inside a Lua action. The global prefix takes priority. Press it twice to send it to the program. Unmapped keys, pasted text and panel moves with no visible neighbor go to the program.
 
+### Choose an action when a key is pressed
+
+Set `expr = true` on a terminal mapping to decide on each press whether Naive or the program gets the key, as with [Neovim's expression mappings](https://neovim.io/doc/user/map/#%3Amap-expression). Return a command name or a function to run it. Return nil to send the key to the program. For example, this keeps `Ctrl-j` and `Ctrl-k` working inside `fzf` and moves between panels everywhere else.
+
+```lua
+for key, action in pairs({ j = "panels.down", k = "panels.up" }) do
+  naive.keymap.set("t", "<C-" .. key .. ">", function()
+    if naive.terminals.current().process ~= "fzf" then return action end
+  end, { expr = true })
+end
+```
+
+The function takes no arguments and runs before the key goes anywhere. Keep it fast. It can read the workspace, but anything that changes it, like opening a window, belongs in the returned function. After an error the status line says why and the program does not receive the key. Unlike in Neovim, the result is an action instead of more keys, and only mode `"t"` accepts expressions.
+
+`naive.terminals.current()` returns the full-screen terminal or the one in the focused window, also in normal mode, and nil when there is none. Its `process` is the name of the program in the foreground. Naive asks the operating system, so it follows an editor that you start from a shell. It is nil outside macOS and Linux. Linux shortens names to 15 characters. A program on another machine appears as `ssh`.
+
 ## Review a Git diff
 
 Press `<leader>gd` or run `:diff` to open `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files.
@@ -77,13 +93,17 @@ Git uses your configured pager, including `delta`. If paging is disabled, Naive 
 
 The optional [Naive backend](../integrations/smart-splits-backend-naive/lua/smart-splits-backend-naive.lua) implements the [smart-splits.nvim v3 protocol](https://github.com/smart-splits-nvim/smart-splits.nvim/blob/v3.0.0/PROTOCOL.md) on Unix. It works when Neovim starts directly in a split or from an embedded shell.
 
-To let Neovim handle the navigation keys first, remove the terminal mappings in Naive's `init.lua`. This applies to all programs. You can still use `Ctrl-a w h/j/k/l` in any pane.
+To let Neovim handle the navigation keys first, add these [expression mappings](#choose-an-action-when-a-key-is-pressed) to Naive's `init.lua`. The keys still leave a shell or any other program directly.
 
 ```lua
-for _, key in ipairs({ "h", "j", "k", "l" }) do
-  naive.keymap.del("t", "<C-" .. key .. ">")
+for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
+  naive.keymap.set("t", "<C-" .. key .. ">", function()
+    if naive.terminals.current().process ~= "nvim" then return "panels." .. direction end
+  end, { expr = true })
 end
 ```
+
+Set up the Neovim side below as well. Without it these keys stay inside Neovim, and you need `Ctrl-a w h/j/k/l` to leave.
 
 With [smart-splits.nvim](https://github.com/smart-splits-nvim/smart-splits.nvim) v3 on your Neovim runtime path, load the [example](../integrations/smart-splits-backend-naive/example.lua) from your Neovim configuration. Adjust the checkout path as needed.
 
@@ -184,7 +204,7 @@ The [Lua tab plugin](../runtime/lua/naive/tabpages.lua) owns per-session state. 
 
 The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal API. In an action callback, use `naive.tabs.current()` and `naive.tabs.count()` to read the selected number and total. Use `naive.tabs.is_terminal()` to check the tab type and `naive.tabs.agent()` to open the prompt. The same namespace provides `select(2)`, `last()`, `next()`, `previous()`, `rename("server")`, `close()` and `toggle_bar()`. To hide the sidebar at startup set `naive.g.hide_sidebar = true`.
 
-Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
+Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command`, the foreground `process` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
 
 A custom layout can also [mount an existing terminal](ui.md#terminal-windows) through `ui.windows`. The resource handle lasts until the child exits. Launching the same command again after exit creates a new resource.
 

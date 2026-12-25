@@ -8,13 +8,19 @@ use crossterm::event::{
 use mlua::{Error, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods};
 use naive_backend::InMemory;
 use naive_client::{
-    App, Command, Effect, InputBuffer, Msg, ProcessEvent, ProcessRequest, ProcessResult, ResourceId,
+    App, Command, Effect, Foreground, InputBuffer, Msg, ProcessEvent, ProcessRequest,
+    ProcessResult, ResourceId,
 };
 use naive_runtime::Runtime;
 use naive_tui::{Input, Picture, Tui, View};
 use ratatui::layout::Size;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) struct Preview {
@@ -121,9 +127,16 @@ impl Preview {
                     Ok(self.tui.directory().unwrap().join(path)),
                 )),
                 Effect::Terminal(spec, placement) => {
+                    // Nothing runs, so report the program that would have.
+                    let program = spec.argv.first().map_or("sh", String::as_str);
+                    let name = Path::new(program).file_name().unwrap_or_default();
+                    let name = name.to_string_lossy().into_owned();
                     self.app
                         .show_terminal(spec, placement)
                         .map_err(Error::runtime)?;
+                    let resource = self.app.terminals()[0].resource;
+                    let foreground = Foreground::new(move || Some(name.clone()));
+                    self.app.set_foreground(resource, foreground);
                 }
                 Effect::Agent(action) => queue.extend(
                     self.backend

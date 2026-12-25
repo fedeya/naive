@@ -365,6 +365,8 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
             .find(|(id, b, _)| *id == app.panel() && *b == action)
             .map(|(_, _, cmd)| cmd.clone()),
         Binding::Callback(id) => Some(Command::Callback(id)),
+        // Only terminal chords allow them, already resolved by the caller.
+        Binding::Expression(_) => None,
         Binding::Pick => Some(Command::Pick),
         Binding::NewSession => Some(Command::NewSession),
         Binding::Previous => Some(Command::Focus(app.adjacent_session(-1)?)),

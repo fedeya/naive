@@ -116,6 +116,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
     };
     let mut map = Keymap::new(leader);
     map.modal = Some(runtime.modal.clone());
+    map.expressions = Some(runtime.expressions.clone());
     map.prefix = match settings.get::<Option<String>>("prefix")? {
         None => None,
         Some(keys) => match Keymap::control_chord(&keys) {
