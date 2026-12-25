@@ -882,6 +882,16 @@ pub(super) mod tests {
         Source::Bundled.load().unwrap().runtime
     }
 
+    /// The bundled workspace with every session in one project, so that the
+    /// sidebar lists them all.
+    fn one_project() -> Runtime {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        let group = "require('naive.sessions').group = function() return 'work', 'work' end";
+        std::fs::write(&file, group).unwrap();
+        Source::Explicit(file).load().unwrap().runtime
+    }
+
     fn draw(
         frame: &mut Frame,
         app: &mut App,
@@ -1202,7 +1212,7 @@ pub(super) mod tests {
             session: second,
             text: "draft".into(),
         });
-        let hits = panel_hits(&mut app, 100);
+        let hits = frame_hits(&mut app, 100, &mut one_project());
         press(&mut app, &hits, Char('k'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
@@ -1238,7 +1248,7 @@ pub(super) mod tests {
         press(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.current().unwrap().draft, "draft");
-        let hits = panel_hits(&mut app, 100);
+        let hits = frame_hits(&mut app, 100, &mut one_project());
         press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
         assert_eq!(
             app.panels
@@ -1252,7 +1262,7 @@ pub(super) mod tests {
             Some(&naive_client::ItemId::Integer(2))
         );
         press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
-        let mut runtime = bundled();
+        let mut runtime = one_project();
         let hits = frame_hits(&mut app, 100, &mut runtime);
         let event = Event::Key(crossterm::event::KeyEvent::new(Enter, KeyModifiers::NONE));
         let cmd = input::command(&app, &hits, &mut Default::default(), &event).unwrap();
@@ -1332,7 +1342,7 @@ pub(super) mod tests {
         // Start at the oldest session at the bottom of the sidebar.
         app.dispatch(Command::Focus(app.sessions()[0].id));
         app.dispatch(Command::Insert);
-        let mut runtime = bundled();
+        let mut runtime = one_project();
         let mut hits = frame_hits(&mut app, 100, &mut runtime);
         let mouse = |app: &mut App, runtime: &mut Runtime, hits: &Hits, kind| {
             let event = Event::Mouse(MouseEvent {
@@ -1344,7 +1354,8 @@ pub(super) mod tests {
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
             runtime.update(app, Msg::Command(cmd));
         };
-        for _ in 0..6 {
+        // The cursor stays in the middle, so the rows only move after half a page.
+        for _ in 0..12 {
             mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
             hits = frame_hits(&mut app, 100, &mut runtime);
         }
@@ -1356,7 +1367,7 @@ pub(super) mod tests {
             &hits,
             MouseEventKind::Down(MouseButton::Left),
         );
-        assert_eq!(app.current().unwrap().id.index(), 9);
+        assert_eq!(app.current().unwrap().id.index(), 18);
     }
 
     #[test]
@@ -1533,7 +1544,7 @@ pub(super) mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, &mut app, Appearance::default(), &mut bundled());
+                draw(frame, &mut app, Appearance::default(), &mut one_project());
             })
             .unwrap();
         let text: String = terminal
@@ -1544,7 +1555,7 @@ pub(super) mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(text.contains("Review the API"));
-        assert!(text.contains("    app"));
+        assert!(text.contains("▾ work  2"));
         assert!(!text.contains("#1"));
     }
 

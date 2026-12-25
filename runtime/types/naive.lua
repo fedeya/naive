@@ -113,6 +113,7 @@
 ---@field uuid string Stable UUIDv7 across clients and restarts.
 ---@field parent? Naive.SessionId Direct parent in this client.
 ---@field depth? integer Indentation assigned by the bundled session list.
+---@field section? Naive.SessionSection Which one it matches, assigned by the bundled session list.
 ---@field active boolean
 ---@field title? string
 ---@field preview? string

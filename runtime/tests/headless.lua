@@ -82,8 +82,10 @@ assert(after.dialog == original.dialog and after.focused == original.focused)
 sidebar:click(28, 0)
 assert(sidebar:screen():find("Choose project"))
 
--- Four two-line sessions fit below the header row. Only Enter changes sessions.
+-- Nine rows fit below the header row: a project, its section and seven of
+-- its sessions. Only Enter changes sessions.
 local sessions = naive.headless.new({ width = 80, height = 11 })
+sessions:lua("require('naive.sessions').group = function() return 'work', 'work' end")
 for i = 1, 9 do
   sessions:open("/work/project-" .. i)
   sessions:submit("Task " .. i)
@@ -91,11 +93,12 @@ for i = 1, 9 do
 end
 sessions:feed("<Esc><C-h>")
 for _, step in ipairs {
-  { "G", 1 }, { "gg", 9 }, { "<C-d>", 7 }, { "<C-f>", 3 }, { "<C-u>", 5 },
-  { "<C-b>", 9 }, { "j", 8 }, { "k", 9 }, { "G", 1 },
+  { "G", 1 }, { "gg", "project:work" }, { "<C-d>", 7 }, { "<C-f>", 1 }, { "<C-u>", 5 },
+  { "<C-b>", "project:work" }, { "j", "section:work:Idle" }, { "k", "project:work" }, { "G", 1 },
 } do
   sessions:feed(step[1])
-  assert(sessions:lua("=naive.ui.cursor().id") == tostring(step[2]), step[1] .. "\n" .. sessions:screen())
+  local at = sessions:lua("=naive.ui.cursor().id"):gsub('[%s"]', "")
+  assert(at == tostring(step[2]), step[1] .. " " .. at .. "\n" .. sessions:screen())
   assert(sessions:inspect().session == 9)
 end
 sessions:feed("<CR>")
