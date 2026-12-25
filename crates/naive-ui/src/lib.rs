@@ -32,6 +32,17 @@ impl Default for Appearance {
     }
 }
 
+/// What the focused modal editor adds to the client's mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Submode {
+    #[default]
+    None,
+    Visual,
+    VisualLine,
+    VisualBlock,
+    Replace,
+}
+
 /// One turn in display order. Source zero refers to the original prompt.
 pub enum TranscriptBlock {
     Item(usize),
@@ -76,7 +87,14 @@ pub trait Workspace {
     fn theme(&self) -> std::rc::Rc<Theme>;
 
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
-        self.compose_with_titles(app, width, height, DraftCursor::Inactive, &mut |_| None)
+        self.compose_with_titles(
+            app,
+            width,
+            height,
+            DraftCursor::Inactive,
+            Submode::None,
+            &mut |_| None,
+        )
     }
 
     fn compose_with_titles(
@@ -85,8 +103,12 @@ pub trait Workspace {
         width: u16,
         height: u16,
         cursor: DraftCursor,
+        submode: Submode,
         title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
     ) -> &[Pane];
+
+    /// Whether the panel is an input with a modal editor in the last layout.
+    fn modal_input(&self, id: PanelId) -> bool;
 
     /// Pixels per cell of the terminal in use, if it draws images.
     fn set_cell(&mut self, _cell: Option<(u16, u16)>) {}

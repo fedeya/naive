@@ -48,6 +48,18 @@ function M.agent_label(session)
   return label
 end
 
+---A directory as the status line and headers show it, with the home directory as `~`.
+---@param directory string
+---@return string
+function M.path(directory)
+  local home = os.getenv("HOME")
+  if home and home ~= "" and home ~= "/" then
+    if directory == home then return "~" end
+    if directory:sub(1, #home + 1) == home .. "/" then return "~" .. directory:sub(#home + 1) end
+  end
+  return directory
+end
+
 ---How long ago something happened, as in `3d`. Empty when the time is unknown.
 ---@param seconds? integer Unix seconds.
 ---@return string

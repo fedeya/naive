@@ -64,7 +64,13 @@ t.describe("Shell-first sessions", function()
     assert(t.tab(app).terminal ~= right.terminal)
     app:open("/work")
     t.eq(right, t.tab(app))
-    t.eq(panes, app:panes(100, 24))
+    -- The status line now counts the shell of the other session.
+    local function shape(list)
+      local found = {}
+      for i, pane in ipairs(list) do found[i] = { pane.bounds, pane.focused } end
+      return found
+    end
+    t.eq(shape(panes), shape(app:panes(100, 24)))
   end)
 end)
 

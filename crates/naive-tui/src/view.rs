@@ -1,5 +1,5 @@
 use crate::palette::Palette;
-use naive_ui::{InputView, Workspace};
+use naive_ui::{InputView, Submode, Workspace};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -329,14 +329,22 @@ fn workspace(
     } else {
         naive_ui::DraftCursor::Inactive
     };
-    let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
-        children.get(&id).map(|term| term.title())
-    });
+    // A selection in a conversation, or what the focused modal editor is doing.
+    let submode = if app.visual_selection() {
+        Submode::Visual
+    } else if layout.modal_input(app.panel()) {
+        editors
+            .vim(app)
+            .map_or(Submode::None, |editor| editor.submode())
+    } else {
+        Submode::None
+    };
+    let panes =
+        layout.compose_with_titles(app, body.width, body.height, cursor, submode, &mut |id| {
+            children.get(&id).map(|term| term.title())
+        });
     editors.prune(app);
     let mut status = None;
-    let mut badge = None;
-    let mut has_header = false;
-    let mut visual = app.visual_selection().then_some(" VISUAL ");
     let mut conversations = Vec::new();
     for pane in panes {
         let id = pane.id;
@@ -348,17 +356,12 @@ fn workspace(
             bounds.height,
         );
         if id == app.panels.header() {
-            has_header = true;
             header_line(palette, frame, app, area);
             hits.targets.push((area, Command::Pick));
             continue;
         }
         if let Some(text) = &pane.text {
             styled_text(frame, palette, hits, id, area, text);
-            continue;
-        }
-        if id == app.panels.mode() {
-            badge = Some(area);
             continue;
         }
         if id == app.panels.statusline() {
@@ -381,7 +384,7 @@ fn workspace(
                 ..Default::default()
             };
             if let Some(draft) = editors.draft(app) {
-                let inner = input_area(palette, frame, app, id, area, &view, None);
+                let inner = input_area(palette, frame, app, id, area, &view, Submode::None);
                 field(
                     palette,
                     frame,
@@ -397,10 +400,7 @@ fn workspace(
             crate::list::draw(frame, id, list, id == app.panel(), area, hits, palette);
         } else if let Some(panel) = app.panels.get(id) {
             if let Some(view) = &pane.input {
-                if view.vim && id == app.panel() {
-                    visual = editors.vim(app).and_then(|editor| editor.mode_label());
-                }
-                let inner = input_area(palette, frame, app, id, area, view, visual);
+                let inner = input_area(palette, frame, app, id, area, view, submode);
                 if let Some(footer) = &view.footer {
                     let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
                     input_footer(palette, frame, id, row, footer, hits);
@@ -467,20 +467,8 @@ fn workspace(
             hits.redraw_after(std::time::Duration::ZERO);
         }
     }
-    if let Some(area) = badge {
-        mode_badge(palette, frame, app, area, visual);
-    }
-    if let Some(mut status) = status {
-        // A separate badge owns the mode, as a header owns the project.
-        if badge.is_none() {
-            let width = mode_label(app, palette, visual).0.len() as u16;
-            let [badge, rest] = Layout::horizontal([Length(width), Fill(1)]).areas(status);
-            mode_badge(palette, frame, app, badge, visual);
-            status = rest;
-        }
-        if let Some(project) = status_line(palette, frame, app, status, has_header) {
-            hits.targets.push((project, Command::Pick));
-        }
+    if let Some(area) = status {
+        recovery_status(palette, frame, app, area, submode);
     }
 }
 
@@ -587,7 +575,7 @@ fn input_area(
     id: PanelId,
     area: Rect,
     view: &InputView,
-    visual: Option<&'static str>,
+    submode: Submode,
 ) -> Rect {
     let focused = app.panel() == id;
     // Keep the margin in the pane bounds so directional navigation crosses it.
@@ -599,7 +587,7 @@ fn input_area(
     }
     let area = if view.border {
         let border = if focused && app.float().is_none() {
-            mode_style(palette, app.mode(), visual).1
+            mode_style(palette, app.mode(), submode).1
         } else {
             palette.fg("muted")
         };
@@ -733,12 +721,15 @@ fn field(
     }
 }
 
-fn mode_style(
-    palette: &Palette,
-    mode: Mode,
-    visual: Option<&'static str>,
-) -> (&'static str, Color) {
-    match (mode, visual) {
+fn mode_style(palette: &Palette, mode: Mode, submode: Submode) -> (&'static str, Color) {
+    let label = match submode {
+        Submode::None => None,
+        Submode::Visual => Some(" VISUAL "),
+        Submode::VisualLine => Some(" V-LINE "),
+        Submode::VisualBlock => Some(" V-BLOCK "),
+        Submode::Replace => Some(" REPLACE "),
+    };
+    match (mode, label) {
         (Mode::Normal, Some(label)) => (label, palette.fg("visual")),
         (Mode::Normal, None) => (" NORMAL ", palette.fg("normal")),
         (Mode::Insert, label) => (label.unwrap_or(" INSERT "), palette.fg("insert")),
@@ -746,126 +737,21 @@ fn mode_style(
     }
 }
 
-fn project_path(palette: &Palette, directory: &std::path::Path) -> Line<'static> {
-    let short = std::env::home_dir()
-        .and_then(|home| directory.strip_prefix(home).ok())
-        .map(|tail| std::path::Path::new("~").join(tail));
-    let path = short.as_deref().unwrap_or(directory);
-    Line::from(path.to_string_lossy().replace(char::is_control, " ")).fg(palette.fg("text"))
-}
-
-fn status_details(palette: &Palette, app: &App, available: usize) -> Line<'static> {
-    let pending = app
-        .sessions()
-        .iter()
-        .filter(|s| {
-            Some(s.id) != app.current().map(|c| c.id)
-                && s.active_turn().is_some_and(|t| !t.requests.is_empty())
-        })
-        .count();
-    let mut right = Line::default();
-    if pending > 0 {
-        let alert = format!("  {pending} awaiting input ");
-        if alert.len() <= available {
-            right.push_span(alert.fg(palette.fg("warning")));
-        } else {
-            right.push_span(format!(" {pending} pending ").fg(palette.fg("warning")));
-        }
-    }
-    if app.notice().is_some() {
-        return right;
-    }
-    let mut detail = |text: &str, tone| {
-        let span = format!("  {text} ").fg(tone);
-        if right.width() + span.width() <= available {
-            right.push_span(span);
-        }
-    };
-    if let Some(panel) = app.panels.get(app.panel())
-        && app.current().is_some()
-        && !matches!(
-            panel.title.as_str(),
-            "Prompt" | "Transcript" | "Sessions" | "Requests" | "Terminal" | ""
-        )
-    {
-        detail(&panel.title, palette.fg("muted"));
-    }
-    if app.terminal_layout()
-        && let Some(session) = app.current()
-    {
-        if session
-            .active_turn()
-            .is_some_and(|turn| !turn.requests.is_empty())
-        {
-            detail("Agent awaiting input", palette.fg("warning"));
-        } else if session.busy() {
-            detail("Agent working", palette.fg("info"));
-        }
-    }
-    if !app.terminals().is_empty() {
-        detail(
-            &format!("Terminals · {}", app.terminals().len()),
-            palette.fg("info"),
-        );
-    }
-    right
-}
-
-fn mode_label(app: &App, palette: &Palette, visual: Option<&'static str>) -> (&'static str, Color) {
-    let mode = app.float().map_or(app.mode(), |float| float.mode);
-    mode_style(palette, mode, visual)
-}
-
-/// Center the label so a wider surface keeps its neighbors in place across modes.
-fn mode_badge(
-    palette: &Palette,
-    frame: &mut Frame,
-    app: &App,
-    area: Rect,
-    visual: Option<&'static str>,
-) {
-    let (label, color) = mode_label(app, palette, visual);
-    let text = Line::from(label.fg(palette.bg("base")).bold()).centered();
-    frame.render_widget(Paragraph::new(text).bg(color), area);
-}
-
-fn status_line(
-    palette: &Palette,
-    frame: &mut Frame,
-    app: &App,
-    area: Rect,
-    has_header: bool,
-) -> Option<Rect> {
+/// Lua draws the status line. This row stands in for it while a layout fails,
+/// so the mode and the error stay visible.
+fn recovery_status(palette: &Palette, frame: &mut Frame, app: &App, area: Rect, submode: Submode) {
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
-
-    // Reserve a gap after the mode and keep the end of the directory visible.
-    let gap = if has_header || app.notice().is_some() {
-        0
-    } else {
-        2
-    };
-    let available = usize::from(area.width.saturating_sub(gap + 6));
-    let right = status_details(palette, app, available);
-    let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(area);
-    frame.render_widget(right, details);
+    let mode = app.float().map_or(app.mode(), |float| float.mode);
+    let (label, color) = mode_style(palette, mode, submode);
+    let [badge, rest] = Layout::horizontal([Length(label.len() as u16), Fill(1)]).areas(area);
+    let text = Line::from(label.fg(palette.bg("base")).bold());
+    frame.render_widget(Paragraph::new(text).bg(color), badge);
     if let Some(notice) = app.notice() {
         frame.render_widget(
             format!("  {}", notice.replace(char::is_control, " ")).fg(palette.fg("text")),
-            left,
+            rest,
         );
-        return None;
     }
-    if has_header {
-        return None;
-    }
-    let [_, directory] = Layout::horizontal([Length(gap), Fill(1)]).areas(left);
-    let path = match app.current() {
-        Some(session) => project_path(palette, &session.directory),
-        None => Line::from("Home").fg(palette.fg("text")),
-    };
-    let width = path.width().min(usize::from(directory.width)) as u16;
-    path_line(palette, frame, path, directory);
-    Some(Rect { width, ..directory })
 }
 
 #[cfg(test)]
@@ -996,6 +882,18 @@ pub(super) mod tests {
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer();
+            // Lua draws the badge from the same mode, even when only the editor changed it.
+            let label = if expected == palette.fg("accent") {
+                "  INSERT  "
+            } else if expected == palette.fg("info") {
+                "  NORMAL  "
+            } else {
+                "  VISUAL  "
+            };
+            let badge: String = (0..10).map(|x| buffer[(x, 15)].symbol()).collect();
+            assert_eq!(badge, label);
+            assert_eq!(buffer[(0, 15)].bg, expected);
+            assert_eq!(buffer[(2, 15)].fg, palette.bg("base"));
             let (_, area) = hits
                 .panels
                 .iter()
@@ -1591,7 +1489,7 @@ pub(super) mod tests {
                     .chars()
                     .skip(usize::from(width) * usize::from(height - 1))
                     .collect();
-                assert_eq!(status.trim(), "NORMAL   /a");
+                assert_eq!(status.trim(), "NORMAL    /a");
                 (hits, text)
             };
             let (base, _) = screen("");
@@ -1662,7 +1560,7 @@ pub(super) mod tests {
         let mut runtime = show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app, &mut runtime);
         // The mode shown is the one that receives the keys.
-        assert!(dialog.trim_end().ends_with("INSERT   /app"));
+        assert!(dialog.trim_end().ends_with("INSERT    /app"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
         assert!(!dialog.contains("PICKER"));

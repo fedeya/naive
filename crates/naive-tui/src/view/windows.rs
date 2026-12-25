@@ -116,8 +116,8 @@ fn status_project_tracks_visible_path_and_opens_the_picker() {
     screen.app.dispatch(Command::Insert);
     let (hits, lines) = screen.render(24);
     let status = lines.last().unwrap();
-    assert!(status.starts_with(" INSERT   …"), "{status}");
-    assert!(status.ends_with("/project"), "{status}");
+    // Lua draws the row. The mode keeps ten cells and the path keeps its end.
+    assert_eq!(status, "  INSERT    …/to/project");
     let click = |app: &App, hits: &Hits, column| {
         let event = Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -127,25 +127,50 @@ fn status_project_tracks_visible_path_and_opens_the_picker() {
         });
         input::command(app, hits, &mut PendingKeys::default(), &event)
     };
-    assert!(matches!(click(&screen.app, &hits, 10), Some(Command::Pick)));
-    assert!(matches!(click(&screen.app, &hits, 23), Some(Command::Pick)));
+    for column in [12, 23] {
+        assert!(matches!(
+            click(&screen.app, &hits, column),
+            Some(Command::Activate(_, Some(_)))
+        ));
+    }
     assert!(click(&screen.app, &hits, 3).is_none());
+    assert!(click(&screen.app, &hits, 11).is_none());
     let (hits, lines) = screen.render(100);
     assert_eq!(
         lines.last().unwrap().trim(),
-        "INSERT   /some/very/long/path/to/project"
+        "INSERT    /some/very/long/path/to/project"
     );
     assert!(click(&screen.app, &hits, 99).is_none());
 
     screen.app.notify("Saved".into());
     let (hits, lines) = screen.render(24);
-    assert_eq!(lines.last().unwrap().trim(), "INSERT   Saved");
-    assert!(
-        !hits
-            .targets
-            .iter()
-            .any(|(_, cmd)| matches!(cmd, Command::Pick))
+    assert_eq!(lines.last().unwrap().trim(), "INSERT    Saved");
+    assert!(click(&screen.app, &hits, 12).is_none());
+
+    // The path is a Lua span that opens the project picker.
+    screen.app.dispatch(Command::Normal);
+    let (hits, _) = screen.render(24);
+    assert!(screen.app.float().is_none());
+    let open = click(&screen.app, &hits, 12).unwrap();
+    // The picker starts looking for projects.
+    let update = screen.runtime.update(&mut screen.app, Msg::Command(open));
+    assert_ne!(update.effect, Effect::None);
+    assert!(screen.app.float().is_some());
+}
+
+#[test]
+fn a_failing_status_line_leaves_a_native_row_with_the_mode_and_the_error() {
+    let mut screen = projected_screen(
+        r#"require("naive.defaults").setup { statusline = function() error("boom") end }"#,
     );
+    let (_, lines) = screen.render(120);
+    let status = lines.last().unwrap();
+    assert!(status.starts_with(" NORMAL   Lua · "), "{status}");
+    assert!(status.contains("boom"), "{status}");
+    // The prompt still takes input.
+    screen.app.dispatch(Command::Insert);
+    let (_, lines) = screen.render(120);
+    assert!(lines.last().unwrap().starts_with(" INSERT "), "{lines:?}");
 }
 
 #[test]
@@ -763,7 +788,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
                 },
               }
             end,
-          }, ui.row { height = 1, ui.surface(ctx.surfaces.statusline), ui.surface(ctx.surfaces.mode, { width = 12 }) } }
+          }, require("naive.components.statusline")(ctx) }
         end)
     "#,
     );
@@ -773,8 +798,7 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
         (24, [(1, "left"), (2, "long"), (15, "long"), (22, "wide")]),
     ] {
         let (hits, lines) = screen.render(width);
-        assert!(lines.last().unwrap().ends_with("   NORMAL   "), "{lines:?}");
-        assert!(!lines.last().unwrap().starts_with(" NORMAL"));
+        assert!(lines.last().unwrap().starts_with("  NORMAL  "), "{lines:?}");
         let y = lines.len() as u16 - 2;
         let at = |x| {
             hits.targets

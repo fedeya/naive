@@ -5,11 +5,11 @@ use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserDa
 
 use naive_client::{
     AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LiveTerminal,
-    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status, Turn,
+    Mode, Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status, Turn,
 };
 use naive_ui::{
-    Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, TextFormat,
-    ToolBody, ToolMode, View, Workspace,
+    Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, Submode,
+    TextFormat, ToolBody, ToolMode, View, Workspace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -94,6 +94,9 @@ fn request_list(lua: &Lua, turn: &Turn, index: usize) -> Result<Table> {
 pub(crate) struct Scene {
     size: Option<(u16, u16)>,
     cursor: DraftCursor,
+    submode: Submode,
+    /// The state that the last layout showed. A change runs the layout again.
+    indicators: Option<Indicators>,
     terminal_revision: u64,
     covered: Option<(Option<ResourceId>, u64)>,
     setup_seconds: Option<u64>,
@@ -108,6 +111,42 @@ pub(crate) struct Scene {
     /// Labels by slot, and the sessions they were computed for.
     projects: Vec<String>,
     labeled: (usize, usize),
+}
+
+/// Workspace state that a layout can show and no message announces.
+#[derive(PartialEq)]
+struct Indicators {
+    mode: &'static str,
+    notice: Option<String>,
+    /// Title of the focused panel.
+    focus: String,
+}
+
+impl Indicators {
+    fn of(app: &App, submode: Submode) -> Self {
+        Self {
+            mode: mode_name(app, submode),
+            notice: app.notice().map(str::to_owned),
+            focus: app
+                .panels
+                .get(app.panel())
+                .map(|panel| panel.title.clone())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// The mode of the float or the client, refined by the modal editor.
+fn mode_name(app: &App, submode: Submode) -> &'static str {
+    match (app.float().map_or(app.mode(), |float| float.mode), submode) {
+        (Mode::Terminal, _) => "terminal",
+        (_, Submode::Replace) => "replace",
+        (_, Submode::Visual) => "visual",
+        (_, Submode::VisualLine) => "visual_line",
+        (_, Submode::VisualBlock) => "visual_block",
+        (Mode::Insert, Submode::None) => "insert",
+        (Mode::Normal, Submode::None) => "normal",
+    }
 }
 
 struct Source {
@@ -226,6 +265,7 @@ impl Scene {
                 .collect();
         }
         let ctx = context(lua, app, &self.projects, width, height)?;
+        ctx.set("mode", mode_name(app, self.submode))?;
         // Action callbacks see the last displayed targets even when an event
         // has arrived between a draw and a key press.
         self.requests = ctx
@@ -698,6 +738,10 @@ impl Workspace for Runtime {
         self.cell = cell;
     }
 
+    fn modal_input(&self, id: PanelId) -> bool {
+        self.scene.modal_input(id)
+    }
+
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
         let spec = self.float.as_mut()?;
         spec.compose(&self.lua, &self.lent, app, width, height, self.cell)
@@ -759,11 +803,18 @@ impl Workspace for Runtime {
         width: u16,
         height: u16,
         cursor: DraftCursor,
+        submode: Submode,
         title: &mut dyn FnMut(ResourceId) -> Option<String>,
     ) -> &[Pane] {
         self.bind_hooks(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
+        // The editor, a float, a timer or a callback can change these between messages.
+        scene.submode = submode;
+        let shown = Indicators::of(app, submode);
+        if scene.indicators.as_ref() != Some(&shown) {
+            scene.size = None;
+        }
         scene.covered = None;
         scene.span_actions.clear();
         // Moving across a concealed boundary can change the measured height.
@@ -809,8 +860,10 @@ impl Workspace for Runtime {
                 // Revealing a hidden tab can restore focus to a different conversation.
                 // Resolving focus can also move it after the separators marked a window.
                 let focused = app.panels.owner(app.panel());
+                // The layout itself can move focus or leave a notice.
                 if before != app.current().map(|s| s.id)
                     || scene.split_focus.is_some_and(|seen| seen != focused)
+                    || Indicators::of(app, submode) != shown
                 {
                     scene.rebuild(&self.lua, app, width, height)?;
                     scene.render(&self.lua, app)?;
@@ -854,6 +907,8 @@ impl Workspace for Runtime {
                     .push(pane(app.panels.statusline(), status, height - status));
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
             }
+            // Recorded last, so the notice of a failed layout does not run it again.
+            scene.indicators = Some(Indicators::of(app, submode));
         }
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
             if let Some(spec) = &source.text {
@@ -1371,6 +1426,12 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         ctx.set("conversation_window", window_snapshot(lua, app, id, view)?)?;
     }
     ctx.set("height", height)?;
+    ctx.set("notice", app.notice())?;
+    if let Some(panel) = app.panels.get(app.panel()) {
+        let focus = lua.create_table()?;
+        focus.set("title", panel.title.as_str())?;
+        ctx.set("focus", focus)?;
+    }
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
     let sessions = lua.create_table()?;
@@ -1385,8 +1446,6 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("sessions", sessions)?;
     let surfaces = lua.create_table()?;
     surfaces.set("header", app.panels.header().get())?;
-    surfaces.set("mode", app.panels.mode().get())?;
-    surfaces.set("statusline", app.panels.statusline().get())?;
     surfaces.set("transcript", app.panels.native_transcript().get())?;
     if let Some(session) = active {
         ctx.set(

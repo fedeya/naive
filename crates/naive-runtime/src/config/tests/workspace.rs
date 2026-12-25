@@ -10,7 +10,8 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     app.open("/b".into());
     let runtime = &mut config.runtime;
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 7);
+    // Three lanes, the conversation, its prompt and a status line of mode, path and filler.
+    assert_eq!(panes.len(), 9);
     assert_eq!(
         panes[3].bounds,
         Bounds {
@@ -52,7 +53,8 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 5);
+    // The status line adds its mode, path and filler to the four default panes.
+    assert_eq!(panes.len(), 7);
     assert_eq!(panes[4].bounds.y, 23);
     assert_eq!(
         panes[0].bounds,
@@ -211,7 +213,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
             r#"
             local sidebar = require("naive.components.sidebar")
             require("naive.defaults").setup {{ sidebar = function(ctx) {broken} end }}
-            naive.keymap.set("n", "<leader>b", function() require("naive.defaults").setup() end)
+            naive.keymap.set("n", "<leader>b", function() require("naive.defaults").setup {{ sidebar = true }} end)
         "#
         ))
         .unwrap();
@@ -227,8 +229,112 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         run(runtime, &mut app, Command::FocusPanel(prompt));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 4);
+        // The bundled sidebar returns, and Lua draws the status line again.
+        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 6);
     }
+}
+
+#[test]
+fn the_layout_sees_the_mode_notice_and_focus_and_runs_again_when_they_change() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        seen = {}
+        ui.root(function(ctx)
+          seen[#seen + 1] = ("%s|%s|%s"):format(ctx.mode, ctx.notice or "", ctx.focus.title)
+          return ui.column { ui.surface(ctx.surfaces.transcript), ui.surface(ctx.surfaces.prompt) }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    let frame = |runtime: &mut Runtime, app: &mut App, submode| {
+        runtime.compose_with_titles(
+            app,
+            80,
+            20,
+            naive_ui::DraftCursor::Inactive,
+            submode,
+            &mut |_| None,
+        );
+        let seen: Vec<String> = runtime.lua.globals().get("seen").unwrap();
+        runtime.lua.load("seen = {}").exec().unwrap();
+        seen
+    };
+    use naive_ui::Submode;
+    assert_eq!(
+        frame(&mut runtime, &mut app, Submode::None),
+        ["normal||Transcript"]
+    );
+    // Nothing that the layout shows has changed.
+    assert!(frame(&mut runtime, &mut app, Submode::None).is_empty());
+    // The editor enters a selection without any message.
+    assert_eq!(
+        frame(&mut runtime, &mut app, Submode::VisualLine),
+        ["visual_line||Transcript"]
+    );
+    assert_eq!(
+        frame(&mut runtime, &mut app, Submode::Replace),
+        ["replace||Transcript"]
+    );
+    // A callback or a timer leaves a status message between two frames.
+    app.notify("Saved\n".into());
+    assert_eq!(
+        frame(&mut runtime, &mut app, Submode::None),
+        ["normal|Saved\n|Transcript"]
+    );
+    assert!(frame(&mut runtime, &mut app, Submode::None).is_empty());
+    // The next command clears it, and moving to the prompt changes the mode and the focus.
+    app.dispatch(Command::Insert);
+    assert_eq!(
+        frame(&mut runtime, &mut app, Submode::None),
+        ["insert||Prompt"]
+    );
+    // Replacing text while inserting takes the label of the editor.
+    assert_eq!(
+        frame(&mut runtime, &mut app, Submode::Replace),
+        ["replace||Prompt"]
+    );
+}
+
+#[test]
+fn another_plugin_can_own_the_status_line_and_keep_the_other_regions() {
+    let mut runtime = parse(&format!(
+        "naive.g.statusline_git = false\nrequire('naive.defaults').setup {{ sidebar = false }}\n{}",
+        include_str!("../../../../../examples/statusline.lua")
+    ))
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    app.open("/other".into());
+    let row = |runtime: &mut Runtime, app: &mut App| {
+        let panes = runtime.compose(app, 80, 12);
+        // The sidebar that the user hid stays hidden.
+        assert!(panes.iter().all(|pane| pane.list.is_none()));
+        let texts = panes.iter().filter_map(|pane| pane.text.as_ref());
+        let spans = texts.flat_map(|text| text.lines.iter().flat_map(|line| &line.spans));
+        spans.map(|span| span.text.as_str()).collect::<String>()
+    };
+    assert_eq!(row(&mut runtime, &mut app), " N  /other ");
+    app.dispatch(Command::Insert);
+    assert_eq!(row(&mut runtime, &mut app), " I  /other ");
+    app.notify("Saved".into());
+    assert_eq!(row(&mut runtime, &mut app), " I  Saved ");
+    // A segment that another plugin adds to the slot shows in this row too.
+    runtime
+        .lua
+        .load(
+            r#"naive.ui.slot("statusline"):add("build", function()
+                return { side = "right", { naive.ui.span("build ok") } }
+            end)"#,
+        )
+        .exec()
+        .unwrap();
+    app.dispatch(Command::Normal);
+    assert_eq!(row(&mut runtime, &mut app), " N  /other build ok ");
 }
 
 #[test]
@@ -315,7 +421,14 @@ fn conceal_remeasures_a_modal_input_when_the_cursor_enters_a_range() {
     );
     let mut height = |cursor| {
         runtime
-            .compose_with_titles(&mut app, 40, 20, cursor, &mut |_| None)
+            .compose_with_titles(
+                &mut app,
+                40,
+                20,
+                cursor,
+                naive_ui::Submode::None,
+                &mut |_| None,
+            )
             .iter()
             .find(|pane| pane.input.is_some())
             .unwrap()

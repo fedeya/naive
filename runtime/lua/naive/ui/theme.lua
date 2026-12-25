@@ -75,6 +75,11 @@ local function resolve(state, plugins)
   for _, section in ipairs({ "panel", "statusline.git" }) do
     result[section .. ".edge"] = { fg = get(section).bg }
   end
+  -- A mode badge inverts the color of its mode, unless a layer styles the badge.
+  for _, mode in ipairs({ "normal", "insert", "visual", "terminal" }) do
+    local badge = "statusline.mode." .. mode
+    if not groups[badge] then result[badge] = { fg = get("base").bg, bg = get(mode).fg, bold = true } end
+  end
   return result
 end
 

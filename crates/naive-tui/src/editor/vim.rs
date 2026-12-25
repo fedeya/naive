@@ -12,7 +12,7 @@ use super::Edit;
 use crate::{input::Hits, palette::Palette};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use naive_client::{App, Binding, Command, Float, FloatAction, Mode};
-use naive_ui::{Conceal, DraftCursor};
+use naive_ui::{Conceal, DraftCursor, Submode};
 use ratatui::{Frame, layout::Rect, style::Stylize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -160,15 +160,16 @@ impl Vim {
         self.visual.is_some()
     }
 
-    pub fn mode_label(&self) -> Option<&'static str> {
+    pub fn submode(&self) -> Submode {
         if self.replacing {
-            return Some(" REPLACE ");
+            return Submode::Replace;
         }
-        Some(match self.visual?.1 {
-            Kind::Character => " VISUAL ",
-            Kind::Line => " V-LINE ",
-            Kind::Block => " V-BLOCK ",
-        })
+        match self.visual {
+            Some((_, Kind::Character)) => Submode::Visual,
+            Some((_, Kind::Line)) => Submode::VisualLine,
+            Some((_, Kind::Block)) => Submode::VisualBlock,
+            None => Submode::None,
+        }
     }
 
     fn cancel(&mut self) {

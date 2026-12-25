@@ -222,7 +222,10 @@
 ---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
----@field surfaces {header: integer, mode: integer, statusline: integer, transcript: integer, prompt?: integer}
+---@field mode "normal"|"insert"|"replace"|"visual"|"visual_line"|"visual_block"|"terminal" Mode of the focused editor, float or terminal.
+---@field notice? string Message that `naive.notify` or Naive left until the next command.
+---@field focus? {title: string} Panel that takes the keys.
+---@field surfaces {header: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -238,7 +241,7 @@
 ---@field sidebar? Naive.Component|false
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field composer? Naive.Component|false
----@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
+---@field statusline? (fun(ctx: Naive.Context, opts?: {scope?: "workspace", header?: boolean}): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 

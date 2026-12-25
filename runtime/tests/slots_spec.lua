@@ -117,13 +117,15 @@ t.describe("Bundled slots", function()
 
   t.it("fits plugin segments in the status line while there is room", function()
     local statusline = require("naive.components.statusline")
-    t.eq({ "position", "status", "running", "git", "context", "pull_requests" }, ui.slot("statusline"):names())
+    t.eq({
+      "mode", "pending", "agent", "terminals", "position", "status", "running", "git", "context",
+      "pull_requests", "panel", "notice", "path",
+    }, ui.slot("statusline"):names())
     naive.g.statusline_git = false
-    local session = { id = 1, active = true, status = "done", ready = true, links = {}, requests = {}, options = {} }
-    local ctx = {
-      active = 1, session = session, sessions = { session }, terminals = {},
-      surfaces = { mode = 1, statusline = 2 }, width = 120, height = 24,
+    local session = {
+      id = 1, active = true, status = "done", ready = true, cwd = "/work/app", links = {}, requests = {}, options = {},
     }
+    local ctx = { active = 1, session = session, sessions = { session }, terminals = {}, width = 120, height = 24 }
     local rooms = {}
     ui.slot("statusline"):add("build", function(_, view)
       rooms[#rooms + 1] = view.room("left")

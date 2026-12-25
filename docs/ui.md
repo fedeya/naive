@@ -1611,13 +1611,28 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 
 ### Customize the defaults
 
-Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout. The rows above the prompt, the pieces of the status line and the details of a sidebar row are entries of [slots](#slots) instead, so several plugins can add to them.
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call changes the regions it names and keeps the others, so a status line plugin and a sidebar plugin can each call it. Each of `header`, `sidebar`, `tabs`, `transcript`, `composer` and `statusline` accepts a function taking the render context, `false` to hide it or `true` to bring back the bundled component. `require("naive.defaults").components` holds the ones in use, so a plugin can wrap whatever is there. A component can return `nil` to hide itself for one layout. The rows above the prompt, the pieces of the status line and the details of a sidebar row are entries of [slots](#slots) instead, so several plugins can add to them.
 
-The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = require("naive.components.header") }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
+The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = true }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
 
-The [status line](../runtime/lua/naive/components/statusline.lua) combines native surfaces with clickable Lua text. The branch, line counts, unpushed commits and linked PRs follow the mode on the left. Session activity and context use stay on the right. `↑2` counts commits that no remote branch has, as of the last fetch or push. `ctx 42%` is the share of the model's window in use, as far as the [backend reports it](backends.md#turn-events), and changes color from 80%. Set `naive.g.statusline_icons = false` for terminals without a Nerd Font. This keeps the section colors and drops the Powerline edge. Click the branch or line counts to open the unstaged diff. Git runs in the background while the segment fits, refreshing every five seconds in a repository. Set `naive.g.statusline_git = false` to disable these checks. Linked PRs come from session links.
+The [status line](../runtime/lua/naive/components/statusline.lua) is a Lua plugin. Every piece of it, from the mode to the project path, is an entry of the [`statusline` slot](#slots) that you can remove, replace or reorder. The branch, line counts, unpushed commits and linked PRs follow the mode on the left. The project path, or a status message such as a Lua error, takes the space in between. Sessions awaiting input, open terminals, session activity and context use stay on the right. `↑2` counts commits that no remote branch has, as of the last fetch or push. `ctx 42%` is the share of the model's window in use, as far as the [backend reports it](backends.md#turn-events), and changes color from 80%. Set `naive.g.statusline_icons = false` for terminals without a Nerd Font. This keeps the section colors and drops the Powerline edge. Click the branch or line counts to open the unstaged diff. Git runs in the background while the segment fits, refreshing every five seconds in a repository. Set `naive.g.statusline_git = false` to disable these checks. Linked PRs come from session links.
 
-Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
+Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. The layout calls it with the render context and `{ scope, header }`. `scope` is `"workspace"` in terminal tabs and zoomed terminals, and `header` is true while a header shows the project.
+
+To write a status line of your own, pass it to `setup`. The mode, status messages and the focused panel come in the [render context](#render-context), sessions and terminals too, and the repository state comes from `require("naive.components.status_git")(cwd)`. The [status line example](../examples/statusline.lua) draws a compact row from them and still shows the segments that other plugins add to the slot. Try it with `cargo run --locked -- --config examples/statusline.lua`.
+
+```lua
+local ui = naive.ui
+require("naive.defaults").setup {
+  statusline = function(ctx)
+    local line = { ui.span(" " .. ctx.mode:upper() .. " ", "statusline.mode.normal"), ui.span(" " .. (ctx.notice or "")) }
+    line.background = "panel"
+    return ui.text({ line }, { key = "my-status", height = 1 })
+  end,
+}
+```
+
+The highlights `statusline.mode.normal`, `statusline.mode.insert`, `statusline.mode.visual` and `statusline.mode.terminal` paint a badge in the color of each mode. They follow `normal`, `insert`, `visual`, `terminal` and `base` unless a scheme or an override styles them. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
 The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Its default width is 30 cells. This example keeps its actions and styling while showing the newest sessions first.
 
@@ -1661,12 +1676,21 @@ end, { order = 25 })
 |---|---|---|---|
 | `conversation.heading` | The render context with the session and size of that window, then the window | A node above the conversation | `subagents` |
 | `conversation.prompt` | The same context, then the window that holds the draft | A node between the conversation and the prompt | `recap` 20, `queued` 30, `requests` 40 |
-| `statusline` | The render context, then a view with `scope` and `room(side)` | A segment or an array of segments | `position` 10, `status` 20, `running` 30, `git` 40, `context` 50, `pull_requests` 60 |
+| `statusline` | The render context, then a view with `scope`, `header` and `room(side)` | A segment or an array of segments | `mode` 0, `pending` 2, `agent` 6, `terminals` 8, `position` 10, `status` 20, `running` 30, `git` 40, `context` 50, `pull_requests` 60, `panel` 70, `notice` 90, `path` 95 |
 | `sidebar.detail` | The session of the row | Text for its second line | `pull_requests` 10, `project` 20, `age` 30 |
 
 A conversation without a heading shows its position among the splits. The sidebar joins its details with ` · `.
 
-A status segment is `{ side = "left", spans, shorter, shortest }`. `side` is `"left"` for the section next to the mode or `"right"` for the edge of the screen. Each array holds spans, from the longest version to the shortest, and the status line shows the first that fits. Entries run in order while the room lasts, so a lower order claims space first. `view.room(side)` returns the cells left for the spans of the next segment on that side. `view.scope` is `"workspace"` while a terminal tab owns the row.
+A status segment is `{ side = "left", spans, shorter, shortest }`. `side` is `"left"` for the section next to the mode, `"right"` for the edge of the screen or `"center"` for the space in between. Each array holds spans, from the longest version to the shortest, and the status line shows the first that fits. Entries run in order while the room lasts, so a lower order claims space first and sits before the later ones of its side. `view.room(side)` returns the cells left for the spans of the next segment on that side. `view.scope` is `"workspace"` while a terminal tab owns the row.
+
+The sides leave up to 21 cells for the center, and 8 in a narrow row. The bundled `notice` and `path` run last and cut their text to the room that is left. Segments of one side share a section, with padding and ` · ` between them. Add `background = "my.highlight"` to draw a segment as a block of its own, exactly as its spans say. The mode badge is one.
+
+```lua
+ui.slot("statusline"):remove("terminals")
+ui.slot("statusline"):add("mode", function(ctx)
+  return { side = "left", background = "statusline.mode.normal", { ui.span(" " .. ctx.mode .. " ", "statusline.mode.normal") } }
+end)
+```
 
 ```lua
 ui.slot("statusline"):add("tests", function(ctx)
@@ -1691,7 +1715,7 @@ end)
 
 A plugin can offer a slot of its own. Pick a name such as `my-plugin.footer`, document what an entry receives and returns, and mount it where the entries belong.
 
-When updating an older config, replace `setup { requests = ... }` and `setup { queued = ... }` with entries of `conversation.prompt`. `setup` reports both names as an error.
+When updating an older config, replace `setup { requests = ... }` and `setup { queued = ... }` with entries of `conversation.prompt`. `setup` reports both names as an error. `setup` no longer resets the regions it does not name, so pass `true` to restore one. The status line takes `{ scope = "workspace" }` instead of `"workspace"` as its second argument. `ctx.surfaces.statusline` and `ctx.surfaces.mode` are gone, since Lua draws that row. A custom layout mounts `require("naive.components.statusline")(ctx)` or draws the mode from `ctx.mode`.
 
 ### Compose a layout
 
@@ -1712,7 +1736,7 @@ ui.root(function(ctx)
 end)
 ```
 
-A root can also return a single `ui.text("Hello")` with no session open. Include at least one focusable view. Native header and status line surfaces do not take focus. Each native surface can appear at most once. The native prompt needs at least five columns and three rows. Pickers float above the root. Full-screen terminals have their own screen.
+A root can also return a single `ui.text("Hello")` with no session open. Include at least one focusable view. The native header does not take focus. Each native surface can appear at most once. A layout that fails falls back to the conversation, the prompt and a native row with the mode and the error. The native prompt needs at least five columns and three rows. Pickers float above the root. Full-screen terminals have their own screen.
 
 Try the [session browser](../examples/browser.lua) with `cargo run --locked -- --config examples/browser.lua`. Press `Space b`, then `i`, type a project or title, and press `Enter` to filter. Press `Ctrl-j` and select a result with `Enter` to return to the workspace. The [session board](../examples/board.lua) reuses the transcript and composer components beneath three Lua lists.
 
@@ -1728,7 +1752,10 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | `zoomed` | `zoomed[key]` is the resource filling a zoomed window group, or `nil`. A status line or tab label can check this before the group renders. |
 | `splits` | `splits[key]` is true for a group with splits, including zoomed groups and groups where only a different resource remains. |
 | `terminals` | Live terminals in most recently used order. Each entry has `id`, `resource`, `cwd` and `command`. |
-| `surfaces` | Native handles for `header`, `mode`, `statusline`, `transcript`, and, with an active session, `prompt`. Mount `mode` to place the mode badge yourself. It centers the label in its width and `statusline` stops drawing it. |
+| `surfaces` | Native handles for `header`, `transcript`, and, with an active session, `prompt`. |
+| `mode` | `normal`, `insert`, `replace`, `visual`, `visual_line`, `visual_block` or `terminal`. It follows the focused editor, an open dialog or a terminal. |
+| `notice` | Status message that Naive left, such as a Lua error, or `nil`. The next command clears it. Messages from `naive.notify` go to the [notification provider](#notifications) instead. |
+| `focus` | `focus.title` is the title of the panel that takes the keys. |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
 | `host` | Session that owns the current tab and split trees, or `nil` on Home |
 | `active` | Focused session ID or `nil` |

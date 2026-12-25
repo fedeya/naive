@@ -48,6 +48,7 @@ ui.slot("sidebar.detail"):add("pull_requests", function(session)
 end, { order = 10 })
 
 ui.slot("statusline"):add("pull_requests", function(ctx)
+  if not ctx.session then return end
   local segments = {}
   for i, entry in ipairs(M.pull_requests(ctx.session)) do
     local span = ui.span(entry.label, "special")

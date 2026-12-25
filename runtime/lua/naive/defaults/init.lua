@@ -14,22 +14,35 @@ require("naive.titles")
 require("naive.notifications")
 require("naive.clipboard")
 
----@param opts? Naive.Components
+local names = { "header", "sidebar", "tabs", "transcript", "composer", "statusline", "which_key", "activity" }
+
+---The component in use for each region. Read one to wrap it and pass the
+---wrapper to `setup`.
+---@type Naive.Components
+M.components = {}
+
+---Replace the regions named in `opts` and keep the others as they are, so
+---plugins can each own one. A function draws the region, `false` hides it and
+---`true` brings back the bundled component.
+---@param opts? table<string, function|boolean>
 function M.setup(opts)
   opts = opts or {}
-  ---@type Naive.Components
-  local components = {}
   for _, name in ipairs({ "queued", "requests" }) do
     assert(opts[name] == nil, name .. ' is now an entry of naive.ui.slot("conversation.prompt")')
   end
-  for _, name in ipairs({ "header", "sidebar", "tabs", "transcript", "composer", "statusline", "which_key", "activity" }) do
+  ---@type Naive.Components
+  local components = {}
+  for _, name in ipairs(names) do
     local component = opts[name]
-    if component == nil and name == "header" then component = false end
-    if component == nil then component = require("naive.components." .. name) end
+    if component == nil then component = M.components[name] end
+    -- The header starts hidden.
+    if component == nil then component = name ~= "header" end
+    if component == true then component = require("naive.components." .. name) end
     assert(component == false or type(component) == "function",
-      name .. " must be a function or false")
+      name .. " must be a function, true or false")
     components[name] = component
   end
+  M.components = components
   naive.transcript.footer = components.activity or nil
   if remove_hints then remove_hints() remove_hints = nil end
   local hints = components.which_key
