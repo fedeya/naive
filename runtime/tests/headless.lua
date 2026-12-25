@@ -7,6 +7,21 @@ local function eventually(app, ready)
   error(app:screen())
 end
 
+-- A stray q in normal mode keeps the session and draft open.
+do
+  local app = naive.headless.new()
+  app:open("/work/project")
+  app:feed("<Esc>iquestion<Esc>q")
+  assert(app:inspect().mode == "Normal")
+  app:feed(":vsplit<CR>")
+  assert(app:lua("=#naive.windows.list()") == "2")
+  app:feed(":q<CR>")
+  assert(app:lua("=#naive.windows.list()") == "1")
+  app:feed(":q<CR>")
+  assert(app:inspect().session == 1)
+  assert(app:lua('=naive.sessions.draft(1)') == '"question"')
+end
+
 local a = naive.headless.new()
 local b = naive.headless.new({ width = 64, height = 16 })
 for _, app in ipairs({ a, b }) do
@@ -150,10 +165,16 @@ local stop = naive.headless.new()
 stop:open("/work/background")
 stop:submit("Keep working")
 stop:open("/work/current")
-for _, keys in ipairs({ "<prefix>x", "<Esc><leader>x", "<Esc>:interrupt<CR>" }) do
+for _, keys in ipairs({ "<prefix>x", "<Esc><leader>x", "<Esc>:interrupt<CR>", "<C-c>" }) do
   stop:submit("Check this")
   stop:feed("<Esc>idraft")
   assert(stop:screen():find("Ctrl-a x interrupt", 1, true), stop:screen())
+  if keys == "<C-c>" then
+    -- Cancel insert mode, selections, operators and partial mappings first.
+    stop:feed("<C-c>v<C-c>d<C-c><leader><C-c>")
+    assert(stop:inspect().mode == "Normal")
+    stop:lua('assert(naive.sessions.turns(2, { last = 1 })[1].status == "working")')
+  end
   stop:feed(keys)
   if keys == "<prefix>x" then assert(stop:inspect().mode == "Insert") end
   stop:lua([[
@@ -861,6 +882,16 @@ floats:feed("<C-y>")
 assert(floats:inspect().dialog == "sec")
 floats:lua('load_items({ "first", "second" })')
 assert(floats:lua("=copied") == '"second"')
+
+-- A dialog without a local Ctrl-C binding can still be dismissed.
+floats:lua([[
+  naive.ui.float { render = function()
+    return { width = 20, height = 1, view = naive.ui.text("Close me") }
+  end }
+]])
+assert(floats:screen():find("Close me"), floats:screen())
+floats:feed("<C-c>")
+assert(not floats:screen():find("Close me"))
 
 -- Independent plugins can pin hints without displacing the bundled key preview.
 floats:lua([[

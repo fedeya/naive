@@ -277,9 +277,26 @@ exec /bin/sh -c "$4"
             terminal.wait("after");
             terminal.send("\x03");
             terminal.wait("NORMAL");
-            terminal.send("\x03");
+            terminal.send(":quit\r");
             assert!(terminal.child.wait().unwrap().success());
         }
+    }
+
+    #[test]
+    fn standalone_confirms_quit_through_the_command_line_with_a_live_shell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut terminal = Terminal::with_args(tmp.path(), 100, &["--clean", "--standalone"]);
+        terminal.wait("INSERT");
+        terminal.send("\x03");
+        terminal.wait("NORMAL");
+        terminal.send(" t");
+        terminal.wait("F12");
+        terminal.send("\x1b[24~");
+        terminal.wait("NORMAL");
+        terminal.send(":quit\r");
+        terminal.wait("again");
+        terminal.send(":qa\r");
+        assert!(terminal.child.wait().unwrap().success());
     }
 
     #[test]
@@ -316,7 +333,7 @@ exec /bin/sh -c "$4"
         terminal.wait("INSERT");
         terminal.send("\x03");
         terminal.wait("NORMAL");
-        terminal.send("\x03");
+        terminal.send(":qa\r");
         assert!(terminal.child.wait().unwrap().success());
     }
 
@@ -358,7 +375,7 @@ exec /bin/sh -c "$4"
         second.wait("NORMAL");
         second.send(":restart\r");
         second.wait("Cannot");
-        second.send("q");
+        second.send("\x01d");
         second.wait("1 terminal still running");
         assert!(second.child.wait().unwrap().success());
         assert!(workspace.stop(false).contains("--force"));
@@ -375,7 +392,7 @@ exec /bin/sh -c "$4"
         last.wait("INSERT");
         last.send("\x03");
         last.wait("NORMAL");
-        last.send("\x03");
+        last.send("\x01d");
         assert!(last.child.wait().unwrap().success());
         let deadline = Instant::now() + Duration::from_secs(10);
         while !workspace.stop(false).contains("not running") {

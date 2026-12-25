@@ -310,10 +310,12 @@ async fn event_loop(
             msg,
             Msg::Agent(_) | Msg::Process(_, ProcessEvent::Output(..))
         );
-        if matches!(msg, Msg::Command(ref command) if *command != Command::Quit) {
+        let command = matches!(msg, Msg::Command(_));
+        let update = runtime.update(app, msg);
+        // Typing a second :quit opens and edits a dialog before requesting exit.
+        if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
             quit_armed = None;
         }
-        let update = runtime.update(app, msg);
         if update.persist {
             #[cfg(unix)]
             mcp.retain(|id| app.sessions().get(id.index()).is_some_and(|s| !s.deleted));

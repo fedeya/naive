@@ -224,8 +224,7 @@ impl Vim {
                     || app
                         .keymap
                         .control(c)
-                        .is_some_and(|action| !insert || matches!(action, Binding::Panel(_)))
-                    || c == 'c')
+                        .is_some_and(|action| !insert || matches!(action, Binding::Panel(_))))
             {
                 self.cancel();
                 return None;

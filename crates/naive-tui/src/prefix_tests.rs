@@ -48,6 +48,20 @@ async fn next(tui: &mut Tui, app: &mut App) -> Option<Command> {
 }
 
 #[tokio::test]
+async fn ctrl_c_cancels_editing_before_running_a_custom_normal_binding() {
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    app.keymap.set("<C-c>", Some("projects.pick")).unwrap();
+    app.dispatch(Command::Insert);
+    tui.draw(&mut app, &mut runtime);
+    press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Normal));
+    app.dispatch(Command::Normal);
+    tui.draw(&mut app, &mut runtime);
+    press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(next(&mut tui, &mut app).await, Some(Command::Pick));
+}
+
+#[tokio::test]
 async fn global_prefix_uses_its_own_map_and_preserves_insert_on_cancel() {
     let (mut app, mut runtime, mut tui, tx) = setup();
     app.keymap = naive_client::Keymap::new(',');
@@ -121,6 +135,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
     assert_eq!(app.terminal().map(|t| &t.spec), Some(&spec));
     assert!(tui.pictures().borrow().terminal_keys);
 
+    press(&tx, KeyCode::Char('c'), KeyModifiers::CONTROL);
     prefix(&tx);
     key(&tx, KeyCode::Char('?'));
     prefix(&tx);
@@ -134,7 +149,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
     assert_eq!(app.terminals()[0].spec, spec);
 
     let mut bytes = Vec::new();
-    while bytes.len() < 2 {
+    while bytes.len() < 3 {
         let chunk = timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap()
@@ -142,7 +157,7 @@ async fn fullscreen_previews_and_pickers_return_to_the_same_pty() {
         assert!(!chunk.bytes.is_empty());
         bytes.extend(chunk.bytes);
     }
-    assert_eq!(bytes, b"\x01x");
+    assert_eq!(bytes, b"\x03\x01x");
 }
 
 #[cfg(unix)]

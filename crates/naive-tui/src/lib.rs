@@ -725,6 +725,19 @@ impl Tui {
                     _ => continue,
                 }
             }
+            // Cancel local editing or a partial sequence before normal mappings run.
+            if let Event::Key(key) = &mut event
+                && key.code == KeyCode::Char('c')
+                && key.modifiers == KeyModifiers::CONTROL
+                && (app.mode() == Mode::Insert
+                    || app.visual_selection()
+                    || !self.pending.prefix().is_empty()
+                    || (self.hits.vim == Some(app.panel())
+                        && self.editors.vim(app).is_some_and(|editor| editor.busy())))
+            {
+                key.code = KeyCode::Esc;
+                key.modifiers = KeyModifiers::NONE;
+            }
             if self.hits.vim == Some(app.panel())
                 && self.pending.prefix().is_empty()
                 && let Some(editor) = self.editors.vim(app)

@@ -8,7 +8,7 @@ The first `naive` starts a background process and attaches to it. Later ones att
 
 | Action | Result |
 |---|---|
-| `q`, `Ctrl-C` or closing the window | Detach this terminal. Agents, shells and other terminals continue. |
+| `Ctrl-a d`, `:quit`, `:qa` or closing the window | Detach this terminal. Agents, shells and other terminals continue. |
 | `naive` | Attach again. Splits, folds and unsaved Neovim buffers are where you left them. |
 | `naive stop` | Stop the background process. It refuses while an agent, terminal or [program started from Lua](ui.md#run-programs) is running and tells you which. |
 | `naive stop --force` | Stop it anyway. **Unsaved edits in embedded editors are lost.** |
