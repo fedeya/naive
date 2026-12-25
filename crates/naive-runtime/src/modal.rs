@@ -141,11 +141,17 @@ pub(crate) struct Grammar {
     lua: Lua,
     bindings: Rc<Bindings>,
     workspace: Rc<Indexed>,
+    list: Rc<Indexed>,
     text: Table,
     pub dispatch: Function,
 }
 
-pub(crate) struct Invocation(pub ModalAction, pub Option<TextSelection>);
+pub(crate) struct Invocation {
+    pub cmd: ModalAction,
+    pub selection: Option<TextSelection>,
+    /// Whether a list had focus. Otherwise the conversation handles it.
+    pub list: bool,
+}
 impl UserData for Invocation {}
 
 fn letter(name: &str) -> Result<char> {
@@ -215,6 +221,8 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
     )?;
     let workspace = Indexed::new(bindings.clone(), Scope::Conversation, lua.create_table()?);
     module.set("workspace", workspace.view(lua)?)?;
+    let list = Indexed::new(bindings.clone(), Scope::List, lua.create_table()?);
+    module.set("list", list.view(lua)?)?;
     let lists = bindings.clone();
     module.set(
         "new",
@@ -224,11 +232,17 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
     )?;
     api.set("modal", module)?;
     let window = workspace.clone();
+    let rows = list.clone();
     let draft = text.clone();
     let dispatch = lua.create_function(move |lua, invocation: AnyUserData| {
-        let Invocation(cmd, selection) = invocation.take::<Invocation>()?;
+        let Invocation {
+            cmd,
+            selection,
+            list,
+        } = invocation.take()?;
         let Some(value) = selection else {
-            return Ok((true, window.execute(lua, cmd)?));
+            let surface = if list { &rows } else { &window };
+            return Ok((true, surface.execute(lua, cmd)?));
         };
         let run = if let (Op::Callback, Target::Mapping(key)) = (cmd.action, &cmd.target) {
             window
@@ -256,6 +270,7 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
         lua: lua.clone(),
         bindings,
         workspace,
+        list,
         text,
         dispatch,
     }))
@@ -308,10 +323,10 @@ impl Grammar {
             lua: &self.lua,
             bindings: &self.bindings,
             scope,
-            spec: if scope.text() {
-                &self.text
-            } else {
-                &self.workspace.spec
+            spec: match scope {
+                Scope::Draft | Scope::Field => &self.text,
+                Scope::Conversation => &self.workspace.spec,
+                Scope::List => &self.list.spec,
             },
             hints: None,
         }
@@ -323,7 +338,12 @@ impl Grammar {
             return Ok(());
         }
         let hints = self.lua.create_table()?;
-        let mut parser = self.parser(Scope::Conversation);
+        let scope = if ctx.get("list")? {
+            Scope::List
+        } else {
+            Scope::Conversation
+        };
+        let mut parser = self.parser(scope);
         parser.hints = Some(&hints);
         parser.resolve(&ctx.get::<String>("prefix")?, Mode::indexed(visual))?;
         if hints.raw_len() > 0 {
@@ -335,6 +355,7 @@ impl Grammar {
     fn resolve(&self, surface: Surface, keys: &str, mode: Mode) -> Result<Option<ModalAction>> {
         let scope = match surface {
             Surface::Workspace => Scope::Conversation,
+            Surface::List => Scope::List,
             Surface::Draft { empty } => {
                 if empty
                     && mode == Mode::Normal

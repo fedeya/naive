@@ -51,6 +51,7 @@ end
 
 function M.new(spec) return indexed(create(spec)) end
 indexed(M.workspace)
+indexed(M.list)
 
 local text = M.text
 text.passthrough = { y = true, ['"'] = true }

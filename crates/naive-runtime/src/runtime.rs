@@ -7,7 +7,7 @@ use std::{
 
 use crate::agent::ToolStep;
 use crate::float::FloatSpec;
-use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
+use crate::workspace::{Lists, RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, HttpHead, HttpSpec, InputBuffer,
@@ -335,10 +335,12 @@ impl Runtime {
                 };
                 let item = lua.create_table()?;
                 item.set("list", panel.key.as_deref())?;
-                match &list.cursor {
-                    Some(ItemId::Integer(id)) => item.set("id", *id)?,
-                    Some(ItemId::Text(id)) => item.set("id", id.as_str())?,
-                    None => {}
+                for (name, id) in [("id", &list.cursor), ("anchor", &list.anchor)] {
+                    match id {
+                        Some(ItemId::Integer(id)) => item.set(name, *id)?,
+                        Some(ItemId::Text(id)) => item.set(name, id.as_str())?,
+                        None => {}
+                    }
                 }
                 Ok(Some(item))
             })?,
@@ -381,6 +383,13 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
+        lent.set(
+            "list",
+            lua.create_function(|lua, key: String| {
+                let lists = lua.app_data_ref::<Lists>();
+                Ok(lists.and_then(|lists| lists.0.get(&key).cloned()).unzip())
+            })?,
+        )?;
         lent.set(
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
@@ -1255,7 +1264,11 @@ impl Runtime {
             UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
             UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
             UiEvent::Modal(cmd, selection) => {
-                let args = crate::modal::Invocation(cmd, selection);
+                let args = crate::modal::Invocation {
+                    list: app.focused_list().is_some(),
+                    cmd,
+                    selection,
+                };
                 self.call(app, self.modal.dispatch.clone(), args)
             }
             UiEvent::Callback(id) => {
@@ -1920,8 +1933,11 @@ impl Runtime {
             && app.panel_available(panel)
         {
             let target = crate::workspace::item_key(cursor.get("id")?)?;
+            let anchor = cursor.get::<Option<Value>>("anchor")?;
+            let anchor = anchor.map(crate::workspace::item_key).transpose()?;
             app.dispatch(Command::FocusPanel(panel));
             app.panels.select(panel, Some(target));
+            app.panels.set_anchor(panel, anchor);
             acted = true;
         }
         if acted || pending.contains_key("redraw")? {

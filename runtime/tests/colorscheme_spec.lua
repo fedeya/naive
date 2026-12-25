@@ -86,3 +86,16 @@ t.it("uses Neovim syntax and visual colors and resolves the short names", functi
     t.eq(case[5], hl.get("syntax.string").fg)
   end
 end)
+
+t.it("shows selected text on every background it can have", function()
+  local rgb = require("naive.ui.color").rgb
+  for name in pairs(require("naive.ui.schemes")) do
+    naive.colorscheme(name)
+    local r, g, b = rgb(hl.get("text.selected").bg)
+    for _, group in ipairs({ "composer", "panel", "base", "diff.added", "diff.removed", "review.code" }) do
+      local x, y, z = rgb(hl.get(group).bg)
+      local distance = math.abs(r - x) + math.abs(g - y) + math.abs(b - z)
+      assert(distance >= 48, ("%s: selection is %d from %s"):format(name, distance, group))
+    end
+  end
+end)

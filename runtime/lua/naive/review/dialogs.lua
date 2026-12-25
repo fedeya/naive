@@ -120,7 +120,7 @@ function M.help()
     row("1–4", "Diff · fold all / files / hunks / patch"),
     row("gk", "Diff · reading order from an agent"),
     row("[k", "Previous step"), row("]k", "Next step"),
-    row("[c", "Previous hunk"), row("]c", "Next hunk"), "",
+    row("[c", "Previous hunk"), row("]c", "Next hunk"), row("v", "Select rows · y copies"), "",
     row("c", "Post a comment…"), row("r", "Reply to thread…"), row("a", "Approve…"), row("m", "Merge…"),
     row("R", "Refresh"), row("q", "Close panel"), row(":review", "Action menu"),
   }
