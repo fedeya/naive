@@ -353,7 +353,7 @@ mod tests {
         });
         app.dispatch(Command::Submit);
         app.open("/another".into());
-        let tools = runtime.agent_config(&app, session).unwrap().tools;
+        let (tools, _) = runtime.agent_config(&app, session).unwrap();
         assert!(tools.iter().any(|tool| tool["name"] == "dev_type"));
         let path = root.join("scripts/preview");
         fs::create_dir(root.join("scripts")).unwrap();

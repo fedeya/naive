@@ -645,11 +645,6 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
         let token = format!("private-{name}");
         submission.integration = Some(Box::new(json!({
             "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":token}},
-            "servers":{
-                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer key"}},
-                "db":{"command":"db-mcp","env":{"USER":"app","DATABASE_URL":"postgres://app"}},
-                "browser":{"command":"npx","args":["-y","browser-mcp"]},
-            },
             "instructions":format!("instructions-{name}")
         })));
         let new = p.begin(Action::Submit(submission), true, &mut ws);
@@ -657,15 +652,10 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
         processes.push(p.process);
         assert_eq!(
             new["params"]["mcpServers"],
-            json!([
-                {"name":"naive","command":"/bin/naive","args":["mcp"],
-                    "env":[{"name":"NAIVE_MCP_TOKEN","value":token}]},
-                {"name":"browser","command":"npx","args":["-y","browser-mcp"],"env":[]},
-                {"name":"db","command":"db-mcp","args":[],"env":[
-                    {"name":"DATABASE_URL","value":"postgres://app"},{"name":"USER","value":"app"}]},
-                {"type":"http","name":"docs","url":"https://example.com/mcp",
-                    "headers":[{"name":"Authorization","value":"Bearer key"}]},
-            ])
+            json!([{
+                "name":"naive","command":"/bin/naive","args":["mcp"],
+                "env":[{"name":"NAIVE_MCP_TOKEN","value":token}]
+            }])
         );
         let prompt = send(
             &mut ws,

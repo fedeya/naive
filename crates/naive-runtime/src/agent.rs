@@ -35,17 +35,6 @@ pub(crate) enum ToolStep {
     Child(Table),
 }
 
-/// What Lua offers the agent of one session.
-#[derive(Debug, PartialEq)]
-pub struct AgentConfig {
-    /// Schemas of the Naive tools.
-    pub tools: Vec<Value>,
-    pub instructions: Option<String>,
-    /// Other MCP servers by name. Lua validates them and each backend
-    /// translates them, so the host passes them through unread.
-    pub servers: Option<Value>,
-}
-
 impl Runtime {
     fn tool_context(&self, app: &App, id: SessionId) -> Result<(Table, Option<String>)> {
         let s = app
@@ -61,16 +50,15 @@ impl Runtime {
         self.lua.globals().get::<Table>("naive")?.get("tools")
     }
 
-    pub fn agent_config(&self, app: &App, id: SessionId) -> Result<AgentConfig> {
+    pub fn agent_config(&self, app: &App, id: SessionId) -> Result<(Vec<Value>, Option<String>)> {
         let describe: Function = self.tools()?.get("describe")?;
-        let (tools, instructions, servers): (Vec<Table>, Option<String>, Option<Table>) =
+        let (tools, instructions): (Vec<Table>, Option<String>) =
             describe.call(self.tool_context(app, id)?)?;
-        let json = |table| self.lua.from_value(mlua::Value::Table(table));
-        Ok(AgentConfig {
-            tools: tools.into_iter().map(json).collect::<Result<_>>()?,
-            instructions,
-            servers: servers.map(json).transpose()?,
-        })
+        let tools = tools
+            .into_iter()
+            .map(|tool| self.lua.from_value(mlua::Value::Table(tool)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((tools, instructions))
     }
 
     pub fn call_tool(
@@ -251,18 +239,6 @@ mod tests {
             end)
             naive.instructions.add("unused", "remove me")
             naive.instructions.remove("unused")
-            naive.mcp.add("docs", {
-              url = "https://example.com/mcp", headers = { Authorization = "Bearer key" },
-            })
-            naive.mcp.add("first", function(ctx)
-              if ctx.cwd == "/project/first" then
-                return { command = "npx", args = { "-y", "server" }, env = { ROOT = ctx.cwd } }
-              end
-            end)
-            naive.mcp.add("second", function(ctx)
-              if ctx.cwd == "/project/second" then return { command = "other" } end
-            end)
-            naive.mcp.add("bare", { command = "server", args = {}, env = {} })
             naive.tools.remove("link_pull_request")
             naive.tools.register("custom", {
               description = "Return the working directory",
@@ -282,19 +258,11 @@ mod tests {
         });
         app.dispatch(Command::Submit);
         app.open("/project/second".into());
-        let config = rt.agent_config(&app, id).unwrap();
-        assert!(config.tools.iter().any(|tool| tool["name"] == "custom"));
+        let (tools, instructions) = rt.agent_config(&app, id).unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == "custom"));
         assert_eq!(
-            config.instructions.unwrap(),
+            instructions.unwrap(),
             "/project/first with codex\n\nUse custom for the directory."
-        );
-        assert_eq!(
-            config.servers.unwrap(),
-            json!({
-                "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer key"}},
-                "first":{"command":"npx","args":["-y","server"],"env":{"ROOT":"/project/first"}},
-                "bare":{"command":"server"},
-            })
         );
         assert_eq!(
             rt.call_tool(&mut app, id, "custom", json!({})).unwrap(),

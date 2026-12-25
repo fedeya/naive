@@ -94,7 +94,6 @@
 
 ---@class Naive.AgentIntegration
 ---@field server? { command: string, args: string[], env: table<string,string> } Private to the provider process.
----@field servers? table<string, Naive.McpServer> Other MCP servers for this session, by name. Keep env and headers private too.
 ---@field instructions? string
 
 ---@class Naive.Handlers

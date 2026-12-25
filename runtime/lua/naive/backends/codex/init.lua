@@ -459,10 +459,6 @@ local function connect(rpc)
     if integration then
       -- A single app-server serves multiple threads. Scope the override to
       -- this start/resume and leave the user's other MCP servers intact.
-      for name, spec in pairs(integration.servers or {}) do
-        params.config["mcp_servers." .. name] = spec.url and { url = spec.url, http_headers = spec.headers }
-          or { command = spec.command, args = spec.args, env = spec.env }
-      end
       if integration.server then params.config["mcp_servers.naive"] = integration.server end
       if integration.instructions then
         params.developerInstructions = (config.developer and config.developer .. "\n\n" or "")

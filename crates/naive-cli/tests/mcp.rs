@@ -28,10 +28,8 @@ async fn exercise() {
         text: "work".into(),
     });
     assert!(matches!(app.dispatch(Command::Submit), Effect::Agent(_)));
-    let offered = runtime.agent_config(&app, session).unwrap();
-    assert!(offered.instructions.unwrap().contains("link_pull_request"));
-    assert_eq!(offered.servers, None);
-    let tools = offered.tools;
+    let (tools, instructions) = runtime.agent_config(&app, session).unwrap();
+    assert!(instructions.unwrap().contains("link_pull_request"));
     let config = server.configuration(session, tools.clone()).unwrap();
     app.open("/work/two".into());
     let other = app.current().unwrap().id;
