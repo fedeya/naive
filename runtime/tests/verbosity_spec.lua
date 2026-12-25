@@ -56,7 +56,7 @@ local failed = { id = "d", kind = "tool", status = "failed" }
 local view = { window = 1, width = 80 }
 
 local function compact(items, fields)
-  local turn = { prompt = prompt, items = items, status = "done", waiting = false }
+  local turn = { prompt = prompt, items = items, status = "done" }
   for key, value in pairs(fields or {}) do turn[key] = value end
   local blocks = views.compact(turn, view)
   t.eq(ui.item(prompt), table.remove(blocks, 1))
@@ -120,14 +120,27 @@ t.describe("Compact transcript", function()
     t.eq({ ui.item(thought), ui.item(message) }, compact({ thought, message }))
   end)
 
-  t.it("keeps an unfinished edit visible only while a request is pending", function()
+  t.it("keeps only the edit under review below its group", function()
     local first, edit = call("a", "completed"), call("edit", "running", "Edit    a.rs", "edit")
-    local blocks = compact({ first, edit }, { status = "working", waiting = true })
-    t.eq({ "calls:a", ui.item(edit) }, { blocks[1].key, blocks[2] })
-    t.eq({ ui.item(edit) }, compact({ edit }, { status = "working", waiting = true }))
-    blocks = compact({ first, edit }, { status = "working" })
-    t.eq(1, #blocks)
-    t.eq("1 tool call · 1 edit  Edit a.rs", text(blocks[1]))
+    local other = call("other", "running", "Edit    b.rs", "edit")
+    local function shown(items, request)
+      local ids = {}
+      for i, block in ipairs(compact(items, { status = "working", requests = { request } })) do
+        ids[i] = block.key or block.source.id
+      end
+      return ids
+    end
+    local approval = { kind = "approval", data = { item = "edit" } }
+    t.eq({ "calls:a", "edit" }, shown({ first, edit, other }, approval))
+    t.eq({ "calls:edit", "edit" }, shown({ edit, other }, approval))
+    t.eq({ "edit" }, shown({ edit }, approval))
+    -- A backend may not say which item it is asking about.
+    t.eq({ "calls:a", "edit", "other" }, shown({ first, edit, other }, { kind = "approval" }))
+    t.eq({ "calls:a" }, shown({ first, edit }, { kind = "approval", data = { item = "a" } }))
+    t.eq({ "calls:a" }, shown({ first, edit }, { kind = "question", data = {} }))
+    t.eq({ "calls:a" }, shown({ first, edit }))
+    edit.status = "completed"
+    t.eq({ "calls:a" }, shown({ first, edit }, approval))
   end)
 
   t.it("fits the latest call in a narrow window", function()

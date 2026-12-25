@@ -60,7 +60,7 @@ In normal mode, type `:set verbosity=` to see the available views. A dot marks t
 | `:set verbosity=minimal` | Keep prompts, messages, running items and unsuccessful items. |
 | `:set verbosity=custom` | Restore your own projection. Available when you have supplied one. |
 
-In compact mode, each call joins its group as soon as it starts, including a single call. While the agent works, the last group also shows its latest call. Failed, declined and interrupted calls stay inside and are counted in the header, such as `5 tool calls · 1 edit · 1 failed`. While a request is pending, unfinished edits stay below their group so you can review the diff.
+In compact mode, each call joins its group as soon as it starts, including a single call. While the agent works, the last group also shows its latest call. Failed, declined and interrupted calls stay inside and are counted in the header, such as `5 tool calls · 1 edit · 1 failed`. An edit waiting for approval stays below its group so you can review the diff.
 
 The change takes effect immediately across sessions in this client. Windows with their own `render` keep it. The setting lasts until exit and leaves the agent's output and saved history unchanged.
 
@@ -93,7 +93,7 @@ naive.transcript.render = messages_first
 
 To apply this view to just one [conversation window](ui.md#conversation-windows), pass `projection = messages_first` to its `ui.windows` and leave the global setting alone. Each split keeps its own selection, scroll position and open folds.
 
-The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, `turn.waiting` (true while a request needs an answer), optional `turn.error`, the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
+The callback receives `turn.session`, a one-based `turn.index`, `turn.status`, optional `turn.error`, `turn.requests` while the turn is active (the [pending requests](backends.md#interactive-requests)), the original `turn.prompt` and an ordered array of `turn.items`. The second argument supplies `view.window` (the window ID) and `view.width` in columns. The prompt and items are references with `id`, `kind`, `title`, `status`, `foldable` and optional `data`. Message text and tool output stay in the host.
 
 While a prompt or follow-up awaits confirmation, `turn.progress` holds the [delivery key](backends.md#turn-events). The same field is available through `naive.sessions.turns`. For example, to show a separate block during reconnection, hide that key in the activity row and wrap the current projection.
 

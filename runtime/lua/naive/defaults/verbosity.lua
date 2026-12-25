@@ -47,6 +47,21 @@ local function summary(items, live, view)
   return line
 end
 
+-- An approval only names the file, so its diff has to stay on screen. Without a
+-- link to the item, any unfinished edit could be the one to review.
+---@param turn Naive.TranscriptTurn
+---@param item Naive.TranscriptItem
+local function in_review(turn, item)
+  if item.kind ~= "edit" or item.status ~= "running" then return false end
+  for _, request in ipairs(turn.requests or {}) do
+    if request.kind == "approval" then
+      local target = type(request.data) == "table" and request.data.item
+      if not target or target == item.id then return true end
+    end
+  end
+  return false
+end
+
 -- Group activity from its first item. Regrouping finished calls would make rows
 -- appear and then collapse while the agent works.
 ---@type Naive.TranscriptProjection
@@ -68,9 +83,7 @@ local function compact(turn, view)
   for _, item in ipairs(turn.items) do
     if activity[item.kind] then
       key = key or "calls:" .. item.id
-      -- The request only names the file. Keep the diff on screen to review it.
-      local review = turn.waiting and item.kind == "edit" and item.status == "running"
-      local target = review and pending or items
+      local target = in_review(turn, item) and pending or items
       target[#target + 1] = item
     else
       flush(false)

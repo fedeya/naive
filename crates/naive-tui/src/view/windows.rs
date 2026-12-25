@@ -1500,7 +1500,7 @@ fn compact_shows_a_pending_diff_until_the_request_is_resolved() {
             kind: "approval".into(),
             title: "Approval".into(),
             description: String::new(),
-            data: Default::default(),
+            data: serde_json::json!({ "item": "edit" }),
             actions: Vec::new(),
             responding: false,
         }),

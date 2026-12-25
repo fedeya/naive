@@ -318,6 +318,7 @@ fn edits_show_their_diff_before_and_after_approval() {
         &input,
         json!({"permission_suggestions":mode}),
     );
+    assert_eq!(agent.turn().requests[0].data, json!({"item":"edit"}));
     assert_eq!(agent.actions(), ["approve", "approve_session", "decline"]);
     agent.respond("approve_session");
     assert_eq!(agent.decision()["behavior"], "allow");
