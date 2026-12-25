@@ -109,6 +109,7 @@ fn spec(url: &str) -> RelaySpec {
     let list = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
     RelaySpec {
         url: url.into(),
+        paths: false,
         headers: vec![
             ("Authorization".into(), SECRET.into()),
             ("X-Team".into(), "docs".into()),
@@ -194,6 +195,7 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
     assert_eq!(response.text().await.unwrap(), r#"{"result":{}}"#);
     let answered = RelayResult {
         method: "POST".into(),
+        path: None,
         status: Some(200),
         error: None,
     };
@@ -437,4 +439,260 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     assert_eq!(relays.open(3, wrong).err().unwrap(), "Invalid header X-Key");
     let file = relays.open(3, spec("file:///etc/passwd")).err().unwrap();
     assert_eq!(file, "The address must start with http:// or https://");
+}
+
+/// The first line of the answer to a request that is sent exactly as written.
+async fn raw(address: &str, target: &str, token: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let head = format!(
+        "GET {target} HTTP/1.1\r\nhost: {address}\r\nauthorization: Bearer {token}\r\n\
+         connection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = vec![];
+    let _ = timeout(WAIT, stream.read_to_end(&mut answer))
+        .await
+        .unwrap();
+    let answer = String::from_utf8_lossy(&answer);
+    answer.lines().next().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_forwarded_path_stays_below_the_configured_address() {
+    let at = |base: &str, rest: &str, query: Option<&str>| {
+        below(&Url::parse(base).unwrap(), rest, query).map(String::from)
+    };
+    let to = |url: &str| Some(url.to_owned());
+    let base = "https://api.example.com/v1";
+    assert_eq!(at(base, "", None), to("https://api.example.com/v1"));
+    assert_eq!(at(base, "/", None), to("https://api.example.com/v1/"));
+    assert_eq!(
+        at(base, "/users/7", None),
+        to("https://api.example.com/v1/users/7")
+    );
+    // A slash at the end of the configured address adds nothing.
+    assert_eq!(
+        at("https://api.example.com/v1/", "/users/", None),
+        to("https://api.example.com/v1/users/")
+    );
+    assert_eq!(
+        at("https://api.example.com", "/users", None),
+        to("https://api.example.com/users")
+    );
+    // Escapes and names that only look like an address stay in the path.
+    assert_eq!(
+        at(base, "/a%20b/caf%C3%A9/v1.2/...", None),
+        to("https://api.example.com/v1/a%20b/caf%C3%A9/v1.2/...")
+    );
+    assert_eq!(
+        at(base, "/http:evil.example/@evil.example", None),
+        to("https://api.example.com/v1/http:evil.example/@evil.example")
+    );
+
+    let refused = [
+        // Steps up and in place, written plainly and in escapes.
+        "/..",
+        "/../admin",
+        "/users/../../admin",
+        "/.",
+        "/./users",
+        "/users/..",
+        "/%2e%2e/admin",
+        "/%2E%2E/admin",
+        "/.%2e/admin",
+        "/%2e./admin",
+        "/%2e/users",
+        // What some servers cut before they compare.
+        "/..;/admin",
+        "/..;a=b/admin",
+        "/.;/admin",
+        "/%2e%2e%3b/admin",
+        // Separators inside a name.
+        "/users%2f..%2fadmin",
+        "/users%2Fadmin",
+        "/users%5cadmin",
+        "/users%5C..%5Cadmin",
+        "/users\\admin",
+        "/..\\admin",
+        // Empty names, where another host or a root could start.
+        "//evil.example/users",
+        "//",
+        "/users//admin",
+        "/http://evil.example/",
+        // Without the slash it would extend the name of the configured path.
+        "evil",
+        "0/users",
+        "@evil.example/",
+        ".evil.example/",
+        ":8080/",
+        // Control characters and escapes that mean nothing.
+        "/users%00",
+        "/users%0d%0aadmin",
+        "/users%09",
+        "/users%7f",
+        "/users%",
+        "/users%2",
+        "/users%zz",
+        "/%c0%af../admin",
+        "/%ff",
+    ];
+    for rest in refused {
+        assert_eq!(at(base, rest, None), None, "{rest}");
+        assert_eq!(at("http://127.0.0.1:9", rest, Some("a=1")), None, "{rest}");
+    }
+    // Every address that passes keeps the scheme, the host, the port and the path.
+    for rest in [
+        "/a", "/a/", "/a;b=c/d", "/a%25b", "/%7Euser", "/a:b@c", "/a&b=c",
+    ] {
+        let url = below(
+            &Url::parse("http://user@127.0.0.1:9/v1").unwrap(),
+            rest,
+            None,
+        )
+        .unwrap();
+        assert_eq!(url.origin().ascii_serialization(), "http://127.0.0.1:9");
+        assert_eq!(url.username(), "user");
+        assert_eq!(url.path(), format!("/v1{rest}"));
+    }
+
+    // The query of the caller follows the configured one and cannot replace it.
+    assert_eq!(
+        at(base, "/users", Some("page=2&q=a%20b+c")),
+        to("https://api.example.com/v1/users?page=2&q=a%20b+c")
+    );
+    let keyed = "https://api.example.com/v1?key=own&api+version=2";
+    assert_eq!(
+        at(keyed, "/users", Some("page=2")),
+        to("https://api.example.com/v1/users?key=own&api+version=2&page=2")
+    );
+    assert_eq!(
+        at(
+            keyed,
+            "",
+            Some("key=theirs&page=2&k%65y=theirs&key&api%20version=3&Key=kept&api+version=4")
+        ),
+        to("https://api.example.com/v1?key=own&api+version=2&page=2&Key=kept")
+    );
+    assert_eq!(
+        at(keyed, "/users", Some("key=theirs")),
+        at(keyed, "/users", None)
+    );
+    assert_eq!(at(base, "/users", Some("")), at(base, "/users", None));
+    assert_eq!(
+        at(base, "/users", Some("key=theirs")),
+        to("https://api.example.com/v1/users?key=theirs")
+    );
+    // A query never moves the path.
+    assert_eq!(
+        at(base, "/users", Some("next=/../admin&to=//evil.example")),
+        to("https://api.example.com/v1/users?next=/../admin&to=//evil.example")
+    );
+}
+
+#[tokio::test]
+async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let agent = agent();
+    let mut tree = spec(&format!("{upstream}/api?key=own"));
+    tree.paths = true;
+    let entry = relays.open(1, tree).unwrap();
+    let single = relays
+        .open(2, spec(&format!("{upstream}/api?key=own")))
+        .unwrap();
+    let address = entry.url.strip_prefix("http://").unwrap();
+    let address = address.strip_suffix("/1").unwrap();
+    let upstream_host = upstream.strip_prefix("http://").unwrap();
+
+    // The path and the query follow the configured address.
+    let url = format!("{}/users/7?page=2&key=agent", entry.url);
+    let sent = tokio::spawn(agent.get(&url).bearer_auth(&entry.token).send());
+    let seen = next(&mut requests).await;
+    assert_eq!(seen.path, "/api/users/7?key=own&page=2");
+    assert_eq!(seen.header("authorization"), Some(SECRET));
+    seen.answer(200, &[], "").await;
+    assert_eq!(sent.await.unwrap().unwrap().status(), 200);
+    let (id, answered) = result(&mut net).await;
+    assert_eq!((id, answered.path.as_deref()), (1, Some("/users/7")));
+
+    // Without anything added it is the configured address itself.
+    let sent = tokio::spawn(agent.get(&entry.url).bearer_auth(&entry.token).send());
+    let seen = next(&mut requests).await;
+    assert_eq!(seen.path, "/api?key=own");
+    seen.answer(200, &[], "").await;
+    sent.await.unwrap().unwrap();
+    assert_eq!(result(&mut net).await.1.path.as_deref(), Some(""));
+
+    // A request line that names another host still goes to the configured one.
+    let sent = tokio::spawn({
+        let (address, token) = (address.to_owned(), entry.token.clone());
+        async move { raw(&address, "http://evil.example/1/users", &token).await }
+    });
+    let seen = next(&mut requests).await;
+    assert_eq!(seen.path, "/api/users?key=own");
+    assert_eq!(seen.header("host"), Some(upstream_host));
+    seen.answer(200, &[], "").await;
+    assert!(sent.await.unwrap().starts_with("HTTP/1.1 200"));
+    result(&mut net).await;
+
+    // Each of these would leave the configured path on some server.
+    let refused = [
+        "/1/../admin",
+        "/1/users/../../admin",
+        "/1/./users",
+        "/1/%2e%2e/admin",
+        "/1/.%2E/admin",
+        "/1/..;/admin",
+        "/1/users%2f..%2fadmin",
+        "/1/users%5c..%5cadmin",
+        "/1//evil.example/users",
+        "/1/users//admin",
+        "/1/http://evil.example/",
+        "/1/users%00",
+        "/1/users%zz",
+        "/1/%c0%af../admin",
+    ];
+    for target in refused {
+        let answer = raw(address, target, &entry.token).await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{target}: {answer}");
+    }
+    // Neither the relay nor the parser before it lets a backslash through.
+    for target in ["/1/users\\admin", "/1/..\\admin"] {
+        let answer = raw(address, target, &entry.token).await;
+        assert!(answer.starts_with("HTTP/1.1 400"), "{target}: {answer}");
+    }
+    // A refused path needs the credential first, so it says nothing to others.
+    let answer = raw(address, "/1/../admin", &single.token).await;
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    // Nothing after the number is part of it.
+    for target in ["/1evil", "/1@evil.example/", "/+1/users", "/1.0/users"] {
+        let answer = raw(address, target, &entry.token).await;
+        assert!(answer.starts_with("HTTP/1.1 401"), "{target}: {answer}");
+    }
+
+    // A relay that was not asked to forward paths has one address and no query.
+    for target in ["/2/users", "/2/", "/2/users?page=2"] {
+        let answer = raw(address, target, &single.token).await;
+        assert!(answer.starts_with("HTTP/1.1 401"), "{target}: {answer}");
+    }
+    let url = format!("{}?page=2&key=agent", single.url);
+    let sent = tokio::spawn(agent.get(&url).bearer_auth(&single.token).send());
+    let seen = next(&mut requests).await;
+    assert_eq!(seen.path, "/api?key=own");
+    seen.answer(200, &[], "").await;
+    sent.await.unwrap().unwrap();
+    assert_eq!(
+        result(&mut net).await,
+        (
+            2,
+            RelayResult {
+                method: "GET".into(),
+                path: None,
+                status: Some(200),
+                error: None,
+            }
+        )
+    );
+    assert!(requests.try_recv().is_err());
 }

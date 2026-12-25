@@ -122,6 +122,8 @@ t.describe("MCP servers", function()
     t.eq(nil, watched.spec.headers)
     t.eq(ctx.session, docs.spec.session)
     t.eq({ "GET", "POST", "DELETE" }, docs.spec.methods)
+    -- One address for each server. Naive forwards no path or query of the agent.
+    t.eq(nil, docs.spec.paths)
     t.eq({ "accept", "content-type", "last-event-id", "mcp-*" }, docs.spec.forward)
     t.eq({ "mcp-session-id" }, docs.spec.claim)
     t.eq(8 * 1024 * 1024, docs.spec.max_bytes)

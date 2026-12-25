@@ -921,13 +921,36 @@ end)
 
 - The call returns at once with `url` and `token`, or with nil and a reason. It needs no action callback, so it also works while Naive works out the [MCP servers](agent-tools.md#keep-credentials-in-naive) of a session. In `init.lua`, wrap it in `naive.defer(0, callback)`. The caller sends the token as `Authorization: Bearer <token>`.
 - Requests go only to `url`, without the path or query of the caller. `headers` are added on the last hop and win over what the caller sent.
+- `paths = true` makes `url` the root of an API with many addresses. See [forward the paths of an API](#forward-the-paths-of-an-api).
 - `forward` lists the headers that pass in both directions, by default `accept` and `content-type`. A name that ends in `*` matches by prefix. The caller's `Authorization`, `Host` and the headers of the connection never pass.
 - `methods` defaults to `{ "POST" }`. `max_bytes` limits the request body and defaults to 8 MiB.
 - `claim` names headers whose values the service issues, such as a session ID. A request can only send a value that came back through the same relay.
 - `session` ties the relay to a session ID. Deleting the session closes it and runs `on_close()`.
-- `on_result(result)` runs after each forwarded request with `method` and either the `status` of the service or an `error`. The error never holds the address or a header value. Naive answers `502` to the caller when the service cannot be reached or answers with a redirect, which it does not follow.
+- `on_result(result)` runs after each forwarded request with `method` and either the `status` of the service or an `error`. The error never holds the address, a query or a header value. Naive answers `502` to the caller when the service cannot be reached or answers with a redirect, which it does not follow.
 - `relay:set(options)` replaces what it forwards, such as a renewed key. The address, the token and the handlers stay, so a running program keeps working. It returns false and a reason if the options are wrong or the relay is closed. `relay:close()` stops it and ends its open requests.
 - The relay listens on `127.0.0.1`. Without the token a caller gets `401`, and a request from a web page gets `403`. Relays end with the workspace, and [previews](preview.md) have none.
+
+#### Forward the paths of an API
+
+A relay has one address unless you set `paths = true`. Then the caller adds a path and a query after `relay.url`, and Naive adds them to `url`. This relay serves every address below `/v1`.
+
+```lua
+local relay = assert(naive.net.relay({
+  url = "https://api.example.com/v1?key=" .. os.getenv("TRACKER_KEY"),
+  paths = true,
+  methods = { "GET", "POST" },
+  on_result = function(result)
+    if result.status == 401 then naive.notify("Tracker refused the key at " .. result.path) end
+  end,
+}))
+-- GET <relay.url>/issues/7?fields=title reaches https://api.example.com/v1/issues/7?key=…&fields=title
+```
+
+- The path that the caller adds always stays below the path of `url`, on the same scheme, host and port. Naive checks it before any server reads it.
+- Naive answers `400` and forwards nothing when a server could read the path as another one. That covers `.` and `..` names, also written as `%2e` or followed by `;`. It covers `/` and `\` written as `%2f` and `%5c`, a plain `\`, an empty name such as `//`, control characters, and escapes that are incomplete or not UTF-8. One slash at the end is allowed.
+- The query of the caller follows the query of `url`. A parameter that `url` already has stays as you wrote it, and the caller's copy is dropped.
+- `result.path` holds what the caller added, without the query.
+- The headers, methods, size limit and token work as they do for one address. A redirect is still refused, so the headers never follow one to another host.
 
 ## Text panels available today
 

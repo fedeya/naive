@@ -249,9 +249,10 @@ fn a_plugin_relays_http_and_hears_each_result() {
             relay = assert(naive.net.relay({
               url = "https://example.com/api", headers = { Authorization = "Bearer key" },
               forward = { "Accept", "MCP-*" }, methods = { "get", "post" }, claim = { "Mcp-Session-Id" },
-              max_bytes = 1024, session = 3,
+              max_bytes = 1024, session = 3, paths = true,
               on_result = function(result)
-                note(("%s %s %s"):format(result.method, tostring(result.status), tostring(result.error)))
+                local at = result.method .. (result.path or "")
+                note(("%s %s %s"):format(at, tostring(result.status), tostring(result.error)))
               end,
             }))
             ended = assert(naive.net.relay({
@@ -260,6 +261,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
             note(relay.url .. " " .. relay.token)
             assert(not pcall(naive.net.relay, { url = "https://example.com", max_bytes = "many" }))
             assert(not pcall(naive.net.relay, { url = "https://example.com", on_result = "text" }))
+            assert(not pcall(naive.net.relay, { url = "https://example.com", paths = "all" }))
           end,
           function()
             note(tostring(relay:set({ url = "https://example.com/v2" })))
@@ -301,9 +303,11 @@ fn a_plugin_relays_http_and_hears_each_result() {
     assert_eq!(spec.methods, ["GET", "POST"]);
     assert_eq!(spec.claim, ["mcp-session-id"]);
     assert_eq!((spec.max_bytes, spec.session), (1024, Some(3)));
+    assert!(spec.paths);
 
-    let answered = |status, error: Option<&str>| {
+    let answered = |status: Option<u16>, error: Option<&str>| {
         NetEvent::Relayed(RelayResult {
+            path: status.map(|_| "/users".to_owned()),
             method: "POST".into(),
             status,
             error: error.map(str::to_owned),
@@ -317,11 +321,12 @@ fn a_plugin_relays_http_and_hears_each_result() {
     run(&mut rt, &mut app, key);
     assert_eq!(
         notification(&rt).unwrap(),
-        "POST 401 nil\nPOST nil Connection refused\nended\ntrue\n\
+        "POST/users 401 nil\nPOST nil Connection refused\nended\ntrue\n\
          The address must start with http:// or https://\nfalse\ntrue false The relay is closed"
     );
-    // The defaults pass a JSON request and nothing else.
+    // The defaults pass a JSON request to one address and nothing else.
     let (_, _, spec) = relay.0.borrow()[2].clone();
+    assert!(!spec.paths);
     assert_eq!(spec.forward, ["accept", "content-type"]);
     assert_eq!(
         (spec.methods, spec.max_bytes),

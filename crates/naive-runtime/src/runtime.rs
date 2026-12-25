@@ -1356,6 +1356,7 @@ impl Runtime {
             NetEvent::Relayed(result) => {
                 let table = self.lua.create_table()?;
                 table.set("method", result.method)?;
+                table.set("path", result.path)?;
                 table.set("status", result.status)?;
                 table.set("error", result.error)?;
                 ("result", Value::Table(table))
@@ -2165,6 +2166,7 @@ fn relay(
     let spec = spec.ok_or_else(|| mlua::Error::runtime("expected relay options"))?;
     let spec = RelaySpec {
         url: spec.get("url")?,
+        paths: spec.get("paths")?,
         headers: spec
             .get::<Option<HashMap<String, String>>>("headers")?
             .unwrap_or_default()

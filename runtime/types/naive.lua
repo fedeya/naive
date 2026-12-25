@@ -492,7 +492,8 @@
 
 ---What a relay forwards and what it adds on the way.
 ---@class Naive.RelayOptions
----@field url string The only address that receives requests.
+---@field url string The only address that receives requests, unless `paths` is set.
+---@field paths? boolean Also forward the path and query that the caller adds after the relay's address. The path always stays below `url`. Defaults to false.
 ---@field headers? table<string, string> Added on the last hop. Whoever calls the relay never sees them.
 ---@field forward? string[] Headers that pass in both directions. A name ending in `*` matches by prefix. Defaults to accept and content-type.
 ---@field methods? string[] Defaults to POST.
@@ -504,8 +505,9 @@
 
 ---@class Naive.RelayResult
 ---@field method string
+---@field path? string What the caller added to the path, without the query. Only with `paths`.
 ---@field status? integer What the upstream answered.
----@field error? string Why there was no answer. It never holds the address or a header value.
+---@field error? string Why there was no answer. It never holds the address, a query or a header value.
 
 ---@class Naive.Relay
 ---@field url string A local address. Give it to the program that calls the upstream.

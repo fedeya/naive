@@ -417,7 +417,8 @@ local relay_defaults = { forward = { "accept", "content-type" }, methods = { "PO
 ---@param spec Naive.RelayOptions
 local function relay_request(spec)
   assert(type(spec) == "table" and type(spec.url) == "string", "expected a table with a url")
-  local request = { url = spec.url, headers = spec.headers, session = spec.session }
+  assert(spec.paths == nil or type(spec.paths) == "boolean", "paths must be true or false")
+  local request = { url = spec.url, headers = spec.headers, session = spec.session, paths = spec.paths == true }
   for field, default in pairs(relay_defaults) do
     local names = {}
     for i, name in ipairs(spec[field] or default) do

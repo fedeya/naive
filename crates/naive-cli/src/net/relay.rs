@@ -1,6 +1,7 @@
 //! A local HTTP address that forwards to one upstream and adds its headers.
 //! Whoever calls it holds a credential of the relay, never one of the
 //! upstream. Bodies pass through as they arrive and never enter Lua.
+//! Requests go to one address, or below it when the owner allows paths.
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
@@ -53,6 +54,7 @@ const NEVER: [&str; 10] = [
 
 struct Target {
     url: Url,
+    paths: bool,
     headers: HeaderMap,
     forward: Vec<String>,
     methods: Vec<Method>,
@@ -81,6 +83,7 @@ impl Target {
         };
         Ok(Self {
             url,
+            paths: spec.paths,
             headers,
             forward: spec.forward,
             methods: spec
@@ -281,15 +284,90 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
+/// The bytes that a server reads after it resolves the escapes. A broken
+/// escape stays as it came.
+fn plain(text: &str) -> Vec<u8> {
+    let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+    let mut bytes = text.bytes();
+    let mut plain = Vec::with_capacity(text.len());
+    while let Some(byte) = bytes.next() {
+        let mut ahead = bytes.clone();
+        let escaped = (byte == b'%')
+            .then(|| Some(hex(ahead.next()?)? << 4 | hex(ahead.next()?)?))
+            .flatten();
+        plain.push(escaped.unwrap_or(byte));
+        if escaped.is_some() {
+            bytes = ahead;
+        }
+    }
+    plain
+}
+
+/// The address for what a caller added after the one of its relay. `None`
+/// when a server could read the path as one outside the configured address:
+/// steps up or in place, separators hidden in escapes, backslashes, empty
+/// names, control characters or escapes that mean nothing.
+fn below(base: &Url, rest: &str, query: Option<&str>) -> Option<Url> {
+    let mut url = base.clone();
+    if !rest.is_empty() {
+        let mut names = rest.strip_prefix('/')?.split('/').peekable();
+        while let Some(name) = names.next() {
+            // Only the last one can be empty, for an address that ends in a slash.
+            if name.is_empty() && names.peek().is_some() {
+                return None;
+            }
+            let read = plain(name);
+            let escapes = name.matches('%').count();
+            if name.len() - read.len() != 2 * escapes || std::str::from_utf8(&read).is_err() {
+                return None;
+            }
+            let hidden = |byte: &u8| matches!(byte, b'/' | b'\\') || byte.is_ascii_control();
+            // Some servers drop what follows a semicolon before they compare.
+            let first = read.split(|byte| *byte == b';').next();
+            if read.iter().any(hidden) || matches!(first, Some(b"." | b"..")) {
+                return None;
+            }
+        }
+        let root = base.path().trim_end_matches('/');
+        let path = format!("{root}{rest}");
+        url.set_path(&path);
+        // The parser agrees that nothing was removed.
+        let depth = |path: &str| path.matches('/').count();
+        if !url.path().starts_with(&format!("{root}/")) || depth(url.path()) != depth(&path) {
+            return None;
+        }
+    }
+    if let Some(query) = query.filter(|query| !query.is_empty()) {
+        // What the owner of the relay configured wins over what the caller sent.
+        let own: Vec<Vec<u8>> = base
+            .query_pairs()
+            .map(|(name, _)| name.as_bytes().to_vec())
+            .collect();
+        let named = |pair: &&str| {
+            let name = pair.split('=').next().unwrap_or_default();
+            !own.contains(&plain(&name.replace('+', " ")))
+        };
+        let pairs = query.split('&').filter(named);
+        let all: Vec<&str> = base.query().into_iter().chain(pairs).collect();
+        url.set_query(Some(all.join("&").as_str()).filter(|query| !query.is_empty()));
+    }
+    Some(url)
+}
+
 async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     // No browser page has a reason to call a relay.
     if request.headers().contains_key(header::ORIGIN) {
         return refuse(StatusCode::FORBIDDEN, "Browsers cannot use this relay");
     }
-    let id = request
-        .uri()
-        .path()
-        .strip_prefix('/')
+    // The relay comes first in the path. Only some of them forward the rest.
+    let path = request.uri().path().strip_prefix('/').unwrap_or_default();
+    let (id, rest) = match path.find('/') {
+        Some(at) => path.split_at(at),
+        None => (path, ""),
+    };
+    let rest = rest.to_owned();
+    let id = Some(id)
+        .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|id| id.parse::<u64>().ok());
     let bearer = request
         .headers()
@@ -299,9 +377,11 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
         let routes = shared.routes.lock().unwrap();
         let route = id.and_then(|id| routes.get(&id));
         // An unknown relay and a wrong credential look the same from outside.
-        let Some(route) =
-            route.filter(|route| bearer.is_some_and(|b| same(b, route.token.as_bytes())))
-        else {
+        let known = |route: &&Route| {
+            (route.target.paths || rest.is_empty())
+                && bearer.is_some_and(|bearer| same(bearer, route.token.as_bytes()))
+        };
+        let Some(route) = route.filter(known) else {
             return refuse(
                 StatusCode::UNAUTHORIZED,
                 "This relay needs its own credential",
@@ -331,6 +411,14 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
         }
         return response;
     }
+    let address = if target.paths {
+        match below(&target.url, &rest, request.uri().query()) {
+            Some(address) => address,
+            None => return refuse(StatusCode::BAD_REQUEST, "This path is not allowed"),
+        }
+    } else {
+        target.url.clone()
+    };
     let (head, body) = request.into_parts();
     // Read no more than the limit, whatever the caller announced.
     let large = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large");
@@ -353,9 +441,9 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
         headers.insert(name, value.clone());
     }
     let result = |status, error| {
-        let method = head.method.to_string();
         let result = RelayResult {
-            method,
+            method: head.method.to_string(),
+            path: target.paths.then(|| rest.clone()),
             status,
             error,
         };
@@ -373,7 +461,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     let sent = match client {
         Ok(client) => {
             let mut upstream = client
-                .request(head.method.clone(), target.url.clone())
+                .request(head.method.clone(), address)
                 .headers(headers);
             if !body.is_empty() {
                 upstream = upstream.body(body);

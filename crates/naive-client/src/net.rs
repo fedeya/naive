@@ -114,8 +114,11 @@ pub enum NetEvent {
 /// What a relay forwards and what it adds. Lua chooses all of it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RelaySpec {
-    /// The only address that receives requests.
+    /// The only address that receives requests, unless `paths` is set.
     pub url: String,
+    /// Also forward the path and query that the caller adds after the address
+    /// of the relay. The path always stays below the one of `url`.
+    pub paths: bool,
     /// Added on the last hop. The caller of the relay never sees them.
     pub headers: Vec<(String, String)>,
     /// Lowercase names of the headers that pass in both directions. A name
@@ -139,10 +142,12 @@ pub struct RelayEntry {
 }
 
 /// The answer of the upstream, or why there was none. It never holds the
-/// address or a header value.
+/// address, a query or a header value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayResult {
     pub method: String,
+    /// What the caller added to the path, for a relay that forwards paths.
+    pub path: Option<String>,
     pub status: Option<u16>,
     pub error: Option<String>,
 }
