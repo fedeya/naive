@@ -1,0 +1,89 @@
+local t = require("test")
+local paths = require("naive.paths")
+local sounds = require("naive.sounds")
+local synth = require("naive.synth")
+
+local queue = {}
+naive.defer = function(_, callback) table.insert(queue, callback) end
+local function finish()
+  naive.emit("session.finish", { session = { id = 1 }, outcome = "completed" })
+  while #queue > 0 do table.remove(queue, 1)() end
+end
+
+local function record()
+  naive.group("github"):clear()
+  naive.group("notifications"):clear()
+  local commands, notices = {}, {}
+  naive.system = function(command) commands[#commands + 1] = command end
+  naive.notify = function(text) notices[#notices + 1] = text end
+  return commands, notices
+end
+
+t.describe("Agent sounds", function()
+  t.it("renders every bundled tone as an audible WAV that fits the player timeout", function()
+    for name, tone in pairs(sounds.tones) do
+      local wav = synth.wav(tone)
+      local riff, size, wave, _, _, format, channels, rate, _, _, bits, _, length =
+        string.unpack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", wav)
+      t.eq({ "RIFF", #wav - 8, "WAVE", 1, 1, 16, #wav - 44 }, { riff, size, wave, format, channels, bits, length })
+      assert(length / 2 / rate < 2.5, name)
+      local peak = 0
+      for at = 45, #wav, 2 do peak = math.max(peak, math.abs((string.unpack("<i2", wav, at)))) end
+      assert(math.abs(peak - (tone.level or 0.25) * 32767) <= 1, name .. " peak " .. peak)
+      assert(math.abs((string.unpack("<i2", wav, 45))) < 100, name .. " clicks at the start")
+      assert(math.abs((string.unpack("<i2", wav, #wav - 1))) < 100, name .. " clicks at the end")
+    end
+  end)
+
+  t.it("writes a named tone once and renders it again after a plugin replaces it", function()
+    local commands = record()
+    local temporary = os.tmpname()
+    paths.data = function() return temporary:match("^(.*)/") end
+    local name = "spec-" .. temporary:match("[^/]+$"):gsub("%W", "")
+    local rendered, wav = 0, synth.wav
+    synth.wav = function(tone)
+      rendered = rendered + 1
+      return wav(tone)
+    end
+    local function tone(hz) return { partials = { { 1, 1, 0.05 } }, notes = { { hz, 0, 1 } } } end
+    sounds.tones[name] = tone(440)
+    sounds.completed = name
+    finish()
+    finish()
+    t.eq(1, rendered)
+    local path = commands[1][#commands[1]]
+    t.eq(path, commands[2][#commands[2]])
+    local file <close> = assert(io.open(path, "rb"))
+    t.eq(wav(sounds.tones[name]), file:read("a"))
+    sounds.tones[name] = tone(880)
+    finish()
+    t.eq(2, rendered)
+    os.remove(path)
+    os.remove(temporary)
+  end)
+
+  t.it("falls back to a system sound when the data directory is not writable", function()
+    local commands = record()
+    paths.data = function() return "/dev/null" end
+    finish()
+    t.eq(1, #commands)
+    assert(not table.concat(commands[1], " "):find("/dev/null", 1, true))
+  end)
+
+  t.it("chooses and plays a tone from the command line", function(app)
+    local commands, notices = record()
+    paths.data = function() return "/dev/null" end
+    naive.g.sounds = false
+    app:feed(":")
+    app:filter("sounds marimba")
+    app:feed("<CR>")
+    t.eq("marimba", sounds.completed)
+    t.eq(true, naive.g.sounds)
+    t.eq(1, #commands)
+    app:feed(":")
+    app:filter("sounds nope")
+    app:feed("<CR>")
+    t.eq("marimba", sounds.completed)
+    t.eq({ "Completion sound: marimba", "Choose a sound: ask, bowl, chime, marimba, rise, tap" }, notices)
+  end)
+end)
