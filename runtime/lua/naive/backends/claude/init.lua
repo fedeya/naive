@@ -103,6 +103,7 @@
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
+local ordered = require("naive.backends.servers")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
@@ -583,6 +584,41 @@ local function connect()
     end
   end
 
+  -- Claude Code expands ${NAME} in this configuration. Private values travel
+  -- in the environment of the child instead of its command line.
+  ---@param integration? Naive.AgentIntegration
+  ---@return table<string, table>? servers, table<string, string>? env
+  local function mcp_servers(integration)
+    if not integration then return nil end
+    local servers, env, count = {}, {}, 0
+    ---@param values? table<string, string>
+    local function private(values)
+      local references
+      for key, value in ordered(values) do
+        count = count + 1
+        local name = "NAIVE_MCP_VALUE_" .. count
+        references = references or {}
+        env[name], references[key] = value, "${" .. name .. "}"
+      end
+      return references
+    end
+    for name, spec in ordered(integration.servers) do
+      if spec.url then
+        servers[name] = { type = "http", url = spec.url, headers = private(spec.headers) }
+      else
+        servers[name] = { command = spec.command, args = spec.args, env = private(spec.env) }
+      end
+    end
+    local server = integration.server
+    if server then
+      for key, value in pairs(server.env) do env[key] = value end
+      servers.naive = { command = server.command, args = server.args, env = {
+        NAIVE_MCP_SOCKET = "${NAIVE_MCP_SOCKET}", NAIVE_MCP_TOKEN = "${NAIVE_MCP_TOKEN}",
+      } }
+    end
+    if next(servers) then return servers, env end
+  end
+
   ---@param conversation Naive.ClaudeConversation
   ---@param launch Naive.ClaudeLaunch
   local function start(conversation, launch)
@@ -591,16 +627,10 @@ local function connect()
       "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio",
     }
     local integration = conversation.integration
-    local env
-    if integration and integration.server then
-      local server = integration.server
-      -- Expand the credential in the child instead of exposing it in argv.
-      env = server.env
-      local entry = { command = server.command, args = server.args, env = {
-        NAIVE_MCP_SOCKET = "${NAIVE_MCP_SOCKET}", NAIVE_MCP_TOKEN = "${NAIVE_MCP_TOKEN}",
-      } }
+    local servers, env = mcp_servers(integration)
+    if servers then
       table.insert(command, "--mcp-config")
-      table.insert(command, worker.json.encode({ mcpServers = { naive = entry } }))
+      table.insert(command, worker.json.encode({ mcpServers = servers }))
     end
     if integration and integration.instructions then
       table.insert(command, "--append-system-prompt")

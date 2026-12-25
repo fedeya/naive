@@ -92,7 +92,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id, text)` | Deliver the selected action and optional text to the original request and call `run:resolved(request_id)` when settled. |
 
-On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text, including the list of [shared skills](agent-tools.md#share-skills). Both fields are optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
+On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text, including the list of [shared skills](agent-tools.md#share-skills). `integration.servers` maps the name of each [shared MCP server](agent-tools.md#share-mcp-servers) to `{ command, args, env }` or `{ url, headers }`, where everything but `command` and `url` can be absent. Translate them to the configuration your agent expects and treat `env` and `headers` as private. Every field is optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
 
 The first request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
 
@@ -270,7 +270,7 @@ Modules run as trusted local code with the user's privileges. A separate Lua sta
 
 ## Claude Code
 
-The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.claude.com/docs/en/headless) and its own sign-in. Your `CLAUDE.md`, settings, hooks, MCP servers and skills work as usual. Slash commands such as `/compact` go through the prompt.
+The adapter runs the `claude` on your `PATH` with [streaming JSON](https://code.claude.com/docs/en/headless) and its own sign-in. Your `CLAUDE.md`, settings, hooks, MCP servers and skills work as usual. Naive adds the [servers and skills that you share with every agent](agent-tools.md#share-mcp-servers). Slash commands such as `/compact` go through the prompt.
 
 - **Processes.** Each conversation has one, which takes about two seconds to start and stays ready for the next prompt. Naive keeps the four idle ones used most recently, plus those with commands in the background. The others resume from disk.
 - **Options.** The models, their effort levels and your defaults come from the CLI, without a model turn. A new permission mode applies to the running process. Another model, effort or **Full access** restarts it, which stops its background commands. If the CLI rejects a mode, the turn fails instead of running with a different one.

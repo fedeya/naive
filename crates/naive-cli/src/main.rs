@@ -275,13 +275,18 @@ fn agent_config(
     id: naive_client::SessionId,
     server: &naive_mcp::Server,
 ) -> Result<Box<serde_json::Value>, String> {
-    let (tools, instructions) = runtime.agent_config(app, id).map_err(|e| e.to_string())?;
+    let offered = runtime.agent_config(app, id).map_err(|e| e.to_string())?;
     let mut config = serde_json::json!({});
-    if let Some(text) = instructions {
+    if let Some(text) = offered.instructions {
         config["instructions"] = text.into();
     }
-    if !tools.is_empty() {
-        config["server"] = server.configuration(id, tools).map_err(|e| e.to_string())?;
+    if let Some(servers) = offered.servers {
+        config["servers"] = servers;
+    }
+    if !offered.tools.is_empty() {
+        config["server"] = server
+            .configuration(id, offered.tools)
+            .map_err(|e| e.to_string())?;
     }
     Ok(Box::new(config))
 }

@@ -5,19 +5,38 @@ local worker = naive --[[@as Naive.Worker]]
 local transcript = require("naive.backends.opencode.transcript")
 local history = require("naive.backends.opencode.history")
 local empty = worker.json.decode("[]")
+local ordered = require("naive.backends.servers")
 
 local function problem(err)
   if type(err.data) == "table" and type(err.data.message) == "string" then return err.data.message end
   return err.message or "OpenCode request failed"
 end
 
-local function servers(server)
-  if not server then return empty end
-  local env = worker.json.decode("[]")
-  for name, value in pairs(server.env) do
-    table.insert(env, { name = name, value = value })
+---@param values? table<string, string>
+local function named(values)
+  local list = worker.json.decode("[]")
+  for name, value in ordered(values) do
+    table.insert(list, { name = name, value = value })
   end
-  return { { name = "naive", command = server.command, args = server.args, env = env } }
+  return list
+end
+
+---@param integration? Naive.AgentIntegration
+local function servers(integration)
+  if not integration then return empty end
+  local list = worker.json.decode("[]")
+  local server = integration.server
+  if server then
+    table.insert(list, { name = "naive", command = server.command, args = server.args, env = named(server.env) })
+  end
+  for name, spec in ordered(integration.servers) do
+    if spec.url then
+      table.insert(list, { type = "http", name = name, url = spec.url, headers = named(spec.headers) })
+    else
+      table.insert(list, { name = name, command = spec.command, args = spec.args or empty, env = named(spec.env) })
+    end
+  end
+  return list
 end
 
 local keys = { model = "model", mode = "mode", effort = "reasoning" }
@@ -140,7 +159,7 @@ local function connect()
     end
   end
 
-  local function start(state, cwd, native_id, server, ready, fail)
+  local function start(state, cwd, native_id, integration, ready, fail)
     local rpc, receive = dispatcher(function(message) state.process:send(message) end)
     rpc.jsonrpc, state.rpc = "2.0", rpc
     state.process = worker.spawn({ "opencode", "acp" }, {
@@ -191,7 +210,7 @@ local function connect()
         method = not state.turns and capabilities.resume and "session/resume" or "session/load"
       end
       rpc:request(method, {
-        cwd = cwd, sessionId = native_id, mcpServers = servers(server),
+        cwd = cwd, sessionId = native_id, mcpServers = servers(integration),
       }, function(response, failure)
         if failure then return fail(problem(failure)) end
         local id = response.sessionId or native_id
@@ -354,7 +373,7 @@ local function connect()
     end
 
     run:progress("connecting")
-    start(state, cwd, native_id, integration and integration.server,
+    start(state, cwd, native_id, integration,
       function() apply(1) end, function(reason) finish("failed", reason) end)
   end
 

@@ -49,7 +49,7 @@ function M.list(cwd)
   return tools
 end
 
----What instructions and skills receive about a session.
+---What instructions, servers and skills receive about a session.
 ---@param session Naive.Session
 ---@param model? string
 ---@return Naive.AgentContext
@@ -62,8 +62,10 @@ function M.context(session, model)
   }
 end
 
+---@return table[] tools, string? instructions, table<string, Naive.McpServer>? servers
 function M.describe(session, model)
-  return M.list(session.cwd), naive.instructions.resolve(M.context(session, model))
+  local ctx = M.context(session, model)
+  return M.list(session.cwd), naive.instructions.resolve(ctx), naive.mcp.resolve(ctx)
 end
 
 ---The context of the session on screen, for the inspectors.

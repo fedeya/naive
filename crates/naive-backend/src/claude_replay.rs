@@ -810,6 +810,36 @@ fn claude_mcp_credentials_stay_out_of_the_command_line() {
 }
 
 #[test]
+fn claude_receives_shared_servers_without_their_private_values_in_the_command_line() {
+    let mut a = Agent::new();
+    a.workspace.set_draft(a.session, "work".into()).unwrap();
+    let mut submission = a.workspace.submit(a.session).unwrap();
+    submission.integration = Some(Box::new(json!({"servers":{
+        "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-secret"}},
+        "db":{"command":"db-mcp","args":["--read-only"],"env":{"USER":"app","DATABASE_URL":"env-secret"}},
+        "bare":{"command":"server"},
+    }})));
+    a.act(Action::Submit(submission));
+    let launch = &a.started[0];
+    let config: Value = serde_json::from_str(pair(launch, "--mcp-config").unwrap()).unwrap();
+    assert_eq!(
+        config,
+        json!({"mcpServers":{
+            "bare":{"command":"server"},
+            "db":{"command":"db-mcp","args":["--read-only"],
+                "env":{"DATABASE_URL":"${NAIVE_MCP_VALUE_1}","USER":"${NAIVE_MCP_VALUE_2}"}},
+            "docs":{"type":"http","url":"https://example.com/mcp",
+                "headers":{"Authorization":"${NAIVE_MCP_VALUE_3}"}},
+        }})
+    );
+    assert_eq!(launch.env["NAIVE_MCP_VALUE_1"], "env-secret");
+    assert_eq!(launch.env["NAIVE_MCP_VALUE_2"], "app");
+    assert_eq!(launch.env["NAIVE_MCP_VALUE_3"], "Bearer header-secret");
+    assert!(!launch.argv.join(" ").contains("secret"));
+    assert!(pair(launch, "--append-system-prompt").is_none());
+}
+
+#[test]
 fn read_keeps_an_inline_image_and_text() {
     let mut agent = Agent::new();
     agent.submit("inspect");
