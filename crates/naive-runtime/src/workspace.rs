@@ -227,10 +227,8 @@ impl Scene {
                 } => {
                     let windows = match resource {
                         ResourceId::Conversation(session) => {
-                            if app.current().map(|s| s.id) != Some(session) {
-                                return Err(Error::runtime(
-                                    "Conversation belongs to another session",
-                                ));
+                            if !app.live_sessions().any(|s| s.id == session) {
+                                return Err(Error::runtime("Conversation no longer exists"));
                             }
                             app.mount_conversation(session, key, title, follow, bounds)
                         }
@@ -985,11 +983,15 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("id", s.id.index() + 1)?;
     item.set("uuid", s.uuid.to_string())?;
     item.set("parent", s.parent.map(|id| id.index() + 1))?;
+    item.set(
+        "native_id",
+        s.conversation.as_ref().map(|r| r.native_id.as_str()),
+    )?;
     item.set("active", active)?;
     item.set("visited", app.visited(s.id))?;
     item.set("updated_at", s.updated_at)?;
+    item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
     if active {
-        item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
         item.set("requests", request_list(lua, s)?)?;
         let options = app.options(s.id);
         let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));

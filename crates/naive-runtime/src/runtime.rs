@@ -307,6 +307,13 @@ impl Runtime {
                     "anchor_turn",
                     view.block.or(view.anchor).map(|a| a.turn + 1),
                 )?;
+                snapshot.set(
+                    "anchor_item",
+                    view.block
+                        .or(view.anchor)
+                        .filter(|a| !a.is_display())
+                        .map(|a| a.item),
+                )?;
                 snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
                 snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
                 Ok(Some(snapshot))
@@ -1251,6 +1258,9 @@ impl Runtime {
                     session_id(app, parent)?,
                     naive_client::ChildOptions {
                         backend: open.get("backend")?,
+                        native_id: open.get("native_id")?,
+                        title: open.get("title")?,
+                        links: open.get::<Option<_>>("links")?.unwrap_or_default(),
                         prompt: open.get("prompt")?,
                         consume: open.get("consume")?,
                         background: open.get("background")?,

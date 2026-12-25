@@ -40,6 +40,24 @@ An agent mention alone stays in the current chat. For example, `@claude Review t
 
 The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
 
+## Subagents
+
+Press `<leader>as` or run `:subagents` to search the loaded conversation for delegated work. The picker includes tasks started with `/spawn` and previously opened children. It refreshes as the backend reports changes, with active tasks first. Press `Enter` to open a resumable thread. You can also select its **Agent** row with `j` or `k` in the transcript. Use `za` there to read the tool result.
+
+The first time you open a native thread, Naive creates a child session in the same checkout. Each child has its own history and draft. A **Subagent** header shows the path and current state. Click an ancestor or press `<leader>ab` to go up one level. While typing, use `<prefix>as` and `<prefix>ab`. Navigation leaves both conversations running.
+
+On a resumable agent row, `<leader>wv` opens the child on the right and `<leader>ws` opens it below. Focus a side by clicking its transcript or using the usual panel keys. The composer follows focus. Use `<leader>wc` to close the focused side. A narrow terminal shows only the active conversation until there is room for both.
+
+Codex can rejoin a running turn and route follow-ups to the same thread. OpenCode needs a child session ID from the tool metadata for history and follow-ups. Claude Code tasks appear as summaries because the adapter has no resumable child session ID. An unavailable thread never redirects a message to the parent.
+
+To change the bindings in `init.lua`, map the bundled Lua actions directly.
+
+```lua
+naive.keymap.del("n", "<leader>ab")
+naive.keymap.set("n", "<leader>ah", require("naive.side").parent)
+naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
+```
+
 ## Clean up the sidebar
 
 Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.

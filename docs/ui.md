@@ -242,7 +242,8 @@ end
 - `naive.sessions.prepare(id)` starts the configured checkout source for a session waiting for its directory. Calls during setup or after placement do nothing. The default `checkouts.on_submit` calls it when a nonempty draft is queued, including on retry. While a prompt waits for its directory, `session.queued` is true and the turn has status `"queued"`. During setup, `session.setup_seconds` gives elapsed seconds and `session.setup_step` holds the latest report, if any. Use these fields in a custom transcript or sidebar to show progress.
 - `naive.sessions.create({ parent = id })` opens a child in its parent's prepared directory with the same agent and options. Set `backend` to choose a different registered agent with its own defaults. Set `background = true` to leave focus in place. Add `prompt` to send a first message immediately. Add `consume` to require and clear that exact draft in the active parent on creation. With an explicit `cwd`, `parent` only links the sessions and the usual directory and agent options apply.
 - `naive.sessions.promote(id)` detaches a child from its parent.
-- `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
+- `naive.sessions.create({ parent = id, backend = name, native_id = thread })` opens a provider conversation without submitting anything. The same provider and ID under the same parent reuse its existing child. Conflicting ownership fails. Omit `prompt`, `consume` and `background`. For inherited sessions you can supply an initial `title` and a string map of `links`.
+- `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The optional `native_id` belongs to `conversation_provider`. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
 - `naive.sessions.revision(id)` returns a number that changes with those turns. A dialog renders in every frame, so compare it before reading and formatting a long conversation again.
 - `naive.sessions.prefetch(id)` schedules a preview after 150 ms in the current dialog. Pass nil to cancel a pending preview.
@@ -592,7 +593,7 @@ require("naive.defaults").setup {
 }
 ```
 
-- `resource` accepts the active session's conversation handle, including before the first prompt. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
+- `resource` accepts any live session’s `conversation` handle, including before the first prompt. A second session can show its loaded transcript alongside the active one. Focusing that transcript activates its session. Only the active session owns the mounted draft. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
 - Each `key` names a group within a session. Use a stable key. The client retains hidden groups, their splits and their reading positions until exit. Do not generate fresh keys on every render.
 - `render(win, visible)` builds each split. Omit it to show just the resource.
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
@@ -626,7 +627,7 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 
 | Function | Result |
 |---|---|
-| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). |
+| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item within that turn, zero for the initial prompt and absent for a synthetic block. Map `<CR>` in normal mode to activate a selected item. Built-in panel actions such as list confirmation take precedence. |
 | `naive.windows.split("right")` or `split("down")` | Focus a new live view of the group’s conversation. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |

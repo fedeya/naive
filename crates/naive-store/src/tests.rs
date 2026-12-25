@@ -265,6 +265,7 @@ async fn reopening_restores_navigation_drafts_and_lazy_loading() {
     assert_eq!(
         request.effect,
         Effect::Agent(Action::LoadHistory {
+            follow: false,
             session,
             directory: "/work/app-1".into(),
             cursor: None,
@@ -614,6 +615,7 @@ async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     };
     let conversation = reference("codex", "thread");
     let load = Effect::Agent(Action::LoadHistory {
+        follow: false,
         session: b.app.sessions()[0].id,
         directory: "/work".into(),
         cursor: None,

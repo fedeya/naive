@@ -76,6 +76,12 @@ end
 
 register("command", tool)
 register("tool", tool)
+register("agent", function(item, view)
+  -- A delegated task can outlive the turn that created it.
+  local agent = type(item.data) == "table" and item.data.agent
+  if type(agent) == "table" and colors[agent.status] then item.status = agent.status end
+  return tool(item, view)
+end)
 register("edit", tool)
 register("thinking", function(item, view)
   local title = item.status == "interrupted" and "Thinking interrupted" or item.title

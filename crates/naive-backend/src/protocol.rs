@@ -26,6 +26,7 @@ pub(crate) enum Output {
 struct Queue {
     ready: bool,
     output: Vec<Output>,
+    joined: Vec<(RunId, AnyUserData)>,
 }
 
 /// Lua callbacks of each running process.
@@ -409,6 +410,14 @@ fn message_data(lua: &Lua, text: &str, cwd: Option<&str>) -> Option<Value> {
     lua.from_value(mlua::Value::Table(data)).ok()
 }
 
+type HistoryReply = (
+    Option<Table>,
+    Option<String>,
+    Option<String>,
+    Option<Function>,
+    Option<String>,
+);
+
 fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalTurn>> {
     turns
         .sequence_values::<Table>()
@@ -619,7 +628,10 @@ impl Protocol {
     }
 
     pub fn drain(&mut self) -> Vec<Output> {
-        let output = std::mem::take(&mut self.lua.app_data_mut::<Queue>().unwrap().output);
+        let mut queue = self.lua.app_data_mut::<Queue>().unwrap();
+        self.runs.extend(queue.joined.drain(..));
+        let output = std::mem::take(&mut queue.output);
+        drop(queue);
         for item in &output {
             if let Output::Event(AgentEvent::Turn {
                 run,
@@ -687,6 +699,7 @@ impl Protocol {
                 ))?;
             }
             Action::LoadHistory {
+                follow,
                 session,
                 directory,
                 conversation,
@@ -695,16 +708,33 @@ impl Protocol {
             } => {
                 let native_id = conversation.native_id.clone();
                 let root = directory.clone();
+                let respond = self.capabilities.respond;
+                let legacy_decline = self.legacy_decline;
                 let done = self.lua.create_function(
-                    move |lua,
-                          (turns, error, older): (
-                        Option<Table>,
-                        Option<String>,
-                        Option<String>,
-                    )| {
+                    move |lua, (turns, error, older, live, prompt): HistoryReply| {
                         let result = match turns {
                             Some(turns) => Ok(history(lua, turns, root.to_str())?),
                             None => Err(error.unwrap_or_else(|| "History unavailable".into())),
+                        };
+                        let join = if let Some(live) = live {
+                            if !follow {
+                                return Err(mlua::Error::runtime("Unexpected live history"));
+                            }
+                            let index = result.as_ref().map_err(mlua::Error::runtime)?.len();
+                            let id = RunId { session, index };
+                            let handle = lua.create_userdata(Run {
+                                id,
+                                directory: root.clone(),
+                                provider: conversation.provider.clone(),
+                                expected: Some(conversation.native_id.clone()),
+                                title_seed: None,
+                                respond,
+                                legacy_decline,
+                                requests: HashMap::new(),
+                            })?;
+                            Some((id, handle, live))
+                        } else {
+                            None
                         };
                         push(
                             lua,
@@ -715,11 +745,28 @@ impl Protocol {
                                 result,
                             }),
                         );
+                        if let Some((id, handle, live)) = join {
+                            lua.app_data_mut::<Queue>()
+                                .unwrap()
+                                .joined
+                                .push((id, handle.clone()));
+                            push(
+                                lua,
+                                Output::Event(AgentEvent::Turn {
+                                    run: id,
+                                    change: Change::Joined(
+                                        conversation.clone(),
+                                        prompt.unwrap_or_default(),
+                                    ),
+                                }),
+                            );
+                            live.call::<()>(handle)?;
+                        }
                         Ok(())
                     },
                 )?;
                 if let Some(load) = self.api.get::<Option<Function>>("history")? {
-                    load.call::<()>((native_id, done, cursor, limit, directory.to_str()))?;
+                    load.call::<()>((native_id, done, cursor, limit, directory.to_str(), follow))?;
                 } else {
                     done.call::<()>((mlua::Value::Nil, "Backend does not support history"))?;
                 }

@@ -52,6 +52,7 @@ M.register("scroll", { "x", "y", "direction" }, "Scroll up or down at a preview 
 M.register("wait", { "ms" }, "Wait up to 5000 ms for a delayed action.",
   function(app, a) app:wait(a.ms) end)
 for name, description in pairs({
+  agent = "Simulate a running subagent.",
   reply = "Finish a simulated turn with a message.",
   error = "Fail a simulated turn.",
   approval = "Request approval in a simulated turn.",

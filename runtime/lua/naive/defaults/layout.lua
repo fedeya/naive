@@ -26,12 +26,14 @@ return function(ctx, components, window)
   local function render(win, visible)
     if not ctx.session or win.resource ~= ctx.session.conversation then return win:view() end
     draft = draft or draft_window(visible, win.resource, ctx.last_conversation)
-    if win ~= draft then return win:view() end
+    local rows = { win:view() }
+    local breadcrumb = require("naive.subagents").header(ctx, win)
+    if breadcrumb then table.insert(rows, 1, breadcrumb) end
+    if win ~= draft then return breadcrumb and ui.column(rows) or rows[1] end
 
     local pane = split and setmetatable({ width = win.width, height = win.height }, { __index = ctx }) or ctx
     local controls
     if split and win.height >= 8 and components.agent_status then controls = components.agent_status(pane) end
-    local rows = { win:view() }
     if components.queued then rows[#rows + 1] = components.queued(pane) end
     if components.requests then rows[#rows + 1] = components.requests(pane) end
     if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
@@ -41,6 +43,11 @@ return function(ctx, components, window)
 
   local content = window or (components.transcript and components.transcript(ctx, render))
   split = content and content.kind == "windows" and ctx.splits[content.key]
+  if not window and content and ctx.session then
+    local combined = require("naive.subagents").layout(ctx, content)
+    split = split or combined ~= content
+    content = combined
+  end
   status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
   local height = ctx.height
     - ui.cells(header and header.height or 0, ctx.height)

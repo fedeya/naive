@@ -40,6 +40,10 @@ naive.g.which_key_groups = {
   ["<prefix>w"] = "Windows", ["<prefix>a"] = "Agent",
 }
 
+local subagents = require("naive.subagents")
+shared("as", subagents.pick, { desc = "Subagents" })
+shared("ab", require("naive.side").parent, { desc = "Parent conversation" })
+map("n", "<CR>", subagents.enter, { desc = "Open subagent" })
 shared("ac", naive.tabs.agent, { desc = "Open agent tab" })
 shared("aa", pickers.options)
 shared("ag", pickers.agent)
@@ -52,7 +56,7 @@ shared("ws", windows.split_down)
 shared("wt", windows.shell_below)
 shared("we", windows.editor_right)
 shared("wv", windows.split_right)
-shared("wc", naive.windows.close)
+shared("wc", subagents.close, { desc = "Close window" })
 shared("wz", naive.windows.zoom)
 shared("wx", naive.windows.swap)
 shared("w+", windows.grow)

@@ -86,6 +86,7 @@ pub struct Capabilities {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     LoadHistory {
+        follow: bool,
         session: SessionId,
         directory: PathBuf,
         conversation: ConversationRef,
@@ -125,15 +126,26 @@ pub enum AgentEvent {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
+    /// Attach to an already accepted prompt without consuming a local draft.
+    Joined(ConversationRef, String),
     Progress(String),
     Started(ConversationRef),
     Steered(Result<(), String>),
     Item(ItemSnapshot),
-    Delta { item: String, text: String },
-    Final { item: String, text: String },
+    Delta {
+        item: String,
+        text: String,
+    },
+    Final {
+        item: String,
+        text: String,
+    },
     Requested(Request),
     Resolved(String),
-    ResponseFailed { request: String, reason: String },
+    ResponseFailed {
+        request: String,
+        reason: String,
+    },
     Notice(String),
     Finished(Outcome),
 }
@@ -459,6 +471,21 @@ impl Session {
     }
 
     pub(crate) fn apply(&mut self, run: RunId, change: Change) -> bool {
+        if let Change::Joined(reference, prompt) = change {
+            if self.history != History::Ready
+                || self.conversation.as_ref() != Some(&reference)
+                || self.busy()
+                || self.queued()
+                || self.turns.len() != run.index
+            {
+                return false;
+            }
+            self.push_prompt(Some(prompt));
+            let turn = self.turns.last_mut().unwrap();
+            turn.status = Status::Running;
+            turn.prompt_status = ItemStatus::Completed;
+            return true;
+        }
         let Some(turn) = self.turns.last_mut().filter(|t| t.id == run && t.active()) else {
             return false;
         };
@@ -483,7 +510,7 @@ impl Session {
                 turn.progress = None;
                 turn.prompt_status = ItemStatus::Completed;
             }
-            Change::Started(_) => return false,
+            Change::Started(_) | Change::Joined(..) => return false,
             Change::Steered(result) => {
                 let Some((revision, index)) = turn.steering.take() else {
                     return false;

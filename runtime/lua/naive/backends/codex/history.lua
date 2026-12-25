@@ -1,4 +1,5 @@
 local worker = naive --[[@as Naive.Worker]]
+local agents = require("naive.backends.codex.agents")
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
@@ -7,11 +8,13 @@ local edit = require("naive.backends.codex.edit")
 -- Reading saved messages must not acquire a live writer on a restored thread.
 ---@param turn Naive.CodexTurn
 ---@param cwd string?
+---@param live? table
 ---@return Naive.HistoricalTurn?
-local function decode(turn, cwd)
+local function decode(turn, cwd, live)
   if not worker.json.is_array(turn.items) then return nil end
   ---@type string?, Naive.ItemSnapshot[]
   local prompt, items = nil, {}
+  local known = live or {}
   for index, item in ipairs(turn.items) do
     if item.type == "userMessage" and type(item.content) == "table" then
       local parts = {}
@@ -27,7 +30,9 @@ local function decode(turn, cwd)
         }
       end
     elseif item.type == "agentMessage" and type(item.id) == "string" and type(item.text) == "string" then
-      items[#items + 1] = { id = item.id, kind = "message", status = "completed", text = item.text }
+      items[#items + 1] = { id = item.id, kind = "message", status = live and index == #turn.items and "running" or "completed", text = item.text }
+    elseif item.type == "collabAgentToolCall" or item.type == "subAgentActivity" then
+      agents(item, function(snapshot) items[#items + 1] = snapshot end, known)
     elseif item.type == "reasoning" then
       local snapshot = thinking.codex(item)
       if snapshot then items[#items + 1] = snapshot end
@@ -59,7 +64,7 @@ end
 ---@param before? string
 ---@param limit integer
 ---@param cwd string?
-return function(rpc, thread, done, before, limit, cwd)
+local function load(rpc, thread, done, before, limit, cwd)
   ---@type Naive.HistoricalTurn[], table<string, boolean>
   local turns, seen = {}, {}
   ---@param cursor? string
@@ -94,3 +99,5 @@ return function(rpc, thread, done, before, limit, cwd)
   end
   page(before)
 end
+
+return { load = load, decode = decode }

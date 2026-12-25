@@ -87,6 +87,8 @@
 ---@field open fun(path: string)
 
 ---@class Naive.Session
+---@field conversation Naive.Conversation
+---@field native_id? string
 ---@field id Naive.SessionId
 ---@field uuid string Stable UUIDv7 across clients and restarts.
 ---@field parent? Naive.SessionId Direct parent in this client.
@@ -140,10 +142,12 @@
 
 ---@class Naive.ActiveSession: Naive.Session
 ---@field options Naive.SessionOption[] Empty until the backend connects.
----@field conversation Naive.Conversation
 ---@field requests Naive.Request[]
 
 ---@class Naive.CreateSession
+---@field native_id? string Reopen an existing backend conversation under the parent.
+---@field title? string Initial title for an inherited session.
+---@field links? table<string,string> Initial links for an inherited session.
 ---@field cwd? string Omit with parent to inherit its checkout, agent and options.
 ---@field parent? Naive.SessionId
 ---@field project? string
@@ -251,6 +255,7 @@
 ---@field following? boolean
 ---@field zoomed boolean
 ---@field cursor? integer
+---@field anchor_item? integer Zero for the prompt, one-based for source items.
 ---@field anchor_turn? integer
 ---@field selection_start? integer
 

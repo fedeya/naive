@@ -73,6 +73,7 @@
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
 ---@field requests table<string, {id: Naive.RpcId, method: string, params: Naive.CodexEvent}>
+---@field agents? table
 ---@field thoughts table<string, Naive.Thought>
 ---@field edits table<string, string> Titles of patches by item ID.
 
@@ -82,6 +83,7 @@ local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
 local mcp = require("naive.backends.codex.mcp")
 local edit = require("naive.backends.codex.edit")
+local agents = require("naive.backends.codex.agents")
 local history = require("naive.backends.codex.history")
 local options = require("naive.backends.codex.options")
 
@@ -188,8 +190,35 @@ local function connect(rpc)
   ---@param cursor? string
   ---@param limit integer
   ---@param cwd? string
-  function api.history(thread, done, cursor, limit, cwd)
-    history(rpc, thread, done, cursor, limit, cwd)
+  ---@param follow boolean
+  function api.history(thread, done, cursor, limit, cwd, follow)
+    if not follow then return history.load(rpc, thread, done, cursor, limit, cwd) end
+    if active[thread] then return done(nil, "Codex thread is already active") end
+    -- Resume subscribes to an existing agent. Never start a turn just to inspect one.
+    rpc:request("thread/resume", { threadId = thread }, function(result, err)
+      local child = type(result) == "table" and result.thread
+      if type(child) ~= "table" or child.id ~= thread or child.ephemeral == true
+          or not worker.json.is_array(child.turns) then
+        return done(nil, error_message(err, "Could not resume Codex thread"))
+      end
+      local turns = {}
+      for i, turn in ipairs(child.turns) do
+        local running = i == #child.turns and turn.status == "inProgress"
+        if running and type(turn.id) ~= "string" then return done(nil, "Missing active turn ID") end
+        local live = running and {} or nil
+        local snapshot = history.decode(turn, cwd, live)
+        if not snapshot then return done(nil, "Missing turn messages") end
+        if live then
+          return done(turns, nil, nil, function(run)
+            threads[run.session], owners[thread] = thread, run.session
+            active[thread] = { run = run, cwd = cwd, turn = turn.id, requests = {}, edits = {}, thoughts = {}, agents = live }
+            for _, item in ipairs(snapshot.items) do run:item(item) end
+          end, snapshot.prompt)
+        end
+        turns[#turns + 1] = snapshot
+      end
+      done(turns)
+    end)
   end
 
   ---@param p Naive.CodexEvent
@@ -265,6 +294,9 @@ local function connect(rpc)
           a.thoughts[item.id] = nil
           if snapshot then run:item(snapshot) end
         end
+      elseif item.type == "collabAgentToolCall" or item.type == "subAgentActivity" then
+        a.agents = a.agents or {}
+        agents(item, function(snapshot) run:item(snapshot) end, a.agents)
       elseif item.type == "commandExecution" then
         local snapshot = command(item)
         if snapshot then run:item(snapshot) end
@@ -381,6 +413,9 @@ local function connect(rpc)
     local problem = options.problem(chosen)
     if problem then return run:finish("failed", problem) end
     local session = run.session
+    if native_id and active[native_id] and active[native_id].run.session ~= session then
+      return run:finish("failed", "Codex thread is already active in another session")
+    end
     if native_id and threads[session] == native_id then return start_turn(run, native_id, text, chosen, cwd) end
     threads[session] = nil
     local params = options.thread(chosen)

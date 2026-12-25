@@ -28,6 +28,9 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
 #[derive(Default)]
 pub struct ChildOptions {
+    pub native_id: Option<String>,
+    pub title: Option<String>,
+    pub links: std::collections::BTreeMap<String, String>,
     pub backend: Option<String>,
     pub prompt: Option<String>,
     pub consume: Option<String>,
@@ -365,11 +368,10 @@ impl App {
             .last_conversation_window()
             .filter(|id| self.windows.visible.contains(id))
             .or_else(|| {
-                self.windows
-                    .visible
-                    .iter()
-                    .copied()
-                    .find(|&id| self.window_terminal(id).is_none())
+                self.windows.visible.iter().copied().find(|&id| {
+                    self.window_session(id)
+                        .is_some_and(|s| Some(s.id) == self.active)
+                })
             });
         self.panels.set_transcript(preferred);
         if let (Some(session), Some(id)) = (self.active, preferred) {
@@ -572,7 +574,12 @@ impl App {
                 };
                 // A dialog can display any session.
                 let visible = self.float.is_some()
-                    || self.active == Some(session) && self.terminal().is_none();
+                    || self.active == Some(session) && self.terminal().is_none()
+                    || self
+                        .windows
+                        .visible
+                        .iter()
+                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
                 let initial = matches!(
                     &event,
                     AgentEvent::Turn {
@@ -769,6 +776,46 @@ impl App {
             .backend
             .as_deref()
             .unwrap_or_else(|| self.backend(parent));
+        let conversation = opts.native_id.map(|native_id| ConversationRef {
+            provider: backend.to_owned(),
+            native_id,
+        });
+        if let Some(reference) = &conversation {
+            if reference.native_id.trim().is_empty()
+                || opts.prompt.is_some()
+                || opts.consume.is_some()
+                || opts.background
+            {
+                self.notify("Open an existing conversation without a new prompt".into());
+                return Effect::None;
+            }
+            // Never create a second writer for an existing provider thread.
+            if let Some(existing) = self.sessions().iter().find(|s| {
+                !s.deleted
+                    && (s.conversation.as_ref() == Some(reference)
+                        || s.previous_conversations
+                            .iter()
+                            .any(|segment| &segment.conversation == reference))
+            }) {
+                if existing.parent != Some(parent)
+                    || existing.conversation.as_ref() != Some(reference)
+                    || self.backend(existing.id) != backend
+                {
+                    self.notify(
+                        "Conversation already belongs to a different session or agent".into(),
+                    );
+                    return Effect::None;
+                }
+                let id = existing.id;
+                if !existing.busy()
+                    && !existing.queued()
+                    && existing.previous_conversations.is_empty()
+                {
+                    self.workspace.unload_history(id, false);
+                }
+                return self.focus_related(id);
+            }
+        }
         let draft = opts.prompt.unwrap_or_default();
         let send = !draft.trim().is_empty();
         if send && let Some(reason) = self.offline.get(backend) {
@@ -776,7 +823,11 @@ impl App {
             return Effect::None;
         }
         let directory = source.directory.clone();
+        let related = conversation.is_some();
         let record = Record {
+            conversation,
+            title: opts.title,
+            links: opts.links,
             parent: Some(parent),
             project: source.project.clone(),
             backend: Some(backend.to_owned()),
@@ -799,6 +850,9 @@ impl App {
             self.workspace.set_draft(parent, String::new());
         }
         let child = self.workspace.restore(directory, record);
+        if related {
+            return self.focus_related(child);
+        }
         if opts.background {
             return if send && self.claim(child) {
                 self.send(child)
@@ -809,6 +863,14 @@ impl App {
         let effect = self.focus_new(child);
         if send {
             return self.dispatch(Command::SubmitDraft(child));
+        }
+        effect
+    }
+
+    fn focus_related(&mut self, id: SessionId) -> Effect {
+        let mut effect = self.focus(id);
+        if let Effect::Agent(Action::LoadHistory { follow, .. }) = &mut effect {
+            *follow = self.claim(id);
         }
         effect
     }
@@ -946,6 +1008,15 @@ impl App {
 
     pub fn current(&self) -> Option<&Session> {
         self.workspace.get(self.active?)
+    }
+
+    /// A second conversation can be mounted alongside the focused one.
+    pub fn window_session(&self, id: PanelId) -> Option<&Session> {
+        match self.panels.window(id).map(|view| view.resource) {
+            Some(ResourceId::Conversation(session)) => self.workspace.get(session),
+            Some(_) => None,
+            None => self.current(),
+        }
     }
 
     pub fn adjacent_session(&self, step: isize) -> Option<SessionId> {
@@ -1817,6 +1888,7 @@ mod async_tests {
                     backend: Some("other".into()),
                     consume: Some(expected.into()),
                     prompt: Some("child task".into()),
+                    ..Default::default()
                 },
             )
         };

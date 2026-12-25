@@ -235,6 +235,7 @@ impl Session {
             }
         }
         Some(Action::LoadHistory {
+            follow: false,
             session: self.id,
             directory: self.directory.clone(),
             conversation: self.segment_ref(index)?.clone(),

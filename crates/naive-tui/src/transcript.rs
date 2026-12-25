@@ -654,7 +654,7 @@ impl Transcripts {
         if area.is_empty() {
             return None;
         }
-        let session = app.current()?;
+        let session = app.window_session(window)?;
         let state = app.panels.window(window);
         let empty = BTreeSet::new();
         let expanded = state.map_or(&empty, |v| &v.expanded);
@@ -703,7 +703,11 @@ impl Transcripts {
         };
         // Estimate missing turns from wrapped rows. Splits share one request
         // sized for the largest gap, then remeasure after the page arrives.
-        if rows.len < page && session.has_older() && !session.loading_older && !session.older_failed
+        if app.current().is_some_and(|s| s.id == session.id)
+            && rows.len < page
+            && session.has_older()
+            && !session.loading_older
+            && !session.older_failed
         {
             let limit = ((page - rows.len) * session.turns.len()).div_ceil(rows.len);
             if !matches!(hits.fill_history, Some(Command::FillHistory { limit: n, .. }) if n >= limit)

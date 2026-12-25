@@ -132,7 +132,10 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](docs/ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `/spawn <agent> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
-| `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
+| `<leader>as`, `:subagents` | Find [subagents](docs/projects.md#subagents) in this conversation, with running tasks first. |
+| `Enter` on an agent | Open its thread. Use `<leader>wv` or `<leader>ws` on the transcript row to keep the parent visible. |
+| `<leader>ab`, `:parent` | Go up one conversation without stopping the child. |
+| `:children`, `:promote` | Pick a child or make the current session independent. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |

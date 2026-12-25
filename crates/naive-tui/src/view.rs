@@ -487,7 +487,20 @@ fn transcript(
     transcripts: &mut Transcripts,
 ) {
     let palette = &Palette(layout.theme());
-    let Some(current) = app.current() else { return };
+    let Some(current) = app.window_session(id) else {
+        return;
+    };
+    if app.current().is_none_or(|s| s.id != current.id) {
+        // First focus the other conversation. Never route its tools or footer
+        // actions through the active conversation's composer.
+        hits.targets.push((content, Command::Focus(current.id)));
+        if current.latest().is_some() {
+            transcripts.draw(frame, content, app, id, hits, layout);
+        } else {
+            frame.render_widget("  Open conversation".fg(palette.fg("muted")), content);
+        }
+        return;
+    }
     if let Some(turn) = current.latest() {
         hits.interrupt = app.interrupt_target().map(Command::Interrupt);
         let alert = match &turn.status {

@@ -481,10 +481,11 @@ function naive.sessions.create(opts)
     assert(parent and not (opts.project or opts.prepare), "expected a directory or a parent session")
     return request("open", {
       inherit = parent, backend = opts.backend, prompt = opts.prompt,
+      native_id = opts.native_id, title = opts.title, links = opts.links,
       consume = opts.consume, background = opts.background,
     })
   end
-  assert(not (opts.prompt or opts.consume or opts.background), "prompt, consume and background require an inherited directory")
+  assert(not (opts.prompt or opts.consume or opts.background or opts.native_id or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", { path = opts.cwd, create = true, parent = parent, project = opts.project, backend = opts.backend, prepare = opts.prepare })
 end
 

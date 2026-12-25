@@ -253,3 +253,52 @@ fn modal_plugins_share_operators_and_registers_across_surfaces() {
 fn shared_visual_and_operator_mappings_resolve_ranges_on_the_focused_surface() {
     modal_scenario("ranges");
 }
+
+#[test]
+fn subagent_picker_and_split_route_input_to_the_selected_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| dev(dir.path(), args);
+    let inspect = || serde_json::from_str::<Value>(&run(&["inspect"])).unwrap();
+    let scenario = json!({
+        "size":"120x24",
+        "sessions":[{"path":"/work/alpha","prompt":"Review token rotation"}],
+        "steps":[{"agent":{"text":"Trace expiry"}},{"agent":{"text":"Check tests"}}]
+    });
+    run(&["fixture", &scenario.to_string()]);
+    let picker = run(&["keys", "<Esc><leader>as"]);
+    assert!(picker.contains("Trace expiry") && picker.contains("Check tests"));
+    let child = run(&["keys", "expiry<CR>"]);
+    assert!(child.contains("Subagent · Running"), "{child}");
+    assert_eq!(inspect()["session"], 2);
+    run(&["keys", "i"]);
+    run(&["type", "Keep my draft"]);
+    run(&["keys", "<prefix>ab"]);
+    assert_eq!(inspect()["session"], 1);
+    let split = run(&["keys", "<C-k>ggj<leader>wv"]);
+    assert!(
+        split.contains("Keep my draft") && split.contains("Review token rotation"),
+        "{split}"
+    );
+    assert_eq!(inspect()["sessions"], 2);
+    run(&["keys", "<C-h>"]);
+    assert_eq!(inspect()["session"], 1);
+    run(&["keys", "<C-l>"]);
+    assert_eq!(inspect()["session"], 2);
+    run(&["keys", "<leader>wc"]);
+    assert_eq!(inspect()["session"], 1);
+    run(&["keys", "ggj<CR>"]);
+    assert_eq!(inspect()["session"], 2);
+    let narrow = run(&["resize", "46x14"]);
+    assert!(
+        narrow.contains("Subagent") && narrow.contains("Keep my draft"),
+        "{narrow}"
+    );
+    run(&["reply", "Child finished"]);
+    let follow = run(&["keys", "i<CR>"]);
+    assert!(
+        follow.contains("Child finished") && follow.contains("Keep my draft"),
+        "{follow}"
+    );
+    let parent = run(&["keys", "<prefix>ab"]);
+    assert!(!parent.contains("Child finished") && !parent.contains("Keep my draft"));
+}

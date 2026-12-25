@@ -21,6 +21,7 @@ local function spawn(id, args, draft)
       if task == "" then return naive.notify("Add a task after " .. agent) end
       return naive.sessions.create({
         parent = id, backend = agent, background = true, prompt = task, consume = draft,
+        links = { ["naive:subagent"] = "spawn" },
       })
     end
   end
