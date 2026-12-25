@@ -7,10 +7,11 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 fast_image_resize.workspace = true
-html2text.workspace = true
+html5ever.workspace = true
 image.workspace = true
 naive-client.workspace = true
 limn-hl.workspace = true
+markup5ever_rcdom.workspace = true
 pulldown-cmark.workspace = true
 taffy.workspace = true
 unicode-segmentation.workspace = true

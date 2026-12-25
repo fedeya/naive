@@ -21,6 +21,7 @@
 
 ---@class Naive.StyledLine
 ---@field images? string[] Image source URLs reported by ui.html.
+---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background

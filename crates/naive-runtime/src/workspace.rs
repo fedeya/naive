@@ -913,6 +913,9 @@ pub(super) fn styled_rows(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize)
             }
             line.raw_push(span)?;
         }
+        if let Some(level) = row.heading {
+            line.set("heading", level)?;
+        }
         if let Some(background) = row.background {
             line.set("background", background)?;
             // Wrapped text only paints behind its characters.
