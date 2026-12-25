@@ -62,13 +62,9 @@
 ---@field permission_suggestions? table[]
 ---@field suppress_always_allow_rule? boolean
 
----@class Naive.ClaudeQuestion
----@field question string
----@field options {label: string, description?: string}[]
-
 ---@class Naive.ClaudePending
 ---@field id string The control request to answer.
----@field decide fun(action: string): table?
+---@field decide fun(action: string, text?: string): table?
 
 ---@class Naive.ClaudeTurn
 ---@field run Naive.Run
@@ -101,6 +97,7 @@
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
+local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
 local options = require("naive.backends.claude.options")
@@ -355,44 +352,21 @@ local function connect()
     turn.run:request(spec)
   end
 
-  -- One request per question. Claude gets the answers together.
   ---@param conversation Naive.ClaudeConversation
   ---@param id string
   ---@param input table
   local function questions(conversation, id, input)
     local turn = assert(conversation.turn)
-    ---@type table<string, string>
-    local answers = {}
-    ---@param index integer
-    local function ask(index)
-      ---@type Naive.ClaudeQuestion?
-      local question = input.questions[index]
-      if not question then
-        input.answers = answers
-        return { behavior = "allow", updatedInput = input }
-      end
-      ---@type Naive.RequestAction[], string[]
-      local actions, details = {}, {}
-      for i, option in ipairs(question.options) do
-        actions[i] = { id = "option-" .. i, label = option.label }
-        if str(option.description) then
-          details[#details + 1] = option.label .. " · " .. option.description
-        end
-      end
-      actions[#actions + 1] = { id = "decline", label = "Skip" }
-      offer(turn, id .. ":" .. index, { id = id, decide = function(action)
-        local option = question.options[tonumber(action:match("^option%-(%d+)$"))]
-        if not option then
-          return { behavior = "deny", message = "The user skipped this question." }
-        end
-        answers[question.question] = option.label
-        return ask(index + 1)
-      end }, {
-        id = id, kind = "question", title = question.question,
-        description = table.concat(details, "\n"), actions = actions,
-      })
+    local spec = survey.build(input.questions, "question", id)
+    if not spec then
+      return reply(conversation, id, { behavior = "deny", message = "Unsupported question format." })
     end
-    ask(1)
+    offer(turn, id, { id = id, decide = function(action, text)
+      local answers = survey.answers(input.questions, "question", action, text)
+      if not answers then return { behavior = "deny", message = "The user cancelled the questions." } end
+      input.answers = answers
+      return { behavior = "allow", updatedInput = input }
+    end }, spec)
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -634,14 +608,15 @@ local function connect()
   ---@param run Naive.Run
   ---@param key string
   ---@param action string
-  function api.respond(run, key, action)
+  ---@param text? string
+  function api.respond(run, key, action, text)
     local conversation = conversations[run.session]
     local turn = conversation and conversation.turn
     if not turn or turn.run ~= run then return end
     local pending = turn.requests[key]
     if not pending then return end
     turn.requests[key] = nil
-    local decision = pending.decide(action)
+    local decision = pending.decide(action, text)
     if decision then reply(conversation, pending.id, decision) end
     run:resolved(key)
   end

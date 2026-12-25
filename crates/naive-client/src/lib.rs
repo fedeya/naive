@@ -2365,12 +2365,14 @@ mod async_tests {
                 &mut app,
                 a,
                 Change::Requested(Request {
+                    data: Default::default(),
                     id: "r".into(),
                     kind: "question".into(),
                     title: "Choose".into(),
                     description: "Pick one".into(),
                     actions: vec![RequestAction {
                         id: "later".into(),
+                        detail: None,
                         label: "Later".into()
                     }],
                     responding: false,
@@ -2382,6 +2384,7 @@ mod async_tests {
             run: a,
             request: "r".into(),
             action: "later".into(),
+            text: None,
         };
         let reply = || Command::Respond(response.clone());
         assert_eq!(app.dispatch(reply()), Effect::None);

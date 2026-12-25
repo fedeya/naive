@@ -52,6 +52,9 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
         item.set("id", request.id.as_str())?;
         item.set("turn", session.turns.len())?;
         item.set("kind", request.kind.as_str())?;
+        if !request.data.is_null() {
+            item.set("data", lua.to_value(&request.data)?)?;
+        }
         item.set("title", request.title.as_str())?;
         item.set("description", request.description.as_str())?;
         item.set("responding", request.responding)?;
@@ -60,6 +63,7 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
             let choice = lua.create_table()?;
             choice.set("id", action.id.as_str())?;
             choice.set("label", action.label.as_str())?;
+            choice.set("detail", action.detail.as_deref())?;
             actions.raw_push(choice)?;
         }
         item.set("actions", actions)?;

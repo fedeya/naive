@@ -32,6 +32,9 @@ return {
       current(params):finish("failed", params.text)
       runs[params.session] = nil
     end)
+    rpc:on("request", function(params)
+      current(params):request(params.request)
+    end)
     rpc:on("approval", function(params)
       requests = requests + 1
       current(params):request({

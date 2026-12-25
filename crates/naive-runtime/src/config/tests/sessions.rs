@@ -272,6 +272,7 @@ fn sessions_are_ordered_by_activity_and_found_by_project() {
     };
     change(&mut app, delta("one "));
     let request = Request {
+        data: Default::default(),
         id: "r".into(),
         kind: "command".into(),
         title: "Run deploy.sh".into(),

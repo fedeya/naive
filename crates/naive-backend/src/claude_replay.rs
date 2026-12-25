@@ -132,11 +132,16 @@ impl Agent {
     }
 
     fn respond(&mut self, action: &str) {
+        self.respond_with_text(action, None);
+    }
+
+    fn respond_with_text(&mut self, action: &str, text: Option<&str>) {
         let turn = self.turn();
         let response = Response {
             run: turn.id,
             request: turn.requests[0].id.clone(),
             action: action.into(),
+            text: text.map(String::from),
         };
         let action = self.workspace.respond(response).unwrap();
         self.act(action);
@@ -386,19 +391,18 @@ fn questions_and_plans_become_requests() {
     agent.begin();
     let input = json!({"questions":[
         {"question":"Indent?","options":[{"label":"Tabs","description":"Wide"},{"label":"Spaces"}]},
-        {"question":"Which?","options":[{"label":"a"},{"label":"b"}]}]});
+        {"question":"Which?","options":[{"label":"a"},{"label":"b"}]},
+        {"question":"Where?"}]});
     agent.ask("ask", "tool", "AskUserQuestion", &input, json!({}));
-    let count = agent.sent.len();
-    assert_eq!(agent.turn().requests[0].title, "Indent?");
-    assert_eq!(agent.turn().requests[0].description, "Tabs · Wide");
-    assert_eq!(agent.actions(), ["option-1", "option-2", "decline"]);
-    agent.respond("option-2");
-    assert_eq!(agent.sent.len(), count, "wait for the last answer");
-    assert_eq!(agent.turn().requests.len(), 1);
-    agent.respond("option-1");
+    let request = &agent.turn().requests[0];
+    assert_eq!(request.title, "Indent?");
+    assert_eq!(request.data["questions"][0]["options"][0]["detail"], "Wide");
+    assert_eq!(request.data["questions"][2]["write"], true);
+    assert_eq!(agent.actions(), ["submit", "decline"]);
+    agent.respond_with_text("submit", Some(r#"[2,"Both","São Paulo"]"#));
     assert_eq!(
         agent.decision()["updatedInput"]["answers"],
-        json!({"Indent?":"Spaces","Which?":"a"})
+        json!({"Indent?":"Spaces","Which?":"Both","Where?":"São Paulo"})
     );
     assert!(agent.turn().requests.is_empty());
 

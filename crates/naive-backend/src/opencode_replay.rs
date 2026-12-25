@@ -213,6 +213,7 @@ fn configure_stream_approve_and_cancel() {
             run,
             request: request.id.clone(),
             action: "approve".into(),
+            text: None,
         })
         .unwrap();
     let reply = apply(&mut ws, p.command(response).unwrap());

@@ -101,16 +101,33 @@ Ask Codex to read a file in your project. The [transcript](docs/transcript.md) s
 
 Naive plays a sound when an agent asks for approval or input and a different one when a turn succeeds. Both work across sessions. Failed and interrupted turns stay quiet.
 
+Completions play two soft rising notes. Requests play two falling ones. Try another completion sound with `:sounds tap`, `:sounds marimba`, `:sounds rise` or `:sounds bowl`. The command plays it, turns sounds on and uses it until the workspace stops. Keep your choice in `~/.config/naive/init.lua`:
+
+```lua
+require("naive.sounds").completed = "marimba"
+```
+
 Use `:sounds` to toggle both alerts for the running workspace. To start muted, set `naive.g.sounds = false` in `~/.config/naive/init.lua`.
 
-Sounds play on the machine running the workspace, including when you connect over SSH. On macOS, requests use Glass and completions use Tink. Linux uses `canberra-gtk-play` with the desktop sound theme if available.
+Sounds play on the machine running the workspace, including when you connect over SSH. macOS uses `afplay` and Linux uses `canberra-gtk-play`. Naive [generates](runtime/lua/naive/synth.lua) the tones and saves them as WAV files in its data directory. If it cannot write there, it falls back to a system sound.
 
-Set either sound in `init.lua` to a program and its arguments or to `false` to mute it. This macOS example plays Ping for requests and silences completions.
+Set either sound in `init.lua` to a tone name, to a program and its arguments, or to `false` to mute it. This macOS example plays Ping for requests and silences completions.
 
 ```lua
 local sounds = require("naive.sounds")
 sounds.request = { "afplay", "/System/Library/Sounds/Ping.aiff" }
 sounds.completed = false
+```
+
+Add your own tone to `sounds.tones`. Notes list a frequency in Hz, a start time in seconds and a gain. Partials shape the timbre with a frequency ratio, a gain and a fade time in seconds. Set `attack` for a softer start and `level` for the peak volume from 0 to 1.
+
+```lua
+local sounds = require("naive.sounds")
+sounds.tones.soft = {
+  partials = { { 1, 1, 0.9 }, { 2, 0.2, 0.4 } },
+  notes = { { 587.33, 0, 1 }, { 880, 0.15, 0.8 } },
+}
+sounds.completed = "soft"
 ```
 
 Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners). The [sounds plugin](runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.group("sounds"):clear()` to remove them before registering your own.
@@ -157,7 +174,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `n` | Decline the first pending request. |
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
-| `<leader>r` | Search every available response to pending requests in the current session, such as **Approve for this session**. |
+| `<leader>r` | Review pending approvals and answer questions in the current session. |
 | `:images` | Browse [session images](docs/transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
 | `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
 | `<leader>ag` | Choose or switch agents between turns. |

@@ -152,6 +152,7 @@ pub enum Change {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
+    pub data: serde_json::Value,
     pub id: String,
     pub kind: String,
     pub title: String,
@@ -164,6 +165,7 @@ pub struct Request {
 pub struct RequestAction {
     pub id: String,
     pub label: String,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +173,7 @@ pub struct Response {
     pub run: RunId,
     pub request: String,
     pub action: String,
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

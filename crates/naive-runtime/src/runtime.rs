@@ -1132,6 +1132,7 @@ impl Runtime {
                 run: target.run,
                 request: target.id.clone(),
                 action: spec.get("action")?,
+                text: spec.get("text")?,
             };
             app.dispatch(Command::Respond(response))
         } else if let Some(spec) = window {

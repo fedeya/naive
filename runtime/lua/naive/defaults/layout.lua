@@ -31,11 +31,12 @@ return function(ctx, components, window)
     if breadcrumb then table.insert(rows, 1, breadcrumb) end
     if win ~= draft then return breadcrumb and ui.column(rows) or rows[1] end
 
-    local pane = split and setmetatable({ width = win.width, height = win.height }, { __index = ctx }) or ctx
+    local area = setmetatable({ width = win.width, height = win.height }, { __index = ctx })
+    local pane = split and area or ctx
     local controls
     if split and win.height >= 8 and components.agent_status then controls = components.agent_status(pane) end
     if components.queued then rows[#rows + 1] = components.queued(pane) end
-    if components.requests then rows[#rows + 1] = components.requests(pane) end
+    if components.requests then rows[#rows + 1] = components.requests(area) end
     if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
     rows[#rows + 1] = controls
     return ui.column(rows)

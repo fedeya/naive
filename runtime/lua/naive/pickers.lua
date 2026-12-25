@@ -155,29 +155,52 @@ function M.open()
   end)
 end
 
+---@return Naive.Session?
+local function current()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then return session end
+  end
+end
+
+local questions_ui = require("naive.ui.questions")
+
 function M.requests()
-  ---@type {request: Naive.Request, action: Naive.RequestAction}[]
-  local choices = {}
+  local pending, dialogs = {}, false
   for _, item in ipairs(naive.requests.list()) do
     if not item.responding then
+      pending[#pending + 1] = item
+      if questions_ui.handles(item) then dialogs = true end
+    end
+  end
+  if #pending == 0 then return naive.notify("No pending requests") end
+  if dialogs and #pending == 1 then return questions_ui.open(pending[1]) end
+
+  -- Keep all answers to a question or permission request together.
+  local choices = {}
+  for _, item in ipairs(pending) do
+    if questions_ui.handles(item) then
+      choices[#choices + 1] = { request = item }
+    else
       for _, action in ipairs(item.actions) do
         choices[#choices + 1] = { request = item, action = action }
       end
     end
   end
-  if #choices == 0 then return naive.notify("No pending requests") end
   naive.ui.select(choices, {
-    header = "Pending requests", prompt = "Choose a response", action = "respond",
+    header = "Pending requests", prompt = "Choose a response", action = dialogs and "select" or "respond",
     format_item = function(choice)
       local item = choice.request
-      return choice.action.label .. " · " .. item.title, item.description
+      if not choice.action then return item.title, item.description end
+      return choice.action.label .. " · " .. item.title, choice.action.detail or item.description
     end,
     preview = function(choice)
       local item = choice.request
       return item.title .. "\n\n" .. item.description
     end,
   }, function(choice)
-    if choice then naive.requests.respond(choice.request, choice.action.id) end
+    if not choice then return end
+    if not choice.action then return questions_ui.open(choice.request) end
+    naive.requests.respond(choice.request, choice.action.id)
   end)
 end
 
@@ -192,13 +215,6 @@ local function choose_value(option)
   }, function(choice)
     if choice then naive.sessions.set_option(option.id, choice.id) end
   end)
-end
-
----@return Naive.Session?
-local function current()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then return session end
-  end
 end
 
 ---Choose who answers the next prompt.

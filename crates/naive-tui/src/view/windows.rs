@@ -1041,6 +1041,7 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
         let run = screen.start("Review");
         screen.keys(" wv");
         let request = Request {
+            data: Default::default(),
             id: "check".into(),
             kind: "review".into(),
             title: "Review".into(),
@@ -1048,10 +1049,12 @@ fn lua_requests_share_one_list_across_splits_and_target_the_displayed_action() {
             actions: vec![
                 RequestAction {
                     id: "inspect".into(),
+                    detail: None,
                     label: "Inspect".into(),
                 },
                 RequestAction {
                     id: "decline".into(),
+                    detail: None,
                     label: "Decline".into(),
                 },
             ],
