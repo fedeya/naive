@@ -51,7 +51,7 @@
 ---@field detail? string
 
 ---@class Naive.RequestSpec
----@field data? table Optional JSON metadata for UI plugins.
+---@field data? table Optional JSON metadata for UI plugins. Set `item` to the ID of the transcript item it is about.
 ---@field id string Unique for this run.
 ---@field kind string
 ---@field title string

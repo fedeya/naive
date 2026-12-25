@@ -5,7 +5,7 @@ use mlua::{AnyUserData, Error, Function, Lua, LuaSerdeExt, Result, Table, UserDa
 
 use naive_client::{
     AgentEvent, App, Change, Command, History, InputAction, Item, ItemId, ItemStatus, LiveTerminal,
-    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status,
+    Msg, OptionSpec, Outcome, PanelId, ResourceId, RunId, Session, Setup, Status, Turn,
 };
 use naive_ui::{
     Activity, Bounds, DraftCursor, Extent, FloatView, InputView, Node, Pane, Span, TextFormat,
@@ -54,11 +54,9 @@ fn window_snapshot(
     Ok(snapshot)
 }
 
-fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
+/// The pending requests of a turn. The index matches the one Lua sees.
+fn request_list(lua: &Lua, turn: &Turn, index: usize) -> Result<Table> {
     let items = lua.create_table()?;
-    let Some(turn) = session.active_turn() else {
-        return Ok(items);
-    };
     for request in &turn.requests {
         let item = lua.create_table()?;
         item.set(
@@ -69,8 +67,8 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
             },
         )?;
         item.set("id", request.id.as_str())?;
-        item.set("session", session.id.index() + 1)?;
-        item.set("turn", session.turns.len())?;
+        item.set("session", turn.id.session.index() + 1)?;
+        item.set("turn", index)?;
         item.set("kind", request.kind.as_str())?;
         if !request.data.is_null() {
             item.set("data", lua.to_value(&request.data)?)?;
@@ -1197,7 +1195,8 @@ fn turns(
         }
         spec.set("items", items)?;
         if turn.active() {
-            spec.set("requests", request_list(lua, session)?)?;
+            let index = end - latest.len() + index + 1;
+            spec.set("requests", request_list(lua, turn, index)?)?;
         }
         list.raw_push(spec)?;
     }
@@ -1226,7 +1225,11 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
         "draft_resource",
         Resource::get(lua, app, ResourceId::Draft(s.id))?,
     )?;
-    item.set("requests", request_list(lua, s)?)?;
+    let requests = match s.active_turn() {
+        Some(turn) => request_list(lua, turn, s.turns.len())?,
+        None => lua.create_table()?,
+    };
+    item.set("requests", requests)?;
     let options = app.options(s.id);
     let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
     item.set("options", option_list(lua, options)?)?;

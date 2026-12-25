@@ -193,7 +193,9 @@ Use nonempty strings for IDs, kind, title and labels. The request description an
 
 Selecting **Lowercase** calls `respond(run, "format", "lower")`. Rust checks the session, turn, request and offered action, then blocks duplicate submissions. If the worker queue rejects the response, the user can retry. Call `run:resolved("format")` when the backend accepts the answer or another client resolves the request. Finishing a turn clears its remaining requests.
 
-Use the optional `data` table for JSON metadata your UI can read on the request. For example, a review plugin can attach file locations and send a comment via `naive.requests.respond(item, "review", text)`. The backend receives `respond(run, request_id, "review", text)`.
+Set `data.item` to the ID of a transcript item when the request is about it, as the bundled backends do for approvals. Views can then keep that item on screen. The compact transcript uses it to show the diff of an edit under review.
+
+Use the optional `data` table for other JSON metadata your UI can read on the request. For example, a review plugin can attach file locations and send a comment via `naive.requests.respond(item, "review", text)`. The backend receives `respond(run, request_id, "review", text)`.
 
 Use `kind = "question"` for a single question with ordinary actions. Set `data.text_action` to the ID of an offered action to show an editable field alongside the choices.
 
