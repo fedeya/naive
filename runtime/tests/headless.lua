@@ -254,6 +254,46 @@ lifecycle:lua('naive.sessions.focus(1)')
 lifecycle:wait(40)
 assert(lifecycle:lua('=table.concat(seen, ",")') == '"new alpha,enter 1,new beta,enter 2,enter 1"')
 
+-- A quick return before deferred listeners run must never delete the active session.
+assert(lifecycle:lua("=#naive.sessions.list()") == "1")
+assert(lifecycle:inspect().session == 1)
+
+-- Check the first departure with the real navigation bindings and event queue.
+local empty = naive.headless.new()
+empty:open("/work/project")
+empty:submit("keep this conversation")
+empty:notify("reply", { session = 1, text = "Done" })
+empty:feed("<Esc><leader>n<CR>")
+assert(empty:inspect().session == 2)
+empty:feed("<Esc>]s")
+eventually(empty, function() return empty:lua("=#naive.sessions.list()") == "1" end)
+assert(empty:inspect().session == 1)
+
+local function leave_new(options, action)
+  local app = naive.headless.new()
+  app:open("/work/first")
+  app:feed("<Esc>idraft")
+  app:lua("naive.sessions.create(" .. options .. ")")
+  app:wait(20)
+  assert(app:lua("=#naive.sessions.list()") == "2")
+  if action then app:lua(action) end
+  app:lua("naive.sessions.focus(1)")
+  app:wait(40)
+  assert(app:inspect().session == 1)
+  assert(app:lua('=naive.sessions.draft(1)') == '"draft"')
+  return app:lua("=#naive.sessions.list()")
+end
+
+local project = '{ cwd = "/work/project" }'
+assert(leave_new('{ cwd = "/work/project", prepare = true }') == "1")
+assert(leave_new('{ cwd = "/work/tree", project = "/work/project" }') == "2")
+assert(leave_new(project, 'naive.terminals.open({ split = "right", fresh = true })') == "2")
+assert(leave_new(project, 'naive.sessions.set_draft(2, "keep")') == "2")
+assert(leave_new(project, 'naive.sessions.create({ parent = 2 })') == "3")
+assert(leave_new(project, 'naive.tabs.rename("review")') == "2")
+assert(leave_new(project, 'naive.sessions.set_stage(2, "review")') == "2")
+assert(leave_new(project, 'naive.group("empty_sessions"):clear()') == "2")
+
 -- A one-column PNG with a red pixel above a blue one.
 local images = naive.headless.new({ width = 100, height = 30 })
 images:open("/work/example")
