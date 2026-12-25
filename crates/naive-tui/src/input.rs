@@ -5,12 +5,16 @@ use ratatui::layout::{Position, Rect};
 
 use naive_client::{
     App, Binding, Command, Direction, InputAction, Mode, PanelId, PendingKeys, ResourceId,
+    TerminalScroll,
 };
 
 /// The renderer records clickable regions for the frame actually on screen.
 #[derive(Default)]
 pub struct Hits {
     pub(crate) graphics: Vec<crate::graphics::Strip>,
+    /// The shape chosen by the program that placed the cursor.
+    pub cursor_shape: Option<crossterm::cursor::SetCursorStyle>,
+    pub(crate) decorations: Vec<crate::decoration::Decorated>,
     pub fill_history: Option<Command>,
     pub redraw_at: Option<tokio::time::Instant>,
     pub prefix_visible: bool,
@@ -33,17 +37,77 @@ impl Hits {
         self.redraw_at = Some(self.redraw_at.map_or(next, |old| old.min(next)));
     }
 
+    pub(crate) fn absorb(&mut self, drawn: crate::terminal::Drawn) {
+        self.cursor_shape = self.cursor_shape.or(drawn.cursor_shape);
+        self.decorations.extend(drawn.decorations);
+        if let Some(delay) = drawn.redraw {
+            self.redraw_after(delay);
+        }
+    }
+
+    /// Read the history of a terminal with the keys that scroll a conversation.
+    pub(crate) fn terminal_scroll(&mut self, id: PanelId, area: Rect) {
+        use TerminalScroll::{Bottom, Rows, Top};
+        let command = |scroll| Command::ScrollTerminal(id, scroll);
+        let page = i32::from(area.height.saturating_sub(2).max(1));
+        let half = i32::from((area.height / 2).max(1));
+        self.bindings.extend(
+            [
+                (Binding::Up, Rows(-1)),
+                (Binding::Down, Rows(1)),
+                (Binding::ScrollUp, Rows(-half)),
+                (Binding::ScrollDown, Rows(half)),
+                (Binding::PageUp, Rows(-page)),
+                (Binding::PageDown, Rows(page)),
+                (Binding::FirstBlock, Top),
+            ]
+            .map(|(binding, scroll)| (id, binding, command(scroll))),
+        );
+        let wheel = WHEEL as i32;
+        self.scrolls.push((
+            id,
+            Scroll {
+                area,
+                up: command(Rows(-1)),
+                down: command(Rows(1)),
+                wheel_up: vec![command(Rows(-wheel))],
+                wheel_down: vec![command(Rows(wheel))],
+                end: command(Bottom),
+            },
+        ));
+    }
+
     pub fn visible(&self, id: PanelId) -> bool {
         self.panels.iter().any(|(panel, _)| *panel == id)
     }
 
     /// Mouse coordinates belong to the last displayed frame. Never send an
-    /// event from an adjacent pane to the focused program.
-    pub fn terminal_event(&self, app: &App, event: &mut Event) -> Option<PanelId> {
+    /// event from an adjacent pane to the focused program. Only a drag that
+    /// started in a pane stays with it, so its program sees the release.
+    pub fn terminal_event(
+        &self,
+        app: &App,
+        event: &mut Event,
+        dragging: &mut Option<PanelId>,
+    ) -> Option<PanelId> {
         let capture = app.mode() == Mode::Terminal;
         let Event::Mouse(mouse) = event else {
             return capture.then(|| app.panel());
         };
+        if matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_)) {
+            let origin = if matches!(mouse.kind, MouseEventKind::Up(_)) {
+                dragging.take()
+            } else {
+                *dragging
+            }?;
+            app.window_terminal(origin)?;
+            let &(id, area) = self.panels.iter().find(|(id, _)| *id == origin)?;
+            let inside =
+                |at: u16, start: u16, len: u16| at.saturating_sub(start).min(len.saturating_sub(1));
+            mouse.column = inside(mouse.column, area.x, area.width);
+            mouse.row = inside(mouse.row, area.y, area.height);
+            return Some(id);
+        }
         let point = Position::new(mouse.column, mouse.row);
         let &(id, area) = self.panels.iter().find(|(_, area)| area.contains(point))?;
         app.window_terminal(id)?;
@@ -54,6 +118,9 @@ impl Hits {
             )
         {
             return None;
+        }
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            *dragging = Some(id);
         }
         mouse.column -= area.x;
         mouse.row -= area.y;

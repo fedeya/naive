@@ -508,6 +508,10 @@ async fn event_loop(
                     if tui.terminal_output(app, output) {
                         frames.request(Instant::now(), false);
                     }
+                    let events = tui.terminal_events(app);
+                    if !events.is_empty() {
+                        break Msg::Terminal(events);
+                    }
                 }
                 command = tui.next_command(app) => match command {
                     Some(command) => break Msg::Command(command),

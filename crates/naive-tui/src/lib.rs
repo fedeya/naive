@@ -1,6 +1,7 @@
 //! Ratatui frontend. Terminal events and cursor state stay inside this crate.
 mod completion;
 mod console;
+mod decoration;
 mod editor;
 mod float;
 mod graphics;
@@ -30,8 +31,8 @@ use tokio::{
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use naive_client::{
-    App, Binding, Command, Direction, Mode, PendingKeys, ResourceId, SessionId, TerminalPlacement,
-    TerminalSpec, WindowId,
+    App, Binding, Command, Direction, Mode, PendingKeys, ResourceId, SessionId, TerminalEvent,
+    TerminalPlacement, TerminalSpec, WindowId,
 };
 
 use editor::{Edit, Editors};
@@ -57,6 +58,10 @@ pub struct Tui {
     next_input: Option<Input>,
     hits: Hits,
     children: HashMap<ResourceId, terminal::Terminal>,
+    /// The terminal where a mouse button went down.
+    dragging: Option<naive_client::PanelId>,
+    /// Whether the window of whoever uses this workspace is active.
+    focused: bool,
     pending: PendingKeys,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
@@ -77,6 +82,8 @@ impl Tui {
             next_input: None,
             hits: Hits::default(),
             children: HashMap::new(),
+            dragging: None,
+            focused: true,
             pending: PendingKeys::default(),
             float_keys: float::Pending::default(),
             preview_at: None,
@@ -180,9 +187,43 @@ impl Tui {
             return true;
         }
         if let Some(child) = self.children.get_mut(&resource) {
-            child.process(&output.bytes);
+            child.process(&output.bytes, active);
         }
         active
+    }
+
+    /// Bells and notifications from programs since the last call.
+    pub fn terminal_events(&mut self, app: &App) -> Vec<TerminalEvent> {
+        let mut events = Vec::new();
+        for (resource, child) in &mut self.children {
+            events.extend(child.take_alerts().into_iter().map(|alert| TerminalEvent {
+                terminal: *resource,
+                visible: app.terminal_visible(*resource),
+                focused: child.focused(),
+                alert,
+            }));
+        }
+        events
+    }
+
+    /// The program that receives the keyboard.
+    fn captured(app: &App) -> Option<ResourceId> {
+        if app.float().is_some() {
+            None
+        } else if let Some(live) = app.terminal() {
+            Some(live.resource)
+        } else if app.mode() == Mode::Terminal {
+            app.window_terminal(app.panel()).map(|t| t.resource)
+        } else {
+            None
+        }
+    }
+
+    fn focus_terminals(&mut self, app: &App) {
+        let captured = Self::captured(app).filter(|_| self.focused && self.is_attached());
+        for (resource, child) in &mut self.children {
+            child.focus(captured == Some(*resource));
+        }
     }
 
     fn cancel_prefix(&mut self) {
@@ -265,6 +306,7 @@ impl Tui {
             // A half-typed sequence belongs to whoever left.
             self.cancel_prefix();
             self.hits.prefix_visible = false;
+            self.focus_terminals(app);
             return;
         }
         if !self.pending.is_global()
@@ -316,22 +358,22 @@ impl Tui {
             } else {
                 Vec::new()
             };
-            (keys, graphics)
+            // Naive's own inputs keep the shape the user configured outside.
+            let shape = self.hits.cursor_shape.filter(|_| keys);
+            screen::Extras {
+                terminal_keys: keys,
+                cursor_shape: shape,
+                decorations: std::mem::take(&mut self.hits.decorations),
+                graphics,
+            }
         });
-        let captured = if app.float().is_some() {
-            None
-        } else if let Some(live) = app.terminal() {
-            Some(live)
-        } else if app.mode() == Mode::Terminal {
-            app.window_terminal(app.panel())
-        } else {
-            None
-        };
+        let captured = Self::captured(app);
         for (resource, child) in &mut self.children {
-            if captured.map(|t| t.resource) != Some(*resource) {
+            if captured != Some(*resource) {
                 child.reset_prefix();
             }
         }
+        self.focus_terminals(app);
     }
 
     pub fn controls_window(&self, app: &App, source: u64) -> bool {
@@ -362,6 +404,21 @@ impl Tui {
 
     /// None requests a redraw for a local change (another size or cursor movement).
     pub async fn next_command(&mut self, app: &mut App) -> Option<Command> {
+        match self.next_input_command(app).await {
+            // The emulator lives here, so the client never learns its position.
+            Some(Command::ScrollTerminal(id, scroll)) => {
+                if let Some(live) = app.window_terminal(id)
+                    && let Some(child) = self.children.get_mut(&live.resource)
+                {
+                    child.scroll(scroll);
+                }
+                None
+            }
+            command => command,
+        }
+    }
+
+    async fn next_input_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
             // Keep the deadline across iterations of the host's select loop.
             // Streaming messages must neither postpone nor reveal a preview.
@@ -434,6 +491,7 @@ impl Tui {
                             app.notify(notice);
                         }
                         self.screen.attach(id, view);
+                        self.focused = true;
                         return None;
                     }
                     Input::Detach(id) => {
@@ -460,6 +518,20 @@ impl Tui {
                     }
                 }
             };
+            match event {
+                Event::FocusGained | Event::FocusLost => {
+                    self.focused = event == Event::FocusGained;
+                    self.focus_terminals(app);
+                    continue;
+                }
+                // Typing proves it, also after moving to another window or to
+                // a terminal that does not report its focus.
+                Event::Key(_) | Event::Paste(_) if !self.focused => {
+                    self.focused = true;
+                    self.focus_terminals(app);
+                }
+                _ => {}
+            }
             match self.insert_input(app, &mut event) {
                 PrefixInput::Forward => {}
                 PrefixInput::Consumed => continue,
@@ -546,7 +618,7 @@ impl Tui {
                 Some((live, Command::ToggleTerminal))
             } else {
                 self.hits
-                    .terminal_event(app, &mut event)
+                    .terminal_event(app, &mut event, &mut self.dragging)
                     .and_then(|id| app.window_terminal(id))
                     .map(|live| (live, Command::Normal))
             };

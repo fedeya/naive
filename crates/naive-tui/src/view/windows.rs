@@ -1000,18 +1000,24 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     assert!(!Hits::default().controls_window(&screen.app, source));
     let mut inside = click(rect.x + 3, rect.y + 4);
     assert_eq!(
-        hits.terminal_event(&screen.app, &mut inside),
+        hits.terminal_event(&screen.app, &mut inside, &mut None),
         Some(terminal)
     );
     assert_eq!(inside, click(3, 4));
     let mut outside = click(rect.x - 1, rect.y + 3);
-    assert_eq!(hits.terminal_event(&screen.app, &mut outside), None);
+    assert_eq!(
+        hits.terminal_event(&screen.app, &mut outside, &mut None),
+        None
+    );
     assert_eq!(outside, click(rect.x - 1, rect.y + 3));
     let mut key = Event::Key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
-    assert_eq!(hits.terminal_event(&screen.app, &mut key), Some(terminal));
+    assert_eq!(
+        hits.terminal_event(&screen.app, &mut key, &mut None),
+        Some(terminal)
+    );
     screen.app.dispatch(Command::Normal);
     assert!(!hits.controls_window(&screen.app, source));
-    assert_eq!(hits.terminal_event(&screen.app, &mut key), None);
+    assert_eq!(hits.terminal_event(&screen.app, &mut key, &mut None), None);
     screen.event(&hits, key);
     assert_eq!(screen.app.panel(), transcript);
     screen.event(

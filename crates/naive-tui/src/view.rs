@@ -38,13 +38,14 @@ pub fn render(
     if let Some(live) = app.terminal()
         && let Some(child) = children.get_mut(&live.resource)
     {
-        child.draw(
+        let drawn = child.draw(
             frame,
             area,
             &live.spec,
             crate::terminal::Presentation::Fullscreen,
             palette,
         );
+        hits.absorb(drawn);
         hits.dialog = draw_dialog(frame, app, layout, editors, palette, appearance);
         return hits;
     }
@@ -66,14 +67,14 @@ pub fn render(
         &mut hits,
         transcripts,
     );
-    for &(id, area) in &hits.panels {
+    for (id, area) in hits.panels.clone() {
         if let Some(live) = app.window_terminal(id)
             && let Some(child) = children.get_mut(&live.resource)
         {
             let captured =
                 app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
             let presentation = crate::terminal::Presentation::Window { captured };
-            child.draw(frame, area, &live.spec, presentation, palette);
+            hits.absorb(child.draw(frame, area, &live.spec, presentation, palette));
         }
     }
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
@@ -359,6 +360,7 @@ fn workspace(
         if app.window_terminal(id).is_some() {
             hits.targets.push((area, Command::EnterTerminal(id)));
             hits.enter.push((id, Command::EnterTerminal(id)));
+            hits.terminal_scroll(id, area);
         } else if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
             conversations.push((id, area));
         } else if id == app.panels.native_prompt() {

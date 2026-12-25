@@ -4,23 +4,31 @@ mod render;
 mod title;
 
 use std::{
+    cell::RefCell,
     env,
     io::{self, Read, Write},
+    rc::Rc,
     sync::mpsc as sync,
     thread,
+    time::{Duration, Instant},
 };
 
-use crossterm::event::Event;
+use crossterm::{cursor::SetCursorStyle, event::Event};
 use ghostty_vt::{
-    Event as VtEvent, Terminal as Emulator, TerminalOptions, terminal::ClipboardWritePolicy,
+    Event as VtEvent, Terminal as Emulator, TerminalOptions, focus,
+    style::RgbColor,
+    terminal::{ClipboardWritePolicy, ColorScheme, CursorStyle, Mode, ScrollViewport},
 };
-use naive_client::TerminalSpec;
+use naive_client::{TerminalAlert, TerminalScroll, TerminalSpec};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::{
     Frame,
     layout::{Rect, Size},
+    style::Color,
 };
 use tokio::sync::mpsc;
+
+use crate::decoration::Decorated;
 
 pub struct TerminalOutput {
     pub(super) id: u64,
@@ -34,6 +42,30 @@ pub(super) enum Presentation {
     Window { captured: bool },
 }
 
+// Long enough for any real frame. Ghostty waits this long too.
+const HOLD: Duration = Duration::from_secs(1);
+const BELL: Duration = Duration::from_millis(250);
+// Protects the workspace from a program that floods it with notifications.
+const ALERTS: usize = 8;
+
+/// Synchronized output. A program that starts a frame wants the previous one
+/// to stay on screen until the new one is complete.
+struct Hold {
+    renderer: render::Renderer,
+    visible: bool,
+    shot: Option<(Instant, render::Shot)>,
+}
+
+/// What a frame needs to know about a terminal after drawing it.
+#[derive(Default)]
+pub(super) struct Drawn {
+    /// The shape the program chose for the cursor placed here, if any.
+    pub cursor_shape: Option<SetCursorStyle>,
+    pub decorations: Vec<Decorated>,
+    /// Draw again after this time even without new output.
+    pub redraw: Option<Duration>,
+}
+
 pub(super) struct Terminal {
     /// Present until the terminal closes.
     child: Option<Box<dyn Child + Send + Sync>>,
@@ -41,11 +73,15 @@ pub(super) struct Terminal {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     foreground: Option<(i32, String, std::time::Instant)>,
     emulator: Emulator,
-    renderer: render::Renderer,
+    hold: Rc<RefCell<Hold>>,
     input: input::Input,
     writer: sync::SyncSender<Vec<u8>>,
     size: PtySize,
     warning: Option<String>,
+    focused: bool,
+    scheme: Option<ColorScheme>,
+    alerts: Vec<TerminalAlert>,
+    last_bell: Option<Instant>,
 }
 
 fn size(area: Size) -> PtySize {
@@ -75,6 +111,9 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         .set_kitty_image_from_shared_mem_allowed(false)?;
     term.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
     term.set_size_reports(false);
+    // Programs cannot request a hollow block, so it marks a cursor whose shape
+    // is still up to the outer terminal.
+    term.set_default_cursor_style(Some(CursorStyle::BlockHollow))?;
     Ok(term)
 }
 
@@ -87,8 +126,8 @@ impl Terminal {
         control: Option<&std::path::Path>,
     ) -> io::Result<Self> {
         let size = size(area);
-        let emulator = emulator(size).map_err(io::Error::other)?;
-        let renderer = render::Renderer::new().map_err(io::Error::other)?;
+        let mut emulator = emulator(size).map_err(io::Error::other)?;
+        let hold = hold(&mut emulator).map_err(io::Error::other)?;
         let input = input::Input::new().map_err(io::Error::other)?;
         let pair = native_pty_system()
             .openpty(size)
@@ -152,11 +191,15 @@ impl Terminal {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             foreground,
             emulator,
-            renderer,
+            hold,
             input,
             writer: tx,
             size,
             warning: None,
+            focused: false,
+            scheme: None,
+            alerts: Vec::new(),
+            last_bell: None,
         };
         thread::Builder::new()
             .name("naive-pty-input".into())
@@ -193,14 +236,102 @@ impl Terminal {
         Ok(terminal)
     }
 
-    pub fn process(&mut self, bytes: &[u8]) {
+    pub fn process(&mut self, bytes: &[u8], visible: bool) {
+        self.hold.borrow_mut().visible = visible;
         self.emulator.vt_write(bytes);
         self.flush_replies();
     }
 
+    /// Bells and notifications since the last call.
+    pub fn take_alerts(&mut self) -> Vec<TerminalAlert> {
+        std::mem::take(&mut self.alerts)
+    }
+
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Tell the program whether it has the keyboard, if it asked to know.
+    pub fn focus(&mut self, focused: bool) {
+        if self.focused == focused {
+            return;
+        }
+        self.focused = focused;
+        let event = if focused {
+            focus::Event::Gained
+        } else {
+            focus::Event::Lost
+        };
+        self.report(Mode::FOCUS_EVENT, |bytes| event.encode(bytes));
+    }
+
+    /// Send a report that nobody waits for, so it can be dropped.
+    fn report(
+        &self,
+        mode: Mode,
+        encode: impl FnOnce(&mut [u8]) -> ghostty_vt::error::Result<usize>,
+    ) {
+        let mut bytes = [0; 16];
+        if matches!(self.emulator.mode(mode), Ok(true))
+            && let Ok(len) = encode(&mut bytes)
+        {
+            let _ = self.writer.try_send(bytes[..len].to_vec());
+        }
+    }
+
+    pub fn scroll(&mut self, scroll: TerminalScroll) {
+        self.emulator.scroll_viewport(match scroll {
+            TerminalScroll::Rows(rows) => ScrollViewport::Delta(rows as isize),
+            TerminalScroll::Top => ScrollViewport::Top,
+            TerminalScroll::Bottom => ScrollViewport::Bottom,
+        });
+    }
+
+    /// Programs that ask for colors should see those of the pane they are in.
+    fn adopt(&mut self, palette: &crate::palette::Palette) -> ghostty_vt::error::Result<()> {
+        let color = |color| match color {
+            Color::Rgb(r, g, b) => Some(RgbColor { r, g, b }),
+            _ => None,
+        };
+        let bg = color(palette.bg("base"));
+        self.emulator
+            .set_default_fg_color(color(palette.fg("text")))?
+            .set_default_bg_color(bg)?;
+        let scheme = bg.map(|RgbColor { r, g, b }| {
+            let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+            if light > 127_500 {
+                ColorScheme::Light
+            } else {
+                ColorScheme::Dark
+            }
+        });
+        if self.scheme != scheme {
+            self.scheme = scheme;
+            self.emulator.set_color_scheme(scheme);
+            if let Some(scheme) = scheme {
+                self.report(Mode::COLOR_SCHEME_REPORT, |bytes| {
+                    scheme.encode_report(bytes)
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn flush_replies(&mut self) {
-        // Drain even when hidden. Only replies to the child may leave the emulator.
-        let bytes = replies(&mut self.emulator);
+        // Drain even when hidden. Only replies to the child may leave the
+        // emulator as bytes. Alerts reach plugins as plain data.
+        let (bytes, alerts) = drain(&mut self.emulator);
+        for alert in alerts {
+            if alert == TerminalAlert::Bell {
+                if self.last_bell.is_some_and(|at| at.elapsed() < BELL) {
+                    continue;
+                }
+                self.last_bell = Some(Instant::now());
+            }
+            if self.alerts.len() < ALERTS {
+                self.alerts.push(alert);
+            }
+        }
         if !bytes.is_empty() && self.writer.try_send(bytes).is_err() {
             self.warning = Some("Terminal busy · reply not sent".into());
         }
@@ -226,19 +357,55 @@ impl Terminal {
         spec: &TerminalSpec,
         presentation: Presentation,
         palette: &crate::palette::Palette,
-    ) {
+    ) -> Drawn {
         let bar = presentation == Presentation::Fullscreen || self.warning.is_some();
         let cursor = !matches!(presentation, Presentation::Window { captured: false });
         if let Err(e) = self.resize(content_size(area.as_size(), bar)) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
-        if let Err(e) = self.renderer.draw(frame, area, &self.emulator, cursor) {
+        let mut drawn = Drawn::default();
+        if let Err(e) = self
+            .adopt(palette)
+            .and_then(|()| self.show(frame, area, cursor, &mut drawn))
+        {
             self.warning = Some(format!("Render failed · {e}"));
         }
-        if presentation != Presentation::Fullscreen && self.warning.is_none() {
-            return;
+        if presentation == Presentation::Fullscreen || self.warning.is_some() {
+            render::bar(frame, area, spec, self.warning.as_deref(), palette);
         }
-        render::bar(frame, area, spec, self.warning.as_deref(), palette);
+        drawn
+    }
+
+    fn show(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        cursor: bool,
+        drawn: &mut Drawn,
+    ) -> ghostty_vt::error::Result<()> {
+        let mut hold = self.hold.borrow_mut();
+        if let Some((since, _)) = &hold.shot
+            && since.elapsed() >= HOLD
+        {
+            hold.shot = None;
+            // The callback borrows the same state.
+            drop(hold);
+            self.emulator.set_mode(Mode::SYNC_OUTPUT, false)?;
+            hold = self.hold.borrow_mut();
+        }
+        let fresh;
+        let shot = match &hold.shot {
+            Some((since, shot)) if shot.fits(self.size.cols, self.size.rows) => {
+                drawn.redraw = Some(HOLD.saturating_sub(since.elapsed()));
+                shot
+            }
+            _ => {
+                fresh = hold.renderer.capture(&self.emulator)?;
+                &fresh
+            }
+        };
+        drawn.cursor_shape = shot.draw(frame, area, cursor, &mut drawn.decorations);
+        Ok(())
     }
 
     pub fn reset_prefix(&mut self) {
@@ -269,14 +436,50 @@ impl Terminal {
     }
 }
 
-fn replies(term: &mut Emulator) -> Vec<u8> {
+fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
+    let hold = Rc::new(RefCell::new(Hold {
+        renderer: render::Renderer::new()?,
+        visible: true,
+        shot: None,
+    }));
+    let state = hold.clone();
+    term.set_render_hold(Some(Box::new(move |term, held| {
+        let Ok(mut hold) = state.try_borrow_mut() else {
+            return;
+        };
+        hold.shot = None;
+        if held && hold.visible {
+            // Without a capture the pane shows the unfinished frame instead.
+            hold.shot = hold
+                .renderer
+                .capture(term)
+                .ok()
+                .map(|s| (Instant::now(), s));
+        }
+    })));
+    Ok(hold)
+}
+
+fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
+    // The answer to a query for the clipboard capability (XTGETTCAP Ms).
+    const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
     let mut bytes = Vec::new();
+    let mut alerts = Vec::new();
     for event in term.events() {
-        if let VtEvent::PtyWrite(mut reply) = event {
-            bytes.append(&mut reply);
+        match event {
+            // Programs would copy into the void, since writes are denied.
+            VtEvent::PtyWrite(reply) if reply.starts_with(CLIPBOARD) => {
+                bytes.extend_from_slice(b"\x1bP0+r4D73\x1b\\");
+            }
+            VtEvent::PtyWrite(mut reply) => bytes.append(&mut reply),
+            VtEvent::Bell => alerts.push(TerminalAlert::Bell),
+            VtEvent::DesktopNotification { title, body } => {
+                alerts.push(TerminalAlert::Notification { title, body });
+            }
+            _ => {}
         }
     }
-    bytes
+    (bytes, alerts)
 }
 
 impl Drop for Terminal {
@@ -300,6 +503,10 @@ pub(super) use input::Action;
 mod tests {
     use super::*;
 
+    fn replies(term: &mut Emulator) -> Vec<u8> {
+        drain(term).0
+    }
+
     #[test]
     fn emulator_replies_to_queries_without_forwarding_terminal_controls() {
         let mut term = emulator(size(Size::new(80, 25))).unwrap();
@@ -307,6 +514,116 @@ mod tests {
         assert_eq!(replies(&mut term), b"\x1b[1;6R\x1b[?62;22c");
         assert!(!term.has_events());
         assert_eq!(text(&term), "hello");
+    }
+
+    #[test]
+    fn programs_choose_the_cursor_shape_only_while_they_have_the_keyboard() {
+        use SetCursorStyle::*;
+        let mut term = emulator(size(Size::new(20, 5))).unwrap();
+        let mut renderer = render::Renderer::new().unwrap();
+        let area = Rect::new(0, 0, 20, 5);
+        let backend = ratatui::backend::TestBackend::new(20, 5);
+        let mut tui = ratatui::Terminal::new(backend).unwrap();
+        let mut shape = |bytes: &str, captured| {
+            term.vt_write(bytes.as_bytes());
+            let mut shape = None;
+            tui.draw(|frame| {
+                let shot = renderer.capture(&term).unwrap();
+                shape = shot.draw(frame, area, captured, &mut Vec::new());
+            })
+            .unwrap();
+            shape
+        };
+        assert_eq!(shape("$ ", true), None);
+        for (request, expected) in [
+            ("\x1b[1 q", Some(BlinkingBlock)),
+            ("\x1b[2 q", Some(SteadyBlock)),
+            ("\x1b[3 q", Some(BlinkingUnderScore)),
+            ("\x1b[4 q", Some(SteadyUnderScore)),
+            ("\x1b[5 q", Some(BlinkingBar)),
+            ("\x1b[6 q", Some(SteadyBar)),
+        ] {
+            assert_eq!(shape(request, true), expected);
+            assert_eq!(shape("", false), None);
+        }
+        assert_eq!(shape("\x1b[0 q", true), None);
+        // A full reset also forgets the shape.
+        assert_eq!(shape("\x1b[6 q\x1bc", true), None);
+    }
+
+    #[test]
+    fn an_unfinished_frame_stays_hidden_until_it_ends_or_takes_too_long() {
+        let mut term = emulator(size(Size::new(10, 2))).unwrap();
+        let hold = hold(&mut term).unwrap();
+        let shown = |hold: &Rc<RefCell<Hold>>| {
+            let hold = hold.borrow();
+            let (_, shot) = hold.shot.as_ref()?;
+            let backend = ratatui::backend::TestBackend::new(10, 2);
+            let mut tui = ratatui::Terminal::new(backend).unwrap();
+            tui.draw(|frame| {
+                shot.draw(frame, frame.area(), true, &mut Vec::new());
+            })
+            .unwrap();
+            let row = tui.backend().buffer().content[..10].iter();
+            Some(row.map(|c| c.symbol()).collect::<String>())
+        };
+        // Both frames arrive in one read, and the second one is incomplete.
+        term.vt_write(b"\x1b[?2026hone\x1b[?2026l\x1b[?2026h\x1b[2J\x1b[Htw");
+        assert_eq!(shown(&hold).unwrap().trim_end(), "one");
+        term.vt_write(b"o\x1b[?2026l");
+        assert!(shown(&hold).is_none());
+        hold.borrow_mut().visible = false;
+        term.vt_write(b"\x1b[?2026h");
+        assert!(shown(&hold).is_none());
+    }
+
+    #[test]
+    fn programs_see_the_colors_of_the_pane_and_no_clipboard() {
+        let theme = |fg, bg| {
+            let mut theme = naive_ui::Theme::default();
+            theme.styles.entry("text".into()).or_default().fg = Some(fg);
+            theme.styles.entry("base".into()).or_default().bg = Some(bg);
+            crate::palette::Palette(theme.into())
+        };
+        let spec = TerminalSpec {
+            cwd: std::env::temp_dir(),
+            argv: vec!["/bin/cat".into()],
+        };
+        let (tx, _rx) = mpsc::channel(8);
+        let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None).unwrap();
+        let mut ask = |palette: Option<&crate::palette::Palette>| {
+            if let Some(palette) = palette {
+                term.adopt(palette).unwrap();
+            }
+            term.emulator
+                .vt_write(b"\x1b]10;?\x07\x1b]11;?\x07\x1b[?996n");
+            String::from_utf8(replies(&mut term.emulator)).unwrap()
+        };
+        assert_eq!(ask(None), "");
+        let dark = "\x1b]10;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:1010/1010/1010\x07\x1b[?997;1n";
+        assert_eq!(ask(Some(&theme([255; 3], [16; 3]))), dark);
+        let light = "\x1b]10;rgb:0000/0000/0000\x07\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?997;2n";
+        assert_eq!(ask(Some(&theme([0; 3], [255; 3]))), light);
+        term.emulator.vt_write(b"\x1bP+q4d73\x1b\\");
+        assert_eq!(replies(&mut term.emulator), b"\x1bP0+r4D73\x1b\\");
+    }
+
+    #[test]
+    fn bells_are_limited_and_notifications_keep_their_text() {
+        let spec = TerminalSpec {
+            cwd: std::env::temp_dir(),
+            argv: vec!["/bin/cat".into()],
+        };
+        let (tx, _rx) = mpsc::channel(8);
+        let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None).unwrap();
+        term.process(b"\x07\x07\x1b]777;notify;Build;Done\x07", true);
+        let done = TerminalAlert::Notification {
+            title: "Build".into(),
+            body: "Done".into(),
+        };
+        assert_eq!(term.take_alerts(), [TerminalAlert::Bell, done]);
+        term.process(&b"\x1b]9;again\x07".repeat(50), true);
+        assert_eq!(term.take_alerts().len(), ALERTS);
     }
 
     #[test]
@@ -351,7 +668,7 @@ mod tests {
                     break;
                 }
                 output.extend_from_slice(&chunk.bytes);
-                terminal.process(&chunk.bytes);
+                terminal.process(&chunk.bytes, true);
                 if !resized && output.contains(&b'\n') {
                     terminal.resize(size(Size::new(96, 25))).unwrap();
                     terminal.input(&Event::Paste("same shell\r".into()));
@@ -410,7 +727,7 @@ mod tests {
                 if chunk.bytes.is_empty() {
                     break;
                 }
-                terminal.process(&chunk.bytes);
+                terminal.process(&chunk.bytes, true);
             }
         })
         .await
