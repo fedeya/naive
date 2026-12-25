@@ -9,6 +9,7 @@ use serde_json::Value;
 pub enum ToolReply {
     Value(Value),
     History(ToolHistory),
+    Child(ToolChild),
     Program(naive_client::ProcessSpec),
 }
 
@@ -18,6 +19,13 @@ pub struct ToolHistory {
     pub(crate) session: SessionId,
     pub(crate) older: Option<usize>,
     pub(crate) done: Function,
+}
+
+/// A background child of the calling session.
+#[derive(Debug, PartialEq)]
+pub struct ToolChild {
+    pub(crate) run: RunId,
+    pub(crate) open: Table,
 }
 
 impl Runtime {
@@ -73,12 +81,17 @@ impl Runtime {
         if pending.contains_key("load")? && path.is_none() {
             return self.history_reply(app, run, pending);
         }
+        if let Some(open) = pending.get::<Option<Table>>("open")?
+            && path.is_none()
+        {
+            return tool_child(id, run, &pending, open).map(ToolReply::Child);
+        }
         // Unlike a keyboard callback a tool must never act on whichever
         // session or dialog the user happens to have focused.
         for key in pending.clone().pairs::<String, mlua::Value>() {
             if !matches!(key?.0.as_str(), "links" | "value") {
                 return Err(Error::runtime(
-                    "Tools may only update links in their own session",
+                    "Tools may only update links or create a child in their own session",
                 ));
             }
         }
@@ -133,10 +146,40 @@ impl Runtime {
                 done: load.get("done")?,
             }));
         }
-        Ok(ToolReply::Value(
-            self.lua.from_value(pending.get("value")?)?,
-        ))
+        self.tool_value(pending).map(ToolReply::Value)
     }
+
+    /// The result of a callback that must not stage any other request.
+    pub(crate) fn tool_value(&self, pending: Table) -> Result<Value> {
+        for key in pending.clone().pairs::<String, mlua::Value>() {
+            if key?.0 != "value" {
+                return Err(Error::runtime("This tool callback may only return a value"));
+            }
+        }
+        self.lua.from_value(pending.get("value")?)
+    }
+}
+
+/// A tool cannot move focus, use another session's checkout or take over a
+/// draft or an existing conversation.
+fn tool_child(id: SessionId, run: RunId, pending: &Table, open: Table) -> Result<ToolChild> {
+    for key in pending.clone().pairs::<String, mlua::Value>() {
+        if !matches!(key?.0.as_str(), "open" | "value") {
+            return Err(Error::runtime("Create a child on its own"));
+        }
+    }
+    if open.get::<Option<usize>>("inherit")? != Some(id.index() + 1)
+        || !open.get::<bool>("background")?
+        || !open.contains_key("done")?
+        || !open.contains_key("prompt")?
+        || open.contains_key("consume")?
+        || open.contains_key("native_id")?
+    {
+        return Err(Error::runtime(
+            "Tools may only create a background child of their own session with a prompt and a callback",
+        ));
+    }
+    Ok(ToolChild { run, open })
 }
 
 #[cfg(test)]
@@ -184,7 +227,7 @@ mod tests {
         app.dispatch(Command::Submit);
         app.open("/project/second".into());
         let (tools, instructions) = rt.agent_config(&app, id).unwrap();
-        assert_eq!(tools[0]["name"], "custom");
+        assert!(tools.iter().any(|tool| tool["name"] == "custom"));
         assert_eq!(
             instructions.unwrap(),
             "/project/first with codex\n\nUse custom for the directory."

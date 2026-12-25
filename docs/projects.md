@@ -40,6 +40,8 @@ An agent mention alone stays in the current chat. For example, `@claude Review t
 
 The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
 
+Agents can also [delegate to other agents and models](agent-tools.md#delegate-tasks) when you ask them to.
+
 ## Subagents
 
 Press `<leader>as` or run `:subagents` to search the loaded conversation for delegated work. The picker includes tasks started with `/spawn` and previously opened children. It refreshes as the backend reports changes, with active tasks first. Press `Enter` to show a resumable thread in the current window. Inside the picker, `Ctrl-v` opens the selected thread on the right, `Ctrl-s` opens it below and `Ctrl-t` opens a new tab. All three shortcuts work while filtering and in normal mode. In the composer, `Ctrl-v` still starts a block selection. You can also select its **Agent** row with `j` or `k` in the transcript. Use `za` there to read the tool result.

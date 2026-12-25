@@ -33,6 +33,17 @@ struct ToolReader {
 }
 
 impl ToolReader {
+    fn new(
+        run: naive_client::RunId,
+        reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
+    ) -> Self {
+        Self {
+            run,
+            deadline: Instant::now() + Duration::from_secs(25),
+            reply: Box::new(reply),
+        }
+    }
+
     fn expired(&self, app: &App) -> bool {
         let caller = &app.sessions()[self.run.session.index()];
         caller.deleted
@@ -82,6 +93,8 @@ pub struct Runtime {
     deferred: VecDeque<Effect>,
     /// Callbacks waiting for a conversation to load.
     loads: Vec<HistoryLoad>,
+    /// Children requested by tools, created during the next update.
+    children: VecDeque<(Table, ToolReader)>,
     submissions: Vec<submission::Pending>,
 }
 
@@ -390,6 +403,7 @@ impl Runtime {
             requested: vec![],
             clipboard: None,
             deferred: VecDeque::new(),
+            children: VecDeque::new(),
             loads: vec![],
             submissions: vec![],
         })
@@ -712,7 +726,7 @@ impl Runtime {
                     }
                 }
                 // One at a time, because each callback can request an effect.
-                Effect::None => match self.loaded(app) {
+                Effect::None => match self.loaded(app).or_else(|| self.tool_child(app)) {
                     Some(result) => (result, true),
                     None => match self.deferred.pop_front() {
                         Some(effect) => {
@@ -776,15 +790,67 @@ impl Runtime {
         read: crate::agent::ToolHistory,
         reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
     ) {
-        let tool = ToolReader {
-            run: read.run,
-            deadline: Instant::now() + Duration::from_secs(25),
-            reply: Box::new(reply),
-        };
+        let tool = ToolReader::new(read.run, reply);
         let effect = self.read_for_tool(app, read, tool);
         if effect != Effect::None {
             self.deferred.push_back(effect);
         }
+    }
+
+    /// Create the child inside an update, so that it runs the same events and
+    /// saves as one created from the keyboard.
+    pub fn create_for_tool(
+        &mut self,
+        child: crate::agent::ToolChild,
+        reply: impl FnOnce(Result<serde_json::Value, String>) + 'static,
+    ) {
+        let tool = ToolReader::new(child.run, reply);
+        self.children.push_back((child.open, tool));
+    }
+
+    fn tool_child(&mut self, app: &mut App) -> Option<mlua::Result<Effect>> {
+        let (open, tool) = self.children.pop_front()?;
+        if tool.expired(app) {
+            (tool.reply)(Err("The calling turn has ended".into()));
+            return Some(Ok(Effect::None));
+        }
+        let result = self.create_child(app, &open).and_then(|(result, effect)| {
+            // The child exists from here on, whatever its callback does.
+            self.deferred.push_back(effect);
+            let pending = self.invoke(app, open.get("done")?, true, result)?;
+            self.tool_value(pending)
+        });
+        (tool.reply)(result.map_err(|error| error.to_string()));
+        Some(Ok(Effect::None))
+    }
+
+    /// Returns the arguments for the creation callback.
+    #[allow(clippy::type_complexity)]
+    fn create_child(
+        &self,
+        app: &mut App,
+        open: &Table,
+    ) -> mlua::Result<((Option<Table>, Option<String>), Effect)> {
+        let parent = session_id(app, open.get("inherit")?)?;
+        let opts = naive_client::ChildOptions {
+            backend: open.get("backend")?,
+            options: open.get::<Option<_>>("options")?.unwrap_or_default(),
+            native_id: open.get("native_id")?,
+            title: open.get("title")?,
+            links: open.get::<Option<_>>("links")?.unwrap_or_default(),
+            prompt: open.get("prompt")?,
+            consume: open.get("consume")?,
+            background: open.get("background")?,
+        };
+        Ok(match app.create_child(parent, opts) {
+            Ok((id, effect)) => {
+                let session = &app.sessions()[id.index()];
+                let item =
+                    crate::workspace::session_item(&self.lua, app, session, &app.label(session))?;
+                ((Some(item), None), effect)
+            }
+            Err(reason) => ((None, Some(reason)), Effect::None),
+        })
     }
 
     fn read_for_tool(
@@ -868,7 +934,7 @@ impl Runtime {
                 return Some(Ok(self.read_for_tool(app, read, tool)));
             }
             Ok(crate::ToolReply::Value(value)) => (tool.reply)(Ok(value)),
-            Ok(crate::ToolReply::Program(_)) => unreachable!(),
+            Ok(crate::ToolReply::Program(_) | crate::ToolReply::Child(_)) => unreachable!(),
             Err(error) => (tool.reply)(Err(error.to_string())),
         }
         Some(Ok(Effect::None))
@@ -1431,19 +1497,21 @@ impl Runtime {
                         side_by_side: direction == "right",
                     });
                 Effect::Terminal(terminal.spec.clone(), TerminalPlacement::Resume(id, split))
-            } else if let Some(parent) = open.get::<Option<usize>>("inherit")? {
-                app.create_child(
-                    session_id(app, parent)?,
-                    naive_client::ChildOptions {
-                        backend: open.get("backend")?,
-                        native_id: open.get("native_id")?,
-                        title: open.get("title")?,
-                        links: open.get::<Option<_>>("links")?.unwrap_or_default(),
-                        prompt: open.get("prompt")?,
-                        consume: open.get("consume")?,
-                        background: open.get("background")?,
-                    },
-                )
+            } else if open.contains_key("inherit")? {
+                let (result, effect) = self.create_child(app, &open)?;
+                match open.get::<Option<Function>>("done")? {
+                    Some(done) => {
+                        // A failing callback must not lose the child's first prompt.
+                        self.deferred.push_back(effect);
+                        self.call(app, done, result)?
+                    }
+                    None => {
+                        if let Some(reason) = result.1 {
+                            app.notify(reason);
+                        }
+                        effect
+                    }
+                }
             } else {
                 let intent = if let Some(argv) = open.get::<Option<Vec<String>>>("argv")? {
                     validate_terminal(&argv)?;

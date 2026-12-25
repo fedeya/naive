@@ -1,0 +1,107 @@
+local t = require("test")
+local delegation = require("naive.delegation")
+
+local function option(id, value, choices)
+  local list = {}
+  for i, choice in ipairs(choices) do list[i] = { id = choice, label = choice:upper(), detail = "" } end
+  return { id = id, name = id, value = value, choices = list }
+end
+
+-- `held` is the caller's level, or false for an agent without permissions.
+local function fixture(held, target)
+  local created
+  local options = { option("model", "large", { "large", "small" }) }
+  if held then options[2] = option("permissions", held, { "read-only", "workspace", "full" }) end
+  local parent = { id = 1, uuid = "p", provider = "codex", options = options, links = {}, status = "working", busy = true }
+  local sessions = { parent }
+  naive.backends.list = function() return { "codex", "claude" } end
+  naive.sessions.list = function() return sessions end
+  naive.sessions.options = function(_, overrides)
+    local list = { option("model", overrides and overrides.model or "opus", { "opus", "haiku" }) }
+    if target then list[2] = option("permissions", overrides and overrides.permissions or target[1], target) end
+    return list
+  end
+  naive.sessions.create = function(opts) created = opts end
+  return function(args)
+    created = nil
+    args.agent = args.agent or "claude"
+    args.task = "work"
+    delegation.delegate({ session = 1, backend = "codex" }, args)
+    return created
+  end, sessions
+end
+
+t.it("never grants a task more than its parent has", function()
+  local levels = { "read-only", "plan", "workspace", "auto", "full" }
+  local run = fixture("workspace", levels)
+  t.eq("workspace", run({}).options.permissions)
+  t.eq("read-only", run({ options = { permissions = "read-only" } }).options.permissions)
+  for _, level in ipairs({ "auto", "full", "unknown" }) do
+    assert(not pcall(run, { options = { permissions = level } }), level)
+  end
+  -- Fall back to the broadest level that the parent could grant.
+  t.eq("read-only", fixture("workspace", { "full", "read-only" })({}).options.permissions)
+  assert(not pcall(fixture("workspace", { "full" }), {}))
+  -- An agent that cannot restrict itself only runs under full access.
+  assert(not pcall(fixture("workspace"), {}))
+  t.eq(nil, fixture("full")({}).options.permissions)
+  -- Without permissions of its own the caller is held to the user's default.
+  local free = fixture(false, levels)
+  t.eq("read-only", free({}).options.permissions)
+  assert(not pcall(free, { options = { permissions = "full" } }))
+end)
+
+t.it("limits how many tasks run and who can delegate", function()
+  local run, sessions = fixture("full", { "full" })
+  for i = 2, delegation.max_running + 1 do
+    sessions[i] = { id = i, parent = 1, busy = true, options = {}, links = { ["naive:report"] = "pending" } }
+  end
+  assert(not pcall(run, {}))
+  sessions[2].busy = false
+  assert(run({}))
+  sessions[1].links["naive:report"] = "pending"
+  assert(not pcall(run, {}))
+  delegation.max_depth = 2
+  assert(run({}))
+end)
+
+t.it("lists only the permissions and models an agent can pick", function()
+  fixture("workspace", { "read-only", "workspace", "full" })
+  local ctx = { session = 1, backend = "codex" }
+  local row = delegation.agents(ctx, { agent = "claude", search = "HAI" }).agents[1]
+  t.eq(1, #row.options.model.choices)
+  t.eq("haiku", row.options.model.choices[1].id)
+  t.eq(2, #row.options.permissions.choices)
+  assert(not pcall(delegation.agents, ctx, { model = "opus" }))
+  delegation.max_choices = 1
+  t.eq(1, delegation.agents(ctx, { agent = "claude" }).agents[1].options.model.more)
+end)
+
+t.it("keeps an interrupted parent stopped and reports finished tasks together", function()
+  local _, sessions = fixture("full", { "full" })
+  local parent, sent = sessions[1], nil
+  parent.busy, parent.status = false, "interrupted"
+  for i = 2, 3 do
+    sessions[i] = { id = i, uuid = "task-" .. i, parent = 1, provider = "claude", title = "Task " .. i,
+      status = i == 2 and "done" or "error", links = { ["naive:report"] = "pending" } }
+  end
+  naive.sessions.turns = function(id)
+    return { { error = id == 3 and "Rate limited" or nil,
+      items = { { kind = "message", text = "progress" }, { kind = "message", text = ("é"):rep(40) } } } }
+  end
+  naive.sessions.follow_up = function(id, text) sent = { id, text } end
+  naive.sessions.set_link = function(id, key, state) sessions[id].links[key] = state end
+  delegation.report_bytes = 30
+  delegation.deliver(1)
+  assert(not sent)
+  parent.status = "done"
+  delegation.deliver(1)
+  t.eq(1, sent[1])
+  assert(sent[2]:find("2 delegated tasks", 1, true) and utf8.len(sent[2]))
+  assert(sent[2]:find("task-2) completed", 1, true) and sent[2]:find("task-3) failed", 1, true))
+  assert(sent[2]:find("truncated", 1, true) and not sent[2]:find("progress", 1, true))
+  -- A parent that has already answered must not be woken by the same results.
+  sent = nil
+  delegation.deliver(1)
+  assert(not sent)
+end)

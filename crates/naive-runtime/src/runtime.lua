@@ -5,7 +5,7 @@
 ---@field hints table<Naive.Mapping, string>
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
----@field interrupt_index? integer
+---@field interruptible? fun(id: integer): integer?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
@@ -293,9 +293,13 @@ end
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
 
-function naive.sessions.interrupt()
-  if not lent.interrupt_index then return false end
-  request("interrupt", { id = lent.session, index = lent.interrupt_index })
+---@param id? Naive.SessionId
+---@return boolean
+function naive.sessions.interrupt(id)
+  id = id or lent.session
+  local index = id ~= 0 and assert(lent.interruptible, "call from an action callback")(id)
+  if not index then return false end
+  request("interrupt", { id = id, index = index })
   return true
 end
 
@@ -537,7 +541,9 @@ function naive.sessions.connect(name)
 end
 
 ---@param opts Naive.CreateSession
-function naive.sessions.create(opts)
+---@param done? fun(session?: Naive.Session, reason?: string)
+function naive.sessions.create(opts, done)
+  assert(done == nil or type(done) == "function", "expected a creation callback")
   local parent = opts.parent and session_id(opts.parent)
   assert(opts.split == nil or opts.split == "right" or opts.split == "down", "expected right or down")
   assert(not (opts.tab and opts.split), "choose a window or a split")
@@ -546,14 +552,14 @@ function naive.sessions.create(opts)
   end
   if opts.backend then check_backend(opts.backend) end
   if not opts.cwd then
-    assert(not opts.options, "options require an explicit directory")
     assert(parent and not (opts.project or opts.prepare), "expected a directory or a parent session")
     return request("open", {
       inherit = parent, backend = opts.backend, prompt = opts.prompt,
       native_id = opts.native_id, title = opts.title, links = opts.links,
-      consume = opts.consume, background = opts.background,
+      consume = opts.consume, background = opts.background, options = opts.options, done = done,
     })
   end
+  assert(not done, "a creation callback requires an inherited directory")
   assert(not (opts.prompt or opts.consume or opts.background or opts.native_id or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", {
     path = opts.cwd, create = true, parent = parent, project = opts.project,

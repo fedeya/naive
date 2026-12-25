@@ -495,6 +495,10 @@ async fn event_loop(
                                 runtime.wait_tool(app, read, move |result| { let _ = call.reply.send(result); });
                                 break Msg::Wake;
                             }
+                            Ok(naive_runtime::ToolReply::Child(child)) => {
+                                runtime.create_for_tool(child, move |result| { let _ = call.reply.send(result); });
+                                break Msg::Wake;
+                            }
                             Ok(naive_runtime::ToolReply::Program(spec)) => {
                                 tokio::spawn(process::tool(spec, call.reply));
                             }

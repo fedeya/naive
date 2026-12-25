@@ -88,8 +88,8 @@ async fn exercise() {
     let info = request(1,"initialize",json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})).await;
     assert_eq!(info["serverInfo"]["name"], "naive");
     let list = request(2, "tools/list", json!({})).await;
-    assert_eq!(list["tools"].as_array().unwrap().len(), 6);
-    assert_eq!(list["tools"][0]["inputSchema"]["required"], json!(["url"]));
+    assert_eq!(list["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(list["tools"][1]["inputSchema"]["required"], json!(["task"]));
     let link = json!({"name":"link_pull_request","arguments":{"url":url}});
     let bad = request(
         3,

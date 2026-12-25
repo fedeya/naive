@@ -146,6 +146,8 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 
 In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `Ctrl-n` / `Ctrl-p` or `↓` / `↑`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
 
+You can also ask an agent to [delegate tasks to other agents and models](docs/agent-tools.md#delegate-tasks). Try "have Claude Opus review this diff" from a Codex session. The result comes back to the same chat.
+
 | Normal mode | Action |
 |---|---|
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](docs/ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |

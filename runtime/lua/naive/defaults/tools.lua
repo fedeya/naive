@@ -31,3 +31,4 @@ naive.tools.register("list_links", {
 })
 
 require("naive.defaults.session_tools")
+require("naive.defaults.delegation_tools")

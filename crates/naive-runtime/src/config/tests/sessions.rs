@@ -1544,3 +1544,225 @@ fn pending_history_tools_expire_with_their_callers_turn() {
     assert!(rx.try_recv().unwrap().is_err());
     history(&mut rt, &mut app, 1, "old prompt", "late response");
 }
+
+/// Run the timers that are due, collecting what they ask the host to do.
+fn settle(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
+    let mut effects = vec![];
+    for _ in 0..12 {
+        let effect = rt.update(app, Msg::Timer).effect;
+        if effect != Effect::None {
+            effects.push(effect);
+        }
+    }
+    effects
+}
+
+fn catalog(models: &[&str], permissions: &[&str]) -> Vec<naive_client::OptionSpec> {
+    let spec = |id: &str, choices: &[&str]| naive_client::OptionSpec {
+        id: id.into(),
+        name: id.into(),
+        default: choices[0].into(),
+        choices: choices
+            .iter()
+            .map(|id| naive_client::OptionChoice {
+                id: (*id).into(),
+                label: (*id).into(),
+                detail: String::new(),
+                options: vec![],
+            })
+            .collect(),
+    };
+    vec![spec("model", models), spec("permissions", permissions)]
+}
+
+#[test]
+fn an_agent_delegates_to_another_model_and_hears_back() {
+    let config = parse("naive.g.github = false; naive.g.statusline_git = false").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/work".into());
+    for (name, models) in [("codex", ["gpt", "mini"]), ("claude", ["sonnet", "opus"])] {
+        let levels = ["workspace", "read-only", "full"];
+        let msg = Msg::BackendOptions(name.into(), catalog(&models, &levels));
+        rt.update(&mut app, msg);
+    }
+    let parent = app.current().unwrap().id;
+    let Effect::Agent(Action::Submit(work)) = composer(&mut rt, &mut app, "delegate this") else {
+        panic!()
+    };
+    let turn = |run, change| Msg::Agent(AgentEvent::Turn { run, change });
+    let thread = |provider: &str, id: &str| ConversationRef {
+        provider: provider.into(),
+        native_id: id.into(),
+    };
+    rt.update(
+        &mut app,
+        turn(work.run, Change::Started(thread("codex", "p"))),
+    );
+    // The user moves on. Nothing below may take the focus or this draft.
+    app.open("/other".into());
+    let elsewhere = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session: elsewhere,
+        text: "unfinished".into(),
+    });
+
+    let args = |extra: serde_json::Value| {
+        let mut args = serde_json::json!({"task":"Review it","agent":"claude","model":"opus"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    };
+    for bad in [
+        serde_json::json!({"model":"gpt"}),
+        serde_json::json!({"agent":"nobody"}),
+        serde_json::json!({"options":{"permissions":"full"}}),
+    ] {
+        assert!(
+            rt.call_tool(&mut app, parent, "delegate_task", args(bad))
+                .is_err()
+        );
+    }
+    let good = args(serde_json::json!({}));
+    let crate::ToolReply::Child(child) = rt
+        .call_tool(&mut app, parent, "delegate_task", good)
+        .unwrap()
+    else {
+        panic!("expected a child")
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.create_for_tool(child, move |reply| tx.send(reply).unwrap());
+    let Effect::Agent(Action::Submit(task)) = rt.update(&mut app, Msg::Wake).effect else {
+        panic!("expected the child's first prompt")
+    };
+    let reply = rx.try_recv().unwrap().unwrap();
+    let session = &app.sessions()[task.run.session.index()];
+    assert_eq!(reply["session_id"], session.uuid.to_string());
+    assert_eq!(reply["model"], "opus");
+    assert_eq!(session.parent, Some(parent));
+    assert_eq!(app.backend(session.id), "claude");
+    assert_eq!(task.text, "Review it");
+    assert_eq!(task.options["model"], "opus");
+    assert_eq!(task.options["permissions"], "workspace");
+
+    rt.update(
+        &mut app,
+        turn(task.run, Change::Started(thread("claude", "c"))),
+    );
+    // A delegated task cannot delegate again.
+    let nested = args(serde_json::json!({}));
+    assert!(
+        rt.call_tool(&mut app, task.run.session, "delegate_task", nested)
+            .is_err()
+    );
+    let answer = message("answer", "Two bugs\nin main.rs");
+    rt.update(&mut app, turn(task.run, Change::Item(answer)));
+    rt.update(
+        &mut app,
+        turn(task.run, Change::Finished(Outcome::Completed)),
+    );
+    assert_eq!(settle(&mut rt, &mut app), [], "the parent is still working");
+    rt.update(
+        &mut app,
+        turn(work.run, Change::Finished(Outcome::Completed)),
+    );
+    let effects = settle(&mut rt, &mut app);
+    let [Effect::Agent(Action::Submit(wake))] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(wake.run.session, parent);
+    assert!(
+        wake.text.contains("> Two bugs\n> in main.rs"),
+        "{}",
+        wake.text
+    );
+
+    // One report per result, even if the parent answers before any timer runs.
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Started(thread("codex", "p"))),
+    );
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Finished(Outcome::Completed)),
+    );
+    assert_eq!(settle(&mut rt, &mut app), []);
+    let effect = app.follow_up(parent, "and then?".into());
+    let Effect::Agent(Action::Submit(wake)) = effect else {
+        panic!()
+    };
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Started(thread("codex", "p"))),
+    );
+
+    // None for a task that the parent stopped.
+    let id = serde_json::json!({"session_id":reply["session_id"],"message":"Fix them"});
+    rt.call_tool(&mut app, parent, "continue_task", id).unwrap();
+    let effects = settle(&mut rt, &mut app);
+    let [Effect::Agent(Action::Submit(again))] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(
+        (again.run.session, again.text.as_str()),
+        (task.run.session, "Fix them")
+    );
+    rt.update(
+        &mut app,
+        turn(again.run, Change::Started(thread("claude", "c"))),
+    );
+    let id = serde_json::json!({"session_id":reply["session_id"]});
+    rt.call_tool(&mut app, parent, "stop_task", id).unwrap();
+    assert_eq!(
+        settle(&mut rt, &mut app),
+        [Effect::Agent(Action::Interrupt(again.run))]
+    );
+    rt.update(
+        &mut app,
+        turn(again.run, Change::Finished(Outcome::Interrupted)),
+    );
+    rt.update(
+        &mut app,
+        turn(wake.run, Change::Finished(Outcome::Completed)),
+    );
+    assert_eq!(settle(&mut rt, &mut app), []);
+    assert_eq!(app.current().unwrap().id, elsewhere);
+    assert_eq!(app.current().unwrap().draft, "unfinished");
+}
+
+#[test]
+fn a_tool_can_only_create_a_background_child_of_its_caller() {
+    for opts in [
+        "parent = 1, prompt = 'x', background = true",
+        "parent = 2, prompt = 'x'",
+        "parent = 2, prompt = 'x', background = true, consume = 'work'",
+        "parent = 2, native_id = 'thread', background = true",
+        "cwd = '/elsewhere'",
+    ] {
+        let done = if opts.starts_with("cwd") {
+            ""
+        } else {
+            ", function() end"
+        };
+        let mut rt = parse(&format!(
+            "naive.tools.register('bad', {{ description = 'x', run = function()
+               naive.sessions.create({{ {opts} }}{done}) end }})"
+        ))
+        .unwrap()
+        .runtime;
+        let mut app = App::default();
+        app.open("/one".into());
+        app.open("/two".into());
+        let session = app.current().unwrap().id;
+        app.dispatch(Command::SetDraft {
+            session,
+            text: "work".into(),
+        });
+        app.dispatch(Command::Submit);
+        let result = rt.call_tool(&mut app, session, "bad", serde_json::json!({}));
+        assert!(result.is_err(), "{opts}");
+        assert_eq!(app.sessions().len(), 2);
+    }
+}

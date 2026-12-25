@@ -32,6 +32,37 @@ end
 
 Use [`@` in the prompt](ui.md#chat-references) to reference another session. The composer shows its title and sends `@[title](session:UUID)`. Pass that UUID to `read_session` as `session_id`. For a mention from another project, pass `all_projects = true`. Mentions leave the history tools' scope and permissions unchanged. Removing `read_session` also hides session suggestions.
 
+## Delegate tasks
+
+Ask an agent to use another agent or model. For example, tell Codex to "have Claude Opus review this diff and a smaller model update the docs". It starts each task in a background child session and can keep working. When a task finishes, Naive sends its last message to the parent as a new turn, so the agent has no reason to poll.
+
+| Tool | Arguments and results |
+| --- | --- |
+| `list_agents` | Returns registered agents, models and other option choices. Pass `agent` and `model` to see the options that depend on a model, or `search` to filter long model lists. `loading` means that the agent is still starting. |
+| `delegate_task` | Requires `task`. Optional `agent`, `model`, `options` and `title`. Returns the child's `session_id` at once. Without a model, a task for the same agent keeps the parent's model and another agent uses your default. |
+| `continue_task` | Pass a finished task's `session_id` and a `message`. Its new result arrives in the same way. |
+| `stop_task` | Interrupts a running task. The parent gets no report. |
+
+- The child sees only the task text. It shares the parent's working directory, so parallel tasks should not edit the same files.
+- A task never gets broader permissions than its parent. If the agent lacks the parent's level, Naive picks the broadest one below it. An agent that cannot enforce a restriction, such as OpenCode, only accepts tasks from a parent with full access. If the parent's agent has no permissions option, your default for the target agent is the limit.
+- A busy parent receives results after its turn. If you interrupt the parent or its turn fails, results wait until a later turn completes. Results that arrive meanwhile share one message.
+- The child can still ask for approval. Open it from the sidebar, `:children` or `<leader>as`. You can also interrupt it or keep talking to it there.
+- Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
+
+By default a session can run six tasks at once and a delegated task cannot delegate again. Change the limits or remove the tools in `init.lua`.
+
+```lua
+local delegation = require("naive.delegation")
+delegation.max_running = 3
+delegation.max_depth = 2
+
+for _, name in ipairs({ "list_agents", "delegate_task", "continue_task", "stop_task" }) do
+  naive.tools.remove(name)
+end
+```
+
+If a custom backend uses its own permission IDs, rank them in `delegation.levels`. An unranked level only matches itself. The backend must publish at least one [option](backends.md#session-options) to take part.
+
 ## Pull requests
 
 When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request. Neither tool creates, modifies or merges a PR on GitHub.
@@ -73,7 +104,7 @@ naive.tools.register("session_directory", {
 
 The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
-Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)`. The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
+Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 
 ```lua
 naive.tools.remove("unlink_pull_request") -- Also removes its instructions.
@@ -97,6 +128,26 @@ naive.tools.register("recent_turn_count", {
   end,
 })
 ```
+
+### Create a child from a tool
+
+A delegation tool and a tool that asks a second model for a review both need a new conversation. Call `naive.sessions.create(opts, done)` with the calling session as `parent`, `background = true` and a `prompt`. Naive runs `done(child)` once the child exists, or `done(nil, reason)` if it was refused. What the callback returns is the tool result.
+
+```lua
+naive.tools.register("second_opinion", {
+  description = "Ask Claude Opus to review the current changes.",
+  run = function(ctx)
+    return naive.sessions.create({
+      parent = ctx.session, background = true, backend = "claude",
+      options = { model = "opus" }, prompt = "Review the uncommitted changes.",
+    }, function(child, reason)
+      return { session_id = assert(child, reason).uuid }
+    end)
+  end,
+})
+```
+
+The host rejects a child of another session, a different directory and any change to focus or drafts. The callback can only return a value. This API does not compare permissions. Check them in Lua as the [bundled module](../runtime/lua/naive/delegation.lua) does.
 
 ### Register a fixed program
 

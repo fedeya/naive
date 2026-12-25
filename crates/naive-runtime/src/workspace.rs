@@ -1124,8 +1124,10 @@ pub(super) fn lend<R>(
         )?;
         lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
-            "interrupt_index",
-            app.interrupt_target().map(|run| run.index),
+            "interruptible",
+            scope.create_function(|_, id: usize| {
+                Ok(app.interruptible(session(id)?.id).map(|run| run.index))
+            })?,
         )?;
         lent.set(
             "turns",
@@ -1147,7 +1149,7 @@ pub(super) fn lend<R>(
         lent.set("session", Value::Nil)?;
         lent.set("window_resource", Value::Nil)?;
         lent.set("windows", Value::Nil)?;
-        lent.set("interrupt_index", Value::Nil)?;
+        lent.set("interruptible", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
         result
