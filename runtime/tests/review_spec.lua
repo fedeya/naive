@@ -35,6 +35,34 @@ t.it("places each discussion after its whole source line on the correct side of 
   t.eq(left + 2, right)
   t.eq(right + 2, ids["inline:context"])
   assert(not ids["closed:stale"] and not ids["inline:stale"])
+  -- Keep the same target even when lines wrap differently and a plugin
+  -- changes all the visual cues used by the default diff.
+  local render = naive.ui.diff
+  naive.ui.diff = function(...)
+    local lines = render(...)
+    for _, line in ipairs(lines) do
+      line.background = nil
+      for _, part in ipairs(line) do part.style = "text" end
+    end
+    return lines
+  end
+  local other = thread("other", "RIGHT", 46)
+  table.insert(pr.threads, other)
+  for _, width in ipairs({ 22, 50 }) do
+    local changed = rows(pr, width)
+    t.eq(items:resolve("new"), changed:resolve("new"))
+    t.eq("patch:3:hunk:1:src/main.lua", changed:resolve("new"))
+    t.eq(changed:resolve("context"), changed:resolve("other"))
+    assert(not changed:resolve("stale"))
+    local count = 0
+    for i, item in ipairs(changed) do
+      if item.id == "inline:new" then
+        count = count + 1
+        assert(changed[i - 1].line.last and changed[i - 1].line.new_line == 45)
+      end
+    end
+    t.eq(1, count)
+  end
   pr.tab = "Comments"
   local comments = {}
   for _, item in ipairs(rows(pr, 40)) do comments[item.id] = true end
@@ -54,7 +82,7 @@ t.it("opens only the matching hunk and keeps stale discussions off the current p
   local thread = { path = file.filename, diffSide = "LEFT", line = 10 }
   t.eq(file.hunks[2].key, diff.reveal_thread(pr, thread))
   assert(pr.expanded.Comments and pr.expanded.Changes and pr.expanded[file.key])
-  assert(not diff.open(pr, file.hunks[1].key) and diff.open(pr, file.hunks[2].key))
+  assert(not pr.expanded[file.hunks[1].key] and pr.expanded[file.hunks[2].key])
   thread.diffSide = "RIGHT"
   t.eq(file.hunks[1].key, diff.reveal_thread(pr, thread))
   thread.isOutdated = true
@@ -196,7 +224,7 @@ t.it("limits image requests to GitHub assets and rejects untrusted redirects", f
   naive.defer = function(_, run) run() end
   naive.system = function(args, opts, done)
     calls = calls + 1
-    assert(not opts.thumbnail and args[1] == "curl")
+    assert(not opts.binary and args[1] == "curl")
     done({ code = 0, stdout = "https://127.0.0.1/private.png" })
   end
   local item = { line = { images = {
@@ -216,7 +244,7 @@ t.it("bounds concurrent previews, cancels on close and ignores late downloads", 
   local gallery = require("naive.review.images").new(function() error("closed gallery changed") end)
   naive.defer = function(_, run) run() end
   naive.system = function(_, opts, done)
-    assert(opts.thumbnail)
+    assert(opts.binary)
     calls[#calls + 1] = done
     return { kill = function() stopped = stopped + 1 end }
   end
@@ -230,7 +258,7 @@ t.it("bounds concurrent previews, cancels on close and ignores late downloads", 
   t.eq(2, #calls)
   gallery.close()
   t.eq(2, stopped)
-  for _, done in ipairs(calls) do done({ code = 0, thumbnail = {} }) end
+  for _, done in ipairs(calls) do done({ code = 0, stdout = "unused" }) end
   t.eq(1, #gallery.insert({ item }, 54))
 end)
 
@@ -240,6 +268,7 @@ t.it("places previews after wrapped captions and browses images in document orde
   local opened
   viewer.show = function(images, index) opened = images[index].width end
   local pending = {}
+  naive.image.decode = function(bytes) return { columns = 1, rows = 2, width = tonumber(bytes), height = 2, rgba = "/wAA/wAA//8=" } end
   naive.defer = function(_, run) run() end
   naive.system = function(_, _, done) table.insert(pending, done) end
   local pr = {
@@ -254,7 +283,7 @@ t.it("places previews after wrapped captions and browses images in document orde
   end
   t.eq(2, #pending)
   for i = 2, 1, -1 do
-    pending[i]({ code = 0, thumbnail = { columns = 1, rows = 2, width = i, height = 2, rgba = "/wAA/wAA//8=" } })
+    pending[i]({ code = 0, stdout = tostring(i) })
   end
   local items = rows(pr, 32)
   local count = 0

@@ -12,8 +12,6 @@ pub struct ProcessSpec {
     pub timeout: Option<Duration>,
     /// Report lines as they arrive instead of collecting them.
     pub stream_stdout: bool,
-    /// Decode stdout as an image instead of returning text.
-    pub thumbnail: bool,
     pub stream_stderr: bool,
 }
 
@@ -50,8 +48,7 @@ pub enum ProcessEvent {
 pub struct ProcessResult {
     pub code: Option<i32>,
     pub signal: Option<i32>,
-    pub stdout: String,
-    pub thumbnail: Option<naive_core::ImagePreview>,
+    pub stdout: Vec<u8>,
     pub stderr: String,
     /// Why Naive could not start the process or had to stop it.
     pub error: Option<String>,

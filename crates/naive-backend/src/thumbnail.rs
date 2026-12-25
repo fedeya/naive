@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageReader, Limits};
 use mlua::{Lua, Result, Table};
-use naive_core::ImagePreview;
+use std::sync::mpsc;
 
 const MAX_BYTES: u64 = 16 << 20;
 
@@ -77,8 +77,39 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         .transpose()
 }
 
-/// Decode off the workspace thread, sharing the cache with provider images.
-pub fn preview(bytes: &[u8]) -> Option<ImagePreview> {
+// One bounded queue per workspace. Reuse the same cache for provider
+// thumbnails and bytes from Lua, and keep the Lua VM on its owning thread.
+type Job = (Vec<u8>, mpsc::Sender<Option<Arc<Entry>>>);
+
+pub fn decode_image(lua: &Lua, bytes: mlua::LuaString) -> Result<mlua::Function> {
+    if bytes.as_bytes().len() > MAX_BYTES as usize {
+        return lua.create_function(|_, ()| Ok(true));
+    }
+    if lua.app_data_ref::<mpsc::SyncSender<Job>>().is_none() {
+        let (send, jobs) = mpsc::sync_channel::<Job>(4);
+        std::thread::Builder::new()
+            .name("image-decoder".into())
+            .spawn(move || {
+                for (data, reply) in jobs {
+                    let _ = reply.send(preview(&data));
+                }
+            })
+            .map_err(mlua::Error::external)?;
+        lua.set_app_data(send);
+    }
+    let (tx, rx) = mpsc::channel();
+    let queue = lua.app_data_ref::<mpsc::SyncSender<Job>>().unwrap();
+    if queue.try_send((bytes.as_bytes().to_vec(), tx)).is_err() {
+        return lua.create_function(|_, ()| Ok(true));
+    }
+    lua.create_function(move |lua, ()| match rx.try_recv() {
+        Ok(Some(entry)) => Ok((true, Some(preview_table(lua, &entry)?))),
+        Err(mpsc::TryRecvError::Empty) => Ok((false, None)),
+        _ => Ok((true, None)),
+    })
+}
+
+fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
     if bytes.len() > MAX_BYTES as usize {
         return None;
     }
@@ -111,24 +142,19 @@ pub fn preview(bytes: &[u8]) -> Option<ImagePreview> {
             entry
         }
     };
-    Some(ImagePreview {
-        graphic: entry.graphic.as_ref().map(|_| entry.key.clone()),
-        width: entry.original.0,
-        height: entry.original.1,
-        columns: entry.size.0,
-        rows: entry.size.1,
-        rgba: entry.rgba.clone(),
-    })
+    Some(entry)
 }
 
-pub fn preview_table(lua: &Lua, image: &ImagePreview) -> Result<Table> {
+fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
     let result = lua.create_table()?;
-    result.set("graphic", image.graphic.as_deref())?;
-    result.set("width", image.width)?;
-    result.set("height", image.height)?;
-    result.set("columns", image.columns)?;
-    result.set("rows", image.rows)?;
-    result.set("rgba", image.rgba.as_str())?;
+    if entry.graphic.is_some() {
+        result.set("graphic", entry.key.as_str())?;
+    }
+    result.set("width", entry.original.0)?;
+    result.set("height", entry.original.1)?;
+    result.set("columns", entry.size.0)?;
+    result.set("rows", entry.size.1)?;
+    result.set("rgba", entry.rgba.as_str())?;
     Ok(result)
 }
 

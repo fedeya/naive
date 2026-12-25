@@ -26,6 +26,21 @@ end
 ui.row = constructor("row")
 ui.column = constructor("column")
 ui.list = constructor("list")
+ui.buffer = require("naive.ui.buffer")
+ui.diff = require("naive.ui.diff")
+
+function ui.markdown(text, width, opts)
+  local lines = naive.markdown.layout(text, width)
+  if opts then
+    for _, line in ipairs(lines) do
+      for _, part in ipairs(line) do
+        if opts.bold then part.bold = true end
+        if opts.styles then part.style = opts.styles[part.style or "text"] or part.style end
+      end
+    end
+  end
+  return lines
+end
 
 local input = constructor("input")
 function ui.input(spec)

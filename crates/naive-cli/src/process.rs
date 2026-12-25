@@ -164,7 +164,9 @@ pub async fn tool(
             error: Some(reason),
             ..
         }) => Err(reason),
-        Ok(result) if result.code == Some(0) => Ok(result.stdout.into()),
+        Ok(result) if result.code == Some(0) => {
+            Ok(String::from_utf8_lossy(&result.stdout).into_owned().into())
+        }
         Ok(result) => Err(format!(
             "Tool exited with {:?} · {}",
             result.code, result.stderr
@@ -273,21 +275,10 @@ async fn execute(
         }
     };
     group.0 = None;
-    let (stdout, thumbnail) = if spec.thumbnail {
-        let image = if status.success() && error.is_none() {
-            tokio::task::spawn_blocking(move || naive_backend::preview(&stdout)).await?
-        } else {
-            None
-        };
-        (String::new(), image)
-    } else {
-        (String::from_utf8_lossy(&stdout).into_owned(), None)
-    };
     Ok(ProcessResult {
         code: status.code(),
         signal: signal(status),
         stdout,
-        thumbnail,
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         error,
     })
@@ -398,7 +389,6 @@ printf '%s\n' "$@"
             stdin: None,
             timeout: None,
             stream_stdout: false,
-            thumbnail: false,
             stream_stderr: false,
         }
     }
@@ -415,21 +405,10 @@ printf '%s\n' "$@"
     }
 
     #[tokio::test]
-    async fn binary_stdout_is_decoded_before_utf8_conversion() {
+    async fn stdout_preserves_binary_data() {
         let mut processes = Processes::new();
-        let mut spec = shell(
-            r"printf '\107\111\106\070\071\141\001\000\001\000\200\000\000\377\000\000\000\000\000\054\000\000\000\000\001\000\001\000\000\002\002\104\001\000\073'",
-        );
-        spec.thumbnail = true;
-        let (_, result) = finish(&mut processes, spec).await;
-        assert!(result.stdout.is_empty());
-        let image = result.thumbnail.unwrap();
-        assert_eq!((image.width, image.height), (1, 1));
-        assert!(naive_backend::graphic(&image.graphic.unwrap()).is_some());
-        let mut spec = shell("echo not-an-image");
-        spec.thumbnail = true;
-        let (_, result) = finish(&mut processes, spec).await;
-        assert!(result.stdout.is_empty() && result.thumbnail.is_none());
+        let (_, result) = finish(&mut processes, shell(r"printf '\000\377abc'")).await;
+        assert_eq!(result.stdout, b"\0\xffabc");
     }
 
     #[tokio::test]
@@ -440,7 +419,7 @@ printf '%s\n' "$@"
         spec.env = vec![("NAME".into(), "naive".into())];
         let (lines, result) = finish(&mut processes, spec).await;
         assert!(lines.is_empty());
-        assert_eq!(result.stdout, "typed\n/\n");
+        assert_eq!(result.stdout, b"typed\n/\n");
         assert_eq!(result.stderr, "naive\n");
         assert_eq!((result.code, result.error), (Some(3), None));
         assert_eq!(processes.len(), 0);
@@ -523,7 +502,10 @@ printf '%s\n' "$@"
         spec.stream_stdout = true;
         let (lines, result) = finish(&mut processes, spec).await;
         assert_eq!(lines, ["one", "two", "", "last"]);
-        assert_eq!((result.code, result.stdout.as_str()), (Some(0), ""));
+        assert_eq!(
+            (result.code, result.stdout.as_slice()),
+            (Some(0), b"".as_slice())
+        );
     }
 
     #[tokio::test]

@@ -11,7 +11,9 @@ mod markdown;
 mod syntax;
 mod thumbnail;
 mod tool;
+pub use diff::{DiffLine, parse_diff};
 pub use html::{HtmlRows, html_rows};
+pub use syntax::highlight_rows;
 pub use thumbnail::{Graphic, PixelRow, Thumbnail};
 pub use tool::ToolBody;
 

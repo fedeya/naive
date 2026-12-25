@@ -435,7 +435,10 @@ end
 
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.
-- `ui.markdown(text, width)` and `ui.diff(text, width)` return styled lines for `ui.text`, already wrapped to that width.
+- `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews.
+- `naive.syntax.highlight(text, language, width?)` returns styled lines without padding or backgrounds. Omit the width for an inline command, or pass a width to wrap code by grapheme after highlighting. Unknown languages produce plain text.
+- `naive.diff.parse(patch)` returns one record per source line, including its original `text` with the sign, `kind`, and the file `path` when known. Additions carry `new_line`, deletions carry `old_line`, and context lines carry both when a hunk supplies coordinates. A staging view or a review plugin can match a location before drawing anything. The transcript shares the parser.
+- [`ui.diff(patch, width, opts)`](../runtime/lua/naive/ui/diff.lua) accepts text or those parsed records. Pass `path` for bare hunks, `language` to override detection or `numbers = false` to hide the gutter. Each styled row keeps its `kind`, coordinates, one-based `source` index and wrap `part`. Use `part == 1` for a cursor target and `last` to append a discussion after a wrapped line.
 - `ui.html(fragment, width)` returns the same kind of styled lines for rendered HTML, such as a GitHub review or a documentation preview. It uses [html2text](https://docs.rs/html2text/) to lay out tables, lists and preformatted blocks locally. Links show their labels and images show their alt text. A line containing image labels includes their source URLs in `line.images`. Treat these URLs as untrusted input. It does not run scripts, load remote resources or reproduce browser layouts. Use `pcall(ui.html, fragment, width)` to fall back to the original Markdown if layout fails.
 - `ui.image_rows(thumbnail, columns, rows)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or `ui.list`. Keep the opaque `line.pixels` field when copying a line. Any text spans on the line appear before the pixels, so subtract the prefix width first. A file browser or a PR review can put one line in each list item and open the full image in `on_activate`.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
@@ -506,7 +509,8 @@ local branch, status = naive.task.all({
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
 - With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues UTF-8 text exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
-- `opts.thumbnail = true` decodes binary stdout on a worker, using the same [image limits and cache](transcript.md#image-previews) as the transcript. A successful command with a supported image returns `result.thumbnail`, which you can pass to `ui.image` or `ui.image_rows`. For example, use it with a screenshot tool or a program that extracts a video frame. In this mode `result.stdout` is empty and `opts.on_stdout` is unavailable.
+- `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. It excludes `opts.on_stdout`. Stderr stays text. Use binary capture for Git blobs or screenshots.
+- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). It returns nil for unsupported or oversized data or a full queue. The bytes can come from any source.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
 
@@ -1179,6 +1183,30 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | `sessions` | Array of session snapshots in creation order |
 
 Each snapshot has a stable, one-based `id`, `active`, `project` (short name), `root` (project path), `cwd` (where the agent runs), `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. `ready` is false while a session waits for its directory. `finished` indicates that the session has a known result and no work in progress. `unread` marks a completion or failure awaiting review. Status values are `preparing`, `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.
+
+### Build a read-only buffer
+
+[`ui.buffer`](../runtime/lua/naive/ui/buffer.lua) builds a list in Lua. Keep the expansion table in the plugin and rebuild the buffer when the content, width or folds change. This example lets a test report jump to its first visible failure.
+
+```lua
+local ui = require("naive.ui")
+local expanded = { failures = true }
+
+local function report()
+  local buf = ui.buffer { expanded = expanded }
+  buf:append({ "Unit tests", "3 passed, 1 failed" })
+  buf:fold("failures", "Failures", function()
+    local item = buf:line("Expected 42", { id = "case-17" })
+    buf:mark("first error", item)
+  end)
+  buf:map("]e", function() return buf:resolve("first error") end)
+  return buf:view { key = "tests" }
+end
+```
+
+`buf:line(line, item?)` appends text or a styled line and returns the item. Supply unique IDs for rows that should keep selection across refreshes. The default ID is the row number. `buf:append(lines)` adds several lines. Marks resolve to item IDs and survive inserted rows within the buffer.
+
+`buf:fold(id, header, build)` runs `build(buf)` only while open. Each child inherits its parent fold ID. Use `buf:open(id)` to style the header and `buf:toggle(id)` to change expansion from a mapping. Folds start closed unless `expanded[id]` or the optional `default_open(id)` says otherwise. `buf:view` accepts list options and supplies the items, mapped keys, a line renderer and a default activation handler that toggles folds. A plugin can override rendering and activation.
 
 ### List contract
 

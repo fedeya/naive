@@ -95,7 +95,6 @@ impl Runtime {
                 stdin: None,
                 timeout: Some(std::time::Duration::from_secs(25)),
                 stream_stdout: false,
-                thumbnail: false,
                 stream_stderr: false,
             }));
         }

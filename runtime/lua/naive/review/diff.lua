@@ -6,34 +6,23 @@ function M.index(files)
   for i, file in ipairs(files) do
     file.key = "file:" .. file.filename
     file.hunks = {}
-    local patch = file.patch
-    if type(patch) == "string" and patch ~= "" then
-      local first = 1
-      repeat
-        local last = patch:find("\n@@ ", first, true) or #patch + 1
-        local key = "hunk:" .. (#file.hunks + 1) .. ":" .. file.filename
-        local hunk = { key = key, file = file.key, patch = patch:sub(first, last - 1), position = i }
-        file.hunks[#file.hunks + 1] = hunk
-        changes[#changes + 1] = hunk
-        first = last + 1
-      until first > #patch
+    if type(file.patch) == "string" then
+      local hunk
+      for _, line in ipairs(naive.diff.parse(file.patch)) do
+        if not hunk or line.kind == "hunk" then
+          local key = "hunk:" .. (#file.hunks + 1) .. ":" .. file.filename
+          hunk = { key = key, file = file.key, lines = {}, position = i }
+          file.hunks[#file.hunks + 1] = hunk
+          changes[#changes + 1] = hunk
+        end
+        hunk.lines[#hunk.lines + 1] = line
+      end
     end
   end
   return changes
 end
 
--- GitHub supplies bare hunks. Give the native diff renderer a single-row
--- file header for language detection, then omit it from the patch display.
-function M.lines(path, patch, width)
-  local ext = path:match("%.([%w_+-]+)$")
-  if not ext or #ext + 2 > width then return naive.ui.diff(patch, width) end
-  local lines = naive.ui.diff("x." .. ext .. "\n" .. patch, width)
-  table.remove(lines, 1)
-  return lines
-end
-
-function M.open(pr, key)
-  if pr.expanded[key] ~= nil then return pr.expanded[key] end
+function M.default_open(pr, key)
   if key:match("^thread:") then return true end
   if key:match("^file:") then return pr.level >= 3 end
   if key:match("^hunk:") then return pr.level ~= 3 end
@@ -70,13 +59,10 @@ function M.reveal_thread(pr, thread)
         pr.expanded.Changes, pr.expanded[file.key], pr.rows = true, true, nil
         return file.key
       end
+      local side = thread.diffSide == "LEFT" and "old_line" or "new_line"
       for _, hunk in ipairs(file.hunks) do
-        local old, removed, new, added = hunk.patch:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
-        local start, count = new, added
-        if thread.diffSide == "LEFT" then start, count = old, removed end
-        start, count = tonumber(start), tonumber(count) or 1
-        if start and thread.line >= start and thread.line < start + count then
-          return reveal(pr, hunk)
+        for _, line in ipairs(hunk.lines) do
+          if line[side] == thread.line then return reveal(pr, hunk) end
         end
       end
     end

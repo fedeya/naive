@@ -289,7 +289,7 @@
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
----@field thumbnail? boolean Decode stdout as an image in the background. Incompatible with on_stdout.
+---@field binary? boolean Preserve raw stdout bytes. Incompatible with on_stdout.
 ---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
 
@@ -297,7 +297,6 @@
 ---@field code? integer Absent when a signal ended the process or it never started.
 ---@field signal? integer
 ---@field stdout string
----@field thumbnail? Naive.Thumbnail Present when thumbnail mode successfully decoded an image.
 ---@field stderr string
 ---@field error? string Why Naive could not start the process or had to stop it.
 
@@ -425,6 +424,10 @@
 ---@field json Naive.Json
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
+---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
+---@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
+---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
+---@field image {decode: fun(bytes: string): Naive.Thumbnail?} Suspends the calling action while decoding.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.

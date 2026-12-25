@@ -37,7 +37,7 @@ local function fetch(url, resolve, done)
     end
   end
   return naive.system(args, {
-    cwd = "/", stdin = 'url = "' .. url .. '"\n', timeout = 15000, thumbnail = not resolve,
+    cwd = "/", stdin = 'url = "' .. url .. '"\n', timeout = 15000, binary = not resolve,
   }, done)
 end
 
@@ -48,9 +48,11 @@ function M.new(changed)
   local function download(url, resolve, entry)
     if closed then return end
     local function finish(result)
-      running, entry.process = running - 1, nil
+      entry.process = nil
       if closed then return end
-      if result.code == 0 and not result.error then entry.image = result.thumbnail end
+      if result.code == 0 and not result.error then entry.image = naive.image.decode(result.stdout) end
+      running = running - 1
+      if closed then return end
       changed()
     end
     if not resolve then
@@ -60,7 +62,7 @@ function M.new(changed)
     entry.process = fetch(url, true, function(result)
       if closed then return end
       local target = result.stdout ~= "" and result.stdout or url
-      if result.error or result.code ~= 0 or not source(target) then return finish(result) end
+      if result.error or result.code ~= 0 or not source(target) then return finish({ code = 1 }) end
       entry.process = fetch(target, false, finish)
     end)
   end
@@ -115,7 +117,8 @@ function M.new(changed)
         end
       end
     end
-    return rows
+    table.move(rows, 1, #rows, 1, items)
+    return items
   end
 
   return gallery

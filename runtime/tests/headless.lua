@@ -934,16 +934,14 @@ review:lua([[
   naive.system = function(argv, opts, done)
     if argv[1] == "curl" then
       assert(not table.concat(argv):find("jwt") and argv[2] == "--disable")
-      if not opts.thumbnail then
+      if not opts.binary then
         assert(opts.stdin:find(asset, 1, true))
         lookups = lookups + 1
         return done({ code = 0, stdout = signed })
       end
       assert(opts.stdin:find(signed, 1, true))
       downloads = downloads + 1
-      return done({ code = 0, thumbnail = {
-        columns = 1, rows = 2, width = 100, height = 200, rgba = "/wAA/wAA//8=",
-      } })
+      return done({ code = 0, stdout = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
     end
     assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
     local reply
@@ -1040,7 +1038,7 @@ for x, y, char in review:cells() do
 end
 assert(ix > 60 and review:screen():find("Preview image"), review:screen())
 review:click(ix, iy)
-assert(review:screen():find("Esc close") and review:screen():find("100×200"), review:screen())
+assert(review:screen():find("Esc close") and review:screen():find("1×1"), review:screen())
 review:feed("<Esc><CR>")
 assert(review:screen():find("Esc close"), review:screen())
 review:feed("q")
@@ -1097,6 +1095,21 @@ assert(not review:screen():find("Looks good!"), review:screen())
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua", naive.ui.cursor().id)')
 review:feed("gc")
 review:lua('assert(naive.ui.cursor().id == "thread:thread1")')
+-- A plugin hides the numbers while the review is narrow. The source ID stays put.
+review:lua([[
+  numbered = naive.ui.diff
+  naive.ui.diff = function(lines, width, opts)
+    opts.numbers = false
+    return numbered(lines, width, opts)
+  end
+]])
+review:resize(38, 24)
+review:feed("gd")
+review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua", naive.ui.cursor().id)')
+review:feed("gc")
+review:lua('assert(naive.ui.cursor().id == "thread:thread1")')
+review:lua("naive.ui.diff = numbered")
+review:resize(116, 24)
 review:feed("<Tab>jgd")
 review:lua('assert(naive.ui.cursor().id == "closed:thread2" and notice:find("Outdated thread"))')
 review:feed("gs")

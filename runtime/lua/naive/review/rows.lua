@@ -101,11 +101,11 @@ local function location(thread)
   return path .. ":" .. range .. last
 end
 
-local function discussion(pr, thread, add, cells, hunk)
+local function discussion(thread, add, cells, buffer, hunk)
   local comments = thread.comments.nodes
   local inactive = thread.isResolved or thread.isOutdated
   local key = diff.thread_key(thread, hunk)
-  local open = diff.open(pr, key)
+  local open = buffer:open(key)
   local count = #comments - 1
   local right = {}
   if count > 0 then right[1] = span(count .. (count == 1 and " reply  " or " replies  "), "muted") end
@@ -147,7 +147,7 @@ local function review_status(pr)
   return summary
 end
 
-local function comments(pr, add, cells)
+local function comments(pr, add, cells, buffer)
   local pending, closed = {}, {}
   for _, thread in ipairs(pr.threads or {}) do
     table.insert((thread.isResolved or thread.isOutdated) and closed or pending, thread)
@@ -155,7 +155,7 @@ local function comments(pr, add, cells)
   local label = pr.threads and (#pending .. (#pending == 1 and " open thread" or " open threads")) or "Threads"
   add(aligned(cells, { span("  " .. label, "info", true) }, { review_status(pr) }), nil, nil, "Comments")
   for _, group in ipairs({ pending, closed }) do
-    for _, thread in ipairs(group) do discussion(pr, thread, add, cells) end
+    for _, thread in ipairs(group) do discussion(thread, add, cells, buffer) end
   end
   if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted") end
   local conversation = {}
@@ -173,7 +173,7 @@ local function comments(pr, add, cells)
       local label = item.state and item.state:lower():gsub("_", " ")
       local preview, links = compact(list(item.author).login or "", text(item.body), cells - 4)
       local key = preview and "report:" .. (item.id or item.url or index)
-      local report = key and { open = diff.open(pr, key), preview = preview, links = links }
+      local report = key and { open = buffer:open(key), preview = preview, links = links }
       message(item, cells, function(line, part)
         if not key then add(line) return end
         local header = part == "author"
@@ -184,41 +184,41 @@ local function comments(pr, add, cells)
   elseif pr.threads and #pr.threads == 0 then add("    No comments", "muted") end
 end
 
-local function patch_rows(pr, file, hunk, add, cells, anchors)
-  local open = diff.open(pr, hunk.key)
-  local patch = open and hunk.patch or hunk.patch:match("^[^\n]*")
-  local lines = diff.lines(file.filename, patch, math.max(1, cells - 2))
-  local old, new = patch:match("^@@ %-(%d+)[^ ]* %+(%d+)")
-  old, new = tonumber(old), tonumber(new)
-  local discussions
-  local function flush()
-    if not discussions then return end
-    for _, thread in ipairs(discussions) do discussion(pr, thread, add, cells, hunk) end
-    discussions = nil
-  end
-  for index, line in ipairs(lines) do
-    -- Defer discussions until the last visual row of a wrapped line.
-    if anchors and old and line[1] and line[1].style == "muted" and line[1].text:match("^%s*%d+ ") then
-      flush()
-      local left, right
-      if line.background ~= "diff.added" then left, old = anchors["LEFT" .. old], old + 1 end
-      if line.background ~= "diff.removed" then right, new = anchors["RIGHT" .. new], new + 1 end
-      discussions = left or right
-      if left and right then
-        for _, thread in ipairs(right) do table.insert(discussions, thread) end
-      end
-    end
-    local first = index == 1
-    table.insert(line, 1, span(first and (open and "▾ " or "▸ ") or "  ", "muted"))
-    local id = first and hunk.key or "patch:" .. index .. ":" .. hunk.key
-    local row = add(line, nil, first and hunk.key or nil, id)
-    row.parent, row.file, row.hunk = hunk.key, hunk.position, hunk.key
-    row.discussions = discussions
-  end
-  flush()
+local function attach(buffer, row, threads)
+  row.discussions = threads
+  for _, thread in ipairs(threads or {}) do buffer:mark(thread.id, row) end
 end
 
-local function files(pr, add, cells)
+local function patch_rows(file, hunk, add, cells, anchors, buffer)
+  local open = buffer:open(hunk.key)
+  local lines = ui.diff(open and hunk.lines or { hunk.lines[1] }, math.max(1, cells - 2), { path = file.filename })
+  local discussions
+  for index, line in ipairs(lines) do
+    local first = index == 1
+    table.insert(line, 1, span(first and (open and "▾ " or "▸ ") or "  ", "muted"))
+    local id = first and hunk.key or "patch:" .. line.source .. ":" .. hunk.key
+    if line.part > 1 then id = id .. ":wrap:" .. line.part end
+    local row = add(line, nil, first and hunk.key or nil, id)
+    row.parent, row.file, row.hunk = hunk.key, hunk.position, hunk.key
+    if anchors and line.part == 1 then
+      local left = line.old_line and anchors["LEFT" .. line.old_line]
+      local right = line.new_line and anchors["RIGHT" .. line.new_line]
+      discussions = left or right
+      if left and right then
+        discussions = { table.unpack(left) }
+        for _, thread in ipairs(right) do discussions[#discussions + 1] = thread end
+      end
+      attach(buffer, row, discussions)
+    else
+      row.discussions = discussions
+    end
+    if line.last and discussions then
+      for _, thread in ipairs(discussions) do discussion(thread, add, cells, buffer, hunk) end
+    end
+  end
+end
+
+local function files(pr, add, cells, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
   local anchors = {}
   for _, thread in ipairs(pr.threads or {}) do
@@ -232,59 +232,53 @@ local function files(pr, add, cells)
   end
   for position, file in ipairs(pr.files) do
     local path = file.filename
-    local expanded = diff.open(pr, file.key)
+    local expanded = buffer:open(file.key)
     local changes = stats(file)
     local room = math.max(1, cells - width(changes[1].text .. changes[2].text) - 7)
     local label = truncate(path:gsub("%c", " "), room, "start")
     local dir, name = label:match("^(.-)([^/]+)$")
-    local header = add(aligned(cells, {
+    local header = buffer:fold(file.key, aligned(cells, {
       span(expanded and "   ▾  " or "   ▸  ", expanded and "accent" or "muted"),
       span(dir or "", "muted"), span(name or label, expanded and "accent" or "text", expanded),
-    }, changes), nil, file.key)
-    header.file, header.discussions = position, anchors[path] and anchors[path].file
-    if expanded then
+    }, changes), function()
       if #file.hunks == 0 then add("    No patch available · open on GitHub", "muted") end
       for _, hunk in ipairs(file.hunks) do
-        patch_rows(pr, file, hunk, add, cells, anchors[path])
+        patch_rows(file, hunk, add, cells, anchors[path], buffer)
       end
-    end
+    end)
+    header.file = position
+    attach(buffer, header, anchors[path] and anchors[path].file)
   end
   if #pr.files < pr.data.changedFiles then add("    More files on GitHub", "warning") end
 end
 
 return function(pr, columns)
-  local items, data, illustrated = {}, pr.data, false
+  local data = pr.data
   local cells = math.max(1, columns - 4)
+  local buffer = ui.buffer {
+    expanded = pr.expanded,
+    default_open = function(key) return diff.default_open(pr, key) end,
+  }
   local function add(line, style, fold, id)
     if type(line) == "string" then line = { span(line:gsub("%c", " "), style) } end
-    if line.images then illustrated = true end
-    table.insert(line, 1, span(" "))
-    local item = { id = id or fold or #items + 1, line = line, fold = fold }
-    items[#items + 1] = item
-    return item
+    return buffer:line(line, { id = id, fold = fold })
   end
   if not data then
     add(pr.error and "Could not load pull request" or "Loading pull request…", "muted")
-    if pr.error then
-      for _, line in ipairs(ui.markdown(pr.error, cells)) do add(line) end
-    end
-    return items
-  end
-  if pr.tab == "Diff" then
-    local open = pr.expanded.Changes
-    add(aligned(cells, {
+    if pr.error then buffer:append(ui.markdown(pr.error, cells)) end
+  elseif pr.tab == "Diff" then
+    local open = buffer:open("Changes")
+    buffer:fold("Changes", aligned(cells, {
       span(open and "▾ " or "▸ ", "muted"), span("Files", "info", true),
       span(" (" .. data.changedFiles .. ")", "muted"),
-    }, stats(data)), nil, "Changes")
-    if open then files(pr, add, cells) end
+    }, stats(data)), function() files(pr, add, cells, buffer) end)
   elseif pr.tab == "Comments" then
-    comments(pr, add, cells)
+    comments(pr, add, cells, buffer)
   elseif pr.tab == "Checks" then
     add(aligned(cells, { span("  CI results", "info", true) }, { pr.checks.summary }), nil, nil, "Checks")
     for _, line in ipairs(pr.checks.lines) do add({ table.unpack(line) }) end
   else
-    for index, line in ipairs(ui.markdown(data.title, cells)) do
-      for _, part in ipairs(line) do part.bold = true end
+    for index, line in ipairs(ui.markdown(data.title, cells, { bold = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
     add(aligned(cells, {
@@ -297,7 +291,13 @@ return function(pr, columns)
     add("")
     local lines = body_rows(data, cells)
     if #lines == 0 then add("No description.", "muted") end
-    for _, line in ipairs(lines) do add(line) end
+    buffer:append(lines)
   end
-  return illustrated and pr.gallery and pr.gallery.insert(items, cells) or items
+  local illustrated = false
+  for _, item in ipairs(buffer) do
+    if item.line.images then illustrated = true end
+    table.insert(item.line, 1, span(" "))
+  end
+  if illustrated and pr.gallery then pr.gallery.insert(buffer, cells) end
+  return buffer
 end

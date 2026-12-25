@@ -8,17 +8,6 @@ pub enum ItemStatus {
     Interrupted,
 }
 
-/// Small RGBA samples and an optional handle to a cached full-size preview.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ImagePreview {
-    pub graphic: Option<String>,
-    pub width: u32,
-    pub height: u32,
-    pub columns: u32,
-    pub rows: u32,
-    pub rgba: String,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct ItemInfo {
     pub kind: String,

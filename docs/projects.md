@@ -79,7 +79,7 @@ Click a GitHub PR URL in an agent reply or a PR number in the status line. You c
 The review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Use `:review` again for the action menu.
 
 - **Overview** shows the title, author, branches, head commit, change totals, review decision and description.
-- **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. When line numbers fit, current threads appear below the corresponding line.
+- **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
 - **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
 - **Checks** lists individual CI results. On wider panels, the tab bar shows the CI status and the number of open threads.
 

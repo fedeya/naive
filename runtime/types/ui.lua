@@ -25,6 +25,23 @@
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
 
+---@alias Naive.DiffKind "file"|"header"|"hunk"|"added"|"removed"|"context"|"note"
+
+---@class Naive.DiffLine
+---@field text string
+---@field kind Naive.DiffKind
+---@field path? string
+---@field old_line? integer
+---@field new_line? integer
+
+---@class Naive.DiffRow: Naive.StyledLine
+---@field kind Naive.DiffKind
+---@field old_line? integer
+---@field new_line? integer
+---@field source integer One-based logical line index.
+---@field part integer One-based visual row within this source line.
+---@field last boolean
+
 ---@alias Naive.Extent number Whole cells or a fraction strictly between 0 and 1.
 
 ---@class Naive.Size
@@ -134,6 +151,24 @@
 ---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
 ---@field on_activate fun(item: T): Naive.Id? Return an item ID to focus the list and select that row.
 ---@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
+
+---@class Naive.BufferItem
+---@field id Naive.Id
+---@field line Naive.StyledLine
+---@field fold? Naive.Id
+---@field parent? Naive.Id
+
+---@class Naive.Buffer
+---@field [integer] Naive.BufferItem
+---@field line fun(self: Naive.Buffer, line: Naive.Line, item?: table): Naive.BufferItem
+---@field append fun(self: Naive.Buffer, lines: Naive.Line[])
+---@field fold fun(self: Naive.Buffer, id: Naive.Id, header: Naive.Line, build: fun(buf: Naive.Buffer)): Naive.BufferItem
+---@field open fun(self: Naive.Buffer, id: Naive.Id): boolean
+---@field toggle fun(self: Naive.Buffer, id: Naive.Id): Naive.Id
+---@field mark fun(self: Naive.Buffer, name: string, item: Naive.BufferItem)
+---@field resolve fun(self: Naive.Buffer, name: string): Naive.Id?
+---@field map fun(self: Naive.Buffer, keys: string, action: fun(item: Naive.BufferItem?): Naive.Id?)
+---@field view fun(self: Naive.Buffer, opts: table): Naive.Node
 
 ---@class Naive.Context
 ---@field width integer
@@ -299,9 +334,10 @@
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
 ---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
----@field markdown fun(text: string, width: integer): Naive.StyledLine[] Rows that fit the width.
+---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
+---@field markdown fun(text: string, width: integer, opts?: {bold?: boolean, styles?: table<string, Naive.Style>}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
----@field diff fun(text: string, width: integer): Naive.StyledLine[]
+---@field diff fun(patch: string|Naive.DiffLine[], width: integer, opts?: {path?: string, language?: string, numbers?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
 ---@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string): string?)
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node

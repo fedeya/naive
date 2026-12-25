@@ -34,6 +34,98 @@ impl Hunk {
     }
 }
 
+/// One source line before any wrapping, highlighting or gutter layout.
+pub struct DiffLine<'a> {
+    pub text: &'a str,
+    pub kind: &'static str,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub path: Option<&'a str>,
+    start: usize,
+    in_hunk: bool,
+}
+
+pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
+    let mut hunk: Option<Hunk> = None;
+    let mut path = None;
+    let mut offset = 0;
+    text.split_inclusive('\n').map(move |raw| {
+        let start = offset;
+        offset += raw.len();
+        let line = raw.trim_end_matches(['\n', '\r']);
+        hunk = hunk.take().filter(|h| h.old_left != 0 || h.new_left != 0);
+        let mut row = DiffLine {
+            text: line,
+            kind: "context",
+            old_line: None,
+            new_line: None,
+            path,
+            start,
+            in_hunk: false,
+        };
+        if let Some(next) = Hunk::parse(line) {
+            hunk = Some(next);
+            row.kind = "hunk";
+            return row;
+        }
+        let sign = line.chars().next().unwrap_or(' ');
+        if let Some(h) = &mut hunk {
+            row.in_hunk = true;
+            if !matches!(sign, '+' | '\\') && h.old_left > 0 {
+                row.old_line = Some(h.old);
+                h.old = h.old.saturating_add(1);
+                h.old_left -= 1;
+            }
+            if !matches!(sign, '-' | '\\') && h.new_left > 0 {
+                row.new_line = Some(h.new);
+                h.new = h.new.saturating_add(1);
+                h.new_left -= 1;
+            }
+        }
+        row.kind = match sign {
+            _ if !row.in_hunk
+                && ["+++ ", "--- ", "diff ", "index "]
+                    .iter()
+                    .any(|h| line.starts_with(h)) =>
+            {
+                "header"
+            }
+            '+' => "added",
+            '-' => "removed",
+            '\\' => "note",
+            ' ' => "context",
+            _ if !row.in_hunk => "file",
+            _ => "context",
+        };
+        // Paths can come from a transcript adapter or a unified patch.
+        // For deletions keep the old path in place of /dev/null.
+        let name = match row.kind {
+            "file" => Some(line),
+            "header" if line.starts_with("diff ") => {
+                path = None;
+                None
+            }
+            "header" => line
+                .strip_prefix("--- ")
+                .or_else(|| line.strip_prefix("+++ "))
+                .map(|p| {
+                    p.strip_prefix("a/")
+                        .or_else(|| p.strip_prefix("b/"))
+                        .unwrap_or(p)
+                }),
+            _ => None,
+        };
+        if let Some(name) = name
+            .and_then(|name| name.split('\t').next())
+            .filter(|name| *name != "/dev/null")
+        {
+            path = Some(name);
+        }
+        row.path = path;
+        row
+    })
+}
+
 const ADDED: TextStyle = TextStyle::tone("diff.added");
 const REMOVED: TextStyle = TextStyle::tone("diff.removed");
 const FILE: TextStyle = TextStyle {
@@ -48,70 +140,32 @@ pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
     // Line numbers are the first thing to go in a narrow window.
     let digits = if width < digits + 16 { 0 } else { digits };
     let mut writer = Writer::default();
-    let mut hunk: Option<Hunk> = None;
-    let mut language = "";
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let start = offset;
-        offset += line.len();
-        let line = line.trim_end_matches(['\n', '\r']);
-        if let Some(next) = Hunk::parse(line) {
-            hunk = Some(next);
-            content(&mut writer, line, start, width, None, (MUTED, None), "");
-            continue;
-        }
-        hunk = hunk.filter(|h| h.old_left + h.new_left > 0);
-        let sign = line.chars().next().unwrap_or(' ');
-        let mut number = None;
-        if let Some(hunk) = &mut hunk {
-            if sign != '\\' {
-                number = Some(if sign == '-' { hunk.old } else { hunk.new });
-            }
-            if !matches!(sign, '+' | '\\') {
-                hunk.old += 1;
-                hunk.old_left = hunk.old_left.saturating_sub(1);
-            }
-            if !matches!(sign, '-' | '\\') {
-                hunk.new += 1;
-                hunk.new_left = hunk.new_left.saturating_sub(1);
-            }
-        }
-        let header = ["+++ ", "--- ", "diff ", "index "];
-        let (style, background) = match sign {
-            _ if hunk.is_none() && header.iter().any(|h| line.starts_with(h)) => (MUTED, None),
-            '+' => (ADDED, Some("diff.added")),
-            '-' => (REMOVED, Some("diff.removed")),
-            ' ' => (TextStyle::default(), None),
-            _ if hunk.is_none() => (FILE, None),
-            '\\' => (MUTED, None),
-            _ => (TextStyle::default(), None),
+    for row in parse_diff(text) {
+        let (style, background) = match row.kind {
+            "added" => (ADDED, Some("diff.added")),
+            "removed" => (REMOVED, Some("diff.removed")),
+            "file" => (FILE, None),
+            "context" => (TextStyle::default(), None),
+            _ => (MUTED, None),
         };
-        // Adapters supply a path before each file. Unified diffs can also
-        // identify it in the file headers, including deletions to /dev/null.
-        if hunk.is_none() && (style == FILE || line.starts_with("--- ") || line.starts_with("+++ "))
-        {
-            let path = line.split('\t').next().unwrap_or_default();
-            if !path.ends_with("/dev/null") {
-                language = path.rsplit_once('.').map_or("", |(_, ext)| ext);
-            }
-        }
-        let gutter = (digits > 0 && hunk.is_some()).then(|| {
+        let number = row.new_line.or(row.old_line);
+        let gutter = (digits > 0 && row.in_hunk).then(|| {
             let number = number.map(|n| n.to_string()).unwrap_or_default();
             format!("{number:>digits$} ")
         });
-        let syntax = if hunk.is_some() && matches!(sign, ' ' | '+' | '-') {
-            language
-        } else {
-            ""
-        };
+        let language = row
+            .path
+            .filter(|_| number.is_some())
+            .and_then(|path| path.rsplit_once('.'))
+            .map_or("", |(_, ext)| ext);
         content(
             &mut writer,
-            line,
-            start,
+            row.text,
+            row.start,
             width,
             gutter,
             (style, background),
-            syntax,
+            language,
         );
     }
     writer.rows
@@ -161,6 +215,7 @@ mod tests {
         TextFormat,
         tests::{ordered, texts},
     };
+    use super::parse_diff;
 
     #[test]
     fn syntax_follows_the_file_and_leaves_gutters_and_signs_alone() {
@@ -233,5 +288,25 @@ mod tests {
             "-a"
         );
         assert_eq!(texts(&TextFormat::Diff.rows("-a\n+b", 30)), ["-a", "+b"]);
+    }
+
+    #[test]
+    fn parse_coordinates_before_layout() {
+        let rows: Vec<_> = parse_diff("--- a/src/x.rs\n+++ /dev/null\n@@ -8,2 +2 @@\n--- code\n\\ No newline at end of file\n shared\n@@ -9,0 +4 @@\n+++ code").collect();
+        assert_eq!(rows[3].path, Some("src/x.rs"));
+        assert_eq!(rows[3].kind, "removed");
+        assert_eq!(rows[4].kind, "note");
+        assert_eq!(rows[7].kind, "added");
+        let coords: Vec<_> = rows[3..].iter().map(|r| (r.old_line, r.new_line)).collect();
+        assert_eq!(
+            coords,
+            [
+                (Some(8), None),
+                (None, None),
+                (Some(9), Some(2)),
+                (None, None),
+                (None, Some(4))
+            ]
+        );
     }
 }

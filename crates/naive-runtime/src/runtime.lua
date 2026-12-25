@@ -83,6 +83,16 @@ function naive.sleep(ms)
   end)
 end
 
+naive.image = {}
+function naive.image.decode(bytes)
+  local poll = lent.decode_image(bytes)
+  while true do
+    local done, image = poll()
+    if done then return image end
+    naive.sleep(10)
+  end
+end
+
 naive.fs = {}
 function naive.fs.index(path)
   local search = lent.file_index(path)
@@ -181,12 +191,12 @@ local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
-  assert(not (opts.thumbnail and opts.on_stdout), "thumbnail and on_stdout are mutually exclusive")
+  assert(not (opts.binary and opts.on_stdout), "binary and on_stdout are mutually exclusive")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
-    thumbnail = opts.thumbnail, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
+    binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
   return setmetatable({ id = processes, writable = opts.stdin == true }, Process)

@@ -23,6 +23,7 @@ struct SessionOptions(Vec<(OptionSpec, String)>);
 
 #[derive(Default)]
 struct ProcessCallbacks {
+    binary: bool,
     stdout: Option<Function>,
     stderr: Option<Function>,
     exit: Option<Function>,
@@ -244,17 +245,47 @@ impl Runtime {
                 Ok(lines)
             })?,
         )?;
-        for (name, format) in [
-            ("markdown", TextFormat::Markdown),
-            ("diff", TextFormat::Diff),
-        ] {
-            ui.set(
-                name,
-                lua.create_function(move |lua, (text, width): (String, usize)| {
-                    styled_rows(lua, format.rows(&text, width), width)
-                })?,
-            )?;
-        }
+        let diff = lua.create_table()?;
+        diff.set(
+            "parse",
+            lua.create_function(|lua, text: String| {
+                let lines = lua.create_table()?;
+                for source in naive_ui::parse_diff(&text) {
+                    let line = lua.create_table()?;
+                    line.set("kind", source.kind)?;
+                    line.set("text", source.text)?;
+                    line.set("path", source.path)?;
+                    line.set("old_line", source.old_line)?;
+                    line.set("new_line", source.new_line)?;
+                    lines.raw_push(line)?;
+                }
+                Ok(lines)
+            })?,
+        )?;
+        api.set("diff", diff)?;
+        let syntax = lua.create_table()?;
+        syntax.set(
+            "highlight",
+            lua.create_function(
+                |lua, (text, language, width): (String, String, Option<usize>)| {
+                    let width = width.unwrap_or(usize::MAX);
+                    styled_rows(
+                        lua,
+                        naive_ui::highlight_rows(&text, &language, width),
+                        width,
+                    )
+                },
+            )?,
+        )?;
+        api.set("syntax", syntax)?;
+        let markdown = lua.create_table()?;
+        markdown.set(
+            "layout",
+            lua.create_function(|lua, (text, width): (String, usize)| {
+                styled_rows(lua, TextFormat::Markdown.rows(&text, width), width)
+            })?,
+        )?;
+        api.set("markdown", markdown)?;
         ui.set(
             "cursor",
             lua.create_function(|lua, key: Option<String>| {
@@ -296,6 +327,10 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
+        lent.set(
+            "decode_image",
+            lua.create_function(naive_backend::decode_image)?,
+        )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
@@ -920,18 +955,21 @@ impl Runtime {
                 }
             }
             ProcessEvent::Exited(result) => {
-                let Some(callback) = self.processes.remove(&id).and_then(|c| c.exit) else {
+                let Some(ProcessCallbacks {
+                    exit: Some(callback),
+                    binary,
+                    ..
+                }) = self.processes.remove(&id)
+                else {
                     return Ok(Effect::None);
                 };
                 let exit = self.lua.create_table()?;
                 exit.set("code", result.code)?;
                 exit.set("signal", result.signal)?;
-                exit.set("stdout", result.stdout)?;
-                if let Some(image) = result.thumbnail {
-                    exit.set(
-                        "thumbnail",
-                        naive_backend::preview_table(&self.lua, &image)?,
-                    )?;
+                if binary {
+                    exit.set("stdout", self.lua.create_string(&result.stdout)?)?;
+                } else {
+                    exit.set("stdout", String::from_utf8_lossy(&result.stdout).as_ref())?;
                 }
                 exit.set("stderr", result.stderr)?;
                 exit.set("error", result.error)?;
@@ -1476,6 +1514,7 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         return Ok((ProcessRequest::CloseStdin(id), ProcessCallbacks::default()));
     }
     let callbacks = ProcessCallbacks {
+        binary: spec.get("binary")?,
         stdout: spec.get("on_stdout")?,
         stderr: spec.get("on_stderr")?,
         exit: spec.get("on_exit")?,
@@ -1495,7 +1534,6 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
             .get::<Option<u64>>("timeout")?
             .map(Duration::from_millis),
         stream_stdout: callbacks.stdout.is_some(),
-        thumbnail: spec.get("thumbnail")?,
         stream_stderr: callbacks.stderr.is_some(),
     };
     Ok((ProcessRequest::Start(id, process), callbacks))

@@ -171,8 +171,8 @@ function M.open(url)
   return true
 end
 
-local function toggle(pr, key)
-  pr.expanded[key] = not diff.open(pr, key)
+local function toggle(pr, buffer, key)
+  buffer:toggle(key)
   pr.rows = nil
   details(pr)
 end
@@ -257,18 +257,11 @@ local function go_diff(pr, item)
     return
   end
   switch(pr, "Diff")
-  -- Resolve the actual row after wrapping and folding, using the same
-  -- associations that place discussions beneath their source lines.
   pr.rows = rows(pr, pr.width)
-  for _, row in ipairs(pr.rows) do
-    if row.discussions then
-      for _, attached in ipairs(row.discussions) do
-        if attached.id == thread.id then
-          pr.last_thread = thread.id
-          return row.id
-        end
-      end
-    end
+  local id = pr.rows:resolve(thread.id)
+  if id then
+    pr.last_thread = thread.id
+    return id
   end
   naive.notify("Line unavailable · showing the hunk")
   return target
@@ -289,7 +282,7 @@ local function go_comments(pr, item)
   return key
 end
 
-local function shortcuts(pr)
+local function shortcuts(pr, buffer)
   local keys = {
     gd = function(item) return go_diff(pr, item) end,
     gc = function(item) return go_comments(pr, item) end,
@@ -299,7 +292,7 @@ local function shortcuts(pr)
     l = function() return cycle(pr, 1) end,
     ["<Tab>"] = function(item)
       local key = item and (item.fold or item.parent)
-      if key then toggle(pr, key) return key end
+      if key then toggle(pr, buffer, key) return key end
     end,
     ["?"] = dialogs.help,
     R = pr.refresh, q = close,
@@ -406,6 +399,8 @@ function M.view(ctx, height)
   end
   local width = ctx.width < 76 and ctx.width or math.min(92, math.max(38, ctx.width * 48 // 100))
   if not pr.rows or pr.width ~= width then pr.rows, pr.width = rows(pr, width), width end
+  local buffer = pr.rows
+  for key, action in pairs(shortcuts(pr, buffer)) do buffer:map(key, action) end
   local gutter = ui.text(function(_, height)
     local lines = {}
     for i = 1, height do lines[i] = { ui.span("│", "line") } end
@@ -415,8 +410,8 @@ function M.view(ctx, height)
     width = width,
     header(pr, width),
     tab_bar(pr, width),
-    ui.row { gutter, ui.list {
-      key = pr.list, title = "Pull request", items = pr.rows, keys = shortcuts(pr),
+    ui.row { gutter, buffer:view {
+      key = pr.list, title = "Pull request",
       render = function(item)
         if item.line.images then pr.gallery.load(item) end
         return { item.line }
@@ -424,7 +419,7 @@ function M.view(ctx, height)
       on_activate = function(item)
         if item.open_image then item.open_image() return item.id end
         if item.reply then write(pr, "reply", item) end
-        if item.fold then toggle(pr, item.fold) end
+        if item.fold then toggle(pr, buffer, item.fold) end
         return item.id
       end,
     } },
