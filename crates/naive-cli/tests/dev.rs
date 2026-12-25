@@ -302,3 +302,57 @@ fn subagent_picker_and_split_route_input_to_the_selected_thread() {
     let parent = run(&["keys", "<prefix>ab"]);
     assert!(!parent.contains("Child finished") && !parent.contains("Keep my draft"));
 }
+
+#[test]
+fn subagent_picker_splits_the_filtered_selection_in_both_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| dev(dir.path(), args);
+    let inspect = || serde_json::from_str::<Value>(&run(&["inspect"])).unwrap();
+    let scenario = json!({
+        "size":"130x30",
+        "sessions":[{"path":"/work/alpha","prompt":"Review token rotation"}],
+        "steps":[{"agent":{"text":"Trace expiry"}},{"agent":{"text":"Check tests"}}]
+    });
+    for (keys, axis) in [
+        ("check tests<C-v>", 0),
+        ("<Esc>j<C-s>", 1),
+        ("<C-n><C-s>", 1),
+        ("tests<Esc><C-v>", 0),
+    ] {
+        run(&["fixture", &scenario.to_string()]);
+        run(&["keys", "<Esc><leader>as"]);
+        let split = run(&["keys", keys]);
+        assert!(split.contains("› Check tests"), "{split}");
+        let state = inspect();
+        assert!(state["dialog"].is_null());
+        assert_eq!(state["session"], 2);
+        let panes = state["windows"].as_array().unwrap();
+        let conversation = |session| {
+            panes
+                .iter()
+                .find(|pane| {
+                    pane["resource"]["kind"] == "conversation"
+                        && pane["resource"]["session"] == session
+                })
+                .unwrap()
+        };
+        let parent = conversation(1);
+        let child = conversation(2);
+        let parent_bounds = &parent["bounds"];
+        assert!(
+            child["bounds"][axis].as_u64().unwrap()
+                >= parent_bounds[axis].as_u64().unwrap()
+                    + parent_bounds[axis + 2].as_u64().unwrap()
+        );
+        assert_eq!(child["id"], state["focused"]);
+        assert!(
+            panes
+                .iter()
+                .any(|pane| pane["key"] == "composer" && pane["resource"]["session"] == 2)
+        );
+    }
+    run(&["fixture", &scenario.to_string()]);
+    run(&["keys", "<prefix>aszzz<C-v>"]);
+    assert!(!inspect()["dialog"].is_null());
+    assert_eq!(inspect()["sessions"], 1);
+}

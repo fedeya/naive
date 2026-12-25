@@ -209,6 +209,7 @@
 ---@field prompt? string
 ---@field placeholder? string
 ---@field action? string What Enter does.
+---@field split? boolean Accept a window split direction with the selection.
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
@@ -325,8 +326,8 @@ function ui.cursor() end
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
 ---@param opts? Naive.SelectOptions<T>
----@param choose? fun(item: T?)
----@return T?
+---@param choose? fun(item: T?, direction?: Naive.Split)
+---@return T?, Naive.Split?
 function ui.select(items, opts, choose) end
 
 ---@class Naive.TranscriptItem

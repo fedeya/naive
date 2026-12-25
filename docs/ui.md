@@ -235,6 +235,7 @@ end
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
+- Set `opts.split = true` when the caller can open a selection in a split. In both picker modes, `Ctrl-v` passes `"right"` and `Ctrl-s` passes `"down"` as the second argument to `choose(item, direction)`. Without a callback, read `local item, direction = naive.ui.select(items, opts)`. Enter and clicks leave the direction unset. Customize `require("naive.ui.picker").split_keys` for all split pickers or use `opts.keys` for one picker. The actions are `split_right` and `split_down`.
 - Set `opts.keep_open = true` to stay open until the action succeeds. Project pickers use it so you can correct a path.
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.

@@ -5,6 +5,10 @@ local width = naive.str.width
 
 local M = {}
 
+-- Split shortcuts belong only to pickers whose callers handle directions.
+---@type Naive.PickerKeyMap
+M.split_keys = { ["<C-v>"] = "split_right", ["<C-s>"] = "split_down" }
+
 ---@class Naive.PickerEntry
 ---@field item any
 ---@field label string
@@ -16,7 +20,7 @@ local M = {}
 
 ---@class Naive.Picker
 ---@field opts Naive.SelectOptions<any>
----@field on_choice fun(item: any)
+---@field on_choice fun(item: any, direction?: Naive.Split)
 ---@field items any[]
 ---@field entries table<any, Naive.PickerEntry>
 ---@field matches Naive.PickerEntry[]
@@ -26,7 +30,7 @@ local M = {}
 ---@field page integer Visible rows.
 ---@field float Naive.Float
 ---@field loading boolean
----@field confirm_on_load boolean
+---@field confirm_on_load boolean|Naive.Split
 ---@field label_width integer
 ---@field detail_width integer
 ---@field moved_to any Last item reported to on_move.
@@ -44,6 +48,8 @@ M.actions = {
   first = function(picker) picker:select(1) end,
   last = function(picker) picker:select(#picker.matches) end,
   confirm = function(picker) picker:confirm() end,
+  split_right = function(picker) picker:confirm("right") end,
+  split_down = function(picker) picker:confirm("down") end,
   close = function(picker) picker:close() end,
   preview_down = function(picker) picker:scroll_preview(math.max(1, picker.preview_page // 2)) end,
   preview_up = function(picker) picker:scroll_preview(-math.max(1, picker.preview_page // 2)) end,
@@ -184,7 +190,8 @@ function Picker:load(items)
     self.detail_width = math.max(self.detail_width, width(entry.detail))
   end
   self:filter()
-  if self.confirm_on_load then self:confirm() end
+  local pending = self.confirm_on_load
+  if pending then self:confirm(type(pending) == "string" and pending or nil) end
 end
 
 ---@return any item Under the cursor.
@@ -220,16 +227,17 @@ function Picker:scroll_preview(step)
   self.preview_top = math.max(0, self.preview_top + step)
 end
 
-function Picker:confirm()
+---@param direction? Naive.Split
+function Picker:confirm(direction)
   self.confirm_on_load = false
   local item = self:current()
   if item == nil then
-    -- Enter can arrive before the list does.
-    self.confirm_on_load = self.loading
+    -- Preserve the requested action when the list arrives after the key.
+    self.confirm_on_load = self.loading and (direction or true)
     return
   end
   if not self.opts.keep_open then naive.ui.close() end
-  self.on_choice(item)
+  if direction then self.on_choice(item, direction) else self.on_choice(item) end
 end
 
 function Picker:close()
@@ -243,7 +251,8 @@ end
 function Picker:mapping(mode, keys)
   local custom = self.opts.keys and self.opts.keys[mode]
   if custom and custom[keys] ~= nil then return custom[keys] end
-  return M.keys[mode][keys]
+  if M.keys[mode][keys] ~= nil then return M.keys[mode][keys] end
+  if self.opts.split then return M.split_keys[keys] end
 end
 
 -- Append text to a line, with the matched characters in bold.
@@ -369,8 +378,22 @@ function Picker:render(ctx)
     hints[2] = { "i", "filter" }
     hints[3] = { self:mapping("n", "q") == "close" and "q" or "Esc", "close" }
   end
+  if opts.split then
+    local mode = editing and "i" or "n"
+    local right = self:mapping(mode, "<C-v>") == "split_right"
+    local down = self:mapping(mode, "<C-s>") == "split_down"
+    if right and down and columns >= 30 and columns < 42 then
+      hints = { hints[1], { "Ctrl-v/s", "split" } }
+    elseif columns >= 42 then
+      if down then table.insert(hints, 2, { "Ctrl-s", "below" }) end
+      if right then table.insert(hints, 2, { "Ctrl-v", "right" }) end
+    end
+  end
   local footer = {}
+  local room = columns
   for _, hint in ipairs(hints) do
+    room = room - width(hint[1]) - width(hint[2]) - 3
+    if opts.split and room < 0 then break end
     footer[#footer + 1] = ui.span(" " .. hint[1], "text")
     footer[#footer + 1] = ui.span(" " .. hint[2] .. " ", "muted")
   end
@@ -468,8 +491,9 @@ end
 local function bind(picker, mode)
   ---@type table<string, fun()>
   local bound = {}
+  local splits = picker.opts.split and M.split_keys or {}
   local custom = picker.opts.keys and picker.opts.keys[mode] or {}
-  for _, map in ipairs({ M.keys[mode], custom }) do
+  for _, map in ipairs({ splits, M.keys[mode], custom }) do
     for keys, action in pairs(map) do
       if action == false then
         bound[keys] = nil
@@ -486,7 +510,7 @@ end
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))
 ---@param opts? Naive.SelectOptions<T>
----@param on_choice fun(item: T?)
+---@param on_choice fun(item: T?, direction?: Naive.Split)
 ---@return Naive.Picker
 function M.open(items, opts, on_choice)
   ---@type Naive.Picker

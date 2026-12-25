@@ -157,3 +157,37 @@ t.it("callbacks retain state and return original items with duplicate labels", f
   t.eq("2/cancel", app:notice())
   t.eq(nil, app:dialog())
 end)
+
+local split_item, split_direction
+map("n", "Z", function()
+  split_item, split_direction = naive.ui.select({ "first", "second" }, {
+    split = true, keys = { i = { ["<C-y>"] = "split_right" } },
+  })
+end)
+
+t.it("returns the chosen item and split direction to a waiting plugin", function(app)
+  app:feed("Z")
+  app:filter("sec")
+  app:feed("<C-y>")
+  t.eq("second", split_item)
+  t.eq("right", split_direction)
+  app:feed("Z")
+  app:filter("", "n")
+  app:feed("<C-s>")
+  t.eq("first", split_item)
+  t.eq("down", split_direction)
+  app:feed("Z")
+  app:feed("<CR>")
+  t.eq("first", split_item)
+  t.eq(nil, split_direction)
+end)
+
+t.it("leaves split keys alone for ordinary selectors", function(app)
+  items = { "first" }
+  app:feed("P")
+  for _, key in ipairs({ "<C-v>", "<C-s>" }) do
+    local ok, err = pcall(app.feed, app, key)
+    assert(not ok and tostring(err):find("unbound dialog key", 1, true))
+  end
+  assert(app:dialog())
+end)

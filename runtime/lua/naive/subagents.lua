@@ -25,6 +25,11 @@ local function describe(item)
   }
 end
 
+local function agent_key(child)
+  local key = child.links[link]
+  return key == "spawn" and "spawn:" .. child.id or key
+end
+
 function M.list(parent)
   local result, seen = {}, {}
   local function append(entry)
@@ -47,8 +52,7 @@ function M.list(parent)
   end
   for _, child in ipairs(naive.sessions.list()) do
     if child.parent == parent and child.links[link] then
-      local key = child.links[link]
-      if key == "spawn" then key = key .. ":" .. child.id end
+      local key = agent_key(child)
       if not seen[key] or busy[child.status] or child.finished then
         append({ key = key, title = conversation.title(child), status = child.status,
           session = child.id, spawn = true,
@@ -66,11 +70,11 @@ end
 
 local function open(parent, entry, direction)
   if naive.windows.session() ~= parent then return end
-  if not entry.id then
-    if entry.session then return naive.sessions.focus(entry.session) end
+  if not entry.id and not entry.session then
     return naive.notify("This agent did not provide a resumable conversation")
   end
   pair = direction and { parent = parent, key = entry.key, direction = direction }
+  if not entry.id then return naive.sessions.focus(entry.session) end
   naive.sessions.create({
     parent = parent, backend = entry.provider, native_id = entry.id,
     title = naive.str.truncate(entry.title or entry.id, 64), links = { [link] = entry.key },
@@ -102,7 +106,7 @@ function M.pick()
   local items = M.list(parent)
   if #items == 0 then return naive.notify("No subagents in this conversation") end
   local picker = require("naive.ui.picker").open(items, {
-    prompt = "Subagents", action = "open", placeholder = "Search by task…",
+    prompt = "Subagents", action = "open", split = true, placeholder = "Search by task…",
     search_detail = true, empty = "No matching subagents.",
     format_item = function(entry)
       local status = entry.status
@@ -112,7 +116,7 @@ function M.pick()
       if not entry.id and not entry.session then detail = detail .. " · summary only" end
       return entry.title or entry.id, detail, conversation.icons[icon]
     end,
-  }, function(entry) if entry then open(parent, entry) end end)
+  }, function(entry, direction) if entry then open(parent, entry, direction) end end)
   local function revision()
     local parts = { tostring(naive.sessions.revision(parent)) }
     for _, s in ipairs(naive.sessions.list()) do
@@ -181,7 +185,7 @@ local function sides(sessions, active)
   local parent, child
   for _, s in ipairs(sessions) do
     if s.id == pair.parent then parent = s end
-    if s.parent == pair.parent and s.links[link] == pair.key then child = s end
+    if s.parent == pair.parent and agent_key(s) == pair.key then child = s end
   end
   if child and parent and (active == parent.id or active == child.id) then return parent, child end
 end
