@@ -1,0 +1,22 @@
+[package]
+name = "naive-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.4"
+limn-hl.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
+qrcode = { version = "0.14", default-features = false }
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+sha2 = "0.10"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-std", "macros", "net", "rt-multi-thread"] }
+# Topcoat is experimental and every minor release so far changed its API.
+topcoat = { version = "=0.12.1", default-features = false, features = ["asset", "cookie", "router", "runtime", "serve", "view", "websocket"] }
+topcoat-asset = { version = "=0.12.1", features = ["bundler"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -377,6 +377,7 @@
 ---@field binary? boolean Preserve raw stdout bytes. Incompatible with on_stdout.
 ---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
+---@field service? boolean Let the workspace stop, restart or close while this runs. For helpers rather than work.
 
 ---@class Naive.ProcessResult
 ---@field code? integer Absent when a signal ended the process or it never started.

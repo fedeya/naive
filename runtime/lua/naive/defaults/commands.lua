@@ -56,6 +56,7 @@ add("restart", naive.restart, "Restart the idle workspace")
 local update = require("naive.update")
 add("update", function() update(false) end, "Update Naive from main, rebuild and restart")
 add("update!", function() update(true) end, "Force update · interrupt agents and close terminals")
+add("web", require("naive.web").menu, "Follow sessions from a phone or another computer")
 add("tools", naive.tools.show, "Inspect Naive MCP tools")
 add("instructions", naive.tools.show_instructions, "Inspect Naive agent instructions")
 

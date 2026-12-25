@@ -1741,6 +1741,7 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
             .map(Duration::from_millis),
         stream_stdout: callbacks.stdout.is_some(),
         stream_stderr: callbacks.stderr.is_some(),
+        service: spec.get::<Option<bool>>("service")?.unwrap_or_default(),
     };
     Ok((ProcessRequest::Start(id, process), callbacks))
 }

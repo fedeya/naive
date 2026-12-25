@@ -33,6 +33,7 @@ struct Handle {
     /// Dropping the sender stops the process. Send a reason on failure.
     stop: Option<oneshot::Sender<String>>,
     input: Option<mpsc::Sender<String>>,
+    service: bool,
 }
 
 pub struct Processes {
@@ -51,8 +52,9 @@ impl Processes {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.live.len()
+    /// The processes whose end would interrupt something.
+    pub fn working(&self) -> usize {
+        self.live.values().filter(|handle| !handle.service).count()
     }
 
     pub fn apply(&mut self, request: ProcessRequest, base: &Path) {
@@ -70,6 +72,7 @@ impl Processes {
                     Handle {
                         stop: Some(stop),
                         input,
+                        service: spec.service,
                     },
                 );
                 let (events, base) = (self.events.clone(), base.to_owned());
@@ -390,6 +393,7 @@ printf '%s\n' "$@"
             timeout: None,
             stream_stdout: false,
             stream_stderr: false,
+            service: false,
         }
     }
 
@@ -422,12 +426,24 @@ printf '%s\n' "$@"
         assert_eq!(result.stdout, b"typed\n/\n");
         assert_eq!(result.stderr, "naive\n");
         assert_eq!((result.code, result.error), (Some(3), None));
-        assert_eq!(processes.len(), 0);
+        assert_eq!(processes.working(), 0);
 
         let mut spec = shell("");
         spec.argv = vec!["naive-missing-program".into()];
         let (_, result) = finish(&mut processes, spec).await;
         assert!(result.error.unwrap().contains("naive-missing-program"));
+    }
+
+    #[tokio::test]
+    async fn services_run_without_counting_as_work() {
+        let mut processes = Processes::new();
+        for (id, service) in [(1, true), (2, false)] {
+            let mut spec = shell("cat");
+            spec.stdin = Some(ProcessInput::Pipe);
+            spec.service = service;
+            processes.apply(ProcessRequest::Start(id, spec), Path::new("/"));
+        }
+        assert_eq!((processes.live.len(), processes.working()), (2, 1));
     }
 
     #[tokio::test]

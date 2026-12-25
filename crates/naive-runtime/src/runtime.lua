@@ -213,6 +213,7 @@ local function start(command, opts, on_exit)
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
     binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
+    service = opts.service,
     on_exit = on_exit,
   })
   return setmetatable({ id = processes, writable = opts.stdin == true }, Process)

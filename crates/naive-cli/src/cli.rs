@@ -68,6 +68,12 @@ enum Command {
     },
     #[command(hide = true)]
     Server,
+    /// Serve the pages described by the web plugin, which talks over stdio.
+    #[command(hide = true)]
+    Web {
+        #[arg(long)]
+        port: u16,
+    },
     /// Check configuration, backend, local tools and paths.
     Doctor,
     /// Write a shell completion script to stdout.
@@ -119,6 +125,7 @@ pub fn run() -> io::Result<()> {
     match args.command {
         #[cfg(unix)]
         Some(Command::Mcp) => naive_mcp::proxy(),
+        Some(Command::Web { port }) => naive_web::run(&naive_store::data_dir()?, port),
         Some(Command::Dev(cmd)) => crate::dev::run(source, cmd),
         Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
         #[cfg(unix)]

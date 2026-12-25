@@ -13,6 +13,8 @@ pub struct ProcessSpec {
     /// Report lines as they arrive instead of collecting them.
     pub stream_stdout: bool,
     pub stream_stderr: bool,
+    /// Supports the workspace instead of doing work that someone waits for.
+    pub service: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

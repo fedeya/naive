@@ -40,7 +40,7 @@ naive connect user@work
 naive connect work --remote-bin /home/user/pro/naive/target/debug/naive
 ```
 
-`work` can be a host name, IP address or alias from `~/.ssh/config`. SSH handles authentication, host key checks, ports and jump hosts. The command requests a terminal and runs `naive` on the host. From a phone or a computer with only an SSH client, log in and run `naive` there for the same experience.
+`work` can be a host name, IP address or alias from `~/.ssh/config`. SSH handles authentication, host key checks, ports and jump hosts. The command requests a terminal and runs `naive` on the host. From a phone or a computer with only an SSH client, log in and run `naive` there for the same experience. To follow sessions from a browser instead, [pair the device](web.md).
 
 Use the same remote user, data directory and configuration to see the same workspace. For example, `naive connect work --clean` joins the host's `naive --clean` workspace. If no matching workspace is running, Naive starts one with the SSH session's environment. Your projects, agents and shells all run on the host.
 

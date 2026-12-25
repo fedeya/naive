@@ -17,6 +17,7 @@ naive-client.workspace = true
 naive-backend.workspace = true
 naive-store.workspace = true
 naive-tui.workspace = true
+naive-web.workspace = true
 tokio = { workspace = true, features = ["net"] }
 serde.workspace = true
 serde_json.workspace = true

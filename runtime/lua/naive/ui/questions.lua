@@ -22,7 +22,10 @@ function M.handles(item)
   return item.kind == "question" or item.kind == "approval"
 end
 
--- A plugin can also offer a single question using ordinary request actions.
+---The questions of a request, whether they can be skipped and whether they are
+---answered together. A plugin can also offer a single question using ordinary
+---request actions.
+---@param item Naive.Request
 local function pages(item)
   if item.kind == "approval" then
     local title = item.title
@@ -42,6 +45,24 @@ local function pages(item)
     else page.options[#page.options + 1] = action end
   end
   return { page }, skip, false
+end
+
+M.pages = pages
+
+---Answer every question in order with an option index, text or false to skip it.
+---@param item Naive.Request
+---@param values (integer|string|false)[]
+function M.respond(item, values)
+  local questions, _, batch = pages(item)
+  if batch then
+    naive.requests.respond(item, "submit", naive.json.encode(values))
+  elseif type(values[1]) == "number" then
+    naive.requests.respond(item, questions[1].options[values[1]].id)
+  elseif values[1] then
+    naive.requests.respond(item, questions[1].write, values[1])
+  else
+    naive.requests.respond(item, "decline")
+  end
 end
 
 local function draft(session, item)
@@ -121,7 +142,7 @@ function M.open(item, choice)
   end
   local session = item.session or naive.windows.session()
   local state = draft(session, item)
-  local questions, skip, batch = pages(item)
+  local questions, skip = pages(item)
   track(session, item, state)
 
   local function finish()
@@ -134,15 +155,7 @@ function M.open(item, choice)
     end
     state.dialog = nil
     ui.close()
-    if batch then
-      naive.requests.respond(item, "submit", naive.json.encode(values))
-    elseif type(values[1]) == "number" then
-      naive.requests.respond(item, questions[1].options[values[1]].id)
-    elseif values[1] then
-      naive.requests.respond(item, questions[1].write, values[1])
-    else
-      naive.requests.respond(item, "decline")
-    end
+    M.respond(item, values)
   end
 
   local function show(index, clicked)

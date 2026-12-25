@@ -334,7 +334,7 @@ async fn event_loop(
             Effect::Restart { force, data } => {
                 if !cfg!(unix) || !executable.is_file() {
                     app.notify("Cannot restart this executable".into());
-                } else if !force && let Some(work) = running(app, processes.len()) {
+                } else if !force && let Some(work) = running(app, processes.working()) {
                     app.notify(format!("Cannot restart · {work} still running"));
                 } else if !app.storage_failed() && tui.is_attached() {
                     if force {
@@ -350,7 +350,7 @@ async fn event_loop(
             // Only this terminal leaves. Everything else continues without it.
             Effect::Quit if connections.shared() => {
                 tui.detach(
-                    running(app, processes.len()).map_or_else(String::new, |work| {
+                    running(app, processes.working()).map_or_else(String::new, |work| {
                         format!("Detached · {work} still running")
                     }),
                 );
@@ -438,8 +438,9 @@ async fn event_loop(
             Effect::None => {}
         }
         msg = loop {
-            let idle =
-                running(app, processes.len()).is_none() && jobs.is_empty() && !runtime.keep_alive();
+            let idle = running(app, processes.working()).is_none()
+                && jobs.is_empty()
+                && !runtime.keep_alive();
             if connections.finished(tui.is_attached(), idle) {
                 return Ok(());
             }
@@ -457,7 +458,7 @@ async fn event_loop(
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 // Keep the elapsed time of a visible setup moving.
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
-                stop = connections.next() => match (stop, running(app, processes.len())) {
+                stop = connections.next() => match (stop, running(app, processes.working())) {
                     (None, _) => {}
                     (Some(stop), Some(work)) if !stop.force => {
                         let _ = stop.refused.send(format!(
