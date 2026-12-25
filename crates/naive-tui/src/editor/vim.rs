@@ -491,8 +491,12 @@ impl Vim {
                 };
                 if matches!(cmd.action, Op::Operator | Op::Callback) {
                     self.command = Some(Command::Modal(cmd, Some(value)));
-                } else if let Err(error) = grammar.write(self.copy_register, value, session) {
+                } else if let Err(error) = grammar.write(self.copy_register, value.clone(), session)
+                {
                     self.command = Some(Command::ModalError(error));
+                } else if cmd.action == Op::Yank {
+                    // Deleted text only goes to the registers.
+                    self.command = Some(Command::Modal(cmd, Some(value)));
                 }
             }
             result
@@ -998,7 +1002,17 @@ mod tests {
             };
             if let Some(cmd) = command {
                 let update = self.app.update(Msg::Command(cmd));
-                assert_eq!(update.effect, naive_client::Effect::None);
+                // Lua hears about a yank. Nothing else leaves the editor.
+                let yank = matches!(
+                    &update.effect,
+                    naive_client::Effect::Ui(naive_client::UiEvent::Modal(cmd, Some(_)))
+                        if cmd.action == Op::Yank
+                );
+                assert!(
+                    yank || update.effect == naive_client::Effect::None,
+                    "{:?}",
+                    update.effect
+                );
             }
         }
 

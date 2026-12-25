@@ -10,7 +10,7 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    Graphic, PixelRow, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
+    Graphic, PixelRow, TAB, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 

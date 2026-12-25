@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 naive-client.workspace = true
 naive-ui.workspace = true
+base64.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
 ratatui.workspace = true

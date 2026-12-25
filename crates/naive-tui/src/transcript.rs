@@ -937,6 +937,22 @@ impl Transcripts {
                 line = line.bg(palette.bg("selected"));
             }
             frame.render_widget(line, content);
+            if !matches!(row.part, Part::Padding | Part::Gap) {
+                // An image has no text, only cells that approximate it.
+                let width = if row.line.pixels.is_some() {
+                    0
+                } else {
+                    content.width
+                };
+                let inset = (row.line.inset as u16).min(width);
+                hits.lines.push(crate::selection::TextLine {
+                    area: Rect::new(content.x + inset, content.y, width - inset, 1),
+                    join: row.line.join.clone(),
+                    tabs: (row.line.tabs.iter())
+                        .map(|column| content.x + *column as u16)
+                        .collect(),
+                });
+            }
             for action in &row.line.actions {
                 let start = action.range.start.min(content.width.into()) as u16;
                 let end = action.range.end.min(content.width.into()) as u16;
@@ -1033,6 +1049,7 @@ mod tests {
                 size: Size::new(100, 30),
                 directory: "/".into(),
                 notice: None,
+                clipboard: mpsc::channel(1).0,
                 close: oneshot::channel().0,
             },
         );

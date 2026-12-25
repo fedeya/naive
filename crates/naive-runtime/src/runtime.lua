@@ -30,6 +30,7 @@ local lent = ...
 ---@field setup? {id: integer, step?: string, reason?: string}
 ---@field commit? function[]
 ---@field redraw? boolean
+---@field clipboard? string
 ---@field edit? boolean
 ---@field release? string
 ---@field window? {action: string, amount?: integer, cursor?: integer, selection?: integer, target?: userdata}
@@ -76,6 +77,16 @@ function naive.sleep(ms)
     -- Reset the same timer so cancellation also releases its keep-alive.
     return function() naive.defer(0, done) end
   end)
+end
+
+naive.clipboard = {}
+---@param text string
+function naive.clipboard.write(text)
+  assert(pending, "call this function from an action callback")
+  assert(type(text) == "string", "expected text to copy")
+  assert(#text <= 1048576, "text is too long to copy")
+  -- The last write of an action wins, as in any clipboard.
+  pending.clipboard = text
 end
 
 naive.fs = {}

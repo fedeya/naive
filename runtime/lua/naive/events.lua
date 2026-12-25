@@ -62,6 +62,7 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun()

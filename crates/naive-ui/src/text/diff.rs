@@ -148,9 +148,13 @@ fn content(
     let mut gutter = gutter.unwrap_or_default();
     for range in wrap(&glyphs, width.saturating_sub(gutter.len()).max(1), false) {
         let source = glyphs.get(range.start).map_or(start, |g| g.source);
+        let join = super::joined(&glyphs, range.start);
+        let tabs = super::tabs(&glyphs[range.clone()], gutter.len());
         let line = glyphs[range].iter().map(|g| (g.text, g.style));
         let parts = [(gutter.as_str(), MUTED)].into_iter().chain(line);
         writer.push(source, parts, background);
+        let row = writer.rows.last_mut().unwrap();
+        (row.inset, row.join, row.tabs) = (gutter.len(), join, tabs);
         gutter = " ".repeat(gutter.len());
     }
 }

@@ -196,6 +196,7 @@ impl Shared {
             ..
         } = hello;
         let (close, closed) = oneshot::channel();
+        let (clipboard, copied) = mpsc::channel(8);
         let (resized, size) = watch::channel(area(size));
         let mut pictures = self.pictures.clone();
         // Whatever was drawn before now may belong to another layout.
@@ -206,6 +207,7 @@ impl Shared {
             notice: (build != self.build).then(|| {
                 "Naive was rebuilt · `naive stop` ends the older one still running".into()
             }),
+            clipboard,
             close,
         };
         if self.inputs.send(Input::Attach(id, view)).await.is_err() {
@@ -213,7 +215,7 @@ impl Shared {
         }
         let result = tokio::select! {
             result = self.read(id, &mut input, resized) => result,
-            result = write(&mut out, pictures, size, closed, hello.kitty_cell) => result,
+            result = write(&mut out, pictures, size, (copied, closed), hello.kitty_cell) => result,
         };
         let _ = self.inputs.send(Input::Detach(id)).await;
         result
@@ -252,7 +254,7 @@ async fn write(
     out: &mut (impl AsyncWrite + Unpin),
     mut pictures: watch::Receiver<Arc<Picture>>,
     mut size: watch::Receiver<Size>,
-    mut closed: oneshot::Receiver<Farewell>,
+    (mut copied, mut closed): (mpsc::Receiver<String>, oneshot::Receiver<Farewell>),
     kitty_cell: Option<(u16, u16)>,
 ) -> io::Result<()> {
     let mut painter = Painter::new(kitty_cell);
@@ -268,6 +270,10 @@ async fn write(
                     Err(_) => Control::Bye("Naive stopped".into()),
                 };
                 return protocol::control(out, &message).await;
+            }
+            Some(text) = copied.recv() => {
+                protocol::paint(out, &naive_tui::copy(&text)).await?;
+                continue;
             }
             Ok(()) = pictures.changed() => started = true,
             Ok(()) = size.changed(), if started => {}
@@ -368,11 +374,18 @@ mod tests {
                 .await
                 .unwrap();
             until(&mut active, "firstsecondthird").await;
+            // The host copies in response to this paste.
+            let paste = Request::Event(Event::Paste("copy".into()));
+            protocol::send(&mut active, &paste).await.unwrap();
+            until(&mut active, "\x1b]52;c;Y29waWVkIPCfjYo=\x07").await;
         };
         let host = async {
             loop {
                 tokio::select! {
                     command = tui.next_command(&mut app) => if let Some(command) = command {
+                        if app.float().is_some_and(|f| f.text.ends_with("third")) {
+                            tui.copy("copied 🍊".into()).unwrap();
+                        }
                         runtime.update(&mut app, naive_client::Msg::Command(command));
                     },
                     _ = connections.next() => {}

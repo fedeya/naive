@@ -325,6 +325,11 @@ async fn event_loop(
         for request in runtime.process_requests() {
             processes.apply(request, tui.directory().unwrap_or(Path::new(".")));
         }
+        if let Some(text) = runtime.take_clipboard()
+            && let Err(reason) = tui.copy(text)
+        {
+            app.notify(format!("Could not copy · {reason}"));
+        }
         match update.effect {
             Effect::Restart { force, data } => {
                 if !cfg!(unix) || !executable.is_file() {

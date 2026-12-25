@@ -121,6 +121,7 @@ impl Bench {
             size: SIZE,
             directory: "/".into(),
             notice: None,
+            clipboard: mpsc::channel(1).0,
             close,
         };
         inputs.try_send(Input::Attach(1, view)).ok().unwrap();

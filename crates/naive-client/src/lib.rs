@@ -120,6 +120,8 @@ pub enum Command {
     Float(FloatId, FloatAction),
     Callback(usize),
     TranscriptAction(SessionId, std::sync::Arc<str>),
+    /// Text selected on screen. Empty when the selection was abandoned.
+    SelectText(String),
     Modal(ModalAction, Option<TextSelection>),
     Focus(SessionId),
     Prefetch(SessionId),
@@ -188,6 +190,7 @@ pub struct TitleTarget {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    Selected(String),
     TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>),
     Input(PanelId, InputAction),
@@ -1434,6 +1437,8 @@ impl App {
                     return Effect::Ui(UiEvent::TranscriptAction(value));
                 }
             }
+            Command::SelectText(text) if text.trim().is_empty() => {}
+            Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
             Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),
             Command::Float(id, action) => {
                 let Some(float) = self.float.as_mut().filter(|float| float.id == id) else {

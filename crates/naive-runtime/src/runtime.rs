@@ -77,6 +77,7 @@ pub struct Runtime {
     discovery: Option<Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
+    clipboard: Option<String>,
     /// Requests from callbacks that ran after an update with its own effect.
     deferred: VecDeque<Effect>,
     /// Callbacks waiting for a conversation to load.
@@ -342,6 +343,7 @@ impl Runtime {
             discovery: None,
             processes: HashMap::new(),
             requested: vec![],
+            clipboard: None,
             deferred: VecDeque::new(),
             loads: vec![],
             submissions: vec![],
@@ -379,6 +381,11 @@ impl Runtime {
     /// Processes to start or stop after an update.
     pub fn process_requests(&mut self) -> Vec<ProcessRequest> {
         std::mem::take(&mut self.requested)
+    }
+
+    /// Text that an action wants in the user's clipboard.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
     }
 
     /// Validate the whole batch before replacing the live bindings and hints.
@@ -838,6 +845,14 @@ impl Runtime {
                 }
                 self.apply(app, pending)
             }
+            UiEvent::Selected(text) => {
+                let event = self.lua.create_table()?;
+                event.set("text", text)?;
+                let api: Table = self.lua.globals().get("naive")?;
+                api.get::<Function>("emit")?
+                    .call::<()>(("selection.finish", event))?;
+                Ok(Effect::None)
+            }
             UiEvent::TranscriptAction(value) => {
                 let api: Table = self.lua.globals().get("naive")?;
                 let transcript: Table = api.get("transcript")?;
@@ -1028,6 +1043,9 @@ impl Runtime {
         if let Some(edits) = pending.get::<Option<Table>>("edits")? {
             self.apply_keymaps(&mut app.keymap, edits)?;
             self.scene.refresh();
+        }
+        if let Some(text) = pending.get("clipboard")? {
+            self.clipboard = Some(text);
         }
         let mut acted = true;
         if pending.contains_key("close")? {

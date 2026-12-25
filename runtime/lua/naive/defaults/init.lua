@@ -4,6 +4,7 @@ local M = {}
 local remove_hints
 require("naive.handoff")
 require("naive.notifications")
+require("naive.clipboard")
 
 ---@param opts? Naive.Components
 function M.setup(opts)

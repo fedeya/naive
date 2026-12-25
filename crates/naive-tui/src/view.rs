@@ -46,6 +46,8 @@ pub fn render(
             palette,
         );
         hits.absorb(drawn);
+        let height = area.height.saturating_sub(1);
+        hits.fullscreen = Some(Rect { height, ..area });
         hits.dialog = draw_dialog(frame, app, layout, editors, palette, appearance);
         return hits;
     }

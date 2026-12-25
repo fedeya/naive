@@ -18,6 +18,7 @@ fn setup() -> (App, Runtime, Tui, mpsc::Sender<Input>) {
             size: ratatui::layout::Size::new(110, 30),
             directory: "/".into(),
             notice: None,
+            clipboard: mpsc::channel(1).0,
             close: tokio::sync::oneshot::channel().0,
         },
     );
@@ -562,5 +563,65 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
         assert_eq!(next(&mut tui, &mut app).await, None);
         tui.draw(&mut app, &mut runtime);
         assert_eq!(first(&tui), expected);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dragging_over_a_program_without_mouse_support_selects_its_unwrapped_lines() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    let (output, _rx) = mpsc::channel(8);
+    let spec = TerminalSpec {
+        cwd: std::env::temp_dir(),
+        argv: vec!["/bin/cat".into()],
+    };
+    let split = TerminalSplit {
+        target: app.panel(),
+        side_by_side: true,
+    };
+    let left = MouseButton::Left;
+    for placement in [
+        TerminalPlacement::Split(split),
+        TerminalPlacement::Fullscreen,
+    ] {
+        let fullscreen = placement == TerminalPlacement::Fullscreen;
+        tui.open_terminal(&mut app, spec.clone(), placement, None, output.clone());
+        tui.draw(&mut app, &mut runtime);
+        let ResourceId::Terminal(id) = app.terminals()[0].resource else {
+            unreachable!()
+        };
+        let area = if fullscreen {
+            tui.hits.fullscreen.unwrap()
+        } else {
+            let panel = app.panel();
+            tui.hits.panels.iter().find(|(p, _)| *p == panel).unwrap().1
+        };
+        // The first line wraps after its spaces and later inside a wide character.
+        // Both placements share the program.
+        let width = usize::from(area.width);
+        let long = format!("{}  {}界tail", "x".repeat(width - 2), "y".repeat(width - 1));
+        let bytes = format!("\x1b[H\x1b[2J{long}\r\nnext\r\n").into_bytes();
+        tui.terminal_output(&mut app, TerminalOutput { id, bytes });
+        tui.draw(&mut app, &mut runtime);
+        let mouse = |kind, column, row| {
+            let event = MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            tx.try_send(Input::Event(1, Event::Mouse(event)))
+                .ok()
+                .unwrap();
+        };
+        mouse(MouseEventKind::Down(left), area.x, area.y);
+        mouse(MouseEventKind::Drag(left), area.x + 3, area.y + 3);
+        assert_eq!(next(&mut tui, &mut app).await, None);
+        tui.draw(&mut app, &mut runtime);
+        mouse(MouseEventKind::Up(left), area.x + 3, area.y + 3);
+        let text = format!("{long}\nnext");
+        let selected = next(&mut tui, &mut app).await;
+        assert_eq!(selected, Some(Command::SelectText(text)));
     }
 }

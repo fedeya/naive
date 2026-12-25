@@ -62,6 +62,7 @@ pub(super) struct Drawn {
     /// The shape the program chose for the cursor placed here, if any.
     pub cursor_shape: Option<SetCursorStyle>,
     pub decorations: Vec<Decorated>,
+    pub lines: Vec<crate::selection::TextLine>,
     /// Draw again after this time even without new output.
     pub redraw: Option<Duration>,
 }
@@ -247,6 +248,11 @@ impl Terminal {
         std::mem::take(&mut self.alerts)
     }
 
+    /// Whether clicks and drags belong to the program.
+    pub fn tracks_mouse(&self) -> bool {
+        matches!(self.emulator.is_mouse_tracking(), Ok(true))
+    }
+
     pub fn focused(&self) -> bool {
         self.focused
     }
@@ -405,6 +411,7 @@ impl Terminal {
             }
         };
         drawn.cursor_shape = shot.draw(frame, area, cursor, &mut drawn.decorations);
+        drawn.lines = shot.lines(area);
         Ok(())
     }
 
