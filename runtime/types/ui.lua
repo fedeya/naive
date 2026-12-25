@@ -63,7 +63,6 @@
 
 ---@class Naive.Node: Naive.Size
 ---@field resource? Naive.WindowResource
----@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
 ---@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
@@ -223,7 +222,7 @@
 ---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
 ---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
----@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
+---@field surfaces {header: integer, mode: integer, statusline: integer, transcript: integer, prompt?: integer}
 
 ---@class Naive.KeyContext
 ---@field visual boolean
@@ -240,7 +239,7 @@
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field queued? Naive.Component|false
 ---@field requests? Naive.Component|false
----@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
+---@field composer? Naive.Component|false
 ---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false

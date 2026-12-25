@@ -201,6 +201,13 @@ fn configure_stream_approve_and_cancel() {
     update(
         &mut p,
         &mut ws,
+        json!({"sessionUpdate":"usage_update","used":50,"size":200,"cost":{"amount":0.1,"currency":"USD"}}),
+    );
+    let context = ws.get(id).unwrap().context.unwrap();
+    assert_eq!((context.used, context.limit), (50, 200));
+    update(
+        &mut p,
+        &mut ws,
         json!({"sessionUpdate":"tool_call","toolCallId":"shell","kind":"execute","title":"pwd","status":"pending"}),
     );
     let permission = json!({"id":0,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"shell","title":"pwd"},

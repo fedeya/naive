@@ -100,6 +100,8 @@ pub struct Session {
     pub updated_at: i64,
     // The latest local run and its unfinished background work.
     background: (Option<RunId>, usize),
+    /// The last report of the selected provider. It is not saved.
+    pub context: Option<ContextWindow>,
     // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
     /// Advances when historical turns change or leave the cache.
@@ -171,6 +173,7 @@ impl Session {
             activity,
             summary,
             background: (None, 0),
+            context: None,
             updated_at,
             seen_activity: activity,
             history_revision: 0,
@@ -663,6 +666,7 @@ impl Workspace {
                 session.provider_options.clear();
             }
             session.send_failed = false;
+            session.context = None;
             session.backend = Some(backend);
             session.options_revision += 1;
         }
@@ -825,6 +829,12 @@ impl Workspace {
                 .get_mut(run.session.0)
                 .filter(|s| s.background.0 == Some(run) && s.background.1 != count)
                 .map(|s| s.background.1 = count)
+                .is_some(),
+            AgentEvent::Context { run, context } => self
+                .sessions
+                .get_mut(run.session.0)
+                .filter(|s| s.background.0 == Some(run) && s.context != Some(context))
+                .map(|s| s.context = Some(context))
                 .is_some(),
             AgentEvent::History {
                 session,

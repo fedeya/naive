@@ -23,10 +23,10 @@ use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
-    ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec, Origin, Outcome,
-    Request, RequestAction, ResourceId, Response, RunId, Segment, Session, SessionId, Settings,
-    Setup, Status, Submission, Summary, Turn, Uuid,
+    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
+    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec,
+    Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment, Session,
+    SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -674,7 +674,7 @@ impl App {
                             persist: changed,
                         };
                     }
-                    AgentEvent::Background { .. } => {
+                    AgentEvent::Background { .. } | AgentEvent::Context { .. } => {
                         return Update {
                             effect: Effect::None,
                             redraw: self.workspace.apply(event),

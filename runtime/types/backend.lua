@@ -83,6 +83,7 @@
 ---@field resolved fun(self: Naive.Run, id: string)
 ---@field finish fun(self: Naive.Run, status: Naive.Outcome, reason?: string)
 ---@field background fun(self: Naive.Run, count: integer) Report work that outlives the turn, even after finish.
+---@field context fun(self: Naive.Run, used: integer, limit: integer) Report the tokens in the conversation and in the model's window.
 
 ---@class Naive.HistoricalTurn
 ---@field prompt string

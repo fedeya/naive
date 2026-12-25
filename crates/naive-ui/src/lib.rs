@@ -237,6 +237,8 @@ pub struct Completion {
 pub struct Footer {
     pub left: Vec<Span>,
     pub right: Vec<Span>,
+    /// One entry per span, the left side first.
+    pub clickable: Vec<bool>,
 }
 
 impl InputView {

@@ -98,6 +98,8 @@
 ---@field woken boolean Claude is answering a finished task without a prompt.
 ---@field background integer What the latest run reported.
 ---@field used integer
+---@field tokens? integer Tokens that the last message left in the conversation.
+---@field window? integer Tokens that fit in the model of this process.
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
@@ -214,6 +216,13 @@ local function connect()
   end
 
   ---@param conversation Naive.ClaudeConversation
+  local function context(conversation)
+    if conversation.tokens and conversation.window then
+      conversation.run:context(conversation.tokens, conversation.window)
+    end
+  end
+
+  ---@param conversation Naive.ClaudeConversation
   ---@param message Naive.ClaudeMessage
   local function begin(conversation, message)
     local turn = conversation.turn
@@ -225,6 +234,15 @@ local function connect()
     end
     conversation.id, turn.begun = id, true
     turn.run:started(id)
+    if conversation.window then return end
+    -- Messages count tokens but never name the window of the model.
+    local process = conversation.process
+    control(conversation, { subtype = "get_context_usage" }, function(usage)
+      local window = type(usage) == "table" and usage.maxTokens
+      if conversation.process ~= process or type(window) ~= "number" or window <= 0 then return end
+      conversation.window = window
+      context(conversation)
+    end)
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -257,10 +275,22 @@ local function connect()
     return id .. ":" .. count[kind]
   end
 
-  ---@param turn Naive.ClaudeTurn
+  ---@param conversation Naive.ClaudeConversation
   ---@param event table
-  local function stream(turn, event)
-    if event.type == "message_start" then
+  local function stream(conversation, event)
+    local turn = assert(conversation.turn)
+    if event.type == "message_delta" then
+      local usage = event.usage
+      if type(usage) ~= "table" or type(usage.input_tokens) ~= "number" then return end
+      local tokens = 0
+      for _, key in ipairs({
+        "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens",
+      }) do
+        if type(usage[key]) == "number" then tokens = tokens + usage[key] end
+      end
+      conversation.tokens = tokens
+      context(conversation)
+    elseif event.type == "message_start" then
       turn.message = event.message.id
     elseif event.type == "content_block_start" then
       local block = event.content_block
@@ -531,7 +561,7 @@ local function connect()
       -- Another turn, or a subagent that has its own item.
       return
     elseif kind == "stream_event" then
-      stream(turn, message.event)
+      stream(conversation, message.event)
     elseif kind == "assistant" then
       assistant(turn, message)
     elseif kind == "user" then
@@ -576,6 +606,7 @@ local function connect()
     if conversation.id then table.move({ "--resume", conversation.id }, 1, 2, #command + 1, command) end
     conversation.launch, conversation.mode, conversation.fresh = launch, launch.mode, true
     conversation.controls, conversation.tasks, conversation.failure = {}, {}, nil
+    conversation.window = nil
     ---@type Naive.WorkerProcess
     local process
     process = worker.spawn(command, {

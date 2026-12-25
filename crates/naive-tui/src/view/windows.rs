@@ -747,6 +747,60 @@ fn spinner_shares_the_interrupt_row_and_keeps_the_draft_clear() {
 }
 
 #[test]
+fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.column { ui.surface(ctx.surfaces.transcript), ui.input {
+            key = "draft", buffer = ctx.draft, vim = true, height = 2, on_submit = function() end,
+            footer = function()
+              return {
+                left = { { text = "ab", on_click = function() naive.notify("left " .. ctx.width) end } },
+                right = {
+                  { text = "long long long ", on_click = function() naive.notify("long " .. ctx.width) end },
+                  { text = "plain " },
+                  { text = "界", on_click = function() naive.notify("wide " .. ctx.width) end },
+                },
+              }
+            end,
+          }, ui.row { height = 1, ui.surface(ctx.surfaces.statusline), ui.surface(ctx.surfaces.mode, { width = 12 }) } }
+        end)
+    "#,
+    );
+    // The right side ends at the edge and loses its start in a narrow input.
+    for (width, cases) in [
+        (40, [(1, "left"), (17, "long"), (31, "long"), (39, "wide")]),
+        (24, [(1, "left"), (2, "long"), (15, "long"), (22, "wide")]),
+    ] {
+        let (hits, lines) = screen.render(width);
+        assert!(lines.last().unwrap().ends_with("   NORMAL   "), "{lines:?}");
+        assert!(!lines.last().unwrap().starts_with(" NORMAL"));
+        let y = lines.len() as u16 - 2;
+        let at = |x| {
+            hits.targets
+                .iter()
+                .find(|(rect, _)| rect.contains((x, y).into()))
+                .map(|(_, cmd)| cmd.clone())
+        };
+        assert!(matches!(at(width - 4), Some(Command::EditField(_))));
+        for (x, notice) in cases {
+            screen.event(
+                &hits,
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: x,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                }),
+            );
+            let text = super::tests::passive_text(&screen.runtime, &mut screen.app);
+            assert!(text.contains(&format!("{notice} {width}")), "{x}: {text}");
+        }
+    }
+}
+
+#[test]
 fn footer_click_targets_the_displayed_turn_even_after_a_new_submission() {
     let mut screen = projected_screen(
         r#"
