@@ -4,9 +4,7 @@ use crate::{
     Provider,
     process::{Event, Exit, Request, Spec},
 };
-use naive_core::{
-    Action, AgentEvent, ItemStatus, Outcome, Response, RunId, SessionId, Status, Workspace,
-};
+use naive_core::{Action, ItemStatus, Outcome, Response, RunId, SessionId, Status, Workspace};
 use serde_json::{Value, json};
 
 const CONVERSATION: &str = "0f7dd6d8-1111-4222-8333-444455556666";
@@ -575,6 +573,59 @@ fn failures_explain_themselves_and_the_next_prompt_starts_again() {
 }
 
 #[test]
+fn background_work_lasts_until_claude_answers_its_last_task() {
+    let mut agent = Agent::new();
+    let count = |agent: &Agent| agent.workspace.get(agent.session).unwrap().background();
+    let tasks = |agent: &mut Agent, ids: &[&str]| {
+        let tasks: Vec<_> = ids.iter().map(|id| json!({"task_id":id})).collect();
+        agent.receive(json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks}));
+    };
+    let notify = |agent: &mut Agent, id: &str| {
+        agent.receive(json!({"type":"system","subtype":"task_notification",
+            "task_id":id,"status":"completed"}));
+    };
+    let answer = |agent: &mut Agent| {
+        agent.receive(json!({"type":"system","subtype":"init"}));
+        agent.assistant(json!({"type":"text","text":"checked"}));
+        agent.receive(json!({"type":"result","subtype":"success","is_error":false,
+            "result":"checked","origin":{"kind":"task-notification"}}));
+    };
+
+    agent.submit("review");
+    agent.begin();
+    tasks(&mut agent, &["a", "b"]);
+    agent.finish();
+    assert_eq!(agent.outcome(), &Outcome::Completed);
+    assert_eq!(count(&agent), 2);
+
+    notify(&mut agent, "a");
+    tasks(&mut agent, &["b"]);
+    answer(&mut agent);
+    assert_eq!(count(&agent), 1);
+    // The list is empty before Claude starts to answer.
+    notify(&mut agent, "b");
+    tasks(&mut agent, &[]);
+    assert_eq!(count(&agent), 1);
+    answer(&mut agent);
+    assert_eq!(count(&agent), 0);
+
+    // A server from an earlier prompt says nothing about the next ones.
+    agent.submit("serve");
+    agent.begin();
+    tasks(&mut agent, &["server"]);
+    agent.finish();
+    assert_eq!(count(&agent), 1);
+    agent.submit("test");
+    assert_eq!(count(&agent), 0);
+    agent.begin();
+    tasks(&mut agent, &["server", "test"]);
+    agent.finish();
+    assert_eq!(count(&agent), 1);
+    agent.exit(Exit::default());
+    assert_eq!(count(&agent), 0);
+}
+
+#[test]
 fn only_a_few_idle_conversations_keep_their_process() {
     let mut agent = Agent::new();
     let mut closed = vec![];
@@ -605,7 +656,7 @@ fn only_a_few_idle_conversations_keep_their_process() {
         for item in agent.protocol.process(agent.process, end).unwrap() {
             match item {
                 Output::Process(Request::Close(id)) => closed.push(id),
-                Output::Event(event @ AgentEvent::Turn { .. }) => {
+                Output::Event(event) => {
                     assert!(agent.workspace.apply(event))
                 }
                 other => panic!("{other:?}"),

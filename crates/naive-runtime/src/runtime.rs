@@ -685,7 +685,19 @@ impl Runtime {
             }
         }
         let event = turn_event(app, &msg);
+        let background = match &msg {
+            Msg::Agent(naive_client::AgentEvent::Background { run, .. }) => {
+                let index = run.session.index();
+                app.sessions().get(index).map(|s| (index, s.background()))
+            }
+            _ => None,
+        };
         let mut update = app.update(msg);
+        if let Some((index, before)) = background
+            && app.sessions()[index].background() != before
+        {
+            self.emit_session(app, "session.background", index, None);
+        }
         if let Some((name, index, value)) = event {
             self.emit_session(app, name, index, Some(value));
         }

@@ -64,6 +64,21 @@ t.it("identifies completed background turns and ignores interruptions", function
   t.eq("Agent finished · Review parser", views[1].view[2].text)
 end)
 
+t.it("tells finished agents from those with background work", function()
+  naive.group("delegation"):clear()
+  naive.group("github"):clear()
+  naive.group("sounds"):clear()
+  naive.defer = function(ms, callback) if ms == 0 then callback() end end
+  local session = { id = 1, title = "Review parser", active = false, background = 1 }
+  naive.emit("session.finish", { session = session, outcome = "completed" })
+  local views = render()
+  t.eq(1, #views)
+  t.eq("Agent waiting on background work · Review parser", views[1].view[2].text)
+  session.background = 0
+  naive.emit("session.background", { session = session })
+  t.eq("Agent finished · Review parser", render()[1].view[2].text)
+end)
+
 t.it("starts expiry on display and brings updated work to the front", function()
   local timers = {}
   naive.defer = function(ms, callback) timers[ms] = callback end
@@ -99,7 +114,7 @@ t.it("uses the installed provider for commands and agent completions", function(
   app:feed(":")
   app:filter("sounds")
   app:feed("<CR>")
-  naive.emit("session.finish", { session = { active = true }, outcome = "completed" })
+  naive.emit("session.finish", { session = { id = 1, active = true }, outcome = "completed" })
   t.eq({ { "Agent sounds off" }, { "Agent finished", "success" } }, seen)
   t.eq(nil, render())
 end)

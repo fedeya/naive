@@ -77,6 +77,7 @@ t.it("keeps an interrupted parent stopped and reports finished tasks together", 
   end
   naive.sessions.follow_up = function(id, text) sent = { id, text } end
   naive.sessions.set_link = function(id, key, state) sessions[id].links[key] = state end
+  sessions[2].background = 1
   delegation.report_bytes = 30
   delegation.deliver(1)
   assert(not sent)
@@ -84,7 +85,7 @@ t.it("keeps an interrupted parent stopped and reports finished tasks together", 
   delegation.deliver(1)
   t.eq(1, sent[1])
   assert(sent[2]:find("2 delegated tasks", 1, true) and utf8.len(sent[2]))
-  assert(sent[2]:find("task-2) completed", 1, true) and sent[2]:find("task-3) failed", 1, true))
+  assert(sent[2]:find("task-2) completed, with background work still running:", 1, true) and sent[2]:find("task-3) failed", 1, true))
   assert(sent[2]:find("truncated", 1, true) and not sent[2]:find("progress", 1, true))
   -- A parent that has already answered must not be woken by the same results.
   sent = nil

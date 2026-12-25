@@ -425,6 +425,7 @@ function M.wait(ctx, args)
     for _, child in ipairs(done) do
       rows[#rows + 1] = {
         session_id = child.uuid, title = child.title, status = outcomes[child.status], cwd = child.cwd,
+        background = (child.background or 0) > 0 and child.background or nil,
         result = answer(child, M.report_bytes // #done),
       }
     end
@@ -469,7 +470,8 @@ function M.deliver(id)
     end
     parts[#parts + 1] = ("%s (%s, session_id %s) %s%s:\n> %s"):format(
       child.title or "Task", child.provider, child.uuid, outcomes[child.status],
-      child.cwd ~= parent.cwd and " in " .. child.cwd or "",
+      (child.cwd ~= parent.cwd and " in " .. child.cwd or "")
+        .. ((child.background or 0) > 0 and ", with background work still running" or ""),
       (answer(child, M.report_bytes // #children):gsub("\n", "\n> ")))
   end
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end

@@ -98,6 +98,8 @@ pub struct Session {
     pub summary: Summary,
     /// Last session activity in Unix microseconds, or zero for legacy sessions.
     pub updated_at: i64,
+    // The latest local run and its unfinished background work.
+    background: (Option<RunId>, usize),
     // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
     /// Advances when historical turns change or leave the cache.
@@ -168,6 +170,7 @@ impl Session {
             turns: Vec::new(),
             activity,
             summary,
+            background: (None, 0),
             updated_at,
             seen_activity: activity,
             history_revision: 0,
@@ -803,6 +806,12 @@ impl Workspace {
                 .sessions
                 .get_mut(run.session.0)
                 .is_some_and(|s| s.apply(run, change)),
+            AgentEvent::Background { run, count } => self
+                .sessions
+                .get_mut(run.session.0)
+                .filter(|s| s.background.0 == Some(run) && s.background.1 != count)
+                .map(|s| s.background.1 = count)
+                .is_some(),
             AgentEvent::History {
                 session,
                 conversation,

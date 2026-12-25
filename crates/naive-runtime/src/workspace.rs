@@ -1269,6 +1269,7 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     )?;
     item.set("busy", s.busy())?;
     item.set("steerable", app.steerable(s.id))?;
+    item.set("background", s.background())?;
     item.set("has_draft", !s.draft.is_empty())?;
     let text = s
         .latest()

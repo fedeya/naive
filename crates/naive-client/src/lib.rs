@@ -648,6 +648,13 @@ impl App {
                             persist: changed,
                         };
                     }
+                    AgentEvent::Background { .. } => {
+                        return Update {
+                            effect: Effect::None,
+                            redraw: self.workspace.apply(event),
+                            persist: false,
+                        };
+                    }
                     AgentEvent::Turn { run, change } => (
                         run.session,
                         matches!(
