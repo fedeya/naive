@@ -32,6 +32,19 @@ t.describe("Commands", function()
     t.eq("hello", app:notice())
   end)
 
+  t.it("stays compact on large terminals and fits small ones", function(app)
+    app:feed(":")
+    local large, small = app:dialog(200, 50), app:dialog(46, 14)
+    t.eq(70, large.width)
+    t.eq(12, large.height)
+    assert(small.width <= 46 and small.height <= 14)
+    -- Scrolling keeps the selection visible past the first page.
+    for _ = 1, 10 do app:feed("<Down>") end
+    local rows = table.concat(app:dialog(200, 50).rows, "\n")
+    assert(rows:find("▌", 1, true), rows)
+    app:feed("<Esc>")
+  end)
+
   t.it("prefers exact names and quits through the workspace", function(app)
     app:feed(":")
     app:filter("s")
