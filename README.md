@@ -10,7 +10,7 @@ Run Codex, Claude Code and OpenCode in multiple projects from one terminal. Star
 
 Naive [saves sessions](docs/persistence.md) in SQLite and reopens the last active session. Several sessions can share a project. Each session starts its own conversation when you send the first prompt. [Choose the agent](#choose-an-agent) and its [model, reasoning and permissions](#model-reasoning-and-permissions) for each one. The agent keeps the conversation history. Run `:import` to [continue sessions](docs/projects.md#import-sessions) from Codex, Claude Code, OpenCode or T3 Code.
 
-Codex, Claude Code and OpenCode can [use Naive tools and instructions](docs/agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](docs/agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance.
+Codex, Claude Code and OpenCode can [use Naive tools and instructions](docs/agent-tools.md) configured in Lua. Ask an agent to [find a previous session or read its replies](docs/agent-tools.md#session-history). Searches default to the current project. Type `:tools` or `:instructions` to inspect the available tools and guidance. Keep [skills](docs/agent-tools.md#share-skills) in one place and every agent can use them.
 
 With GitHub CLI signed in, [track pull requests](docs/projects.md#track-github-pull-requests) from the sidebar. Run `:pr` in a session or let Naive find the PR for its worktree. When the last open PR merges, the session moves to **Settled**.
 
@@ -85,7 +85,7 @@ The [Lua shortcuts](runtime/lua/naive/defaults/keymaps.lua) use your configured 
 
 To navigate through internal Neovim splits before moving to the agent, configure the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
 
-Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
+Programs in a terminal can [show images](docs/terminal.md#show-images-in-a-terminal) on Kitty, Ghostty and WezTerm. Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
 
 ## First walkthrough
 
@@ -303,6 +303,7 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
 cargo run --locked -- --config examples/run.lua
+cargo run --locked -- --config examples/net.lua
 ```
 
 ### Panel focus

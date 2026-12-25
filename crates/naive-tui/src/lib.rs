@@ -173,7 +173,8 @@ impl Tui {
                 || ratatui::layout::Size::new(size.width, size.height.saturating_sub(1)),
                 |area| ratatui::layout::Size::new(area.width, area.height),
             );
-            match terminal::Terminal::spawn(&spec, size, tx, id, socket) {
+            let cell = self.screen.cell();
+            match terminal::Terminal::spawn(&spec, size, tx, id, socket, cell) {
                 Ok(child) => {
                     app.set_foreground(resource, child.watch());
                     entry.insert(child);
@@ -329,7 +330,12 @@ impl Tui {
             self.cancel_prefix();
             self.hits.prefix_visible = false;
         }
-        workspace.set_cell(self.screen.cell());
+        let cell = self.screen.cell();
+        workspace.set_cell(cell);
+        let shared = self.screen.shares_cells();
+        for child in self.children.values_mut() {
+            child.set_cell(cell, shared);
+        }
         self.screen.draw(|frame| {
             self.hits = view::render(
                 frame,
