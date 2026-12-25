@@ -799,6 +799,8 @@ The [default blocks](../runtime/lua/naive/transcript.lua) describe prompts and r
 
 ### Conversation footer
 
+The **↓ New messages** button uses the `transcript.new_messages` highlight. It inherits the active scheme’s `surface` background and adds bold text. Override this group to style the button independently.
+
 While the agent is sending or working, the [activity component](../runtime/lua/naive/components/activity.lua) shows a spinner that rotates on the left below the transcript. A muted label next to it shows delivery progress when space permits. The interrupt action stays on the right. The component leaves one blank line above the row when space permits. The spinner pauses for pending requests. Set `naive.transcript.spinner = nil` to hide it, or supply a list of strings or span arrays. A single frame stays still. The interval is measured in milliseconds with a minimum of 16.
 
 ```lua
@@ -829,6 +831,8 @@ end
 ```
 
 The callback runs on each draw with the latest turn's `status`, `progress`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
+
+When a window is anchored in history, `ctx.follow` is a callback that returns that window to live output. It is absent while the window already follows output. During rendering, `local turn, id, bytes = ctx.latest_item("message")` returns an opaque token for the latest turn and the ID and text byte count of its last item of that kind. The last two values are `nil` if there is no match. A footer can also use this with `"command"` to track shell output without copying bodies.
 
 Return an array of lines with optional clickable spans, or `nil` for no footer. Rows count against the window height and stay in place while history scrolls. For animation, use `ctx.elapsed_ms` (milliseconds since the turn came into view) and return a second value with the delay in milliseconds until the next redraw. Omit the delay for static content.
 

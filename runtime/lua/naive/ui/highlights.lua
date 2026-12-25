@@ -10,6 +10,7 @@ return function(c, light)
   groups["sidebar.selected"] = { bg = groups.border.fg }
   groups["sidebar.current"] = { link = "selected" }
   groups.dim = { fg = "muted", bg = light and "#ffffff" or "#000000" }
+  groups["transcript.new_messages"] = { link = "surface", bold = true }
   groups.prompt = { bg = "surface" }
   groups.composer = { bg = blend(c.accent, c.surface, 0.06) }
   groups.code = { bg = blend(c.surface, c.base, 0.7) }

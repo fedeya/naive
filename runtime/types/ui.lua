@@ -394,6 +394,8 @@ function ui.select(items, opts, choose) end
 ---@field progress? string
 ---@field error? string
 ---@field waiting boolean The turn has pending requests.
+---@field follow? fun() Return this window to live output. Only available while anchored.
+---@field latest_item fun(kind: string): integer, string?, integer? During draw, get the latest turn token, last matching item ID and text byte count.
 ---@field interrupt? fun() Interrupt the displayed turn if it is still active.
 ---@field mode "normal"|"insert"|"terminal"
 ---@field vim boolean A modal input has focus.

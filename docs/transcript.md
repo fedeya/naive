@@ -6,6 +6,8 @@ Press `Ctrl-k` from the prompt to move toward the transcript. Use `j` and `k` to
 
 Use `Ctrl-d` and `Ctrl-u` to scroll down and up a quarter of a page, `Ctrl-f` and `Ctrl-b` for a full page, or the arrow keys for one row. Press `gg` to jump to the first block or `G` to follow new output again.
 
+If a reply arrives or grows while you read earlier messages, the default footer shows **↓ New messages** in that window. Click the notice or scroll to the end to resume following. Other splits keep their own positions.
+
 Use `[i` and `]i` to jump between tools and thinking blocks. Press `za` to toggle the highlighted block’s contents.
 
 ```text

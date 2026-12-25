@@ -75,6 +75,48 @@ t.describe("Activity footer", function()
     t.eq(nil, activity(ctx))
   end)
 
+  t.it("uses the active surface for new messages and respects highlight overrides", function()
+    local hl = naive.ui.highlight
+    for name in pairs(require("naive.ui.schemes")) do
+      naive.colorscheme(name)
+      t.eq(hl.get("surface").bg, hl.get("transcript.new_messages").bg)
+    end
+    naive.colorscheme("paper", { overrides = {
+      surface = { bg = "#abcdef" }, ["transcript.new_messages"] = { bold = false },
+    } })
+    t.eq({ bg = "#abcdef", bold = false }, hl.get("transcript.new_messages"))
+  end)
+
+  t.it("tracks streamed replies independently in paused windows", function()
+    local bytes = 10
+    local ctx = { session = 1, window = 11, width = 48, height = 8, status = "working",
+      elapsed_ms = 0, follow = function() end, latest_item = function(kind)
+        t.eq("message", kind)
+        return 0, "answer", bytes
+      end }
+    t.eq("", activity(ctx)[1])
+    bytes = 15
+    local rows = activity(ctx)
+    t.eq("  ↓ New messages  ", rows[1][2].text)
+    t.eq("transcript.new_messages", rows[1][2].style)
+    assert(rows[1][2].on_click == ctx.follow)
+    ctx.window = 12
+    t.eq("", activity(ctx)[1])
+    ctx.status = "done"
+    t.eq(nil, activity(ctx))
+    ctx.window = 11
+    ctx.width = 12
+    t.eq("  ↓ New  ", activity(ctx)[1][2].text)
+    ctx.width = 7
+    t.eq(" ↓ New ", activity(ctx)[1][2].text)
+    ctx.width = 1
+    t.eq("↓", activity(ctx)[1][2].text)
+    ctx.follow = nil
+    t.eq(nil, activity(ctx))
+    ctx.follow = function() end
+    t.eq(nil, activity(ctx))
+  end)
+
   t.it("uses elapsed time and pauses for requests without hiding stop", function()
     local ctx = { width = 24, height = 8, status = "working", elapsed_ms = 95,
       interrupt = function() end, vim = true }
