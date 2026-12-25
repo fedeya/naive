@@ -52,7 +52,7 @@ table.insert(import.sources, {
 })
 ```
 
-The first source that lists a conversation supplies its title and directory. Set `settled = true` on finished work. Return an item with `hidden = true` to keep later sources from offering it. To build another interface, call `import.list(done)` and `import.attach(item, opts, done)`.
+The first source that lists a conversation supplies its title and directory. Set `stage` to give the imported session a [stage](ui.md#session-stages), such as `settled` for finished work. Return an item with `hidden = true` to keep later sources from offering it. To build another interface, call `import.list(done)` and `import.attach(item, opts, done)`.
 
 ## Side chats
 

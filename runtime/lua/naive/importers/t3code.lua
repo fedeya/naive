@@ -42,7 +42,7 @@ return {
           items[#items + 1] = {
             backend = backends[row.driver], id = row.id, title = text(row.title),
             cwd = text(row.worktree) or text(row.root), project = text(row.root),
-            updated = row.updated, settled = row.settled == 1, hidden = row.hidden == 1,
+            updated = row.updated, stage = row.settled == 1 and "settled" or nil, hidden = row.hidden == 1,
           }
         end
       end

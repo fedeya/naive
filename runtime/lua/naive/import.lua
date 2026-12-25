@@ -12,7 +12,7 @@ local M = {}
 ---@field project? string Project directory, when it ran in a worktree.
 ---@field title? string
 ---@field updated? number Unix seconds of the last activity.
----@field settled? boolean The other program marks it as finished.
+---@field stage? string Session stage that matches its state there, such as `settled`.
 ---@field hidden? boolean Leave it out, even if a later source lists it too.
 ---@field source? string Set by `list`.
 
@@ -41,7 +41,7 @@ function M.clean(text)
   return naive.str.truncate((text:gsub("%s+", " "):gsub("^ ", "")), 120)
 end
 
----Conversations that are not in Naive yet. Open ones come first, then the most recent.
+---Conversations that are not in Naive yet. Settled ones come last, and each group starts with the most recent.
 ---@param done fun(items: Naive.Importable[], failed: string[])
 function M.list(done)
   local sources, found, failed = M.sources, {}, {}
@@ -67,7 +67,7 @@ function M.list(done)
       end
     end
     table.sort(items, function(a, b)
-      if not a.settled ~= not b.settled then return not a.settled end
+      if (a.stage == "settled") ~= (b.stage == "settled") then return b.stage == "settled" end
       if (a.updated or 0) ~= (b.updated or 0) then return (a.updated or 0) > (b.updated or 0) end
       return key(a.backend, a.id) < key(b.backend, b.id)
     end)
@@ -91,7 +91,7 @@ end
 ---@param done fun(session?: Naive.Session, reason?: string)
 function M.attach(item, opts, done)
   local function finish(session, reason)
-    if session and item.settled then naive.sessions.set_stage(session.id, "settled") end
+    if session and item.stage then naive.sessions.set_stage(session.id, item.stage) end
     done(session, reason)
   end
   local function attach(cwd, after)
@@ -187,7 +187,7 @@ function M.pick()
       local path = item.project or item.cwd
       local detail = { source, path:match("([^/]+)/?$") or path }
       if item.updated then detail[#detail + 1] = ago(item.updated) end
-      if item.settled then detail[#detail + 1] = "settled" end
+      if item.stage then detail[#detail + 1] = item.stage end
       return item.title and M.clean(item.title) or "Untitled",
         table.concat(detail, " · "), icons[item]
     end,

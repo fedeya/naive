@@ -175,7 +175,7 @@ fn an_agent_finds_and_imports_conversations_without_changing_focus() {
             done({
               chat("a", "/trees/a", { project = "/work", updated = os.time() }),
               chat("b", "/work/sub"), chat("c", "/workshop"), chat("d", "/gone", { updated = 50 }),
-              chat("e", "/work", { updated = 200, settled = true }),
+              chat("e", "/work", { updated = 200, stage = "settled" }),
             })
           end },
           { name = "Codex", list = function(done) done(nil, "timed out") end },
@@ -197,16 +197,8 @@ fn an_agent_finds_and_imports_conversations_without_changing_focus() {
     // The caller's project, including its worktrees but not a similar path.
     let found = call(&mut team, "find_external_sessions", json!({})).unwrap();
     assert_eq!(ids(&found), ["claude:a", "claude:b", "claude:e"]);
-    assert_eq!(found["sessions"][2]["settled"], true);
+    assert_eq!(found["sessions"][2]["stage"], "settled");
     assert_eq!(found["unavailable"], json!(["Codex"]));
-    for (state, expected) in [
-        ("open", vec!["claude:a", "claude:b"]),
-        ("settled", vec!["claude:e"]),
-    ] {
-        let found = call(&mut team, "find_external_sessions", json!({"state":state}));
-        assert_eq!(ids(&found.unwrap()), expected);
-    }
-    assert!(call(&mut team, "find_external_sessions", json!({"state":"done"})).is_err());
     let args = json!({"all_projects":true,"query":"CHAT","limit":1,"offset":1});
     let found = call(&mut team, "find_external_sessions", args).unwrap();
     assert_eq!(ids(&found), ["claude:b"]);

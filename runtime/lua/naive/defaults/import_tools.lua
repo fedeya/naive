@@ -47,16 +47,12 @@ local find = {
   source = { type = "string", description = "Exact program name, e.g. T3 Code, Codex, Claude Code or OpenCode." },
   project = { type = "string", description = "Project name or absolute path. Omit all_projects when set." },
   all_projects = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." },
-  state = {
-    type = "string", enum = { "open", "settled" },
-    description = "Keep only unfinished or only settled conversations. Only some programs, such as T3 Code, record this. Others count as open.",
-  },
   limit = { type = "integer", minimum = 1, maximum = 50, description = "Defaults to 20." },
-  offset = { type = "integer", minimum = 0, description = "Skip this many entries. Open ones come first, then the newest." },
+  offset = { type = "integer", minimum = 0, description = "Skip this many entries." },
 }
 
 naive.tools.register("find_external_sessions", {
-  description = "List conversations from other programs, such as T3 Code, Codex, Claude Code and OpenCode, that are not in Naive yet. Pass their id to import_sessions.",
+  description = "List conversations from other programs, such as T3 Code, Codex, Claude Code and OpenCode, that are not in Naive yet. Newest first, with settled ones after the rest. Pass their id to import_sessions.",
   input_schema = { type = "object", properties = find, additionalProperties = false },
   run = function(ctx, args)
     check_known(args, find)
@@ -64,7 +60,6 @@ naive.tools.register("find_external_sessions", {
     check_integer(args, "limit", 1, 50)
     check_integer(args, "offset", 0, math.maxinteger)
     assert(args.all_projects == nil or type(args.all_projects) == "boolean", "Invalid all_projects")
-    assert(args.state == nil or args.state == "open" or args.state == "settled", "Invalid state")
     assert(not (args.project and args.all_projects), "Choose project or all_projects")
     local query = args.query and naive.str.lower(args.query)
     return deferred(function(done)
@@ -74,7 +69,6 @@ naive.tools.register("find_external_sessions", {
       for _, item in ipairs(result.items) do
         local text = naive.str.lower((item.title or "") .. "\n" .. item.cwd .. "\n" .. (item.project or ""))
         if (not args.source or item.source == args.source)
-            and (not args.state or (args.state == "settled") == (item.settled == true))
             and (args.all_projects or belongs(item, args.project or ctx.root))
             and (not query or text:find(query, 1, true)) then
           matches[#matches + 1] = item
@@ -88,7 +82,7 @@ naive.tools.register("find_external_sessions", {
         rows[#rows + 1] = {
           id = id(item), title = item.title and import.clean(item.title), source = item.source,
           backend = item.backend, cwd = item.cwd, project = item.project,
-          settled = item.settled or nil,
+          stage = item.stage,
           -- The same unit as list_sessions.
           updated_at = item.updated and math.floor(item.updated) * 1000000,
         }
@@ -109,7 +103,7 @@ local ids = {
 }
 
 naive.tools.register("import_sessions", {
-  description = "Add conversations from other programs to Naive. They keep their history and settled state, and stay in the background. This sends no prompt.",
+  description = "Add conversations from other programs to Naive. They keep their history and stage, and stay in the background. This sends no prompt.",
   instructions = "Use import_sessions only for conversations the user asked to import. If the request is broad, show what find_external_sessions returned and let the user choose. If a result is recently_active, tell the user to stop it in the other program before replying in Naive.",
   input_schema = { type = "object", properties = ids, required = { "ids" }, additionalProperties = false },
   run = function(_, args)
