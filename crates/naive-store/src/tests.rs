@@ -1,7 +1,7 @@
 use super::*;
 use naive_client::{
-    Action, AgentEvent, Anchor, App, Change, Command, ConversationRef, Effect, HistoricalTurn, Msg,
-    Outcome, RunId, SavedSession, SavedState,
+    Action, AgentEvent, Anchor, App, Change, Command, ContextWindow, ConversationRef, Effect,
+    HistoricalTurn, Msg, Outcome, RunId, SavedSession, SavedState,
 };
 
 fn reference(provider: &str, native_id: &str) -> ConversationRef {
@@ -39,6 +39,10 @@ fn two_projects() -> SavedState {
                 parent_uuid: None,
                 stage: Some("settled".into()),
                 links: [("issue:42".into(), "done".into())].into(),
+                context: Some(naive_client::ContextWindow {
+                    used: 84_000,
+                    limit: 200_000,
+                }),
                 deleted: false,
             },
             SavedSession {
@@ -62,6 +66,7 @@ fn two_projects() -> SavedState {
                 parent_uuid: None,
                 stage: None,
                 links: Default::default(),
+                context: None,
                 deleted: false,
             },
         ],
@@ -477,16 +482,14 @@ async fn clients_importing_one_conversation_together_can_both_keep_saving() {
     let mut a = Client::open(dir.path()).await;
     let mut b = Client::open(dir.path()).await;
     for client in [&mut a, &mut b] {
-        let attach = naive_client::Attach {
-            conversation: reference("codex", "shared"),
-            title: None,
-            links: Default::default(),
-            project: None,
-            background: false,
+        let shared = naive_client::NewSession {
+            conversation: Some(reference("codex", "shared")),
+            backend: Some("codex".into()),
+            ..Default::default()
         };
-        let (token, _) = client.app.attach("/work".into(), attach).unwrap();
+        let (token, _) = client.app.launch("/work".into(), shared).unwrap();
         client.app.update(Msg::Resolved(token, Ok("/work".into())));
-        assert!(client.app.take_attached()[0].1.is_ok());
+        assert!(client.app.take_launched()[0].1.is_ok());
     }
     a.save().await;
     b.save().await;
@@ -777,6 +780,53 @@ async fn background_results_survive_restart_and_only_focus_acknowledges_them() {
         app.dispatch(first),
         Effect::Agent(Action::LoadHistory { limit: 1, .. })
     ));
+}
+
+#[tokio::test]
+async fn context_use_follows_the_conversation_across_clients_and_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = Client::open(dir.path()).await;
+    owner.app.open("/app".into());
+    let submit = |owner: &mut Client, thread: &str| {
+        owner.edit(0, "work");
+        let Effect::Agent(Action::Submit(task)) = owner.app.dispatch(Command::Submit) else {
+            panic!("expected submission")
+        };
+        owner.agent(task.run, Change::Started(reference("codex", thread)));
+        task.run
+    };
+    let report = |owner: &mut Client, run, used| {
+        let context = ContextWindow { used, limit: 200 };
+        let event = AgentEvent::Context { run, context };
+        owner.app.update(Msg::Agent(event)).persist
+    };
+    let used = |client: &Client| client.app.sessions()[0].context.map(|c| c.used);
+
+    let first = submit(&mut owner, "one");
+    assert!(report(&mut owner, first, 80));
+    assert!(!report(&mut owner, first, 80), "nothing new to save");
+    owner.agent(first, Change::Finished(Outcome::Completed));
+    // Some agents report it after their answer.
+    assert!(report(&mut owner, first, 90));
+    owner.save().await;
+    let mut reader = Client::open(dir.path()).await;
+    assert_eq!(used(&reader), Some(90));
+
+    // The same conversation keeps its value until the next report.
+    let second = submit(&mut owner, "one");
+    assert_eq!(used(&owner), Some(90));
+    assert!(!report(&mut owner, first, 10), "an earlier run");
+    assert!(report(&mut owner, second, 120));
+    owner.agent(second, Change::Finished(Outcome::Completed));
+    owner.save().await;
+    reader.sync().await;
+    assert_eq!(used(&reader), Some(120));
+
+    let third = submit(&mut owner, "two");
+    assert_eq!(used(&owner), None);
+    owner.agent(third, Change::Finished(Outcome::Completed));
+    owner.save().await;
+    assert_eq!(used(&Client::open(dir.path()).await), None);
 }
 
 #[tokio::test]

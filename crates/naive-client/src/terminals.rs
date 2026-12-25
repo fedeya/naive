@@ -1,6 +1,6 @@
 //! Processes live independently of their full-screen or split presentation.
 use crate::{App, Bounds, Mode, ResourceId, WindowId};
-use std::path::PathBuf;
+use std::{fmt, path::PathBuf, rc::Rc};
 
 /// A live, client-local terminal. Its process never enters the saved agent workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -10,10 +10,35 @@ pub struct TerminalSpec {
     pub argv: Vec<String>,
 }
 
+/// Asks the host for the name of the foreground program. Only the owner of the
+/// PTY can answer, and the answer changes without any event.
+#[derive(Clone)]
+pub struct Foreground(Rc<dyn Fn() -> Option<String>>);
+
+impl Foreground {
+    pub fn new(read: impl Fn() -> Option<String> + 'static) -> Self {
+        Self(Rc::new(read))
+    }
+}
+
+impl fmt::Debug for Foreground {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Foreground").field(&(self.0)()).finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LiveTerminal {
     pub resource: ResourceId,
     pub spec: TerminalSpec,
+    foreground: Option<Foreground>,
+}
+
+impl LiveTerminal {
+    /// The program running in the terminal right now, if the host can tell.
+    pub fn process(&self) -> Option<String> {
+        (self.foreground.as_ref()?.0)()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +99,18 @@ impl App {
 
     pub fn terminal(&self) -> Option<&LiveTerminal> {
         self.terminals.first().filter(|_| self.terminal_fullscreen)
+    }
+
+    /// The full-screen terminal, or the one in the focused window.
+    pub fn focused_terminal(&self) -> Option<&LiveTerminal> {
+        self.terminal()
+            .or_else(|| self.window_terminal(self.panels.owner(self.panel())))
+    }
+
+    pub fn set_foreground(&mut self, resource: ResourceId, foreground: Foreground) {
+        if let Some(live) = self.terminals.iter_mut().find(|t| t.resource == resource) {
+            live.foreground = Some(foreground);
+        }
     }
 
     pub fn window_terminal(&self, id: WindowId) -> Option<&LiveTerminal> {
@@ -199,10 +236,15 @@ impl App {
         };
         self.close_float();
         self.terminal_revision += 1;
-        if existing.is_some() {
-            self.terminals.retain(|t| t.resource != resource);
-        }
-        self.terminals.insert(0, LiveTerminal { resource, spec });
+        let foreground = existing.and_then(|i| self.terminals.remove(i).foreground);
+        self.terminals.insert(
+            0,
+            LiveTerminal {
+                resource,
+                spec,
+                foreground,
+            },
+        );
         self.terminal_fullscreen = fullscreen;
         Ok(bounds)
     }

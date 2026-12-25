@@ -15,6 +15,7 @@ impl Default for Protocol {
             name: "codex".into(),
             module: "naive.backends.codex".into(),
             path: String::new(),
+            dirs: Vec::new(),
         })
         .unwrap();
         assert!(!conn.ready());
@@ -164,6 +165,25 @@ fn early_events_wait_for_the_matching_turn_and_final_text_replaces_deltas() {
     assert!(
         matches!(&out[..],[Output::Event(AgentEvent::Turn{change:Change::Final{text,..},..})] if text=="final")
     );
+}
+
+#[test]
+fn token_usage_reports_the_latest_request_against_a_known_window() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let mut usage = |turn: &str, window: Value| {
+        p.receive(
+            json!({"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":turn,
+            "tokenUsage":{"total":{"totalTokens":900},"last":{"totalTokens":120},"modelContextWindow":window}}}),
+        )
+    };
+    assert!(usage("current", Value::Null).is_empty());
+    assert!(usage("stale", json!(400)).is_empty());
+    let output = usage("current", json!(400));
+    let [Output::Event(AgentEvent::Context { run: id, context })] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!((*id, context.used, context.limit), (run, 120, 400));
 }
 
 #[test]
@@ -688,6 +708,7 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
             name: "example".into(),
             module: "example".into(),
             path: dir.path().join("?.lua").to_str().unwrap().into(),
+            dirs: Vec::new(),
         })
         .unwrap(),
     );

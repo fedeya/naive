@@ -7,8 +7,9 @@ use mlua::{
     UserDataMethods,
 };
 use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, ItemInfo,
-    ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction, RunId,
+    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
+    ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
+    RunId,
 };
 use serde_json::Value;
 
@@ -406,6 +407,14 @@ impl UserData for Run {
             push(lua, Output::Event(AgentEvent::Background { run, count }));
             Ok(())
         });
+        methods.add_method("context", |lua, run, (used, limit): (u64, u64)| {
+            if limit == 0 {
+                return Err(mlua::Error::runtime("Expected a context limit above zero"));
+            }
+            let (run, context) = (run.id, ContextWindow { used, limit });
+            push(lua, Output::Event(AgentEvent::Context { run, context }));
+            Ok(())
+        });
         methods.add_method("finish", |lua, run, (status, error)| {
             run.emit(lua, Change::Finished(outcome(status, error)?))
         });
@@ -477,7 +486,12 @@ pub struct InMemory(Protocol);
 impl InMemory {
     pub fn new(lua: Lua, name: String, module: String) -> Result<Self> {
         let path = lua.globals().get::<Table>("package")?.get("path")?;
-        let provider = Provider { name, module, path };
+        let provider = Provider {
+            name,
+            module,
+            path,
+            dirs: crate::runtimepath::dirs(&lua),
+        };
         let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
         if backend.command.is_some() || !backend.ready() || !backend.drain().is_empty() {
             return Err(mlua::Error::runtime(

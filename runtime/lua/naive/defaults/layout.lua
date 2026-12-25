@@ -50,7 +50,7 @@ return function(ctx, components, window)
     local pane = (split or session ~= ctx.session) and area or ctx
     if components.queued then rows[#rows + 1] = components.queued(pane) end
     if components.requests then rows[#rows + 1] = components.requests(area) end
-    if components.composer then rows[#rows + 1] = components.composer(pane, status) end
+    if components.composer then rows[#rows + 1] = components.composer(pane) end
     return ui.column(rows)
   end
 

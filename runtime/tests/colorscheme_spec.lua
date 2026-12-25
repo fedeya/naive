@@ -11,11 +11,11 @@ t.it("resolves plugin links, partial overrides and derived backgrounds across sw
   end
   naive.colorscheme("test", { overrides = {
     ["marks.title"] = { bold = false },
-    ["statusline.agent"] = { bg = "#010203" },
+    ["statusline.git"] = { bg = "#010203" },
   } })
   t.eq({ fg = "#d8ee45", italic = true, bold = false }, hl.get("marks.title"))
   t.eq("#134579", hl.get("sidebar.active").fg)
-  t.eq("#010203", hl.get("statusline.agent.edge").fg)
+  t.eq("#010203", hl.get("statusline.git.edge").fg)
   naive.colorscheme("paper")
   t.eq({ fg = "#1259b0", bold = true }, hl.get("marks.title"))
   t.eq(nil, hl.get("lime"))

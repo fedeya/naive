@@ -18,7 +18,7 @@ pub use theme::{MessageStyle, Paint, Theme};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {
-    /// Blend inactive foregrounds toward the outline color, from 0 to 1.
+    /// Blend inactive panel backgrounds toward the `dim` highlight, from 0 to 1.
     pub inactive_dim: f32,
     pub key_preview_delay: std::time::Duration,
 }
@@ -237,6 +237,8 @@ pub struct Completion {
 pub struct Footer {
     pub left: Vec<Span>,
     pub right: Vec<Span>,
+    /// One entry per span, the left side first.
+    pub clickable: Vec<bool>,
 }
 
 impl InputView {

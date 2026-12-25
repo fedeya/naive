@@ -20,7 +20,7 @@ use ghostty_vt::{
     terminal::{ClipboardWritePolicy, ColorScheme, CursorStyle, Mode, ScrollViewport},
 };
 use naive_client::{TerminalAlert, TerminalScroll, TerminalSpec};
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use ratatui::{
     Frame,
     layout::{Rect, Size},
@@ -70,9 +70,7 @@ pub(super) struct Drawn {
 pub(super) struct Terminal {
     /// Present until the terminal closes.
     child: Option<Box<dyn Child + Send + Sync>>,
-    master: Box<dyn MasterPty + Send>,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    foreground: Option<(i32, String, std::time::Instant)>,
+    foreground: Rc<title::Foreground>,
     emulator: Emulator,
     hold: Rc<RefCell<Hold>>,
     input: input::Input,
@@ -170,27 +168,23 @@ impl Terminal {
         }
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let program = cmd
             .get_argv()
             .first()
             .and_then(|path| std::path::Path::new(path).file_name())
             .map(|name| name.to_string_lossy().into_owned());
         let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let foreground = child
+        let launched = child
             .process_id()
             .zip(program)
-            .map(|(pid, name)| (pid as i32, name, std::time::Instant::now()));
+            .map(|(pid, name)| (pid as i32, name));
         drop(pair.slave);
 
         // Neither a long paste nor a busy background command should block the UI.
         let (tx, rx) = sync::sync_channel::<Vec<u8>>(256);
         let terminal = Self {
             child: Some(child),
-            master: pair.master,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            foreground,
+            foreground: Rc::new(title::Foreground::new(pair.master, launched)),
             emulator,
             hold,
             input,
@@ -347,7 +341,10 @@ impl Terminal {
         if self.size == size {
             return Ok(());
         }
-        self.master.resize(size).map_err(io::Error::other)?;
+        self.foreground
+            .master
+            .resize(size)
+            .map_err(io::Error::other)?;
         self.emulator
             .resize(size.cols, size.rows, 0, 0)
             .map_err(io::Error::other)?;

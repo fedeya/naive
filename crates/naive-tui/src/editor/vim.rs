@@ -984,6 +984,7 @@ mod tests {
             hits.panels.push((id, Rect::new(0, 10, 50, 4)));
             hits.panels
                 .push((app.panels.transcript(), Rect::new(0, 0, 50, 10)));
+            hits.report(&mut app);
             Self {
                 app,
                 vim: Vim::default(),

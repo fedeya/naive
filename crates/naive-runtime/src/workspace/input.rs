@@ -20,6 +20,8 @@ pub(super) struct InputSpec {
 pub(super) struct InputActions {
     pub submit: Function,
     pub controls: BTreeMap<char, Function>,
+    /// Click actions by footer span, the left side first.
+    pub footer: Vec<Option<Function>>,
 }
 
 fn text(node: &Table, key: &str, default: &str) -> Result<String> {
@@ -164,6 +166,7 @@ impl InputSpec {
             actions: InputActions {
                 submit: node.get("on_submit")?,
                 controls,
+                footer: Vec::new(),
             },
         })
     }
@@ -206,17 +209,21 @@ impl InputSpec {
         }
         if let Some(render) = &self.footer {
             let result = render.call::<Table>(width)?;
-            let side = |key: &str| -> Result<Vec<Span>> {
-                Ok(result
-                    .get::<Option<mlua::Value>>(key)?
-                    .map(super::line)
-                    .transpose()?
-                    .unwrap_or_default())
+            let mut actions = Vec::new();
+            let mut side = |key: &str| -> Result<Vec<Span>> {
+                let Some(value) = result.get::<Option<mlua::Value>>(key)? else {
+                    return Ok(Vec::new());
+                };
+                super::text::span_actions(&value, &mut actions)?;
+                super::line(value)
             };
+            let (left, right) = (side("left")?, side("right")?);
             self.view.footer = Some(Footer {
-                left: side("left")?,
-                right: side("right")?,
+                left,
+                right,
+                clickable: actions.iter().map(Option::is_some).collect(),
             });
+            self.actions.footer = actions;
         }
         Ok(())
     }

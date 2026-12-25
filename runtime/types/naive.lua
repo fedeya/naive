@@ -7,6 +7,8 @@
 ---@alias Naive.SessionId integer One-based UI session ID.
 ---@alias Naive.Command "projects.pick"|"sessions.new"|"sessions.alternate"|"sessions.previous"|"sessions.next"|"prompt.insert"|"quit"|"turn.interrupt"|"transcript.up"|"transcript.down"|"transcript.scroll_up"|"transcript.scroll_down"|"transcript.page_up"|"transcript.page_down"|"transcript.first"|"transcript.follow"|"transcript.toggle_fold"|"transcript.previous_tool"|"transcript.next_tool"|"panels.left"|"panels.down"|"panels.up"|"panels.right"|"request.decline"
 ---@alias Naive.Mapping (fun())|Naive.Command
+---Chooses the action for a key before the program receives it. Return nil to pass the key through.
+---@alias Naive.KeyExpression fun(): Naive.Mapping?
 
 ---@class Naive.Settings
 ---@field mcp? boolean Expose Naive tools to agent sessions.
@@ -79,9 +81,15 @@
 ---@alias Naive.Scope "draft"|"conversation"|"list"
 
 ---@class Naive.Keymap
----@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
 ---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope})
 ---@field hint fun(action: Naive.Mapping): string?
+
+---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
+---@class Naive.RuntimePath
+---@field add fun(path: string) Append an existing directory. Accepts an absolute path or one starting with `~/`. Backends only see directories added while init.lua runs.
+---@field list fun(): string[] Directories in search order. Bundled modules come after them and have no directory.
+---@field find fun(pattern: string): string[] Existing paths that match in every directory, in search order. `*` matches within one name, as in `doc/*.md`.
 
 ---@class Naive.Project
 ---@field name string
@@ -132,6 +140,7 @@
 ---@field busy boolean
 ---@field steerable boolean Another message can join the running turn.
 ---@field background integer Commands and subagents that the latest turn left running.
+---@field context? {used: integer, limit: integer} Tokens in the conversation and in the model's window, once the agent reports them. Absent while a switch to another agent is pending.
 ---@field has_draft boolean
 ---@field stage? string Where the session is in your workflow. The bundled sidebar uses `settled`.
 
@@ -166,18 +175,18 @@
 
 ---@class Naive.CreateSession
 ---@field native_id? string Attach an unowned backend conversation to a new child, or to an independent session with cwd and backend.
----@field title? string Initial title for an inherited session or an attached conversation.
----@field links? table<string,string> Initial links for an inherited session or an attached conversation.
+---@field title? string Initial title.
+---@field links? table<string,string> Initial links.
 ---@field cwd? string Omit with parent to inherit its checkout, agent and options.
 ---@field parent? Naive.SessionId
 ---@field project? string
 ---@field backend? string
 ---@field options? table<string,string> Initial backend choices. They replace the inherited ones without cwd.
 ---@field prepare? boolean Let `naive.checkouts` choose the directory instead of sharing the parent's.
----@field detached? boolean Inherit from parent without becoming its child.
----@field background? boolean Keep focus when creating a child in an inherited checkout or attaching a conversation.
----@field prompt? string Send on creation in an inherited checkout.
----@field consume? string Clear this exact active parent draft on creation.
+---@field detached? boolean Inherit from parent without becoming its child. Not with cwd.
+---@field background? boolean Leave focus where it is.
+---@field prompt? string Send as the first message.
+---@field consume? string Clear this exact active parent draft on creation. Not with cwd.
 
 ---@class Naive.Sessions
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
@@ -191,7 +200,7 @@
 ---@field prefetch fun(id?: Naive.SessionId) Schedule a preview for the current dialog.
 ---@field load fun(id: Naive.SessionId, done?: fun()) Read a saved conversation without focusing it. Runs done even if that fails.
 ---@field promote fun(id: Naive.SessionId) Remove the link to the parent.
----@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Without cwd or with native_id, done receives the new session or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
+---@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Calls done with the new session or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
 ---@field prepare fun(id: Naive.SessionId) Start the checkout source for a waiting session. Does nothing if already running or ready.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
@@ -281,11 +290,13 @@
 ---@field cwd string
 ---@field command string[]
 ---@field resource Naive.TerminalResource
+---@field process? string Name of the foreground program, or nil if the host cannot tell. Reading a new record refreshes it.
 
 ---@class Naive.Terminals
 ---@field on_toggle fun(callback: fun(id: integer)): function?
 ---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
+---@field current fun(): Naive.Terminal? The full-screen terminal, or the one in the focused window.
 ---@field open fun(opts?: Naive.TerminalOptions)
 
 ---@class Naive.ResourceSpec
@@ -350,6 +361,13 @@
 ---@field turns integer
 ---@field has_draft boolean
 ---@field backend? string
+
+---@alias Naive.Direction "left"|"down"|"up"|"right"
+
+---What the user sees in the last frame, including the sidebar and the prompt.
+---@class Naive.Panels
+---@field focus fun(direction: Naive.Direction): boolean Move to the closest panel, before other changes in the same action. Returns false and stays without one.
+---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
 ---@class Naive.Windows
 ---@field open fun(resource: Naive.WindowResource, opts?: Naive.OpenWindow)
@@ -534,10 +552,12 @@
 ---@field commands Naive.Commands
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
+---@field runtimepath Naive.RuntimePath
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
 ---@field resources Naive.Resources
 ---@field windows Naive.Windows
+---@field panels Naive.Panels
 ---@field terminals Naive.Terminals
 ---@field try_action fun(callback: function): boolean, unknown, boolean
 ---@field after_action fun(callback: fun())
