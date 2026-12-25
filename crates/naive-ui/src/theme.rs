@@ -15,6 +15,7 @@ pub struct Theme {
 #[derive(Clone, Copy, Default)]
 pub struct Paint {
     pub color: [u8; 3],
+    pub background: Option<[u8; 3]>,
     pub bold: bool,
     pub italic: bool,
 }

@@ -62,11 +62,14 @@ assert(not history:screen():find("New messages"))
 history:notify("reply", { session = 1, text = "All tests passed" })
 assert(select(2, history:screen():gsub("New messages", "")) == 1)
 assert(select(2, history:screen():gsub("All tests passed", "")) == 1)
-for x, y, symbol in history:cells() do
+local previous, padding, outside
+for x, y, symbol, fg, bg in history:cells() do
   if symbol == "↓" then
-    history:click(x, y)
+    assert(bg and bg ~= fg and previous == bg and padding == bg and outside ~= bg)
+    history:click(x - 2, y)
     break
   end
+  outside, padding, previous = padding, previous, bg
 end
 assert(history:inspect().focused == focused)
 assert(select(2, history:screen():gsub("All tests passed", "")) == 2)

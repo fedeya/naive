@@ -52,6 +52,7 @@ pub(super) fn parse(lua: &Lua) -> Result<Theme> {
         .call::<()>(())?;
     let blocks: Table = transcript.get("blocks")?;
     let palette = colors(theme.get("colors")?)?;
+    let backgrounds = colors(theme.get("backgrounds")?)?;
     let mut styles = std::collections::HashMap::new();
     for (key, &color) in &palette {
         styles.insert(
@@ -68,10 +69,19 @@ pub(super) fn parse(lua: &Lua) -> Result<Theme> {
         let color = *palette
             .get(&name)
             .ok_or_else(|| Error::runtime(format!("Unknown theme color {name} for {key}")))?;
+        let background = spec
+            .get::<Option<String>>("background")?
+            .map(|name| {
+                backgrounds.get(&name).copied().ok_or_else(|| {
+                    Error::runtime(format!("Unknown theme background {name} for {key}"))
+                })
+            })
+            .transpose()?;
         styles.insert(
             key,
             Paint {
                 color,
+                background,
                 bold: spec.get("bold")?,
                 italic: spec.get("italic")?,
             },
@@ -79,7 +89,7 @@ pub(super) fn parse(lua: &Lua) -> Result<Theme> {
     }
     Ok(Theme {
         styles,
-        backgrounds: colors(theme.get("backgrounds")?)?,
+        backgrounds,
         gutter: transcript.get("gutter")?,
         prompt: block(blocks.get("prompt")?)?,
         message: block(blocks.get("message")?)?,

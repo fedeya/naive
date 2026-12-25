@@ -10,6 +10,7 @@ local theme = {
     added = "#18332b", removed = "#3e212a",
   },
   styles = {
+    button = { color = "text", background = "composer", bold = true },
     normal = { color = "info" }, insert = { color = "accent" },
     visual = { color = "special" }, terminal = { color = "warning" },
     ["syntax.keyword"] = { color = "special" },

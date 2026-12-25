@@ -238,7 +238,7 @@
 ---@class Naive.Theme
 ---@field colors table<string, string> Named foreground colors in #RRGGBB.
 ---@field backgrounds table<string, string> Named background colors in #RRGGBB.
----@field styles table<string, {color: string, bold?: boolean, italic?: boolean}>
+---@field styles table<string, {color: string, background?: Naive.Background, bold?: boolean, italic?: boolean}>
 
 ---@class Naive.NotificationOptions: Naive.Size
 ---@field kind? "info"|"loading"|"success"|"error"

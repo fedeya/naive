@@ -725,12 +725,13 @@ A keybinding or picker callback can read the last displayed snapshot with `naive
 
 ### Colors and message layout
 
-Edit `init.lua` and restart Naive to change the appearance. The host resolves the [Lua theme](../runtime/lua/naive/ui/theme.lua) once at startup. A color or background is a `#RRGGBB` string. A style refers to a named color and can add bold or italic text. Tool summaries, list rows, input footers and code tokens share these names.
+Edit `init.lua` and restart Naive to change the appearance. The host resolves the [Lua theme](../runtime/lua/naive/ui/theme.lua) once at startup. A color or background is a `#RRGGBB` string. A style refers to a named color and can add a named background, bold or italic text. The background covers the styled span, including spaces. For example, the new messages button uses `ui.span("  ↓ New messages  ", "button")` so its padding is clickable too. Tool summaries, list rows, input footers and code tokens share these names.
 
 ```lua
 local ui = naive.ui
 ui.theme.colors.aqua = "#79e3db"
 ui.theme.styles["syntax.keyword"] = { color = "aqua", bold = true }
+ui.theme.styles.button = { color = "aqua", background = "panel", bold = true }
 ui.theme.backgrounds.code = "#162629"
 ui.theme.backgrounds.composer = "#243537"
 

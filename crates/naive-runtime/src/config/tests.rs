@@ -18,6 +18,7 @@ fn invalid_theme_values_fail_before_entering_the_workspace() {
     for setting in [
         r##"naive.ui.theme.colors.accent = "#12abzz""##,
         r#"naive.ui.theme.styles.insert.color = "missing""#,
+        r#"naive.ui.theme.styles.insert.background = "missing""#,
         "naive.transcript.blocks.prompt.padding = -1",
         "naive.transcript.blocks.message.top = 256",
         "naive.transcript.spinner.interval = 0",

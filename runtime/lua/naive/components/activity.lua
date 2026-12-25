@@ -43,9 +43,11 @@ local function new_messages(ctx)
   end
   if not seen.unread then return end
   local text = ctx.width >= 16 and "↓ New messages" or ctx.width >= 7 and "↓ New" or "↓"
-  local jump = ui.span(text, "accent", true)
+  local space = math.max(0, (ctx.width - width(text)) // 2)
+  local pad = string.rep(" ", math.min(2, space))
+  local jump = ui.span(pad .. text .. pad, "button")
   jump.on_click = ctx.follow
-  return { ui.span(string.rep(" ", math.max(0, (ctx.width - width(text)) // 2))), jump }
+  return { ui.span(string.rep(" ", space - #pad)), jump }
 end
 
 ---@param ctx Naive.TranscriptFooterContext

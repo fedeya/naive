@@ -85,7 +85,8 @@ t.describe("Activity footer", function()
     t.eq("", activity(ctx)[1])
     bytes = 15
     local rows = activity(ctx)
-    t.eq("↓ New messages", rows[1][2].text)
+    t.eq("  ↓ New messages  ", rows[1][2].text)
+    t.eq("button", rows[1][2].style)
     assert(rows[1][2].on_click == ctx.follow)
     ctx.window = 12
     t.eq("", activity(ctx)[1])
@@ -93,7 +94,11 @@ t.describe("Activity footer", function()
     t.eq(nil, activity(ctx))
     ctx.window = 11
     ctx.width = 12
-    t.eq("↓ New", activity(ctx)[1][2].text)
+    t.eq("  ↓ New  ", activity(ctx)[1][2].text)
+    ctx.width = 7
+    t.eq(" ↓ New ", activity(ctx)[1][2].text)
+    ctx.width = 1
+    t.eq("↓", activity(ctx)[1][2].text)
     ctx.follow = nil
     t.eq(nil, activity(ctx))
     ctx.follow = function() end

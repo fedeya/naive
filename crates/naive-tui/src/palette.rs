@@ -63,6 +63,9 @@ impl Palette {
             .get(tone)
             .or_else(|| self.0.styles.get("text"));
         let mut span = text.fg(paint.map_or(Color::Reset, |p| rgb(p.color)));
+        if let Some(background) = paint.and_then(|p| p.background) {
+            span = span.bg(rgb(background));
+        }
         if bold || paint.is_some_and(|p| p.bold) {
             span = span.bold();
         }
