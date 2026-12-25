@@ -4,7 +4,9 @@ use crate::{
     Provider,
     process::{Event, Exit, Request, Spec},
 };
-use naive_core::{Action, ItemStatus, Outcome, Response, RunId, SessionId, Status, Workspace};
+use naive_core::{
+    Action, AgentEvent, ItemStatus, Outcome, Response, RunId, SessionId, Status, Workspace,
+};
 use serde_json::{Value, json};
 
 const CONVERSATION: &str = "0f7dd6d8-1111-4222-8333-444455556666";
@@ -18,6 +20,7 @@ struct Agent {
     sent: Vec<Value>,
     started: Vec<Spec>,
     killed: Vec<u64>,
+    directories: Vec<String>,
 }
 
 impl Agent {
@@ -40,12 +43,14 @@ impl Agent {
             sent: vec![],
             started: vec![],
             killed: vec![],
+            directories: vec![],
         }
     }
 
     fn apply(&mut self, output: Vec<Output>) {
         for item in output {
             match item {
+                Output::Event(AgentEvent::Directory { path, .. }) => self.directories.push(path),
                 Output::Event(event) => assert!(self.workspace.apply(event)),
                 Output::Process(Request::Start(id, spec)) => {
                     self.process = id;
@@ -527,6 +532,60 @@ fn new_options_apply_before_the_prompt_or_fail_the_turn() {
     set(&mut agent, "permissions", "everything");
     agent.submit("four");
     assert!(matches!(agent.outcome(), Outcome::Failed(reason) if reason.contains("everything")));
+}
+
+#[test]
+fn worktrees_move_the_session_but_shell_directories_do_not() {
+    let mut agent = Agent::new();
+    let init =
+        |cwd: &str| json!({"type":"system","subtype":"init","cwd":cwd,"permissionMode":"default"});
+    agent.submit("one");
+    agent.begin();
+    agent.receive(init("/app"));
+    agent.finish();
+    agent.submit("two");
+    agent.begin();
+    // The shell ran `cd web` in the previous turn.
+    agent.receive(init("/app/web"));
+    assert!(agent.directories.is_empty());
+
+    agent.tool("enter", "EnterWorktree", &json!({"name":"fix"}));
+    agent.output(
+        "enter",
+        "Created",
+        false,
+        json!({"worktreePath":"/trees/fix","message":"Created"}),
+    );
+    assert_eq!(agent.directories, ["/trees/fix"]);
+    agent.finish();
+    // Following it keeps the process and what it runs in the background.
+    agent.workspace.relocate(agent.session, "/trees/fix".into());
+    agent.submit("three");
+    assert!(agent.killed.is_empty());
+    agent.begin();
+    agent.tool("exit", "ExitWorktree", &json!({"action":"keep"}));
+    agent.output(
+        "exit",
+        "Exited",
+        false,
+        json!({"worktreePath":"/trees/fix","originalCwd":"/app","restoredCwd":"/app"}),
+    );
+    assert_eq!(agent.directories, ["/trees/fix", "/app"]);
+    agent.finish();
+    agent.workspace.relocate(agent.session, "/app".into());
+
+    // Naive moved this one, so another process has to resume there.
+    agent.workspace.relocate(agent.session, "/trees/own".into());
+    agent.submit("four");
+    assert_eq!(agent.killed.len(), 1);
+    agent.exit(Exit::default());
+    let spec = agent.started.last().unwrap();
+    assert_eq!(spec.cwd.as_deref(), Some("/trees/own"));
+    assert_eq!(pair(spec, "--resume"), Some(CONVERSATION));
+    agent.begin();
+    // Claude can resume in a worktree that Naive has not heard of.
+    agent.receive(init("/trees/other"));
+    assert_eq!(agent.directories.last().unwrap(), "/trees/other");
 }
 
 #[test]

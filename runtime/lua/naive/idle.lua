@@ -3,6 +3,7 @@
 ---@type table<Naive.SessionId, {outcome: Naive.Outcome, delegated: boolean}>
 local waiting = {}
 
+local moves = require("naive.moves")
 local M = {}
 
 ---Whether another session is waiting for this turn instead of the user. Once a
@@ -16,6 +17,11 @@ end
 local group = naive.group("idle", { clear = true })
 group:on("session.finish", function(event)
   local session = event.session
+  -- Its agent goes on in another directory, so nobody has to come back yet.
+  if event.outcome == "completed" and moves.pending(session.id) then
+    waiting[session.id] = nil
+    return
+  end
   local ended = { outcome = event.outcome, delegated = M.delegated(session) }
   if (session.background or 0) > 0 then
     waiting[session.id] = ended

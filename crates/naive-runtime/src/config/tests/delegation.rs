@@ -8,17 +8,17 @@ use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, channel};
 
 /// Session 1 works in /work and can call tools. The user is somewhere else.
-struct Team {
-    rt: Runtime,
-    app: App,
-    lead: SessionId,
-    turn: RunId,
+pub(super) struct Team {
+    pub rt: Runtime,
+    pub app: App,
+    pub lead: SessionId,
+    pub turn: RunId,
 }
 
-type Reply = Receiver<Result<Value, String>>;
+pub(super) type Reply = Receiver<Result<Value, String>>;
 
 impl Team {
-    fn new(source: &str) -> Self {
+    pub fn new(source: &str) -> Self {
         let config = parse(&format!(
             "naive.g.github = false; naive.g.statusline_git = false; naive.g.sounds = false; naive.g.titles = false
              naive.group('notifications'):clear()
@@ -55,12 +55,12 @@ impl Team {
         team
     }
 
-    fn change(&mut self, run: RunId, change: Change) -> Effect {
+    pub fn change(&mut self, run: RunId, change: Change) -> Effect {
         let event = AgentEvent::Turn { run, change };
         self.rt.update(&mut self.app, Msg::Agent(event)).effect
     }
 
-    fn start(&mut self, run: RunId) {
+    pub fn start(&mut self, run: RunId) {
         let provider = self.app.backend(run.session).to_owned();
         let native_id = format!("thread-{}", run.session.index());
         self.change(
@@ -72,12 +72,12 @@ impl Team {
         );
     }
 
-    fn finish(&mut self, run: RunId, text: &str) {
+    pub fn finish(&mut self, run: RunId, text: &str) {
         self.change(run, Change::Item(message("answer", text)));
         self.change(run, Change::Finished(Outcome::Completed));
     }
 
-    fn call(&mut self, from: SessionId, tool: &str, args: Value) -> Result<Reply, String> {
+    pub fn call(&mut self, from: SessionId, tool: &str, args: Value) -> Result<Reply, String> {
         let (tx, rx) = channel();
         let result = self.rt.call_tool(&mut self.app, from, tool, args);
         match result.map_err(|error| error.to_string())? {
@@ -92,7 +92,7 @@ impl Team {
     }
 
     /// Delegate or create, and return the ID with the first prompt.
-    fn spawn(&mut self, tool: &str, args: Value) -> (Value, Submission) {
+    pub fn spawn(&mut self, tool: &str, args: Value) -> (Value, Submission) {
         let reply = self.call(self.lead, tool, args).unwrap();
         let effect = self.rt.update(&mut self.app, Msg::Wake).effect;
         let Effect::Agent(Action::Submit(submit)) = effect else {
@@ -101,11 +101,11 @@ impl Team {
         (reply.try_recv().unwrap().unwrap(), submit)
     }
 
-    fn settle(&mut self) -> Vec<Effect> {
+    pub fn settle(&mut self) -> Vec<Effect> {
         settle(&mut self.rt, &mut self.app)
     }
 
-    fn submitted(&mut self) -> Submission {
+    pub fn submitted(&mut self) -> Submission {
         let mut effects = self.settle();
         let Some(Effect::Agent(Action::Submit(submit))) = effects.pop() else {
             panic!("expected a prompt")
@@ -115,7 +115,7 @@ impl Team {
     }
 
     /// Answer the next process that Lua starts, returning its arguments.
-    fn process(&mut self, code: i32, stdout: &str) -> (Vec<String>, Effect) {
+    pub fn process(&mut self, code: i32, stdout: &str) -> (Vec<String>, Effect) {
         let mut requests = self.rt.process_requests();
         assert_eq!(requests.len(), 1, "{requests:?}");
         let Some(ProcessRequest::Start(id, spec)) = requests.pop() else {

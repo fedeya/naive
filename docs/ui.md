@@ -357,6 +357,7 @@ end)
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
 - `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Add `project` with an absolute path if the session belongs to another directory. Add `prepare = true` to let [naive.checkouts](projects.md#where-new-sessions-run) assign the working directory. Both resolve the path asynchronously.
 - `naive.sessions.prepare(id)` starts the configured checkout source for a session waiting for its directory. Calls during setup or after placement do nothing. The default `checkouts.on_submit` calls it when a nonempty draft is queued, including on retry. While a prompt waits for its directory, `session.queued` is true and the turn has status `"queued"`. During setup, `session.setup_seconds` gives elapsed seconds and `session.setup_step` holds the latest report, if any. Use these fields in a custom transcript or sidebar to show progress.
+- `naive.sessions.move(id, { cwd = path }, function(moved, reason) ... end)` changes where a session works from its next turn on. It keeps its project and conversation. The callback is optional and receives false with a reason if the directory cannot be used. Pass `followed = true` if the agent is already there.
 - `naive.sessions.create({ parent = id })` opens a child in its parent's prepared directory with the same agent and options. Set `backend` to choose a different registered agent with its own defaults. Set `background = true` to leave focus in place. Add `prompt` to send a first message immediately. Add `consume` to require and clear that exact draft in the active parent on creation. Add `prepare = true` to give it a directory from `naive.checkouts` instead of the parent's, or `detached = true` to create an independent session. With an explicit `cwd`, `parent` only links the sessions and the usual directory and agent options apply.
 - `naive.sessions.promote(id)` detaches a child from its parent.
 - `naive.sessions.create({ parent = id, prompt = text, background = true }, function(child, reason) ... end)` tells the callback which child it created, or why it was refused. Call it once per action.
@@ -495,6 +496,8 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 |---|---|
 | `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption, option recall and resume labels. |
 | `idle` | `session.idle`, along with the completion sounds and notices that listen to it. |
+| `moves` | [Following agents](projects.md#when-a-session-moves) to other directories, and the move after `move_to_worktree`. Remove that tool too. |
+| `opencode_moves` | Moving the OpenCode session after Naive moves its own. |
 | `sounds` | Input and completion sounds, and the bell of terminals in the background. Use `:sounds` to mute them temporarily instead. |
 | `clipboard` | Copying [text selected with the mouse](#copy-text). |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
@@ -517,6 +520,8 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.start` | `session`, `untitled` | The agent accepted a prompt. `untitled` is true when the session had no title and Naive took one from this prompt. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
+| `session.directory` | `session`, `cwd` | An agent [reports](backends.md#turn-events) that it works in `cwd` now. The session is still in `session.cwd`. |
+| `session.moved` | `session`, `from`, `followed` | A session changed its directory from `from` to `session.cwd`. `followed` is true if its agent was already there. |
 | `session.idle` | `session`, `outcome`, `delegated` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back, unless `delegated` is true. In that case the parent session was waiting for the turn. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |

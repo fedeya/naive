@@ -55,7 +55,7 @@ local lent = ...
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -840,6 +840,14 @@ function naive.sessions.place(id, checkout)
   request("place", { id = session_id(id), cwd = checkout.cwd, project = checkout.project })
 end
 ---@param id Naive.SessionId
+---@param opts {cwd: string, followed?: boolean}
+---@param done? fun(moved: boolean, reason?: string)
+function naive.sessions.move(id, opts, done)
+  assert(done == nil or type(done) == "function", "expected a move callback")
+  assert(type(opts.cwd) == "string" and opts.cwd:sub(1, 1) == "/", "expected an absolute directory")
+  request("move", { id = session_id(id), cwd = opts.cwd, followed = opts.followed == true, done = done })
+end
+---@param id Naive.SessionId
 ---@param step string
 function naive.sessions.report(id, step)
   request("setup", { id = session_id(id), step = tostring(step) })
@@ -975,7 +983,7 @@ function naive.sessions.on_request(callback)
   end)
 end
 
-local fields = { ["session.backend_changed"] = "from", ["session.request"] = "request_id", ["session.finish"] = "outcome" }
+local fields = { ["session.backend_changed"] = "from", ["session.request"] = "request_id", ["session.finish"] = "outcome", ["session.directory"] = "cwd" }
 return invoke, function(name, session, value)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end

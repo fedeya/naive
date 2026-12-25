@@ -309,6 +309,30 @@ end, { remote = "origin" })
 
 A source is a function, so it can also prepare a directory without Git. It receives the chosen path, `done` and `report`. Call `report(step)` to show progress. Call `done` once with `cwd` and an optional absolute `project`, or with `nil` and a reason. The [checkouts module](../runtime/lua/naive/checkouts.lua) contains every rule about worktrees. The rest of Naive only knows that a session belongs to a project and runs in a directory, which may take a while to be ready.
 
+### When a session moves
+
+Some agents can leave for another directory, for example with Claude Code's `EnterWorktree` or OpenCode's `session.move`. Naive follows them and shows a notice with the name of the new directory. An agent can also [ask Naive for a worktree](agent-tools.md#move-the-session-to-a-worktree).
+
+The next turn, new shells and the editor use the new directory. Open terminals stay where they are. The session remains in its project in the sidebar.
+
+To keep sessions in place, clear the listeners. The agent can then work in a different directory from the one that Naive shows.
+
+```lua
+naive.group("moves", { clear = true })
+naive.tools.remove("move_to_worktree")
+```
+
+To move a session from a plugin, call `naive.sessions.move`. This action moves the active one to a directory of your choice.
+
+```lua
+naive.commands.add("elsewhere", function()
+  local id = naive.windows.session()
+  naive.sessions.move(id, { cwd = "/path/to/checkout" }, function(moved, reason)
+    if not moved then naive.notify(reason) end
+  end)
+end, { desc = "Work in the other checkout" })
+```
+
 ## Modal navigation
 
 Use normal mode to navigate, visual mode to select and insert mode to type. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.

@@ -235,6 +235,14 @@ pub enum UiEvent {
     Timer,
 }
 
+/// A session that now works in another directory.
+pub struct Move {
+    pub session: SessionId,
+    pub from: PathBuf,
+    /// Its agent was already there.
+    pub followed: bool,
+}
+
 /// Events for sessions still waiting for a working directory.
 pub enum SetupEvent {
     Created(SessionId),
@@ -338,6 +346,9 @@ pub struct App {
     /// Sessions waiting for their directory. Input does not cancel them.
     launching: HashMap<u64, NewSession>,
     launched: Vec<(u64, Result<SessionId, String>)>,
+    /// Moves whose directory the host is resolving.
+    moving: HashMap<u64, (SessionId, bool)>,
+    moves: Vec<(u64, Result<Option<Move>, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
@@ -592,6 +603,19 @@ impl App {
                 self.launched.push((id, result));
                 effect
             }
+            Msg::Resolved(id, result) if self.moving.contains_key(&id) => {
+                let (session, followed) = self.moving.remove(&id).unwrap();
+                let result = result.map(|directory| {
+                    let from = self.workspace.relocate(session, directory)?;
+                    Some(Move {
+                        session,
+                        from,
+                        followed,
+                    })
+                });
+                self.moves.push((id, result));
+                Effect::None
+            }
             Msg::Resolved(id, result)
                 if self
                     .opening
@@ -629,6 +653,13 @@ impl App {
                             effect: Effect::None,
                             redraw: changed,
                             persist: changed,
+                        };
+                    }
+                    AgentEvent::Directory { .. } => {
+                        return Update {
+                            effect: Effect::None,
+                            redraw: false,
+                            persist: false,
                         };
                     }
                     AgentEvent::Background { .. } | AgentEvent::Context { .. } => {
@@ -1333,6 +1364,35 @@ impl App {
         self.serial += 1;
         self.placing.insert(self.serial, (id, project));
         Effect::Open(self.serial, path)
+    }
+
+    /// Move a session that is already working somewhere. A running turn keeps
+    /// the directory it started in. The result arrives in `take_moves` under
+    /// the returned token.
+    pub fn relocate(
+        &mut self,
+        id: SessionId,
+        path: PathBuf,
+        followed: bool,
+    ) -> Result<(u64, Effect), String> {
+        if self
+            .workspace
+            .get(id)
+            .is_none_or(|s| s.deleted || s.setup.is_some())
+        {
+            return Err("This session has no directory yet".into());
+        }
+        if !self.claim(id) {
+            return Err("This session is in use elsewhere".into());
+        }
+        self.serial += 1;
+        self.moving.insert(self.serial, (id, followed));
+        Ok((self.serial, Effect::Open(self.serial, path)))
+    }
+
+    /// Finished moves. A session that was already there has nothing to tell.
+    pub fn take_moves(&mut self) -> Vec<(u64, Result<Option<Move>, String>)> {
+        std::mem::take(&mut self.moves)
     }
 
     fn send_queued(&mut self, id: SessionId) -> Effect {
