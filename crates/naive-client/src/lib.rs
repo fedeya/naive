@@ -675,10 +675,12 @@ impl App {
                         };
                     }
                     AgentEvent::Background { .. } | AgentEvent::Context { .. } => {
+                        let saved = matches!(event, AgentEvent::Context { .. });
+                        let changed = self.workspace.apply(event);
                         return Update {
                             effect: Effect::None,
-                            redraw: self.workspace.apply(event),
-                            persist: false,
+                            redraw: changed,
+                            persist: changed && saved,
                         };
                     }
                     AgentEvent::Turn { run, change } => (

@@ -100,7 +100,8 @@ pub struct Session {
     pub updated_at: i64,
     // The latest local run and its unfinished background work.
     background: (Option<RunId>, usize),
-    /// The last report of the selected provider. It is not saved.
+    /// The last report about the active conversation, which can belong to another
+    /// provider than the selected one until the next submission.
     pub context: Option<ContextWindow>,
     // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
@@ -141,6 +142,7 @@ impl Session {
             stage,
             parent,
             links,
+            context,
             deleted,
         } = record;
         Self {
@@ -173,7 +175,7 @@ impl Session {
             activity,
             summary,
             background: (None, 0),
-            context: None,
+            context,
             updated_at,
             seen_activity: activity,
             history_revision: 0,
@@ -384,6 +386,7 @@ pub struct Record {
     pub stage: Option<String>,
     pub parent: Option<SessionId>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub context: Option<ContextWindow>,
     pub deleted: bool,
 }
 
@@ -567,6 +570,7 @@ impl Workspace {
             stage,
             parent,
             links,
+            context,
             deleted: _,
         } = record;
         let placed = !pending && self.place(id, directory, project);
@@ -581,6 +585,7 @@ impl Workspace {
                 && s.parent == parent
                 && s.summary == summary
                 && s.links == links
+                && s.context == context
                 && (s.activity, s.updated_at, &s.backend, &s.stage)
                     == (activity, updated_at, &backend, &stage)
         {
@@ -622,6 +627,7 @@ impl Workspace {
         s.parent = parent;
         s.stage = stage;
         s.links = links;
+        s.context = context;
         true
     }
 
@@ -666,7 +672,6 @@ impl Workspace {
                 session.provider_options.clear();
             }
             session.send_failed = false;
-            session.context = None;
             session.backend = Some(backend);
             session.options_revision += 1;
         }

@@ -1291,7 +1291,11 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("busy", s.busy())?;
     item.set("steerable", app.steerable(s.id))?;
     item.set("background", s.background())?;
-    if let Some(context) = s.context {
+    // A pending switch starts or resumes another conversation.
+    let selected = |r: &naive_client::ConversationRef| r.provider == app.backend(s.id);
+    if let Some(context) = s.context
+        && s.conversation.as_ref().is_some_and(selected)
+    {
         let window = lua.create_table()?;
         window.set("used", context.used)?;
         window.set("limit", context.limit)?;

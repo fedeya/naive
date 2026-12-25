@@ -216,7 +216,9 @@ local function connect()
   end
 
   ---@param conversation Naive.ClaudeConversation
-  local function context(conversation)
+  ---@param tokens? integer
+  local function context(conversation, tokens)
+    conversation.tokens = tokens or conversation.tokens
     if conversation.tokens and conversation.window then
       conversation.run:context(conversation.tokens, conversation.window)
     end
@@ -280,16 +282,15 @@ local function connect()
   local function stream(conversation, event)
     local turn = assert(conversation.turn)
     if event.type == "message_delta" then
-      local usage = event.usage
-      if type(usage) ~= "table" or type(usage.input_tokens) ~= "number" then return end
-      local tokens = 0
-      for _, key in ipairs({
-        "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens",
-      }) do
-        if type(usage[key]) == "number" then tokens = tokens + usage[key] end
+      local usage = type(event.usage) == "table" and event.usage or {}
+      -- The totals of a message that consulted another model repeat its context.
+      for _, step in ipairs(worker.json.is_array(usage.iterations) and usage.iterations or {}) do
+        if step.type == "message" then usage = step end
       end
-      conversation.tokens = tokens
-      context(conversation)
+      local function count(key) return type(usage[key]) == "number" and usage[key] or 0 end
+      local input = count("input_tokens") + count("cache_creation_input_tokens") + count("cache_read_input_tokens")
+      -- Without input this is a placeholder.
+      if input > 0 then context(conversation, input + count("output_tokens")) end
     elseif event.type == "message_start" then
       turn.message = event.message.id
     elseif event.type == "content_block_start" then
@@ -576,6 +577,9 @@ local function connect()
       turn.run:notice(("Claude is not responding · retry %d of %d"):format(message.attempt, message.max_retries))
     elseif kind == "system" and message.subtype == "status" and message.status == "compacting" then
       turn.run:notice("Compacting the conversation")
+    elseif kind == "system" and message.subtype == "compact_boundary" then
+      local tokens = type(message.compact_metadata) == "table" and message.compact_metadata.post_tokens
+      if type(tokens) == "number" then context(conversation, tokens) end
     end
   end
 

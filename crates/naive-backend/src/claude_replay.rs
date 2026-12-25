@@ -607,10 +607,23 @@ fn context_use_combines_the_window_of_the_model_with_the_last_message() {
     usage(&mut agent, Value::Null, 80);
     assert_eq!(context(&agent), Some((120, 200)));
     assert_eq!(asked(&agent).len(), 1);
+    // The totals count the shared context again for each model that answered.
+    agent.receive(json!({"type":"stream_event","parent_tool_use_id":null,"event":{
+        "type":"message_delta","delta":{},"usage":{"input_tokens":290,"output_tokens":9,"iterations":[
+            {"type":"message","input_tokens":140,"output_tokens":4},
+            {"type":"advisor_message","input_tokens":140,"output_tokens":4},
+            {"type":"message","input_tokens":150,"output_tokens":5}]}}}));
+    assert_eq!(context(&agent), Some((155, 200)));
+    agent.receive(json!({"type":"system","subtype":"compact_boundary",
+        "compact_metadata":{"trigger":"auto","pre_tokens":155,"post_tokens":20}}));
+    assert_eq!(context(&agent), Some((20, 200)));
+    // Claude can close a compaction with an empty message.
+    agent.receive(
+        json!({"type":"stream_event","parent_tool_use_id":null,"event":{
+        "type":"message_delta","delta":{},"usage":{"input_tokens":0,"output_tokens":0}}}),
+    );
+    assert_eq!(context(&agent), Some((20, 200)));
     agent.finish();
-    let session = agent.session;
-    assert!(agent.workspace.set_backend(session, "codex".into(), true));
-    assert_eq!(context(&agent), None);
 }
 
 #[test]

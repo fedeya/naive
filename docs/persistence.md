@@ -80,6 +80,8 @@ The saved anchor counts turns from the start of the loaded window. Naive records
 
 The [version 14 migration](../crates/naive-store/migrations/014_session_links.sql) adds a JSON object of [external links](ui.md#session-links-and-timers) to each session. Links and stage changes from one callback are saved in the same transaction. Deleting the session clears both.
 
+The [version 16 migration](../crates/naive-store/migrations/016_session_context.sql) stores the last [context report](backends.md#turn-events) of the active conversation, so the status line can show it before the next turn. The session has no value until the agent reports one, and loses it when it moves to a different conversation.
+
 ## Restart behavior
 
 1. The [client](../crates/naive-client/src/state.rs) restores the last active session in normal mode. With an empty database it opens the picker. Drafts and navigation work without an agent.

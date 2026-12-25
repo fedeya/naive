@@ -165,7 +165,7 @@ pub enum AgentEvent {
         run: RunId,
         count: usize,
     },
-    /// How much of the model's window the conversation fills.
+    /// How much of the model's window the conversation fills, even after its turn.
     Context {
         run: RunId,
         context: ContextWindow,
@@ -598,6 +598,7 @@ impl Session {
                         conversation: old,
                         end: self.activity,
                     });
+                    self.context = None;
                 }
                 turn.status = Status::Running;
                 turn.progress = None;
