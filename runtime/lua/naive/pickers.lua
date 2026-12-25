@@ -162,17 +162,121 @@ local function current()
   end
 end
 
+---@param title string
+---@param prompt string
+---@param skip boolean
+---@param submit fun(text?: string)
+local function write_answer(title, prompt, skip, submit)
+  local ui = naive.ui
+  local text, offset = "", 0
+  local function scroll(step) offset = math.max(0, offset + step) end
+  local keys = {
+    ["<Esc>"] = ui.close, ["<C-c>"] = ui.close,
+    ["<C-b>"] = function() scroll(-3) end,
+    ["<C-f>"] = function() scroll(3) end,
+    ["<CR>"] = function()
+      if not text:find("%S") then return end
+      ui.close()
+      submit(text)
+    end,
+  }
+  if skip then
+    keys["<C-s>"] = function()
+      ui.close()
+      submit()
+    end
+  end
+  ui.float {
+    keys = { i = keys, n = keys },
+    on_change = function(value) text = value end,
+    render = function(ctx)
+      local width = math.max(3, math.min(72, ctx.width - 2))
+      local lines = ui.markdown(prompt, math.max(1, width - 4))
+      local page = math.max(1, math.min(#lines, ctx.height - 6))
+      local overflow = math.max(0, #lines - page)
+      offset = math.min(offset, overflow)
+      local footer = { ui.span(" Enter ", "text"), ui.span("answer ", "muted") }
+      if skip and width >= 30 then
+        footer[#footer + 1] = ui.span(" Ctrl-s ", "text")
+        footer[#footer + 1] = ui.span("skip ", "muted")
+      end
+      if width >= (skip and 42 or 28) then
+        footer[#footer + 1] = ui.span(" Esc ", "text")
+        footer[#footer + 1] = ui.span("close ", "muted")
+      end
+      return {
+        width = width, height = page + 4,
+        view = ui.frame {
+          ui.column {
+            ui.row {
+              ui.text("", { width = 1 }),
+              ui.text(lines, { offset = offset, on_scroll = scroll }),
+              ui.text("", { width = 1 }),
+            },
+            ui.rule(),
+            ui.row {
+              ui.text({ { ui.span(" ❯ ", "accent", true) } }, { width = 3 }),
+              ui.field { placeholder = "Type your answer…" },
+              height = 1,
+            },
+          },
+          title = " " .. title .. " ", style = "accent", footer = footer,
+          status = overflow > 0 and (width >= 40 and " Ctrl-b/f scroll " or " ^B/F ") or nil,
+        },
+      }
+    end,
+  }
+end
+
 ---@param item Naive.Request
-local function choose_question(item)
+---@param write? boolean
+function M.question(item, write)
   local data = type(item.data) == "table" and item.data or {}
   local header = data.index and data.total and ("Question %s of %s"):format(data.index, data.total)
-    or "Choose an answer"
+  local prompt = item.title
+  if item.description ~= "" then prompt = prompt .. "\n\n" .. item.description end
+
+  local function answer(id, text)
+    naive.requests.respond(item, id, text)
+    if not data.next_request then return end
+
+    -- Follow only the expected continuation, never an unrelated request or another session.
+    local session = naive.windows.session()
+    local stop
+    stop = naive.on("session.request", function(event)
+      if event.session.id ~= session or event.request_id ~= data.next_request then return end
+      stop()
+      local active = current()
+      if naive.ui.is_open() or not active or active.id ~= session then return end
+      for _, next_item in ipairs(active.requests or {}) do
+        if next_item.id == event.request_id and next_item.turn == item.turn and next_item.kind == "question" then
+          return M.question(next_item)
+        end
+      end
+    end)
+    -- A cancellation or failed dispatch may leave no next question.
+    naive.defer(1500, stop)
+  end
+
+  local has_text, skip, choices = false, false, false
+  for _, action in ipairs(item.actions) do
+    if action.id == data.text_action then has_text = true
+    elseif action.id == "decline" then skip = true
+    else choices = true end
+  end
+  local function input()
+    write_answer(header or "Your answer", prompt, skip, function(text)
+      answer(text and data.text_action or "decline", text)
+    end)
+  end
+  if has_text and (write or not choices) then return input() end
+
+  header = header or "Choose an answer"
   naive.ui.select(item.actions, {
     header = header, prompt = header, action = "answer", expanded = true,
     format_item = function(action) return action.label, action.detail end,
     preview = function(action, size)
-      local text = item.title
-      if item.description ~= "" then text = text .. "\n\n" .. item.description end
+      local text = prompt
       if naive.str.width(action.label) > size.width then text = text .. "\n\n" .. action.label end
       if action.detail then text = text .. "\n\n" .. action.detail end
       return text
@@ -188,25 +292,8 @@ local function choose_question(item)
     end,
   }, function(action)
     if not action then return end
-    naive.requests.respond(item, action.id)
-    if not data.next_request then return end
-
-    -- Follow only the expected continuation, never an unrelated request or another session.
-    local session = naive.windows.session()
-    local stop
-    stop = naive.on("session.request", function(event)
-      if event.session.id ~= session or event.request_id ~= data.next_request then return end
-      stop()
-      local active = current()
-      if naive.ui.is_open() or not active or active.id ~= session then return end
-      for _, next_item in ipairs(active.requests or {}) do
-        if next_item.id == event.request_id and next_item.turn == item.turn and next_item.kind == "question" then
-          return choose_question(next_item)
-        end
-      end
-    end)
-    -- A cancellation or failed dispatch may leave no next question.
-    naive.defer(1500, stop)
+    if action.id == data.text_action then return input() end
+    answer(action.id)
   end)
 end
 
@@ -219,7 +306,7 @@ function M.requests()
     end
   end
   if #pending == 0 then return naive.notify("No pending requests") end
-  if questions and #pending == 1 then return choose_question(pending[1]) end
+  if questions and #pending == 1 then return M.question(pending[1]) end
 
   -- A question occupies one row even if it has many possible answers.
   local choices = {}
@@ -245,7 +332,7 @@ function M.requests()
     end,
   }, function(choice)
     if not choice then return end
-    if not choice.action then return choose_question(choice.request) end
+    if not choice.action then return M.question(choice.request) end
     naive.requests.respond(choice.request, choice.action.id)
   end)
 end

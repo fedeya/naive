@@ -166,7 +166,7 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
             key = "review", title = "Review", height = 1,
             items = item.actions,
             render = function(action) return "Custom " .. action.label end,
-            on_activate = function(action) naive.requests.respond(item, action.id) end,
+            on_activate = function(action) naive.requests.respond(item, action.id, "Check dependencies") end,
           }
         end,
       })
@@ -220,6 +220,7 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
     assert_eq!(response.run, s.run);
     assert_eq!(response.request, "original");
     assert_eq!(response.action, "inspect");
+    assert_eq!(response.text.as_deref(), Some("Check dependencies"));
     assert_eq!(run(&mut rt, &mut app, click), Effect::None);
 }
 

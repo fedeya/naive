@@ -161,6 +161,7 @@ pub struct Response {
     pub run: RunId,
     pub request: String,
     pub action: String,
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

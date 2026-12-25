@@ -322,10 +322,12 @@ end
 
 ---@param item Naive.Request
 ---@param action string
-function naive.requests.respond(item, action)
+---@param text? string
+function naive.requests.respond(item, action, text)
   assert(type(item) == "table" and item.handle, "expected a request")
   assert(type(action) == "string", "expected an action ID")
-  request("response", { handle = item.handle, action = action })
+  assert(text == nil or type(text) == "string", "expected response text")
+  request("response", { handle = item.handle, action = action, text = text })
 end
 
 ---@param id string

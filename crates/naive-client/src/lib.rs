@@ -2312,6 +2312,7 @@ mod async_tests {
             run: a,
             request: "r".into(),
             action: "later".into(),
+            text: None,
         };
         let reply = || Command::Respond(response.clone());
         assert_eq!(app.dispatch(reply()), Effect::None);

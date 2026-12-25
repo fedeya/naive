@@ -752,6 +752,7 @@ impl Protocol {
                         handle.clone(),
                         response.request,
                         response.action,
+                        response.text,
                     ))?;
                 }
             }

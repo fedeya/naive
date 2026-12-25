@@ -481,6 +481,50 @@ assert(questions:screen():find("3/3"))
 questions:feed("<leader>r<CR>")
 assert(not questions:screen():find("3/3") and questions:screen():find("keep my draft"))
 
+-- Free text is a response to the pending request, independent of the chat draft.
+questions:resize(48, 15)
+local function written(id, index, next_id, title, choice)
+  local actions = {
+    { id = "custom", label = choice and "Other…" or "Write answer…" },
+    { id = "decline", label = "Skip" },
+  }
+  if choice then table.insert(actions, 1, { id = "csv", label = "CSV" }) end
+  questions:notify("request", { session = 1, request = {
+    id = id, kind = "question", title = title, actions = actions,
+    data = { index = index, total = 3, next_request = next_id, text_action = "custom" },
+  } })
+end
+written("format", 1, "recipient", "Which format?", true)
+assert(questions:screen():find("Other…"))
+questions:click(11, 9)
+assert(questions:screen():find("Type your answer…"), questions:screen())
+questions:type("  ")
+questions:feed("<CR>")
+assert(questions:inspect().dialog == "  ")
+questions:feed("<Esc>")
+assert(questions:screen():find("keep my draft") and questions:screen():find("1/3"))
+questions:feed("<leader>r")
+questions:type("Other")
+questions:feed("<CR>")
+assert(questions:inspect().dialog == "" and questions:screen():find("Which format?"))
+questions:type("Parquet")
+questions:feed("<CR>")
+written("recipient", 2, "backup", "Who should receive the report?")
+eventually(questions, function() return questions:screen():find("Question 2 of 3") end)
+assert(questions:screen():find("Type your answer…"), questions:screen())
+questions:feed("<C-c>")
+assert(questions:screen():find("Write answer…") and questions:screen():find("keep my draft"))
+questions:feed("<leader>r")
+questions:type("Equipo de diseño")
+assert(questions:inspect().dialog == "Equipo de diseño")
+questions:feed("<CR>")
+written("backup", 3, nil, "Which backup format?", true)
+eventually(questions, function() return questions:screen():find("Question 3 of 3") end)
+assert(questions:screen():find("Filter…") and questions:inspect().dialog == "")
+questions:feed("<CR>")
+assert(questions:screen():find("keep my draft") and not questions:screen():find("3/3"))
+questions:resize(110, 24)
+
 -- A late continuation cannot replace a dialog the user opened in the meantime.
 question("waiting", { index = 1, total = 2, next_request = "late" })
 questions:feed("<leader>r<CR><leader>s")

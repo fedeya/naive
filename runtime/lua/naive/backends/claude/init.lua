@@ -64,11 +64,11 @@
 
 ---@class Naive.ClaudeQuestion
 ---@field question string
----@field options {label: string, description?: string}[]
+---@field options? {label: string, description?: string}[]
 
 ---@class Naive.ClaudePending
 ---@field id string The control request to answer.
----@field decide fun(action: string): table?
+---@field decide fun(action: string, text?: string): table?
 
 ---@class Naive.ClaudeTurn
 ---@field run Naive.Run
@@ -101,6 +101,7 @@
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
 local worker = naive --[[@as Naive.Worker]]
+local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
 local options = require("naive.backends.claude.options")
@@ -361,7 +362,7 @@ local function connect()
   ---@param input table
   local function questions(conversation, id, input)
     local turn = assert(conversation.turn)
-    local specs = require("naive.backends.questions")(input.questions, "question", id)
+    local specs = survey.build(input.questions, "question", id)
     if not specs then
       return reply(conversation, id, { behavior = "deny", message = "Unsupported question format." })
     end
@@ -375,12 +376,12 @@ local function connect()
         input.answers = answers
         return { behavior = "allow", updatedInput = input }
       end
-      offer(turn, specs[index].id, { id = id, decide = function(action)
-        local option = question.options[tonumber(action:match("^option%-(%d+)$"))]
-        if not option then
+      offer(turn, specs[index].id, { id = id, decide = function(action, text)
+        local answer = survey.answer(question, action, text)
+        if not answer then
           return { behavior = "deny", message = "The user skipped this question." }
         end
-        answers[question.question] = option.label
+        answers[question.question] = answer
         return ask(index + 1)
       end }, specs[index])
     end
@@ -626,14 +627,15 @@ local function connect()
   ---@param run Naive.Run
   ---@param key string
   ---@param action string
-  function api.respond(run, key, action)
+  ---@param text? string
+  function api.respond(run, key, action, text)
     local conversation = conversations[run.session]
     local turn = conversation and conversation.turn
     if not turn or turn.run ~= run then return end
     local pending = turn.requests[key]
     if not pending then return end
     turn.requests[key] = nil
-    local decision = pending.decide(action)
+    local decision = pending.decide(action, text)
     if decision then reply(conversation, pending.id, decision) end
     run:resolved(key)
   end

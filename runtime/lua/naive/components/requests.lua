@@ -15,23 +15,27 @@ end
 ---@param clipped boolean
 local function answers(item, room, keys, clipped)
   local choices = { ui.span("  ") }
+  local text_action = type(item.data) == "table" and item.data.text_action
+  local only_text = type(text_action) == "string"
   local shortcut = keys and width(keys) + 2 or 0
   local used = 0
   for _, action in ipairs(item.actions) do
     if action.id ~= "decline" then
+      if action.id ~= text_action then only_text = false end
       local label = " " .. action.label:gsub("%s+", " ") .. " "
       if used > 0 then
         choices[#choices + 1] = ui.span(" ")
         used = used + 1
       end
       choices[#choices + 1] = link(label, "question.choice", function()
+        if action.id == text_action then return pickers.question(item, true) end
         naive.requests.respond(item, action.id)
       end)
       used = used + width(label)
     end
   end
-  if used == 0 or used + shortcut > room or clipped then
-    local open = naive.str.truncate(" View options → ", room)
+  if used == 0 or used > room or (clipped and not only_text) then
+    local open = naive.str.truncate(only_text and " Answer… " or " View options → ", room)
     choices = { ui.span("  "), link(open, "question.choice", pickers.requests) }
     used = width(open)
   end

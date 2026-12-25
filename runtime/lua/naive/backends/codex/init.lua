@@ -39,7 +39,7 @@
 ---@field error? Naive.RpcError
 
 ---@class Naive.CodexEvent
----@field questions? {id: string, options: {label: string}[]}[]
+---@field questions? {id: string, options?: {label: string}[]}[]
 ---@field threadId? string
 ---@field turnId? string
 ---@field turn? Naive.CodexTurn
@@ -87,6 +87,7 @@
 ---@field edits table<string, string> Titles of patches by item ID.
 
 local worker = naive --[[@as Naive.Worker]]
+local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
@@ -254,10 +255,10 @@ local function connect(rpc)
     end
     if id ~= nil then
       if method == "item/tool/requestUserInput" then
-        local specs = require("naive.backends.questions")(p.questions, "id", worker.json.encode(id))
+        local specs = survey.build(p.questions, "id", worker.json.encode(id))
         if not specs then
           unsupported()
-          return run:notice("Codex needs a question with selectable options")
+          return run:notice("Unsupported Codex question format")
         end
         for _, pending in pairs(a.requests) do
           if pending.id == id then return end
@@ -367,15 +368,16 @@ local function connect(rpc)
   ---@param run Naive.Run
   ---@param key string
   ---@param action string
-  function api.respond(run, key, action)
+  ---@param text? string
+  function api.respond(run, key, action, text)
     local a = active[threads[run.session]]
     local request = a and a.run == run and a.requests[key]
     if not request then return end
     if request.specs then
       local index = request.index
       local question = request.params.questions[index]
-      local option = question.options[tonumber(action:match("^option%-(%d+)$"))]
-      if option then request.answers[question.id] = { answers = { option.label } } end
+      local answer = survey.answer(question, action, text)
+      if answer then request.answers[question.id] = { answers = { answer } } end
       a.requests[key] = nil
       run:resolved(key)
       if request.specs[index + 1] then return ask(a, request, index + 1) end

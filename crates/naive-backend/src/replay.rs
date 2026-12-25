@@ -238,6 +238,7 @@ fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
                 run,
                 request: r.id.clone(),
                 action: action.into(),
+                text: None,
             })
         };
         assert!(p.command(reply("accept")).is_empty());
@@ -280,13 +281,56 @@ fn codex_questions_collect_one_answer_per_id_and_expire_with_the_server_request(
             run,
             request: id.into(),
             action: action.into(),
+            text: None,
         })
     };
+    let write = |id: &str, text: &str| {
+        Action::Respond(naive_core::Response {
+            run,
+            request: id.into(),
+            action: "write".into(),
+            text: Some(text.into()),
+        })
+    };
+    let mut mixed = ask(json!(7));
+    mixed["params"]["questions"][1]["options"] = Value::Null;
+    let out = p.receive(mixed);
+    let [
+        Output::Event(AgentEvent::Turn {
+            change: Change::Requested(first),
+            ..
+        }),
+    ] = &out[..]
+    else {
+        panic!()
+    };
+    assert_eq!(first.data["text_action"], "write");
+    assert_eq!(first.actions[2].label, "Other…");
+    let out = p.command(write(&first.id, "Parquet"));
+    let [
+        _,
+        Output::Event(AgentEvent::Turn {
+            change: Change::Requested(next),
+            ..
+        }),
+    ] = &out[..]
+    else {
+        panic!()
+    };
+    assert_eq!(next.actions[0].label, "Write answer…");
+    let out = p.command(write(&next.id, "Café"));
+    assert!(
+        matches!(out.last(), Some(Output::Send(reply)) if reply == &json!({
+            "id":7, "result":{"answers":{"format":{"answers":["Parquet"]},"scope":{"answers":["Café"]}}}
+        }))
+    );
+
     let mut skipped = ask(json!(8));
     skipped["params"]["questions"]
         .as_array_mut()
         .unwrap()
         .truncate(1);
+    skipped["params"]["questions"][0]["isOther"] = json!(false);
     let out = p.receive(skipped);
     let [
         Output::Event(AgentEvent::Turn {
@@ -297,6 +341,7 @@ fn codex_questions_collect_one_answer_per_id_and_expire_with_the_server_request(
     else {
         panic!()
     };
+    assert!(p.command(write(&only.id, "Unexpected")).is_empty());
     let out = p.command(respond(&only.id, "decline"));
     assert!(
         matches!(out.last(), Some(Output::Send(reply)) if reply == &json!({"id":8, "result":{"answers":{}}}))
@@ -770,6 +815,7 @@ fn malformed_actions_do_not_reserve_ids_and_resolved_ids_cannot_be_reused() {
                 run,
                 request: "one".into(),
                 action: "a".into(),
+                text: None,
             }))
             .is_empty()
     );
@@ -810,6 +856,7 @@ fn older_decline_handlers_receive_only_the_original_request_id() {
         run,
         request: request.id.clone(),
         action: "decline".into(),
+        text: None,
     }));
     assert!(
         matches!(&events[..], [Output::Event(AgentEvent::Turn { change: Change::Resolved(id), .. })] if id == "old")

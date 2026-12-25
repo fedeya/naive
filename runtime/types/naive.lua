@@ -198,7 +198,7 @@
 
 ---@class Naive.Requests
 ---@field list fun(): Naive.Request[]
----@field respond fun(item: Naive.Request, action: string)
+---@field respond fun(item: Naive.Request, action: string, text?: string)
 ---@field approve fun() Approve the first pending request once.
 ---@field decline fun()
 
