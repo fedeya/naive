@@ -1281,6 +1281,31 @@ fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
 }
 
 #[test]
+fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
+    const OTHER: &str = "https://github.com/team/library/pull/7";
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    app.set_link(session, OTHER.into(), Some("linked".into()));
+    let open = format!("feature\t{PR}\tOPEN\tCONFLICTING\n");
+    let mut check = |output: &str, other: &str| {
+        tick(&mut runtime, &mut app);
+        let others = [(OTHER, Some(other))];
+        finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
+        sidebar(&mut runtime, &mut app)[0].1.clone()
+    };
+    let detail = check(&open, "OPEN\tMERGEABLE\n");
+    assert!(detail.contains("#42 conflicts · #7 open"), "{detail}");
+    // GitHub answers UNKNOWN while it recomputes after a push.
+    let unknown = open.replace("CONFLICTING", "UNKNOWN");
+    let detail = check(&unknown, "OPEN\tCONFLICTING\n");
+    assert!(detail.contains("#42 conflicts · #7 conflicts"), "{detail}");
+    let clean = open.replace("CONFLICTING", "MERGEABLE");
+    let detail = check(&clean, "MERGED\tUNKNOWN\n");
+    assert!(detail.contains("#42 open · #7 merged"), "{detail}");
+    assert_eq!(app.sessions()[0].links[PR], "open");
+}
+
+#[test]
 fn clearing_the_merge_listener_preserves_github_tracking() {
     let (_, mut app) = worktree();
     let mut runtime = parse("naive.group('auto_settle'):clear()").unwrap().runtime;

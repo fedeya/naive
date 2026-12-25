@@ -13,13 +13,20 @@ local function repository(remote)
   return path and path:match("^[%w_.-]+/[%w_.-]+$")
 end
 
+-- Open PRs that GitHub cannot merge into their base, by lowercase URL. The
+-- link keeps its `open` state. After a restart the next check fills this again.
+local conflicts = {}
+
 ---@param session Naive.Session
 function M.pull_requests(session)
   local entries = {}
   for url, state in pairs(session.links) do
     local _, number = url:match(pr)
     if number and state ~= "unlinked" then
-      entries[#entries + 1] = { url = url, label = "#" .. number .. " " .. state }
+      local conflicting = state == "open" and conflicts[url:lower()] or nil
+      entries[#entries + 1] = {
+        url = url, label = "#" .. number .. " " .. (conflicting and "conflicts" or state), conflicting = conflicting,
+      }
     end
   end
   table.sort(entries, function(a, b)
@@ -60,9 +67,14 @@ end
 -- from an observed open PR can settle a session, even after a restart.
 ---@param states table<string, string> By URL, as GitHub names them.
 ---@param listed table<string, boolean> URLs of the current branch, which can be new to the session.
-local function apply(session, states, listed, manual)
+---@param merges table<string, string> By URL, whether GitHub can merge it into its base.
+local function apply(session, states, listed, manual, merges)
   local merged = {}
   for url, state in pairs(states) do
+    -- GitHub answers UNKNOWN while it works this out. Keep the last answer.
+    if state ~= "OPEN" then conflicts[url:lower()] = nil
+    elseif merges[url] == "CONFLICTING" then conflicts[url:lower()] = true
+    elseif merges[url] == "MERGEABLE" then conflicts[url:lower()] = nil end
     local old = session.links[url]
     local known = old == "open" or old == "linked"
     local discover = listed[url] and (manual or dedicated(session) and old ~= "unlinked")
@@ -82,18 +94,18 @@ end
 
 -- PRs of this branch and repository, under the spelling the session already uses.
 local function branch_states(session, repo, branch, output)
-  local states, listed = {}, {}
+  local states, listed, merges = {}, {}, {}
   for line in output:gmatch("[^\r\n]+") do
-    local head, url, state = line:match("^([^\t]+)\t([^\t]+)\t(%u+)$")
+    local head, url, state, merge = line:match("^([^\t]+)\t([^\t]+)\t(%u+)\t?(%u*)$")
     local owner = url and url:match(pr)
     if head == branch and owner and owner:lower() == repo then
       for key in pairs(session.links) do
         if key:lower() == url:lower() then url = key break end
       end
-      states[url], listed[url] = state, true
+      states[url], listed[url], merges[url] = state, true, merge
     end
   end
-  return states, listed
+  return states, listed, merges
 end
 
 -- Re-read the session after I/O. The user may have sent another prompt,
@@ -137,18 +149,18 @@ local function check(session, manual, done)
       if branch == "" then return done("No current branch") end
       run({
         "gh", "pr", "list", "--repo", "github.com/" .. repo, "--head=" .. branch,
-        "--state", "all", "--limit", "50", "--json", "url,state,headRefName,isCrossRepository",
-        "--jq", ".[] | select(.isCrossRepository == false) | [.headRefName, .url, .state] | @tsv",
+        "--state", "all", "--limit", "50", "--json", "url,state,headRefName,isCrossRepository,mergeable",
+        "--jq", ".[] | select(.isCrossRepository == false) | [.headRefName, .url, .state, .mergeable] | @tsv",
       }, function(output)
         local linked = current(session, manual)
         if not linked then return done("Session or branch changed") end
-        local states, listed = branch_states(linked, repo, branch, output)
+        local states, listed, merges = branch_states(linked, repo, branch, output)
         local problem
         local function finish()
           run(branch_command, function(now)
             local live = current(session, manual)
             if not live or now ~= branch then return done("Session or branch changed") end
-            apply(live, states, listed, manual)
+            apply(live, states, listed, manual, merges)
             done(problem, live)
           end)
         end
@@ -160,8 +172,10 @@ local function check(session, manual, done)
         local function view(i)
           local url = others[i]
           if not url then return finish() end
-          run({ "gh", "pr", "view", url, "--json", "state", "--jq", ".state" }, function(state)
-            states[url] = state
+          run({
+            "gh", "pr", "view", url, "--json", "state,mergeable", "--jq", "[.state, .mergeable] | @tsv",
+          }, function(line)
+            states[url], merges[url] = line:match("^(%u+)\t?(%u*)$")
             view(i + 1)
           end, function(reason)
             problem = problem or reason
