@@ -112,8 +112,6 @@ impl Origin {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The provider defines a separate background job for session titles.
-    pub title_job: bool,
     pub history: bool,
     pub interrupt: bool,
     pub steer: bool,

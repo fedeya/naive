@@ -31,6 +31,20 @@ naive.tools.register("list_links", {
   end,
 })
 
+naive.tools.register("rename_session", {
+  description = "Rename this Naive session in the sidebar. Use it when the user asks, or when the work has moved on from what the title says.",
+  input_schema = {
+    type = "object", additionalProperties = false, required = { "title" },
+    properties = { title = {
+      type = "string", description = "A single line of up to 80 characters. Aim for 2 to 4 words in the user's language.",
+    } },
+  },
+  run = function(ctx, args)
+    for key in pairs(args) do assert(key == "title", "Only title is accepted") end
+    return { title = naive.sessions.set_title(ctx.session, args.title) }
+  end,
+})
+
 require("naive.defaults.session_tools")
 require("naive.defaults.delegation_tools")
 require("naive.defaults.import_tools")

@@ -4,6 +4,7 @@ local M = {}
 local remove_hints
 require("naive.handoff")
 require("naive.idle")
+require("naive.titles")
 require("naive.notifications")
 require("naive.clipboard")
 

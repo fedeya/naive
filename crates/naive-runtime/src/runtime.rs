@@ -141,6 +141,16 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
             };
             Some(("session.finish", index, status.into()))
         }
+        // A provider can repeat it. Only the first one accepts the prompt.
+        Change::Started(_) => {
+            if active()?.status != naive_client::Status::Sending {
+                return None;
+            }
+            let session = &app.sessions()[index];
+            let untitled = session.conversation.is_none() && session.title.is_none();
+            let value = if untitled { "untitled" } else { "" };
+            Some(("session.start", index, value.into()))
+        }
         Change::Requested(request) => {
             if active()?.requests.iter().any(|r| r.id == request.id) {
                 return None;
@@ -1412,6 +1422,12 @@ impl Runtime {
             .iter()
             .map(|spec| Ok((session_id(app, spec.get("id")?)?, spec.get("name")?)))
             .collect::<mlua::Result<Vec<_>>>()?;
+        let titles = pending
+            .get::<Option<Vec<Table>>>("titles")?
+            .unwrap_or_default()
+            .iter()
+            .map(|spec| Ok((session_id(app, spec.get("id")?)?, spec.get("title")?)))
+            .collect::<mlua::Result<Vec<(_, String)>>>()?;
         let deleted = pending
             .get::<Option<Vec<usize>>>("deleted")?
             .unwrap_or_default()
@@ -1448,8 +1464,11 @@ impl Runtime {
         {
             return Ok(Effect::None);
         }
-        let organized =
-            promote.is_some() || !links.is_empty() || !stages.is_empty() || !deleted.is_empty();
+        let organized = promote.is_some()
+            || !links.is_empty()
+            || !stages.is_empty()
+            || !deleted.is_empty()
+            || !titles.is_empty();
         if organized {
             self.scene.refresh();
         }
@@ -1462,6 +1481,14 @@ impl Runtime {
         }
         for (id, stage) in stages {
             if !app.set_stage(id, stage) {
+                return Ok(Effect::None);
+            }
+        }
+        for (id, title) in titles {
+            let Some(title) = naive_client::valid_title(&title) else {
+                continue;
+            };
+            if !app.set_title(id, title) {
                 return Ok(Effect::None);
             }
         }
