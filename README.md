@@ -319,6 +319,8 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 
 New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](docs/backends.md#opencode) or another registered agent. The status line shows the pending change, for example `Codex → Claude`. When space is tight, the agent moves to the composer. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
 
+Use [command arguments](docs/ui.md#command-arguments) to skip the pickers. For example, `:new agent=claude, project=naive` opens a new session in the named project. In an existing session, type `:agent claude model=` to see Claude's models. Press `Tab` to complete a value or `Enter` to apply the selection.
+
 The draft, title, checkout and transcript stay in place. Each agent remembers the model, permissions and other options you chose for it in this session. Check the model and permissions before sending.
 
 - **First visit.** The agent starts a thread with recent chat as quoted context.

@@ -343,6 +343,7 @@ fn agent_selection_is_locked_during_a_turn() {
                 .contains("Wait for the current turn")
     );
     app.dispatch(Command::SetBackend {
+        options: Default::default(),
         remember: true,
         session,
         backend: "codex".into(),
@@ -443,4 +444,95 @@ fn slash_set_completes_and_applies_an_option_without_sending() {
     assert_eq!(run(&mut rt, &mut app, Command::Submit), Effect::None);
     assert_eq!(selected_options(&app)[0], "small");
     assert!(app.current().unwrap().draft.is_empty());
+}
+
+#[test]
+fn command_previews_a_cold_backend_and_applies_dependent_choices_together() {
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = config.backends.default;
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    let panel = window_key(&config.keymap, ":");
+    run(&mut rt, &mut app, panel.clone());
+    assert_eq!(
+        filter(&mut rt, &mut app, "agent claude model="),
+        Effect::Connect("claude".into())
+    );
+    rt.update(&mut app, Msg::BackendOptions("claude".into(), catalog()));
+    rt.update(&mut app, Msg::Timer);
+    assert!(shown(&mut rt, &mut app).rows[0].contains("large"));
+    press(&mut rt, &mut app, "<Down>");
+    press(&mut rt, &mut app, "<Tab>");
+    assert_eq!(app.float().unwrap().text, "agent claude model=small");
+    assert_eq!(app.backend(session), "codex");
+    filter(
+        &mut rt,
+        &mut app,
+        "agent claude model=small reasoning=ultra",
+    );
+    press(&mut rt, &mut app, "<CR>");
+    assert!(app.float().is_some());
+    assert_eq!(app.backend(session), "codex");
+    filter(&mut rt, &mut app, "agent claude model=small reasoning=high");
+    press(&mut rt, &mut app, "<CR>");
+    assert_eq!(app.backend(session), "claude");
+    assert_eq!(selected_options(&app), ["small", "high", "workspace"]);
+
+    run(&mut rt, &mut app, panel.clone());
+    filter(&mut rt, &mut app, "agent claude model=large");
+    press(&mut rt, &mut app, "<CR>");
+    assert_eq!(selected_options(&app), ["large", "low", "workspace"]);
+
+    run(&mut rt, &mut app, panel);
+    filter(
+        &mut rt,
+        &mut app,
+        "new agent=claude, project=/work/b, model=small reasoning=high",
+    );
+    let Effect::Open(token, path) = press(&mut rt, &mut app, "<CR>") else {
+        panic!()
+    };
+    assert_eq!(path, Path::new("/work/b"));
+    rt.update(&mut app, Msg::Resolved(token, Ok(path)));
+    assert_ne!(app.current().unwrap().id, session);
+    assert_eq!(app.backend(app.current().unwrap().id), "claude");
+    assert_eq!(selected_options(&app), ["small", "high", "workspace"]);
+    assert_eq!(submit(&mut rt, &mut app)["reasoning"], "high");
+}
+
+#[test]
+fn changed_catalog_rejects_the_whole_selection_before_switch_or_creation() {
+    let config = parse("").unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.default_backend = config.backends.default;
+    app.open("/a".into());
+    let panel = window_key(&config.keymap, ":");
+    for command in ["agent claude", "new project=/work/b agent=claude"] {
+        rt.update(&mut app, Msg::BackendOptions("claude".into(), catalog()));
+        run(&mut rt, &mut app, panel.clone());
+        filter(
+            &mut rt,
+            &mut app,
+            &format!("{command} model=small reasoning=high"),
+        );
+        let mut changed = catalog();
+        changed[0].choices.pop();
+        if command.starts_with("new") {
+            let Effect::Open(token, path) = press(&mut rt, &mut app, "<CR>") else {
+                panic!()
+            };
+            rt.update(&mut app, Msg::BackendOptions("claude".into(), changed));
+            rt.update(&mut app, Msg::Resolved(token, Ok(path)));
+        } else {
+            rt.update(&mut app, Msg::BackendOptions("claude".into(), changed));
+            press(&mut rt, &mut app, "<CR>");
+        }
+        assert_eq!(app.sessions().len(), 1);
+        assert_eq!(app.backend(app.current().unwrap().id), "codex");
+        assert!(app.current().unwrap().options.is_empty());
+        assert_eq!(app.notice(), Some("These options are no longer available"));
+    }
 }

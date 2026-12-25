@@ -18,13 +18,18 @@ end
 ---@field current? boolean
 ---@field run? fun() Absent when another argument is needed.
 
----@type {name: string, run: function, desc: string, args: boolean|"optional", prompt: boolean}[]
+---@class Naive.CommandContext
+---@field refresh fun() Recompute the current query while this command line is open.
+---@field cache table Per-dialog state for the completer.
+
+---@alias Naive.CommandComplete fun(tail: string, ctx: Naive.CommandContext): Naive.Completion[], string?
+---@type {name: string, run: function, desc: string, args: boolean|"optional", prompt: boolean, complete?: Naive.CommandComplete}[]
 local commands = {}
 
 ---Register a command independently of its shortcut.
 ---@param name string
 ---@param run function
----@param opts? string|{desc?: string, args?: boolean|"optional", prompt?: boolean}
+---@param opts? string|{desc?: string, args?: boolean|"optional", prompt?: boolean, complete?: Naive.CommandComplete}
 function M.add(name, run, opts)
   local desc = opts
   if type(opts) == "table" then desc = opts.desc end
@@ -36,9 +41,10 @@ function M.add(name, run, opts)
     assert(command.name ~= name, "duplicate command: " .. name)
   end
   local options = type(opts) == "table" and opts or {}
+  assert(options.complete == nil or type(options.complete) == "function", "expected a command completer")
   commands[#commands + 1] = {
     name = name, run = run, desc = desc or "",
-    args = options.args or false, prompt = options.prompt ~= false,
+    complete = options.complete, args = options.args or false, prompt = options.prompt ~= false,
   }
 end
 
@@ -79,7 +85,8 @@ end
 ---@param prompt? boolean Complete a slash command in the composer.
 ---@return Naive.Completion[], string? empty
 ---@param draft? Naive.SessionId
-function M.complete(text, options, prompt, draft)
+---@param ctx? Naive.CommandContext
+function M.complete(text, options, prompt, draft, ctx)
   ---@type Naive.Completion[]
   local items = {}
   -- Prefer an exact match even when a longer name was registered first.
@@ -98,14 +105,20 @@ function M.complete(text, options, prompt, draft)
     offer(text, { text = "set ", label = "set", detail = settings.set })
     for _, command in ipairs(commands) do
       if prompt and not command.prompt then goto continue end
+      if command.complete and command.name == name and not prompt then
+        local cache = ctx and ctx.cache or {}
+        cache[name] = cache[name] or {}
+        return command.complete(tail, { cache = cache[name], refresh = ctx and ctx.refresh or function() end })
+      end
       if command.args and command.name == name then
         local run = command.args == "optional" and command.run or nil
         if tail ~= "" then run = function() command.run(tail) end end
         return { { text = text, label = name, detail = command.desc, run = run } }
       end
       local hint = naive.keymap.hint(command.run)
+      local extend = command.args == true or command.complete and not prompt
       offer(text, {
-        text = command.name .. (command.args == true and " " or ""), label = command.name,
+        text = command.name .. (extend and " " or ""), label = command.name,
         run = command.args ~= true and command.run or nil,
         detail = command.desc .. (hint and "  " .. hint or ""),
       })
@@ -173,7 +186,10 @@ function M.complete(text, options, prompt, draft)
 end
 
 function M.open()
-  naive.ui.command_line(M.complete)
+  local cache = {}
+  naive.ui.command_line(function(text, refresh)
+    return M.complete(text, nil, false, nil, { cache = cache, refresh = refresh })
+  end)
 end
 
 return M

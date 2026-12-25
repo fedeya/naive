@@ -154,6 +154,7 @@
 ---@field parent? Naive.SessionId
 ---@field project? string
 ---@field backend? string
+---@field options? table<string,string> Initial backend choices with an explicit cwd.
 ---@field prepare? boolean
 ---@field background? boolean Keep focus when creating a child in an inherited checkout.
 ---@field prompt? string Send on creation in an inherited checkout.
@@ -176,7 +177,7 @@
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
----@field set_backend fun(name: string) Choose who answers the next prompt between turns.
+---@field set_backend fun(name: string, options?: table<string,string>) Choose who answers the next prompt between turns.
 ---@field load_older fun(id: Naive.SessionId, limit: integer, done?: fun(changed: boolean, more: boolean)): boolean, boolean Wait for an earlier page. Returns whether it loaded and whether more remain.
 ---@field focus fun(id: Naive.SessionId)
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
@@ -187,7 +188,8 @@
 ---@field submit fun(id: Naive.SessionId)
 ---@field draft fun(id: Naive.SessionId): string
 ---@field set_draft fun(id: Naive.SessionId, text: string, opts?: {undo?: boolean})
----@field options fun(): Naive.SessionOption[] Options of the active session.
+---@field options fun(backend?: string, overrides?: table<string,string>, session?: Naive.SessionId): Naive.SessionOption[] Preview backend choices or read the active session.
+---@field connect fun(name: string) Request the backend catalog without switching sessions.
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
 ---Stable handles shared by the session, window, provider and event APIs.
@@ -463,6 +465,7 @@
 ---@field label string
 
 ---@alias Naive.Listen
+---| (fun(name: "backend.options", callback: fun(event: {backend: string}), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_backend_change", callback: fun(event: Naive.BackendChange), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun())

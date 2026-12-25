@@ -1311,6 +1311,7 @@ fn handoff_loads_missing_context_only_after_submit_and_can_be_cancelled() {
             }),
         );
         let switch = Command::SetBackend {
+            options: Default::default(),
             remember: true,
             session,
             backend: "claude".into(),
@@ -1352,6 +1353,7 @@ fn a_failed_resume_keeps_the_draft_and_the_next_send_can_start_fresh() {
     app.open("/project".into());
     let session = app.current().unwrap().id;
     let choose = |backend: &str| Command::SetBackend {
+        options: Default::default(),
         remember: true,
         session,
         backend: backend.into(),

@@ -54,7 +54,14 @@ function M.projects()
   end)
 end
 
-function M.new_session()
+function M.new_session(backend, options, path)
+  local function create(cwd)
+    -- Custom checkouts decide when to prepare the directory.
+    naive.sessions.create({
+      cwd = cwd, backend = backend, options = options, prepare = checkouts.create ~= checkouts.directory,
+    })
+  end
+  if path then return create(path) end
   directories(function(done)
     naive.projects.list(function(items)
       -- Keep Enter on the first project when one is available.
@@ -66,12 +73,9 @@ function M.new_session()
   }, function(project)
     if project == standalone then
       naive.ui.close()
-      return projects.scratch()
+      return projects.scratch(backend, options)
     end
-    -- Custom checkouts decide when to prepare the directory.
-    naive.sessions.create({
-      cwd = project.path, prepare = checkouts.create ~= checkouts.directory,
-    })
+    create(project.path)
   end)
 end
 
@@ -111,8 +115,8 @@ function M.choose_session(sessions, header)
   end)
 end
 
-function M.shell()
-  naive.terminals.open()
+function M.shell(cwd)
+  naive.terminals.open({ cwd = cwd })
 end
 
 ---@param cwd? string
@@ -218,10 +222,11 @@ local function choose_value(option)
 end
 
 ---Choose who answers the next prompt.
-function M.agent()
+function M.agent(backend, options)
   local session = current()
   if not session then return naive.notify("Open a session first") end
   if session.busy then return naive.notify("Wait for the current turn to finish before switching agents") end
+  if backend then return naive.sessions.set_backend(backend, options) end
   naive.ui.select(naive.backends.list(), {
     header = "Agent", prompt = session.saved and "Share recent chat on next send" or "Answers this session", action = "select",
     start_on_marked = true,

@@ -1,0 +1,201 @@
+local pickers = require("naive.pickers")
+local projects = require("naive.projects")
+local M = {}
+
+-- Keep the typed prefix intact, including commas and quoted paths.
+local function parse(name, tail)
+  local values, start = {}, 1
+  while true do
+    local key, pos = tail:match("^([^%s,=]+)=()", start)
+    if not key then
+      key, pos = (name == "agent" and start == 1) and "agent" or nil, start
+    end
+    local value, stop
+    if tail:sub(pos, pos) == '"' then
+      value, stop = tail:match('^"([^"]*)"?()', pos)
+    else
+      value, stop = tail:match("^([^%s,]*)()", pos)
+    end
+    if key and values[key] then return nil, "Duplicate argument · " .. key end
+    if stop > #tail then return values, tail:sub(1, pos - 1), key, value end
+    if not key or value == "" then return nil, "Expected key=value" end
+    values[key] = value
+    start = tail:match("^%s*,?%s*()", stop)
+    if start == stop then return nil, "Expected a space or comma" end
+  end
+end
+
+local function quote(value)
+  return value:find("[%s,]") and '"' .. value .. '"' or value
+end
+
+local function directories(ctx, query)
+  local cache = ctx.cache
+  if query:match("^[~.]") or query:find("/", 1, true) then
+    return { { id = query, path = query } }
+  end
+  if not cache.projects and not cache.loading then
+    cache.loading = true
+    local synchronous = true
+    naive.projects.list(function(items)
+      local counts = {}
+      for _, item in ipairs(items) do counts[item.name] = (counts[item.name] or 0) + 1 end
+      cache.projects = {}
+      for _, item in ipairs(items) do
+        cache.projects[#cache.projects + 1] = {
+          id = item.name, path = item.path, ambiguous = counts[item.name] > 1,
+        }
+      end
+      if not synchronous then ctx.refresh() end
+    end)
+    synchronous = false
+  end
+  return cache.projects
+end
+
+-- A backend can publish its first catalog after the user has edited the line.
+local waiting = setmetatable({}, { __mode = "v" })
+naive.on("backend.options", function(event)
+  local refresh = waiting[event.backend]
+  if refresh then refresh() end
+end, { desc = "Refresh command arguments" })
+
+local function catalog(ctx, backend, values, session)
+  waiting[backend] = ctx.refresh
+  local options = naive.sessions.options(backend, values, session)
+  local cache = ctx.cache
+  cache.requested = cache.requested or {}
+  if #options == 0 and not cache.requested[backend] then
+    cache.requested[backend] = true
+    naive.sessions.connect(backend)
+  end
+  return options
+end
+
+local function complete(name, tail, ctx)
+  local values, prefix, key, query = parse(name, tail)
+  if not values then return {}, prefix end
+  local new, switch = name == "new", name == "agent"
+  local directory = name == "shell" or name == "edit" or name == "projects"
+  if directory then
+    if next(values) or key and key ~= "project" then return {}, "Expected a single project" end
+    key = "project"
+  end
+  local backend, project = values.agent, values.project
+  values.agent, values.project = nil, nil
+  local agents = naive.backends.list()
+  if backend then
+    local known = false
+    for _, id in ipairs(agents) do if id == backend then known = true end end
+    if not known then return {}, "Unknown agent · " .. backend end
+  elseif switch and key ~= "agent" then
+    return {}, "Choose an agent first"
+  end
+  if (project or key == "project") and not (new or directory) then return {}, "Unexpected project" end
+  local path
+  if project then
+    local choices = directories(ctx, project)
+    if not choices then return {}, "Loading projects…" end
+    for _, choice in ipairs(choices) do
+      if choice.id == project then
+        if choice.ambiguous then return {}, "Ambiguous project · use its path" end
+        path = choice.path
+      end
+    end
+    if not path then return {}, "Unknown project · " .. project end
+  end
+
+  local session
+  if switch then
+    session = naive.windows.session()
+    if session == 0 then return {}, "Open a session first" end
+  end
+  local options = {}
+  if next(values) and key == "agent" then return {}, "Choose the agent before its options" end
+  if not backend and not key and not next(values) then
+    options = naive.sessions.options(naive.g.backend)
+  elseif next(values) or key ~= "agent" and key ~= "project" then
+    options = catalog(ctx, backend or naive.g.backend, values, session)
+    if #options == 0 and next(values) then return {}, "The agent has not listed its options yet" end
+  end
+  local by_id = {}
+  for _, option in ipairs(options) do by_id[option.id] = option end
+  for id, value in pairs(values) do
+    if not by_id[id] or by_id[id].value ~= value then return {}, "Invalid option · " .. id .. "=" .. value end
+  end
+
+  local items = {}
+  local function offer(id, detail, insert, run, current)
+    if id:sub(1, #query) ~= query then return end
+    local item = {
+      label = id, detail = detail, text = name .. " " .. prefix .. insert, run = run, current = current,
+    }
+    local exact = id == query and (not items[1] or items[1].label ~= query)
+    table.insert(items, exact and 1 or #items + 1, item)
+  end
+  local function apply(agent, cwd, settings)
+    if new then return pickers.new_session(agent, settings, cwd) end
+    if switch then
+      if session ~= naive.windows.session() then return naive.notify("Session changed") end
+      return pickers.agent(agent, settings)
+    end
+    if name == "scratch" then return projects.scratch(agent, settings) end
+    if name == "projects" then return naive.projects.open(cwd) end
+    pickers[name](cwd)
+  end
+  if not key then
+    if new and not project then offer("project", "Choose project", "project=") end
+    if not backend and not next(values) then offer("agent", "Choose agent", "agent=") end
+    for _, option in ipairs(options) do
+      if not values[option.id] then offer(option.id, option.value, option.id .. "=") end
+    end
+  elseif key == "agent" and not directory then
+    for _, agent in ipairs(agents) do
+      offer(agent, "Agent", agent, function() apply(agent, path, values) end)
+    end
+  elseif key == "project" then
+    local choices = directories(ctx, query)
+    if not choices then return {}, "Loading projects…" end
+    for _, choice in ipairs(choices) do
+      -- Require a visible path before opening one of several projects with the same name.
+      local run
+      if not choice.ambiguous then run = function() apply(backend, choice.path, values) end end
+      offer(choice.id, choice.path, quote(choice.ambiguous and choice.path or choice.id), run)
+    end
+    return items, "No matching project · try a path"
+  elseif by_id[key] then
+    local option = by_id[key]
+    for _, choice in ipairs(option.choices) do
+      offer(choice.id, choice.label ~= choice.id and choice.label or choice.detail, quote(choice.id), function()
+        values[key] = choice.id
+        apply(backend, path, values)
+      end, choice.id == option.value)
+    end
+    return items, "No matching value for " .. key
+  end
+  if #items == 0 and #options == 0 and not directory and key ~= "agent" then
+    return items, "The agent has not listed its options yet"
+  end
+  return items, key == "agent" and "Unknown agent" or "Unknown argument"
+end
+
+function M.command(name, run, desc)
+  naive.commands.add(name, run, {
+    desc = desc, complete = function(tail, ctx) return complete(name, tail, ctx) end,
+  })
+end
+
+function M.options(tail)
+  local items = {}
+  for _, option in ipairs(naive.sessions.options()) do
+    if option.id:sub(1, #tail) == tail then
+      items[#items + 1] = {
+        label = option.id, text = "options " .. option.id, detail = option.label,
+        run = function() pickers.options(option.id) end,
+      }
+    end
+  end
+  return items, "No matching option"
+end
+
+return M

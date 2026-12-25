@@ -76,3 +76,42 @@ t.describe("Commands", function()
     assert(text:find("c  Check project") and text:find("x  My label"), text)
   end)
 end)
+
+t.describe("Command arguments", function()
+  t.it("completes agents without changing the session until Enter", function(app)
+    app:open("/work")
+    local original = app:current().provider
+    app:feed(":")
+    app:filter("agent cl")
+    app:feed("<Tab>")
+    t.eq("agent claude", app:dialog().text)
+    t.eq(original, app:current().provider)
+    app:feed("<CR>")
+    t.eq("claude", app:current().provider)
+  end)
+
+  t.it("keeps invalid assignments editable", function(app)
+    app:feed(":")
+    for _, text in ipairs({ "new agent=missing", "new agent=claude agent=codex", "new bad=x project=/work" }) do
+      app:filter(text)
+      app:feed("<CR>")
+      t.eq(text, app:dialog().text)
+    end
+    require("naive.projects").sources = {
+      function(done) done({ "/one/naive", "/two/naive", "/work/my project" }) end,
+    }
+    app:filter("new agent=claude, pr")
+    app:feed("<Tab>")
+    t.eq("new agent=claude, project=", app:dialog().text)
+    app:filter("new agent=claude, project=naive")
+    app:feed("<Down>")
+    app:feed("<CR>")
+    t.eq("new agent=claude, project=/two/naive", app:dialog().text)
+    app:filter("edit project=my")
+    app:feed("<Tab>")
+    t.eq('edit project="my project"', app:dialog().text)
+    app:filter("projects my")
+    app:feed("<Tab>")
+    t.eq('projects "my project"', app:dialog().text)
+  end)
+end)
