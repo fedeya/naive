@@ -303,6 +303,7 @@ cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
 cargo run --locked -- --config examples/run.lua
 cargo run --locked -- --config examples/net.lua
+cargo run --locked -- --config examples/websocket.lua
 ```
 
 ### Panel focus

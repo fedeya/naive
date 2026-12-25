@@ -2196,10 +2196,12 @@ dependencies = [
  "ratatui",
  "reqwest",
  "rustix",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "unicode-width",
  "which",
 ]

@@ -2089,6 +2089,7 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
             let spec = NetSpec {
                 address,
                 timeout: Duration::from_millis(spec.get("timeout")?),
+                tls: spec.get("tls")?,
                 keep_alive: spec.get("keep_alive")?,
             };
             if action == "listen" {
