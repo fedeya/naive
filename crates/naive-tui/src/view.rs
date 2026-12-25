@@ -337,7 +337,7 @@ fn workspace(
         naive_ui::DraftCursor::Inactive
     };
     let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
-        children.get_mut(&id).map(|term| term.title().to_owned())
+        children.get(&id).map(|term| term.title())
     });
     editors.prune(app);
     let mut status = None;

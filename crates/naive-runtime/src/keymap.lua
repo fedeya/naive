@@ -1,5 +1,5 @@
 -- Record edits in order. Rust resolves <leader> and <prefix> using the final startup settings.
----@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", object?: boolean, scope?: "draft"|"conversation" }
+---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", expr: boolean, object?: boolean, scope?: "draft"|"conversation" }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
 local leader, timeout = ...
@@ -11,7 +11,7 @@ local host
 ---@param mode Naive.MapMode|Naive.MapMode[]
 ---@param keys string
 ---@param command? Naive.Mapping|"<Esc>"
----@param opts? {desc?: string, scope?: "draft"|"conversation"}
+---@param opts? {desc?: string, scope?: "draft"|"conversation", expr?: boolean}
 local function map(mode, keys, command, opts)
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
     local modes = type(mode) == "table" and mode or { mode }
@@ -19,11 +19,14 @@ local function map(mode, keys, command, opts)
     local scope = opts and opts.scope
     assert(not scope or scope == "draft" or scope == "conversation", "expected draft or conversation scope")
     assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
+    local expr = opts and opts.expr == true or false
+    assert(not expr or type(command) == "function", "expr mappings require a function")
     if command == "request.decline" then command = naive.requests.decline end
     local seen = {}
     for _, name in ipairs(modes) do
         if name == "v" then name = "x" end
         assert(name == "n" or name == "i" or name == "t" or name == "x" or name == "o", "expected n, i, t, v, x or o mode")
+        assert(not expr or name == "t", "expr mappings require terminal mode")
         if name == "x" or name == "o" then
             assert(command == nil or type(command) == "function", "visual and operator mappings require a function")
             assert(not (keys:find("%c") or keys:find("<prefix>") or keys:match("^<[Cc]%-[a-zA-Z]>$")),
@@ -40,14 +43,14 @@ local function map(mode, keys, command, opts)
     batch.edits = batch.edits or {}
     for name in pairs(seen) do
         table.insert(batch.edits, { keys, command, opts and opts.desc, mode = name,
-            scope = scope, object = seen.o and (name == "x" or name == "o") })
+            expr = expr, scope = scope, object = seen.o and (name == "x" or name == "o") })
     end
 end
 naive = { g = settings, keymap = {
     ---@param mode Naive.MapMode|Naive.MapMode[]
     ---@param keys string
     ---@param command Naive.Mapping|"<Esc>"
-    ---@param opts? {desc?: string, scope?: "draft"|"conversation"}
+    ---@param opts? {desc?: string, scope?: "draft"|"conversation", expr?: boolean}
     set = function(mode, keys, command, opts)
         assert(type(command) == "function" or type(command) == "string",
                "expected a function or command name")

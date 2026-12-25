@@ -175,6 +175,7 @@ impl Tui {
             );
             match terminal::Terminal::spawn(&spec, size, tx, id, socket) {
                 Ok(child) => {
+                    app.set_foreground(resource, child.watch());
                     entry.insert(child);
                 }
                 Err(e) => {
@@ -702,9 +703,21 @@ impl Tui {
                 && let KeyCode::Char(ch) = key.code
                 && Some(ch) != app.keymap.prefix
                 && let Some(binding) = app.keymap.terminal_control(ch)
-                && let Some(command) = input::binding_command(app, &self.hits, binding)
             {
-                return Some(command);
+                match naive_client::Keymap::resolve(app, binding) {
+                    Ok(binding) => {
+                        let command =
+                            binding.and_then(|b| input::binding_command(app, &self.hits, b));
+                        if command.is_some() {
+                            return command;
+                        }
+                    }
+                    // Sending the key instead would hide a broken mapping.
+                    Err(error) => {
+                        app.notify(format!("Lua · {error}"));
+                        return None;
+                    }
+                }
             }
             let target = if let Some(live) = app.terminal() {
                 Some((live, Command::ToggleTerminal))
