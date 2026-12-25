@@ -51,7 +51,7 @@ add("spawn", side.spawn, { desc = "Start a background task <agent[:model]> <task
 add("parent", side.parent, "Go to parent session")
 add("subagents", require("naive.subagents").pick, "Find subagent")
 add("children", side.children, "Find child session")
-add("schedules", require("naive.schedules").pick, "List or delete scheduled prompts")
+add("schedules", require("naive.schedules").pick, "List or delete schedules")
 add("promote", side.promote, "Make session independent")
 add("here", require("naive.checkouts").here, "Work in the project directory")
 add("quit", naive.quit, "Quit Naive")

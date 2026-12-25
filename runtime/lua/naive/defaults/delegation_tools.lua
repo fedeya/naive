@@ -1,5 +1,7 @@
 local delegation = require("naive.delegation")
-local schedules = require("naive.schedules")
+local prompts = require("naive.scheduled_prompts")
+local pull_request = require("naive.waits.pull_request")
+local turns = require("naive.waits.session")
 
 local function text(description) return { type = "string", description = description } end
 local task_id = text("The session_id returned by delegate_task.")
@@ -70,22 +72,24 @@ register("send_message", "Send a message to one of your tasks or to another sess
 register("create_session", "Start an independent session for the user, outside this conversation. It does not report to you. Use it only when the user asks for separate sessions, and delegate_task otherwise.",
   target("prompt", "The first prompt. The session does not see this conversation."), { "prompt" }, delegation.create)
 
--- A prompt runs at a time or once something happens. Each kind of wait has its
--- own module, and this tool only chooses between them.
-local waits = {
-  pull_request = require("naive.waits.pull_request").wait,
-  session_id = require("naive.waits.session").wait,
-}
-
+-- A prompt runs at a time or once something happens. The modules that watch
+-- pull requests and sessions say what to wait for, and this tool only chooses.
 local function schedule(ctx, args)
-  local count, wait = 0, nil
+  local count = 0
   for _, name in ipairs({ "every_minutes", "time", "run_at", "pull_request", "session_id" }) do
-    if args[name] then count, wait = count + 1, waits[name] and name or wait end
+    if args[name] then count = count + 1 end
   end
   assert(count == 1, "Choose one of every_minutes, time, run_at, pull_request or session_id")
   assert(not args.days or args.time, "Days require a time")
-  if wait then return waits[wait](ctx, args.prompt, args[wait]) end
-  return schedules.add(ctx, args)
+  local wait, note
+  if args.pull_request then
+    wait = pull_request.wait(args.pull_request)
+  elseif args.session_id then
+    wait, note = turns.wait(args.session_id, ctx.session)
+  end
+  local reply = prompts.add(ctx, args, wait)
+  reply.note = note
+  return reply
 end
 
 register("schedule_prompt", "Send a prompt to this session later, repeatedly, or once a pull request merges or another session finishes a turn. Returns at once. Pass exactly one of every_minutes, time, run_at, pull_request or session_id.", {
@@ -99,8 +103,8 @@ register("schedule_prompt", "Send a prompt to this session later, repeatedly, or
 }, { "prompt" }, schedule,
   [[Use schedule_prompt with every_minutes, time or run_at only when the user asks. When the work cannot continue until a pull request merges or another session finishes, pass pull_request or session_id with what to do next, then end your turn. Naive wakes you with that prompt. Do not poll or sleep.]])
 
-register("list_schedules", "List this session's scheduled prompts and the current local time.", {}, nil, schedules.show)
+register("list_schedules", "List this session's scheduled prompts and the current local time.", {}, nil, prompts.show)
 
 register("cancel_schedule", "Cancel a scheduled prompt of this session.", {
   schedule_id = text("From schedule_prompt or list_schedules."),
-}, { "schedule_id" }, schedules.cancel)
+}, { "schedule_id" }, prompts.cancel)

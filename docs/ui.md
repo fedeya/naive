@@ -428,6 +428,66 @@ The session may have changed by the time a background lookup returns. Check `nai
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
 
+### Schedules
+
+A reminder, a nightly report in a new session and a deploy after a merge all need to do something later, after a restart too. [`naive.schedules`](../runtime/lua/naive/schedules.lua) keeps what to do as a link of the session that owns it and runs it at a time, repeatedly or once something happens. The [prompts that agents schedule](agent-tools.md#scheduled-prompts) are one action on it.
+
+```lua
+local schedules = require("naive.schedules")
+
+schedules.register("notify", {
+  run = function(entry) naive.notify(entry.args.text) end,
+  describe = function(entry) return "Tell me: " .. entry.args.text end,
+})
+
+local id = naive.windows.session()
+schedules.add(id, { action = "notify", args = { text = "Stand-up" }, time = "09:55", days = { 1, 2, 3, 4, 5 } })
+schedules.add(id, { action = "notify", args = { text = "Publish the notes" },
+  wait = require("naive.waits.pull_request").wait("https://github.com/owner/repo/pull/12") })
+```
+
+| Action field | Purpose |
+| --- | --- |
+| `run(entry, session)` | Required. Does it with `entry.args` and, after a wait, with `entry.event`. Naive records the run first, so an error does not repeat it. Return a number of seconds to try again instead. |
+| `ready(entry, session)` | Whether it can run now. The [prompt action](../runtime/lua/naive/scheduled_prompts.lua) waits for the turn to end this way. Naive asks again every five seconds. |
+| `describe(entry)` | What it does, for `:schedules` and `list_schedules`. |
+
+Registering a name again replaces the action, also a bundled one. The name is saved with each schedule. A schedule whose action is not registered stays in `:schedules` and runs after the plugin loads again.
+
+`add(session, spec)` takes an `action`, its `args` as a JSON table and exactly one of the following. It returns the schedule with its `id`.
+
+| Field | When it runs |
+| --- | --- |
+| `every` | Every that many minutes. Runs that were missed while Naive was stopped count once. |
+| `time`, `days` | At a local `HH:MM`, every day or on the given days from 1 for Monday to 7. |
+| `at` | Once, at a Unix time in seconds. |
+| `wait` | Once, when a plugin reports what it describes. |
+
+Other calls are `list(session)`, `describe(entry)`, `cancel(session, id)`, `label(session)` for the sidebar and `check()` to run what is due now, for example after registering an action late. `:schedules` lists the schedules of every session.
+
+- A schedule belongs to a session. Deleting the session removes it, and [settling it](projects.md#clean-up-the-sidebar) pauses it. Replace `schedules.paused = function(session) return false end` to change that.
+- A schedule keeps a detached workspace running until it is due. A wait does not, unless the plugin that watches it does.
+
+#### Wait for something
+
+A build server, an issue tracker and a file watcher each know about events that work can depend on. A `wait` names the kind of thing in `on` and which one in `key`. `name` is what the sidebar shows after `waits`, and `when` what the lists say, as in `when the build of app ends`. The plugin that watches reports it, and each schedule that waited becomes due with the event for its action.
+
+```lua
+schedules.add(id, { action = "prompt", args = { prompt = "Deploy the app" },
+  wait = { on = "build", key = "app", name = "build app", when = "when the build of app ends" } })
+
+naive.on("build.finished", function(event)
+  schedules.happened("build", event.target, { text = "The build of " .. event.target .. " " .. event.result .. ".",
+    label = event.target .. " " .. event.result, result = event.result })
+end)
+```
+
+- `happened(on, match, event)` returns how many schedules it made due. `match` is a key or a function of the schedule and its session. The prompt action puts `event.text` before the prompt and names the transcript row after `event.label`.
+- `waiting(on)` returns the schedules that still wait, each with its `session`, for a plugin that has to ask a server or look after a restart. Paused sessions are left out. Change `entry.wait.state` or `entry.wait.problem` and call `save(entry.session.id, entry)`. The state comes back after a restart, and the problem tells the agent and the user why nobody can tell yet.
+- A plugin that polls runs its own timer with `naive.defer`.
+
+The two bundled waits have no other access. [`naive.waits.pull_request`](../runtime/lua/naive/waits/pull_request.lua) offers `wait(url)` and reports `url`, `merged`, `text` and `label`. [`naive.waits.session`](../runtime/lua/naive/waits/session.lua) offers `wait(uuid)` and reports `session_id`, `outcome`, `text` and `label`.
+
 ### Event listeners
 
 Run `:events` to search active listeners by event, group or description. Register your own with `naive.on(name, callback, opts)` or put related listeners in a named group. This example replaces the [bundled sounds](../runtime/lua/naive/sounds.lua) with a visual alert for background requests.
@@ -453,7 +513,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
-| `schedules` | Resuming [scheduled prompts](agent-tools.md#scheduled-prompts) when you open Naive, and running those that wait for a turn or a merged PR. |
+| `schedules` | Resuming [schedules](#schedules) when you open Naive, and running those that wait for a turn or a merged PR. |
 
 Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
 

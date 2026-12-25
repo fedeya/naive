@@ -1,4 +1,4 @@
--- Hold a scheduled prompt until another session finishes a turn.
+-- Let a schedule wait until another session finishes a turn.
 local schedules = require("naive.schedules")
 local M = {}
 local kind = "session"
@@ -16,14 +16,18 @@ local function named(title)
   return title and title:gsub("[%s%c]+", " ") or "Untitled session"
 end
 
--- What happened to a session, for the agent and for the row in the transcript.
+-- What happened to a session: its `session_id`, an `outcome`, a sentence in
+-- `text` and a short `label`.
 ---@param title? string
 ---@param uuid string
 ---@param what string
----@param short string
-local function about(title, uuid, what, short)
-  return ('Session "%s" (session_id %s) %s.'):format(named(title), uuid, what),
-    naive.str.truncate(named(title), 24) .. " · " .. short
+---@param outcome string
+local function about(title, uuid, what, outcome)
+  return {
+    session_id = uuid, outcome = outcome,
+    text = ('Session "%s" (session_id %s) %s.'):format(named(title), uuid, what),
+    label = naive.str.truncate(named(title), 24) .. " · " .. outcome,
+  }
 end
 
 ---@param target Naive.Session
@@ -33,7 +37,7 @@ local function ended(target, outcome)
   return about(target.title, target.uuid, "finished its turn: " .. outcome .. background, outcome)
 end
 
----Run the prompts that waited for a turn of this session.
+---Run the schedules that waited for a turn of this session.
 ---@param target Naive.Session As it was when the turn ended.
 ---@param outcome Naive.Outcome
 ---@return integer count
@@ -42,44 +46,43 @@ function M.finished(target, outcome)
   return schedules.happened(kind, target.uuid, ended(target, outcome))
 end
 
----Send a prompt to the calling session once another one finishes a turn.
----@param ctx Naive.AgentContext
----@param prompt string
+---What to pass as the `wait` of a schedule that runs once a session finishes a turn.
 ---@param uuid string
-function M.wait(ctx, prompt, uuid)
+---@param owner? Naive.SessionId Who waits. A session cannot wait for itself.
+---@return Naive.ScheduleWait wait
+---@return string? note For an agent, when the session is not in a turn.
+function M.wait(uuid, owner)
   local target
   for _, other in ipairs(naive.sessions.list()) do
     if other.uuid == uuid then target = other end
   end
   assert(target, "Unknown session")
-  assert(target.id ~= ctx.session, "Choose another session")
-  local reply = schedules.wait(ctx.session, {
-    prompt = prompt, on = kind, key = target.uuid, name = target.title and named(target.title),
+  assert(target.id ~= owner, "Choose another session")
+  return {
+    on = kind, key = target.uuid, name = target.title and named(target.title),
     when = ('when "%s" (session_id %s) finishes a turn'):format(named(target.title), target.uuid),
     state = target.busy and { running = true } or nil,
-  })
-  reply.note = not target.busy and "That session is idle now, so this waits for the end of its next turn." or nil
-  return reply
+  }, not target.busy and "That session is idle now, so this waits for the end of its next turn." or nil
 end
 
----Run the prompts whose session stopped without saying so. A turn can end
+---Run the schedules whose session stopped without saying so. A turn can end
 ---without its event, for example across a restart, and a deleted session never
 ---has another one.
 function M.check()
   if naive.g.schedules == false then return end
   local sessions = naive.sessions.list()
-  for _, item in ipairs(schedules.waiting(kind)) do
-    local target
+  for _, entry in ipairs(schedules.waiting(kind)) do
+    local wait, target = entry.wait, nil
     for _, other in ipairs(sessions) do
-      if other.uuid == item.key then target = other end
+      if other.uuid == wait.key then target = other end
     end
-    local function this(other, session) return other.id == item.id and session.id == item.session.id end
-    local running = item.state and item.state.running
+    local function this(other, session) return other.id == entry.id and session.id == entry.session.id end
+    local running = wait.state and wait.state.running
     if not target then
-      schedules.happened(kind, this, about(item.name, item.key, "no longer exists", "deleted"))
+      schedules.happened(kind, this, about(wait.name, wait.key, "no longer exists", "deleted"))
     elseif target.busy and not running then
-      item.state = { running = true }
-      schedules.save(item.session.id, item)
+      wait.state = { running = true }
+      schedules.save(entry.session.id, entry)
     elseif not target.busy and running and outcomes[target.status]
       and not (target.status == "done" and expects(sessions, target.id)) then
       schedules.happened(kind, this, ended(target, outcomes[target.status]))
@@ -87,11 +90,11 @@ function M.check()
   end
 end
 
--- The same group as the schedules, so that clearing it stops every prompt of theirs.
+-- The same group as the schedules, so that clearing it stops all of them.
 local group = naive.group("schedules")
 group:on("session.finish", function(event)
   if naive.g.schedules ~= false then M.finished(event.session, event.outcome) end
-end, { desc = "Run prompts that waited for a turn" })
-group:on("session.enter", function() M.check() end, { desc = "Check the sessions that prompts wait for" })
+end, { desc = "Run schedules that waited for a turn" })
+group:on("session.enter", function() M.check() end, { desc = "Check the sessions that schedules wait for" })
 
 return M

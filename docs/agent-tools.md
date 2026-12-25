@@ -112,7 +112,7 @@ Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on we
 | Tool | Arguments and results |
 | --- | --- |
 | `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7), `run_at` (`YYYY-MM-DD HH:MM`), `pull_request` (a full GitHub URL) or `session_id`. Times are local. |
-| `list_schedules` | Returns this session's schedules, their next run and the current time. A wait has no next run. `problem` is the last error of a PR lookup. |
+| `list_schedules` | Returns this session's schedules, their next run and the current time. A wait has no next run. `problem` says why nobody can tell yet whether it happened, such as a PR lookup that keeps failing. |
 | `cancel_schedule` | Pass a `schedule_id`. |
 
 Run `:schedules` to see the schedules of every session, with their session and what they wait for. Press `Enter` on one to delete it.
@@ -143,40 +143,9 @@ To change how often GitHub is asked, set the interval in `init.lua`.
 require("naive.waits.pull_request").poll_seconds = 300
 ```
 
-### Wait for something else
+### Schedule something else
 
-A build server, an issue tracker and a file watcher each know about events that work can depend on. A plugin holds a prompt with [`naive.schedules`](../runtime/lua/naive/schedules.lua) from its own tool and reports what happened. Nothing is registered. The [pull request](../runtime/lua/naive/waits/pull_request.lua) and [session](../runtime/lua/naive/waits/session.lua) waits use the same three calls.
-
-```lua
-local schedules = require("naive.schedules")
-
-naive.tools.register("wait_for_build", {
-  description = "Send a prompt to this session once a build ends. Returns at once.",
-  input_schema = {
-    type = "object", required = { "prompt", "target" },
-    properties = { prompt = { type = "string" }, target = { type = "string" } },
-  },
-  run = function(ctx, args)
-    return schedules.wait(ctx.session, {
-      prompt = args.prompt, on = "build", key = args.target,
-      name = args.target, when = "when the build of " .. args.target .. " ends",
-    })
-  end,
-})
-
-naive.on("build.finished", function(event)
-  schedules.happened("build", event.target, "The build of " .. event.target .. " " .. event.result .. ".",
-    event.target .. " " .. event.result)
-end)
-```
-
-| Call | Purpose |
-| --- | --- |
-| `wait(session, opts)` | Saves the prompt. `on` names the kind of thing and `key` which one. `name` is what the sidebar shows, and `when` what `list_schedules` and `:schedules` say. `state` is a table that the plugin wants back after a restart. |
-| `happened(on, match, sentence, label)` | Makes the matching prompts due and returns how many there were. `match` is a key or a function of the wait and its session. The agent reads the sentence before its prompt. The label names the row in the transcript. |
-| `waiting(on)` | The prompts that still wait, each with its `session`, for a plugin that has to ask a server or look after a restart. Settled sessions are left out. Change `state` or `problem` on one and call `save(item.session.id, item)`. `problem` tells the agent and the user why nobody can tell yet. |
-
-A prompt that became due behaves like any schedule. It waits for the turn to end, survives a restart and stays paused while its session is settled. A wait whose plugin is gone stays in `list_schedules` and `:schedules`, where you can delete it. A plugin that polls runs its own timer with `naive.defer`, as the pull request wait does.
+These tools are one use of [`naive.schedules`](ui.md#schedules). A plugin can make a schedule do something other than send a prompt, such as tell you, start a session or run a program. It can also make a prompt wait for a build, an issue or a file. `list_schedules` shows everything that the session has scheduled, with `action` and `what` for the schedules of other plugins, and `cancel_schedule` cancels any of them.
 
 ## Session titles
 
