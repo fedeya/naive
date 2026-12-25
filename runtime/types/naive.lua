@@ -14,6 +14,7 @@
 ---@field statusline_git? boolean Show the Git branch and unstaged line counts.
 ---@field sounds? boolean Play sounds for agent requests and successful turns.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
+---@field github_review? boolean Open GitHub PR links inside Naive.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string Printable character for <leader> in normal mode.
 ---@field default_tab "agent"|"shell"
@@ -145,6 +146,7 @@
 ---@class Naive.ActiveSession: Naive.Session
 ---@field options Naive.SessionOption[] Empty until the backend connects.
 ---@field conversation Naive.Conversation
+---@field draft_resource Naive.Draft
 ---@field requests Naive.Request[]
 
 ---@class Naive.CreateSession
@@ -188,10 +190,22 @@
 ---@field options fun(): Naive.SessionOption[] Options of the active session.
 ---@field set_option fun(id: string, value: string) Applies to the next prompt of the active session.
 
----Opaque handles. Pass them back to the host unchanged.
----@class Naive.Conversation
----@class Naive.Draft
----@class Naive.TerminalResource
+---Stable handles shared by the session, window, provider and event APIs.
+---@alias Naive.ResourceEventName "visible"|"hidden"|"dispose"
+---@alias Naive.ResourceListener fun(event: {resource: Naive.Resource})
+---@class Naive.Resource
+---@field id string Opaque client-local identity.
+---@field uri string
+---@field kind string URI scheme.
+---@field on fun(self: Naive.Resource, event: Naive.ResourceEventName, callback: Naive.ResourceListener, opts?: Naive.ListenerOptions): fun()
+
+---@class Naive.WindowResource: Naive.Resource
+---@class Naive.Conversation: Naive.WindowResource
+---@field kind "conversation"
+---@class Naive.Draft: Naive.Resource
+---@field kind "draft"
+---@class Naive.TerminalResource: Naive.WindowResource
+---@field kind "terminal"
 ---@class Naive.RequestHandle
 
 ---@class Naive.Request: Naive.RequestSpec
@@ -249,9 +263,53 @@
 ---@field list fun(): Naive.Terminal[]
 ---@field open fun(opts?: Naive.TerminalOptions)
 
+---@class Naive.ResourceSpec
+---@field title? string
+---@field render fun(win: Naive.ResourceView): Naive.Node
+---@field setup? fun(resource: Naive.WindowResource)
+---@field on_close? fun(id: integer, state: table) Runs once per retired window.
+
+---@class Naive.OpenWindow
+---@field tab? boolean
+---@field split? Naive.Split
+---@field replace? integer ID of a visible window.
+---@field reuse? boolean Reveal an existing view before attempting placement.
+---@field collapse_below? integer
+---@field state? table Initial state for a new window.
+
+---@class Naive.ResourceProvider
+---@field open fun(uri: string): Naive.ResourceSpec|Naive.Resource|nil
+---@field render? fun(win: Naive.ResourceView): Naive.Node
+---@field title? string|fun(resource: Naive.Resource): string
+---@field save? fun(state: table): any Return a small non-secret JSON value, or nil to skip.
+---@field restore? fun(uri: string, saved: any): Naive.OpenWindow? Return nil to skip.
+
+---@class Naive.NamedResource
+---@field uri string
+---@field scope? "session"|"client"
+---@field title? string
+---@field render? fun(win: Naive.ResourceView): Naive.Node Omit to use the registered provider.
+---@field setup? fun(resource: Naive.WindowResource)
+---@field on_close? fun(id: integer, state: table)
+
+---@class Naive.Resources
+---@field get_or_create fun(spec: Naive.NamedResource): Naive.Resource
+---@field register fun(scheme: string, provider: Naive.ResourceProvider): fun()
+---@field states fun(resource: Naive.Resource): table<integer, table> Window ID to live state.
+---@field visible fun(resource: Naive.Resource): boolean
+---@field on fun(resource: Naive.Resource, event: Naive.ResourceEventName, callback: Naive.ResourceListener, opts?: Naive.ListenerOptions): fun()
+---@field create fun(spec: Naive.ResourceSpec): Naive.WindowResource
+---@field title fun(resource: Naive.Resource): string?
+
 ---@class Naive.Window
 ---@field id integer
----@field resource Naive.Conversation|Naive.TerminalResource
+---@field resource Naive.WindowResource
+---@field focused boolean
+---@field visible boolean
+---@field group string
+---@field independent boolean Whether the group has its own tab in the default layout.
+---@field uri string
+---@field state table Local state for this window.
 ---@field following? boolean
 ---@field zoomed boolean
 ---@field cursor? integer
@@ -267,6 +325,14 @@
 ---@field backend? string
 
 ---@class Naive.Windows
+---@field open fun(resource: Naive.WindowResource, opts?: Naive.OpenWindow)
+---@field list fun(): Naive.Window[] All leaves in the active session, including hidden ones.
+---@field get fun(id: integer): Naive.Window?
+---@field find fun(filter: {resource?: Naive.WindowResource, uri?: string, visible?: boolean}): Naive.Window?
+---@field focus fun(id: integer)
+---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
+---@field visible fun(id: integer): boolean
+---@field resource fun(key: string): Naive.WindowResource? Group root in the active session.
 ---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?
 ---@field session fun(): integer
@@ -274,7 +340,7 @@
 ---@field current fun(): Naive.Window?
 ---@field split fun(direction: Naive.Split)
 ---@field resize fun(amount: integer)
----@field close fun()
+---@field close fun(id?: integer)
 ---@field swap fun()
 ---@field zoom fun()
 ---@field previous_turn fun()
@@ -292,6 +358,7 @@
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
+---@field binary? boolean Preserve raw stdout bytes. Incompatible with on_stdout.
 ---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
 
@@ -431,6 +498,7 @@
 ---@field instructions Naive.Instructions
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
+---@field resources Naive.Resources
 ---@field windows Naive.Windows
 ---@field terminals Naive.Terminals
 ---@field try_action fun(callback: function): boolean, unknown, boolean
@@ -444,6 +512,10 @@
 ---@field json Naive.Json
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
+---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
+---@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
+---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
+---@field image {decode: fun(bytes: string): Naive.Thumbnail?} Suspends the calling action while decoding.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.

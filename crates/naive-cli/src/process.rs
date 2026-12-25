@@ -164,7 +164,9 @@ pub async fn tool(
             error: Some(reason),
             ..
         }) => Err(reason),
-        Ok(result) if result.code == Some(0) => Ok(result.stdout.into()),
+        Ok(result) if result.code == Some(0) => {
+            Ok(String::from_utf8_lossy(&result.stdout).into_owned().into())
+        }
         Ok(result) => Err(format!(
             "Tool exited with {:?} · {}",
             result.code, result.stderr
@@ -277,7 +279,7 @@ async fn execute(
         code: status.code(),
         signal: signal(status),
         stdout,
-        stderr,
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
         error,
     })
 }
@@ -296,7 +298,7 @@ fn signal(_: ExitStatus) -> Option<i32> {
 async fn read(
     mut pipe: impl AsyncRead + Unpin,
     report: Option<(u64, Stream, Events)>,
-) -> io::Result<String> {
+) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     loop {
         buffer.reserve(8 << 10);
@@ -320,7 +322,7 @@ async fn read(
             }
         }
         if ended {
-            return Ok(String::from_utf8_lossy(&buffer).into_owned());
+            return Ok(buffer);
         }
         if buffer.len() > LIMIT {
             return Err(io::Error::other("The process wrote more than 16 MiB"));
@@ -403,6 +405,13 @@ printf '%s\n' "$@"
     }
 
     #[tokio::test]
+    async fn stdout_preserves_binary_data() {
+        let mut processes = Processes::new();
+        let (_, result) = finish(&mut processes, shell(r"printf '\000\377abc'")).await;
+        assert_eq!(result.stdout, b"\0\xffabc");
+    }
+
+    #[tokio::test]
     async fn output_status_and_input_reach_the_result() {
         let mut processes = Processes::new();
         let mut spec = shell("cat; pwd; echo $NAME >&2; exit 3");
@@ -410,7 +419,7 @@ printf '%s\n' "$@"
         spec.env = vec![("NAME".into(), "naive".into())];
         let (lines, result) = finish(&mut processes, spec).await;
         assert!(lines.is_empty());
-        assert_eq!(result.stdout, "typed\n/\n");
+        assert_eq!(result.stdout, b"typed\n/\n");
         assert_eq!(result.stderr, "naive\n");
         assert_eq!((result.code, result.error), (Some(3), None));
         assert_eq!(processes.len(), 0);
@@ -493,7 +502,10 @@ printf '%s\n' "$@"
         spec.stream_stdout = true;
         let (lines, result) = finish(&mut processes, spec).await;
         assert_eq!(lines, ["one", "two", "", "last"]);
-        assert_eq!((result.code, result.stdout.as_str()), (Some(0), ""));
+        assert_eq!(
+            (result.code, result.stdout.as_slice()),
+            (Some(0), b"".as_slice())
+        );
     }
 
     #[tokio::test]

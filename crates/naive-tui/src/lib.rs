@@ -766,7 +766,9 @@ mod prefetch_tests {
             });
         }
         let (mut app, _) = App::restore(state);
-        let panel = app.panels.list("sessions", "Sessions".into(), None, false);
+        let panel = app
+            .panels
+            .list("sessions", "Sessions".into(), None, false, vec![]);
         app.dispatch(Command::FocusPanel(panel));
         let (tx, rx) = mpsc::channel(1);
         let mut tui = Tui::new(rx);

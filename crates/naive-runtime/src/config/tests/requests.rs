@@ -205,7 +205,7 @@ fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
         .find(|p| app.panels.get(p.id).unwrap().title == "Review")
         .unwrap();
     assert_eq!(
-        pane.list.as_ref().unwrap().rows[0].lines[0][0].text,
+        pane.list.as_ref().unwrap().rows[0].lines[0].spans[0].text,
         "Custom Inspect"
     );
     let click = Command::Activate(pane.id, Some(ItemId::Text("inspect".into())));

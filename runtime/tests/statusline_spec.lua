@@ -73,3 +73,22 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   calls[4].done({ code = 128 })
   t.eq(nil, git("/new").branch)
 end)
+
+t.it("opens each tracked PR from its own status span", function()
+  naive.g.statusline_git = false
+  local url = "https://github.com/demo/app/pull/"
+  local session = {
+    id = 1, active = true, provider = "codex", status = "done", options = {},
+    links = { [url .. "3"] = "open", [url .. "1"] = "merged", [url .. "2"] = "unlinked" },
+  }
+  local bar = statusline({
+    active = 1, session = session, sessions = { session }, terminals = {},
+    surfaces = { statusline = 1 }, width = 120, height = 24,
+  })
+  local opened = {}
+  require("naive.links").open = function(link) opened[#opened + 1] = link end
+  for _, span in ipairs(bar[2].text[1]) do
+    if span.on_click then span.on_click() end
+  end
+  t.eq({ url .. "1", url .. "3" }, opened)
+end)

@@ -12,6 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageReader, Limits};
 use mlua::{Lua, Result, Table};
+use std::sync::mpsc;
 
 const MAX_BYTES: u64 = 16 << 20;
 
@@ -71,7 +72,48 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         None
     };
     let Some(bytes) = bytes else { return Ok(None) };
-    let key = format!("{:016x}", HASH.hash_one(&bytes));
+    preview(&bytes)
+        .map(|image| preview_table(lua, &image))
+        .transpose()
+}
+
+// One bounded queue per workspace. Reuse the same cache for provider
+// thumbnails and bytes from Lua, and keep the Lua VM on its owning thread.
+type Job = (Vec<u8>, mpsc::Sender<Option<Arc<Entry>>>);
+
+pub fn decode_image(lua: &Lua, bytes: mlua::LuaString) -> Result<mlua::Function> {
+    if bytes.as_bytes().len() > MAX_BYTES as usize {
+        return lua.create_function(|_, ()| Ok(true));
+    }
+    if lua.app_data_ref::<mpsc::SyncSender<Job>>().is_none() {
+        let (send, jobs) = mpsc::sync_channel::<Job>(4);
+        std::thread::Builder::new()
+            .name("image-decoder".into())
+            .spawn(move || {
+                for (data, reply) in jobs {
+                    let _ = reply.send(preview(&data));
+                }
+            })
+            .map_err(mlua::Error::external)?;
+        lua.set_app_data(send);
+    }
+    let (tx, rx) = mpsc::channel();
+    let queue = lua.app_data_ref::<mpsc::SyncSender<Job>>().unwrap();
+    if queue.try_send((bytes.as_bytes().to_vec(), tx)).is_err() {
+        return lua.create_function(|_, ()| Ok(true));
+    }
+    lua.create_function(move |lua, ()| match rx.try_recv() {
+        Ok(Some(entry)) => Ok((true, Some(preview_table(lua, &entry)?))),
+        Err(mpsc::TryRecvError::Empty) => Ok((false, None)),
+        _ => Ok((true, None)),
+    })
+}
+
+fn preview(bytes: &[u8]) -> Option<Arc<Entry>> {
+    if bytes.len() > MAX_BYTES as usize {
+        return None;
+    }
+    let key = format!("{:016x}", HASH.hash_one(bytes));
     let cached = CACHE.lock().ok().and_then(|mut cache| {
         let index = cache.iter().position(|entry| entry.key == key)?;
         let entry = cache.remove(index)?;
@@ -81,9 +123,7 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     let entry = match cached {
         Some(entry) => entry,
         None => {
-            let Some(image) = decode(&bytes) else {
-                return Ok(None);
-            };
+            let image = decode(bytes)?;
             let (small, graphic) = previews(&image);
             let entry = Arc::new(Entry {
                 key,
@@ -102,6 +142,10 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
             entry
         }
     };
+    Some(entry)
+}
+
+fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
     let result = lua.create_table()?;
     if entry.graphic.is_some() {
         result.set("graphic", entry.key.as_str())?;
@@ -111,7 +155,7 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     result.set("columns", entry.size.0)?;
     result.set("rows", entry.size.1)?;
     result.set("rgba", entry.rgba.as_str())?;
-    Ok(Some(result))
+    Ok(result)
 }
 
 // Keep display bytes out of item metadata and the per-frame Lua bridge. The

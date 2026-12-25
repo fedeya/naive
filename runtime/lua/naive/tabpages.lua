@@ -90,8 +90,9 @@ end
 function naive.ui.compose(ctx)
   local key = M.key(ctx.active or 0)
   if not key then return naive.ui.root()(ctx) end
-  local window = naive.ui.windows { key = key, resource = ctx.windows[key] }
-  return naive.ui.terminal_tab(ctx, window)
+  local resource = ctx.windows[key]
+  local window = naive.ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) }
+  return naive.ui.window_tab(ctx, window)
 end
 
 -- Reading or cycling tabs during checkout must not pin a workspace tab.
@@ -103,7 +104,19 @@ function M.current()
   return index
 end
 function M.count() return #current() end
-function M.is_terminal() return current().current.key ~= nil end
+function M.is_terminal()
+  local key = current().current.key
+  if not key then return false end
+  local resource = naive.windows.resource(key)
+  return resource ~= nil and resource.kind == "terminal"
+end
+
+-- Selecting a hidden leaf also reveals its group in the bundled layout.
+naive.windows.on_reveal(function(win)
+  local set = current()
+  local item = find(set, win.independent and win.group or nil)
+  if item then naive.after_action(function() select(set, item) end) end
+end)
 
 function M.select(number)
   local set = current()

@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 fast_image_resize.workspace = true
+html2text.workspace = true
 image.workspace = true
 naive-client.workspace = true
 limn-hl.workspace = true

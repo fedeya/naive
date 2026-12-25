@@ -333,6 +333,7 @@ mod tests {
         };
         let node = FloatNode::Text {
             lines: vec![Line {
+                pixels: None,
                 spans: vec![span],
                 background: None,
             }],

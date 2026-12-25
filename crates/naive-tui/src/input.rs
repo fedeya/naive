@@ -303,6 +303,10 @@ fn key_command(
     {
         return pending.push_for(app, ch, binding);
     }
+    if app.mode() == Mode::Normal && key.code == Tab && key.modifiers.is_empty() {
+        pending.clear();
+        return pending.push_for(app, '\t', binding);
+    }
     if key.code == Esc && !pending.prefix().is_empty() {
         pending.clear();
         return None;

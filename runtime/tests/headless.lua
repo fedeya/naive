@@ -897,3 +897,634 @@ tasks:lua([[
   assert(naive.sessions.draft(parent.id) == "Keep this draft")
   assert(child.parent == parent.id and naive.sessions.turns(child.id)[1].prompt == "Check tests")
 ]])
+
+-- Open an agent link, navigate a real review panel and exercise the merge
+-- dialog without starting gh or waiting for a wall-clock polling interval.
+local review = naive.headless.new({ width = 116, height = 24 })
+review:lua('naive.group("notifications"):clear()')
+review:open("/work/project")
+review:submit("Review")
+review:notify("reply", { session = 1, text = "Ready [PR #12](https://github.com/example/repo/pull/12)" })
+review:wait(20)
+review:lua([[
+  naive.g.statusline_git = false
+  -- Keep notices from obscuring the tabs in the small test window.
+  naive.notify = function(text) notice = text end
+  local defer = naive.defer
+  naive.defer = function(ms, fn, keep)
+    if ms == 20000 then poll = fn else defer(ms, fn, keep) end
+  end
+  pr = {
+    title = "Preview changes", headRefOid = string.rep("a", 40), baseRefOid = "b",
+    author = { login = "alice" }, baseRefName = "main", headRefName = "feature", state = "OPEN",
+    additions = 1, deletions = 1, changedFiles = 1, reviewDecision = "APPROVED",
+    body = "<!-- template -->Ready for **review**<br><details><summary>Tests</summary>\n\n- [x] Build\n</details>",
+    bodyHTML = '<p>Ready for <strong>review</strong></p><details><summary>Tests</summary>'
+      .. '<ul><li><input type="checkbox" disabled="" checked=""> Build</li></ul></details>',
+    comments = { { author = { login = "bob" }, body = "Looks <b>good</b>!", bodyHTML = "<p>Looks <b>good</b>!</p>" } },
+    statusCheckRollup = { { name = "Build", conclusion = "SUCCESS" } },
+  }
+  local asset = "https://github.com/user-attachments/assets/1234-5678"
+  local signed = "https://private-user-images.githubusercontent.com/123/demo.png?jwt=example"
+  local screenshot = '<p><img src="' .. asset .. '" alt="Preview image"></p>'
+  pr.bodyHTML = pr.bodyHTML .. screenshot .. '<img src="https://example.org/logo.png" alt="Logo">'
+  pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
+  downloads, lookups = 0, 0
+  reads, files, merges, approvals, posts, replies = 0, 0, 0, 0, 0, 0
+  naive.system = function(argv, opts, done)
+    if argv[1] == "curl" then
+      assert(not table.concat(argv):find("jwt") and argv[2] == "--disable")
+      if not opts.binary then
+        assert(opts.stdin:find(asset, 1, true))
+        lookups = lookups + 1
+        return done({ code = 0, stdout = signed })
+      end
+      assert(opts.stdin:find(signed, 1, true))
+      downloads = downloads + 1
+      return done({ code = 0, stdout = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+    end
+    assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
+    local reply
+    if argv[3]:match("/files%?") then
+      files = files + 1
+      reply = { { { filename = "src/main.lua", additions = 1, deletions = 1, patch = "@@ -1 +1 @@\n-old\n+new = function() return 42 end\n@@ -9 +9 @@\n-x\n+y" } } }
+    elseif argv[3] == "graphql" then
+      local input = naive.json.decode(opts.stdin)
+      local vars = input.variables
+      local function page(item, cursor)
+        return { nodes = { item }, pageInfo = { hasNextPage = cursor ~= nil, endCursor = cursor } }
+      end
+      if input.query:find("ReviewOverview") then
+        assert(vars.number == 12 and vars.owner == "example" and vars.name == "repo")
+        assert(select(2, input.query:gsub("bodyHTML", "")) == 3)
+        local pull = {}
+        for key, value in pairs(pr) do pull[key] = value end
+        if vars.comments then
+          assert(vars.comments == "more" and not vars.withChecks and not vars.withReviews)
+          pull.comments = page(pr.comments[1])
+          pull.commits, pull.reviews = nil, nil
+        else
+          reads = reads + 1
+          assert(vars.withComments and vars.withChecks and vars.withReviews)
+          pull.comments = page(nil, "more")
+          pull.reviews = page({ state = "APPROVED", body = "", author = { login = "alice" } })
+          pull.commits = { nodes = { { commit = { statusCheckRollup = { contexts = page(pr.statusCheckRollup[1]) } } } } }
+        end
+        reply = { data = { repository = { pullRequest = pull } } }
+      elseif input.query:find("addPullRequestReviewThreadReply") then
+        assert(vars.id == "thread1" and vars.body == "Fixed!")
+        replies = replies + 1
+        reply = { data = { addPullRequestReviewThreadReply = { comment = { id = "third" } } } }
+      elseif vars.id then
+        assert(vars.id == "thread1" and vars.after == "next-reply")
+        assert(input.query:find("bodyHTML"))
+        local more = page({ id = "second", author = { login = "eve" }, body = "Good catch",
+          bodyHTML = "<p><strong>Good</strong> catch</p>" })
+        if replies > 0 then table.insert(more.nodes, { id = "third", body = "Fixed!" }) end
+        reply = { data = { node = { comments = more } } }
+      else
+        assert(vars.number == 12 and vars.owner == "example" and vars.name == "repo")
+        assert(input.query:find("bodyHTML"))
+        local threads
+        if vars.after then
+          assert(vars.after == "next-thread")
+          threads = page({
+            id = "thread2", path = "src/main.lua", line = naive.json.null, originalLine = 15,
+            isResolved = true, isOutdated = true, comments = page({ id = "old", body = "Old question" }),
+          })
+        else
+          threads = page({
+            id = "thread1", path = "src/main.lua", line = 1, startLine = naive.json.null,
+            diffSide = "RIGHT", viewerCanReply = true,
+            comments = page({ id = "first", author = { login = "lee" }, body = "Question" }, "next-reply"),
+          }, "next-thread")
+          if another_thread then
+            threads.nodes[2] = {
+              id = "another", path = "src/main.lua", line = 1, diffSide = "RIGHT", isResolved = true,
+              comments = page({ id = "another-first", body = "Already fixed" }),
+            }
+          end
+        end
+        reply = { data = { repository = { pullRequest = { headRefOid = pr.headRefOid, reviewThreads = threads } } } }
+      end
+    else
+      assert(argv[6] == "--input" and argv[7] == "-")
+      local payload = naive.json.decode(opts.stdin)
+      if argv[3] == "repos/example/repo/issues/12/comments" then
+        assert(argv[5] == "POST" and payload.body == "Nice work!")
+        posts, reply = posts + 1, { id = 99 }
+      elseif argv[3] == "repos/example/repo/pulls/12/reviews" then
+        assert(argv[5] == "POST" and payload.event == "APPROVE" and payload.commit_id == pr.headRefOid)
+        approvals, reply = approvals + 1, { state = "APPROVED" }
+      else
+        assert(argv[3] == "repos/example/repo/pulls/12/merge" and argv[5] == "PUT")
+        assert(payload.sha == pr.headRefOid and payload.merge_method == "squash")
+        assert(payload.commit_title == "My title" and payload.commit_message == "My message")
+        merges, pr.state, reply = merges + 1, "MERGED", { merged = true }
+      end
+    end
+    done({ code = 0, stdout = naive.json.encode(reply) })
+  end
+]])
+review:click(41, 4)
+eventually(review, function() return review:screen():find("Preview changes") end)
+assert(review:screen():find("Comments 1") and review:screen():find("Checks ✓"), review:screen())
+assert(review:screen():find("Preview changes") and review:screen():find("Ready for review"), review:screen())
+assert(review:screen():find("☑ Build") and not review:screen():find("template"), review:screen())
+assert(not review:screen():find("<details>") and not review:screen():find("Files %(1%)"), review:screen())
+eventually(review, function() return review:screen():find("▀") end)
+local ix, iy
+for x, y, char in review:cells() do
+  if char == "▀" then ix, iy = x, y break end
+end
+assert(ix >= 58 and review:screen():find("Preview image"), review:screen())
+review:click(ix, iy)
+assert(review:screen():find("Esc close") and review:screen():find("1×1"), review:screen())
+review:feed("<Esc><CR>")
+assert(review:screen():find("Esc close"), review:screen())
+review:feed("q")
+review:lua('assert(naive.ui.cursor().id:match("^image:"))')
+review:feed("gg")
+review:lua('assert(naive.ui.cursor().id == "Overview")')
+review:lua("assert(downloads == 1 and lookups == 1)")
+assert(not review:screen():find("Overview %(gb%)"), review:screen())
+review:resize(170, 24)
+assert(review:screen():find("Overview %(gb%)") and review:screen():find("Checks %(gs%)"), review:screen())
+review:resize(116, 24)
+review:lua("assert(files == 0)")
+assert(not review:screen():find("Looks good!"), review:screen())
+review:click(108, 1)
+review:lua('assert(naive.ui.cursor().id == "Checks")')
+assert(review:screen():find("1/1 passed", 1, true) and review:screen():find("Build  success"), review:screen())
+assert(not review:screen():find("src/main.lua"), review:screen())
+review:feed("jlh")
+review:lua('assert(naive.ui.cursor().id == 2)')
+review:click(79, 1)
+review:click(77, 3)
+assert(review:screen():find("+new", 1, true), review:screen())
+assert(review:screen():find("1 reply") and not review:screen():find("Question"), review:screen())
+local keyword, removed = false, false
+for _, _, char, fg, bg in review:cells() do
+  if char == "f" and fg == "#c1a3ff" and bg == "#18332b" then keyword = true end
+  if char == "-" and bg == "#3e212a" then removed = true end
+end
+assert(keyword and removed, "Syntax colors and diff backgrounds should coexist")
+review:click(77, 7)
+assert(review:screen():find("Good catch"), review:screen())
+review:feed("jj<Tab>")
+review:lua('assert(naive.ui.cursor().id == "inline:thread1")')
+assert(not review:screen():find("Question"), review:screen())
+review:lua("poll()")
+review:wait(20)
+review:lua("assert(reads == 2 and files == 1)")
+assert(review:screen():find("+new", 1, true), review:screen())
+review:click(77, 3)
+assert(not review:screen():find("+new", 1, true), review:screen())
+review:click(92, 1)
+assert(review:screen():find("Looks good!") and review:screen():find("src/main.lua:1"), review:screen())
+assert(review:screen():find("Good catch") and review:screen():find("Outdated"), review:screen())
+assert(review:screen():find("▀"), review:screen())
+review:lua("assert(downloads == 1 and lookups == 1)")
+assert(not review:screen():find("Old question"), review:screen())
+review:click(74, 8)
+assert(review:screen():find("Reply #12", 1, true), review:screen())
+review:feed("<Esc>")
+review:lua("assert(replies == 0)")
+-- Reach the replacement line from a reply, then return to its thread.
+review:feed("gcjjjjgd")
+assert(not review:screen():find("Looks good!"), review:screen())
+review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua", naive.ui.cursor().id)')
+review:feed("gc")
+review:lua('assert(naive.ui.cursor().id == "thread:thread1")')
+-- A plugin hides the numbers while the review is narrow. The source ID stays put.
+review:lua([[
+  numbered = naive.ui.diff
+  naive.ui.diff = function(lines, width, opts)
+    opts.numbers = false
+    return numbered(lines, width, opts)
+  end
+]])
+review:resize(38, 24)
+review:feed("gd")
+review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua", naive.ui.cursor().id)')
+review:feed("gc")
+review:lua('assert(naive.ui.cursor().id == "thread:thread1")')
+review:lua("naive.ui.diff = numbered")
+review:resize(116, 24)
+review:feed("<Tab>jgd")
+review:lua('assert(naive.ui.cursor().id == "closed:thread2" and notice:find("Outdated thread"))')
+review:feed("gs")
+review:lua('assert(naive.ui.cursor().id == 2)')
+review:feed("gb")
+review:lua('assert(naive.ui.cursor().id == "Overview")')
+assert(review:screen():find("Preview changes") and not review:screen():find("Old question"), review:screen())
+review:feed("gd")
+review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua")')
+review:feed("<C-h>")
+review:click(92, 1)
+review:lua('assert(naive.ui.cursor().id == "closed:thread2")')
+review:click(79, 1)
+review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua")')
+assert(review:screen():find("+new", 1, true), review:screen())
+review:click(110, 22)
+assert(review:screen():find("Confirm merge"), review:screen())
+review:lua('pr.headRefOid = string.rep("b", 40); poll()')
+review:wait(20)
+review:feed("s<CR>")
+review:lua("assert(reads == 3 and merges == 0)")
+review:feed("?")
+assert(review:screen():find("Review keys"), review:screen())
+review:feed("<Esc>1")
+assert(not review:screen():find("src/main.lua"), review:screen())
+review:feed("2")
+assert(review:screen():find("src/main.lua") and not review:screen():find("@@"), review:screen())
+review:feed("3")
+assert(review:screen():find("@@") and not review:screen():find("+new", 1, true), review:screen())
+review:feed("]c")
+assert(review:screen():find("+new", 1, true), review:screen())
+review:feed("]c")
+review:lua('assert(naive.ui.cursor().id == "hunk:2:src/main.lua")')
+review:feed("[c<Tab>")
+review:lua('assert(naive.ui.cursor().id == "hunk:1:src/main.lua")')
+assert(not review:screen():find("+new", 1, true), review:screen())
+review:feed("4")
+assert(review:screen():find("+new", 1, true) and review:screen():find("+y", 1, true), review:screen())
+review:lua("another_thread = true")
+review:feed("R")
+review:lua("assert(reads == 4)")
+review:feed("]cjjjjgdgc")
+review:lua('assert(naive.ui.cursor().id == "closed:another")')
+assert(review:screen():find("Already fixed"), review:screen())
+review:feed("h4")
+review:feed("c<Esc>a<Esc>ms<Esc>")
+review:lua("assert(posts == 0 and approvals == 0 and merges == 0)")
+review:feed("]cjjjrFixed!<CR>")
+review:wait(20)
+review:lua("assert(replies == 1)")
+eventually(review, function() return review:screen():find("Fixed!", 1, true) end)
+review:feed("cNice work!<CR>")
+review:wait(20)
+review:feed("a<CR>")
+review:wait(20)
+review:lua("assert(posts == 1 and approvals == 1)")
+review:feed("mstMy title<CR>bMy message<CR>")
+assert(review:screen():find("Confirm squash") and review:screen():find("My message"), review:screen())
+review:lua("assert(merges == 0)")
+review:feed("<CR>")
+review:wait(20)
+review:lua("assert(merges == 1)")
+assert(review:screen():find("MERGED") and not review:screen():find("Merge…"), review:screen())
+review:resize(80, 15)
+assert(review:screen():find("Overview") and not review:screen():find("Overview %(gb%)"), review:screen())
+review:feed("h")
+assert(review:screen():find("Preview changes"), review:screen())
+review:resize(66, 15)
+review:feed("l")
+assert(review:screen():find("Files %(1%)"), review:screen())
+review:feed("q")
+review:wait(20)
+assert(not review:screen():find("Files %(1%)") and review:screen():find("PR #12"), review:screen())
+
+-- A hidden session pauses polling. A late lookup cannot replace a newer
+-- selection, and a failed refresh keeps the previous snapshot read-only.
+review:lua([[
+  local open = require("naive.links").open
+  system = naive.system
+  naive.system = function(_, _, done) late = done end
+  open("https://github.com/example/repo/pull/13")
+]])
+review:wait(30)
+review:lua([[
+  naive.system = system
+  pr.state = "OPEN"
+  require("naive.links").open("https://github.com/example/repo/pull/12")
+]])
+eventually(review, function() return review:screen():find("Preview changes") end)
+review:lua([[late({ code = 1, stderr = "Stale failure" })]])
+assert(review:screen():find("Preview changes") and not review:screen():find("Stale failure"), review:screen())
+-- Two windows share the snapshot and load different tabs independently.
+review:resize(116, 24)
+review:feed("gcjgdj<Tab>")
+review:lua([[
+  assert(naive.ui.cursor().id == "inline:thread1")
+  first = naive.windows.current()
+  poll_first = poll
+  previous_reads = reads
+  require("naive.links").open("https://github.com/example/repo/pull/12/")
+]])
+review:lua([[
+  assert(naive.windows.current().id == first.id and first.uri == "github://example/repo/pull/12")
+  assert(naive.ui.cursor().id == "inline:thread1" and reads == previous_reads)
+  naive.windows.split("down")
+]])
+review:lua([[
+  local copy = naive.windows.current()
+  assert(copy.id ~= first.id and copy.resource == first.resource)
+  assert(naive.ui.cursor().id == "Overview" and reads == previous_reads)
+]])
+review:feed("gs<leader>wx<leader>wz")
+assert(review:screen():find("CI results") and not review:screen():find("Files %(1%)"), review:screen())
+review:feed("q")
+review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().id == "inline:thread1")')
+
+-- The same URL in another session owns an independent instance.
+review:open("/work/other")
+review:lua([[require("naive.links").open("https://github.com/example/repo/pull/12")]])
+eventually(review, function() return review:screen():find("Preview changes") end)
+review:feed("gs")
+review:lua('assert(naive.windows.current().resource ~= first.resource); naive.sessions.focus(1)')
+assert(review:screen():find("Good catch"), review:screen())
+review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().id == "inline:thread1")')
+review:feed("gb")
+review:lua("naive.sessions.focus(2)")
+assert(review:screen():find("CI results"), review:screen())
+review:feed("q")
+review:lua("before = reads; poll_first()")
+review:wait(20)
+assert(not review:screen():find("Files %(1%)"), review:screen())
+review:lua([[
+  assert(reads == before)
+  naive.system = function(_, _, done) done({ code = 1, stderr = "Login expired" }) end
+  naive.sessions.focus(1)
+]])
+eventually(review, function() return review:screen():find("Login expired") end)
+assert(review:screen():find("Preview changes") and not review:screen():find("Merge…"), review:screen())
+
+-- A user plugin also gets independent tab windows and close callbacks.
+local results = naive.headless.new({ width = 110, height = 25 })
+results:open("/work/tests")
+results:lua([[
+  local ui = require("naive.ui")
+  closed = {}
+  report = naive.resources.create {
+    title = "Test results",
+    on_close = function(id) closed[id] = true end,
+    render = function(win)
+      local buf = ui.buffer()
+      for i = 1, 20 do buf:line("Case " .. i) end
+      buf:map("q", function() naive.windows.close() end)
+      return buf:view { key = "cases", title = "Test results" }
+    end,
+  }
+  naive.windows.open(report, { split = "right" })
+]])
+results:feed("jj")
+results:lua('a = naive.windows.current(); naive.windows.open(report, { tab = true })')
+results:feed("jjjj")
+results:lua([[
+  b = naive.windows.current()
+  hidden_key = naive.ui.cursor().list
+  assert(a.id ~= b.id and b.resource == report)
+  assert(naive.tabs.count() == 2 and not naive.tabs.is_terminal())
+  naive.tabs.previous()
+]])
+results:lua('assert(hidden_key); naive.ui.set_cursor(hidden_key, 9)')
+results:lua('assert(naive.ui.cursor().id == 3 and not closed[b.id]); naive.tabs.next()')
+results:lua('assert(naive.ui.cursor().id == 5 and not closed[a.id])')
+results:feed("q")
+results:wait(25)
+results:lua('assert(closed[b.id] and not closed[a.id] and naive.ui.cursor().id == 3)')
+results:feed("q")
+results:wait(25)
+results:lua('assert(closed[a.id]); naive.windows.open(report, { split = "down" })')
+results:lua('assert(naive.windows.current().id ~= a.id and naive.ui.cursor().id == 1)')
+
+-- URI reuse reveals the right tab without redrawing the resource as a new view.
+local browser = naive.headless.new({ width = 130, height = 28 })
+browser:open("/work/views")
+browser:lua([[
+  w, r = naive.windows, naive.resources
+  transitions, registrations = {}, 0
+  local function count() registrations = registrations + 1 end
+  naive.on("window.open", count)
+  naive.on("window.open", count)
+  function report()
+    return r.get_or_create {
+      uri = "tests://package",
+      setup = function(resource)
+        for _, event in ipairs({ "visible", "hidden", "dispose" }) do
+          resource:on(event, function(e)
+            assert(e.resource == resource)
+            table.insert(transitions, event)
+          end)
+        end
+        resource:on("visible", function() error("removed listener") end)()
+        resource:on("visible", count, { once = true })
+      end,
+      render = function(win)
+        local buf = naive.ui.buffer()
+        for i = 1, 10 do buf:line("Test " .. i) end
+        return buf:view { key = "tests" }
+      end,
+    }
+  end
+  conversation = naive.sessions.list()[1].conversation
+  main = w.find { resource = conversation }
+  assert(main.visible and main.resource.kind == "conversation")
+  w.open(report(), { tab = true })
+]])
+browser:wait(25)
+browser:feed("jjj")
+browser:lua([[
+  saved = w.current()
+  assert(registrations == 3 and #w.list() == 2)
+  assert(saved.resource == report() and saved.uri == "tests://package")
+  w.focus(main.id)
+]])
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == main.id and not w.get(saved.id).visible)
+  w.open(report(), { reuse = true })
+]])
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == saved.id and naive.ui.cursor().id == 4 and registrations == 3)
+  w.open(saved.resource, { split = "down" })
+]])
+browser:lua([[
+  copy = w.current()
+  assert(copy.id ~= saved.id and w.find { resource = report() }.id == copy.id)
+  w.close(saved.id)
+]])
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == copy.id and not w.get(saved.id))
+  assert(table.concat(transitions, ",") == "visible,hidden,visible")
+  w.focus(main.id)
+]])
+browser:lua("w.close(copy.id)")
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == main.id and #w.list() == 1 and report() ~= saved.resource)
+  assert(table.concat(transitions, ",") == "visible,hidden,visible,hidden,dispose")
+  w.open(conversation, { split = "down" })
+]])
+browser:lua([[
+  other = w.current()
+  assert(other.resource == conversation and other.id ~= main.id)
+  w.open(conversation, { tab = true })
+]])
+browser:lua([[
+  local tab = w.current()
+  assert(tab.independent and tab.resource == conversation and #w.list() == 3)
+  assert(not naive.tabs.is_terminal())
+  w.close()
+]])
+browser:lua('assert(w.current().id == other.id and #w.list() == 2)')
+
+browser:lua("w.close(other.id)")
+browser:lua("w.open(report(), { replace = main.id })")
+browser:lua("assert(#w.list() == 1 and w.current().uri == 'tests://package'); w.close()")
+browser:lua("assert(#w.list() == 1 and w.current().resource == conversation and not w.get(main.id))")
+
+-- Client-scoped resources share data across sessions. A stale window ID
+-- must never select a leaf belonging to a different session.
+browser:lua([[
+  function shared()
+    return r.get_or_create {
+      scope = "client", uri = "tests://package",
+      render = function(win)
+        local buf = naive.ui.buffer()
+        buf:line("Suite")
+        return buf:view { key = "suite" }
+      end,
+    }
+  end
+  common, private = shared(), report()
+  assert(common ~= private)
+  w.open(common)
+]])
+browser:lua("left = w.current()")
+browser:open("/work/another")
+browser:lua([[
+  assert(w.get(left.id) == nil and not pcall(w.focus, left.id))
+  assert(shared() == common and report() ~= private and not pcall(w.open, private))
+  w.open(common, { reuse = true })
+]])
+browser:lua("assert(w.current().id ~= left.id and w.current().resource == common)")
+
+-- A single renderer decorates every resource and addresses its local keys.
+local decorated = naive.headless.new({ width = 148, height = 30 })
+decorated:open("/work/resources")
+decorated:lua([[
+  local ui = naive.ui
+  W, R = naive.windows, naive.resources
+  local session = naive.sessions.list()[1]
+  chat, draft = session.conversation, session.draft_resource
+  assert(chat.uri == "conversation://" .. session.uuid and chat.id ~= draft.id)
+  assert(rawequal(chat, R.get_or_create { uri = chat.uri }))
+  assert(R.get_or_create { uri = draft.uri } == draft)
+  assert(R.visible(chat) and R.visible(draft) and next(R.states(draft)))
+  seen = {}
+  function watch(resource)
+    seen[resource] = {}
+    for _, name in ipairs({ "visible", "hidden", "dispose" }) do
+      resource:on(name, function(event)
+        table.insert(seen[event.resource], name)
+      end)
+    end
+  end
+  watch(chat)
+  watch(draft)
+  ui.root(function(ctx)
+    return ui.windows {
+      key = "transcript", resource = ctx.session.conversation,
+      render = function(win)
+        win.state.draws = (win.state.draws or 0) + 1
+        local title = win.resource.kind .. " / " .. R.title(win.resource)
+        return ui.column {
+          ui.text({ title }, { key = "heading", height = 1 }),
+          win:view(),
+        }
+      end,
+    }
+  end)
+]])
+decorated:feed("<prefix>%")
+decorated:wait(25)
+decorated:lua([[
+  term = naive.terminals.list()[1].resource
+  assert(R.visible(term) and not R.visible(draft) and seen[draft][1] == "hidden")
+  assert(rawequal(term, R.get_or_create { uri = term.uri }))
+  watch(term)
+  report = R.get_or_create {
+    uri = "checks://project", title = "Checks",
+    render = function(win)
+      local buf = naive.ui.buffer()
+      buf:line("All tests passed")
+      return buf:view { key = "body" }
+    end,
+  }
+  watch(report)
+  W.open(report, { state = { marker = true } })
+]])
+decorated:wait(25)
+for _, label in ipairs({ "conversation / Agent", "terminal / shell", "checks / Checks", "All tests passed" }) do
+  assert(decorated:screen():find(label, 1, true), decorated:screen())
+end
+decorated:lua([[
+  assert(#W.list() == 3 and W.current().state.marker)
+  for _, resource in ipairs({ chat, term, report }) do
+    local win = W.find { uri = resource.uri }
+    assert(rawequal(win.resource, resource) and win.state.draws >= 1)
+    assert(R.visible(resource) and R.states(resource)[win.id] == win.state)
+  end
+  W.zoom()
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(not R.visible(chat) and not R.visible(term) and R.visible(report))
+  assert(seen[chat][1] == "hidden" and seen[term][1] == "hidden")
+  assert(next(R.states(chat)) and next(R.states(term)))
+  W.zoom()
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(seen[chat][2] == "visible" and seen[term][2] == "visible")
+  W.close(W.find { resource = term }.id)
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(not next(R.states(term)) and not R.visible(term))
+  assert(table.concat(seen[term], ",") == "hidden,visible,hidden")
+  W.open(term, { split = "down", state = { resumed = true } })
+]])
+decorated:wait(25)
+decorated:lua([[
+  assert(W.current().state.resumed and R.visible(term) and seen[term][4] == "visible")
+  W.close(W.find { resource = report }.id)
+]])
+decorated:wait(25)
+decorated:lua('assert(table.concat(seen[report], ",") == "visible,hidden,dispose")')
+
+-- A plugin resource can also be the root of a keyed layout.
+local root_view = naive.headless.new({ width = 80, height = 20 })
+root_view:open("/work/layout")
+root_view:lua([[
+  local ui = naive.ui
+  resource = naive.resources.create {
+    title = "Outline",
+    render = function(win)
+      local buf = ui.buffer()
+      buf:line("Root view")
+      return buf:view { key = "outline" }
+    end,
+  }
+  assert(naive.resources.get_or_create { uri = resource.uri } == resource)
+  ui.root(function(ctx)
+    return ui.windows {
+      key = "outline", resource = resource,
+      render = function(win)
+        return ui.column {
+          win:view(),
+          ui.input { key = "draft", buffer = ctx.session.draft_resource, height = 3, on_submit = function() end },
+        }
+      end,
+    }
+  end)
+]])
+assert(root_view:screen():find("Root view"), root_view:screen())
+root_view:lua([[
+  assert(naive.windows.current().resource == resource and naive.resources.visible(resource))
+  assert(naive.resources.visible(naive.sessions.list()[1].draft_resource))
+]])

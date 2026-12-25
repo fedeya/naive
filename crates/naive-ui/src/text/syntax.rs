@@ -1,6 +1,6 @@
 //! Apply token colors before wrapping. The lexer sees the displayed text, so
 //! tabs, control characters and Markdown prefixes cannot shift source anchors.
-use super::{Glyph, TextStyle};
+use super::{Glyph, Run, TextRow, TextStyle, Writer, glyphs, wrap};
 use limn::TokenKind;
 
 pub(super) fn highlight(glyphs: &mut [Glyph], language: &str) {
@@ -41,4 +41,23 @@ fn style(kind: TokenKind) -> TextStyle {
         Comment => "syntax.comment",
         Plain | Variable | Operator | Punctuation => "",
     })
+}
+
+/// Highlight the complete input before wrapping, preserving multiline tokens.
+pub fn highlight_rows(text: &str, language: &str, width: usize) -> Vec<TextRow> {
+    let runs = [Run {
+        text: text.into(),
+        source: 0..text.len(),
+        style: TextStyle::default(),
+    }];
+    let mut glyphs = glyphs(&runs);
+    if !language.is_empty() {
+        highlight(&mut glyphs, language);
+    }
+    let mut out = Writer::default();
+    for range in wrap(&glyphs, width.max(1), false) {
+        let start = glyphs.get(range.start).map_or(text.len(), |g| g.source);
+        out.push(start, glyphs[range].iter().map(|g| (g.text, g.style)), None);
+    }
+    out.rows
 }

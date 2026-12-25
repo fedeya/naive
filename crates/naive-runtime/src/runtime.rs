@@ -11,7 +11,7 @@ use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
-    ProcessSpec, ResourceId, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
+    ProcessSpec, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
     TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
@@ -23,6 +23,7 @@ struct SessionOptions(Vec<(OptionSpec, String)>);
 
 #[derive(Default)]
 struct ProcessCallbacks {
+    binary: bool,
     stdout: Option<Function>,
     stderr: Option<Function>,
     exit: Option<Function>,
@@ -218,24 +219,85 @@ impl Runtime {
                 styled_rows(lua, rows, width)
             })?,
         )?;
-        for (name, format) in [
-            ("markdown", TextFormat::Markdown),
-            ("diff", TextFormat::Diff),
-        ] {
-            ui.set(
-                name,
-                lua.create_function(move |lua, (text, width): (String, usize)| {
-                    styled_rows(lua, format.rows(&text, width), width)
-                })?,
-            )?;
-        }
+        ui.set(
+            "html",
+            lua.create_function(|lua, (html, width): (String, usize)| {
+                let rows = naive_ui::html_rows(&html, width).map_err(mlua::Error::external)?;
+                let lines = styled_rows(lua, rows.rows, width)?;
+                for (index, images) in rows.images {
+                    lines.raw_get::<Table>(index + 1)?.set("images", images)?;
+                }
+                Ok(lines)
+            })?,
+        )?;
+        ui.set(
+            "image_rows",
+            lua.create_function(|lua, (source, columns, rows): (Table, u32, u32)| {
+                let image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
+                let lines = lua.create_table()?;
+                for pixels in image.fit(columns, rows) {
+                    let line = lua.create_table()?;
+                    line.set(
+                        "pixels",
+                        lua.create_any_userdata(std::sync::Arc::new(pixels))?,
+                    )?;
+                    lines.raw_push(line)?;
+                }
+                Ok(lines)
+            })?,
+        )?;
+        let diff = lua.create_table()?;
+        diff.set(
+            "parse",
+            lua.create_function(|lua, text: String| {
+                let lines = lua.create_table()?;
+                for source in naive_ui::parse_diff(&text) {
+                    let line = lua.create_table()?;
+                    line.set("kind", source.kind)?;
+                    line.set("text", source.text)?;
+                    line.set("path", source.path)?;
+                    line.set("old_line", source.old_line)?;
+                    line.set("new_line", source.new_line)?;
+                    lines.raw_push(line)?;
+                }
+                Ok(lines)
+            })?,
+        )?;
+        api.set("diff", diff)?;
+        let syntax = lua.create_table()?;
+        syntax.set(
+            "highlight",
+            lua.create_function(
+                |lua, (text, language, width): (String, String, Option<usize>)| {
+                    let width = width.unwrap_or(usize::MAX);
+                    styled_rows(
+                        lua,
+                        naive_ui::highlight_rows(&text, &language, width),
+                        width,
+                    )
+                },
+            )?,
+        )?;
+        api.set("syntax", syntax)?;
+        let markdown = lua.create_table()?;
+        markdown.set(
+            "layout",
+            lua.create_function(|lua, (text, width): (String, usize)| {
+                styled_rows(lua, TextFormat::Markdown.rows(&text, width), width)
+            })?,
+        )?;
+        api.set("markdown", markdown)?;
         ui.set(
             "cursor",
-            lua.create_function(|lua, ()| {
+            lua.create_function(|lua, key: Option<String>| {
                 let Some(panels) = lua.app_data_ref::<Panels>() else {
                     return Ok(None);
                 };
-                let Some(panel) = panels.get(panels.focused()) else {
+                let id = match key {
+                    Some(key) => panels.list_id(&key),
+                    None => Some(panels.focused()),
+                };
+                let Some(panel) = id.and_then(|id| panels.get(id)) else {
                     return Ok(None);
                 };
                 let Some(list) = &panel.list else {
@@ -266,6 +328,19 @@ impl Runtime {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
+        lent.set(
+            "decode_image",
+            lua.create_function(naive_backend::decode_image)?,
+        )?;
+        Resource::initialize(&lua)?;
+        let mut next_resource = 0u64;
+        lent.set(
+            "new_resource",
+            lua.create_function_mut(move |lua, uri: Option<String>| {
+                next_resource += 1;
+                Resource::allocate(lua, next_resource, uri)
+            })?,
+        )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
@@ -285,32 +360,6 @@ impl Runtime {
                     options.0.iter().map(|(spec, value)| (spec, value.as_str())),
                 ),
                 None => lua.create_table(),
-            })?,
-        )?;
-        api.get::<Table>("windows")?.set(
-            "current",
-            lua.create_function(|lua, ()| {
-                let Some(panels) = lua.app_data_ref::<Panels>() else {
-                    return Ok(None);
-                };
-                let id = panels.focused();
-                let Some(view) = panels.window(id) else {
-                    return Ok(None);
-                };
-                let snapshot = lua.create_table()?;
-                snapshot.set("id", id.get())?;
-                snapshot.set("resource", Resource(view.resource))?;
-                if matches!(view.resource, ResourceId::Conversation(_)) {
-                    snapshot.set("following", view.anchor.is_none())?;
-                }
-                snapshot.set("zoomed", view.zoomed)?;
-                snapshot.set(
-                    "anchor_turn",
-                    view.block.or(view.anchor).map(|a| a.turn + 1),
-                )?;
-                snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
-                snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
-                Ok(Some(snapshot))
             })?,
         )?;
         api.set(
@@ -861,11 +910,21 @@ impl Runtime {
                 };
                 self.call(app, callback, value.as_ref())
             }
+            UiEvent::ListKey(panel, keys) => {
+                let Some((callback, item)) = self.scene.list_key(app, panel, &keys) else {
+                    return Ok(Effect::None);
+                };
+                self.list_action(app, panel, callback, item)
+            }
             UiEvent::Activate(panel, key) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };
-                self.call(app, callback, item)
+                if item.is_some() {
+                    self.list_action(app, panel, callback, item)
+                } else {
+                    self.call(app, callback, item)
+                }
             }
             UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
             UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
@@ -926,13 +985,22 @@ impl Runtime {
                 }
             }
             ProcessEvent::Exited(result) => {
-                let Some(callback) = self.processes.remove(&id).and_then(|c| c.exit) else {
+                let Some(ProcessCallbacks {
+                    exit: Some(callback),
+                    binary,
+                    ..
+                }) = self.processes.remove(&id)
+                else {
                     return Ok(Effect::None);
                 };
                 let exit = self.lua.create_table()?;
                 exit.set("code", result.code)?;
                 exit.set("signal", result.signal)?;
-                exit.set("stdout", result.stdout)?;
+                if binary {
+                    exit.set("stdout", self.lua.create_string(&result.stdout)?)?;
+                } else {
+                    exit.set("stdout", String::from_utf8_lossy(&result.stdout).as_ref())?;
+                }
                 exit.set("stderr", result.stderr)?;
                 exit.set("error", result.error)?;
                 self.call(app, callback, exit)
@@ -970,6 +1038,28 @@ impl Runtime {
         self.lua.remove_app_data::<Vec<LiveTerminal>>();
         app.panels = self.lua.remove_app_data::<Panels>().unwrap();
         result
+    }
+
+    fn list_action(
+        &mut self,
+        app: &mut App,
+        panel: naive_client::PanelId,
+        callback: Function,
+        item: Option<Table>,
+    ) -> mlua::Result<Effect> {
+        let pending = self.invoke(app, callback, false, item)?;
+        let target = pending
+            .get::<Option<Value>>("value")?
+            .map(crate::workspace::item_key)
+            .transpose()?;
+        let effect = self.apply(app, pending)?;
+        if let Some(target) = target
+            && app.panel_available(panel)
+        {
+            app.dispatch(Command::FocusPanel(panel));
+            app.panels.select(panel, Some(target));
+        }
+        Ok(effect)
     }
 
     fn call(
@@ -1187,35 +1277,64 @@ impl Runtime {
             {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
             }
-            let command = match spec.get::<String>("action")?.as_str() {
-                "follow" => {
-                    let target = spec.get::<mlua::AnyUserData>("target")?;
-                    let (window, session) =
-                        *target.borrow::<(naive_client::PanelId, SessionId)>()?;
-                    Command::Read {
-                        window,
-                        session,
-                        anchor: None,
-                    }
+            let action = spec.get::<String>("action")?;
+            if action == "open_resource" {
+                let resource = spec
+                    .get::<mlua::AnyUserData>("resource")?
+                    .borrow::<Resource>()?
+                    .id;
+                let id = app
+                    .open_window(
+                        resource,
+                        spec.get("tab")?,
+                        spec.get("right")?,
+                        spec.get("collapse_below")?,
+                        spec.get("replace")?,
+                    )
+                    .map_err(mlua::Error::runtime)?;
+                if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
+                    mounted.call::<()>(id.get())?;
                 }
-                action => Command::Window(match action {
-                    "right" => WindowAction::SplitRight,
-                    "down" => WindowAction::SplitDown,
-                    "close" => WindowAction::Close,
-                    "zoom" => WindowAction::Zoom,
-                    "swap" => WindowAction::Swap,
-                    "resize" => WindowAction::Resize(spec.get("amount")?),
-                    "previous_turn" => WindowAction::PreviousTurn,
-                    "next_turn" => WindowAction::NextTurn,
-                    "select_turn" => WindowAction::SelectTurn,
-                    "set_turn" => WindowAction::SetTurn {
-                        cursor: spec.get("cursor")?,
-                        selection: spec.get("selection")?,
-                    },
-                    _ => return Err(mlua::Error::runtime("Unknown window action")),
-                }),
-            };
-            app.dispatch(command)
+                Effect::None
+            } else if action == "focus_window" {
+                app.focus_window(spec.get("id")?)
+                    .map_err(mlua::Error::runtime)?;
+                Effect::None
+            } else if action == "close_window" {
+                app.close_window(spec.get("id")?)
+                    .map_err(mlua::Error::runtime)?;
+                Effect::None
+            } else {
+                let command = match action.as_str() {
+                    "follow" => {
+                        let target = spec.get::<mlua::AnyUserData>("target")?;
+                        let (window, session) =
+                            *target.borrow::<(naive_client::PanelId, SessionId)>()?;
+                        Command::Read {
+                            window,
+                            session,
+                            anchor: None,
+                        }
+                    }
+                    action => Command::Window(match action {
+                        "right" => WindowAction::SplitRight,
+                        "down" => WindowAction::SplitDown,
+                        "close" => WindowAction::Close,
+                        "zoom" => WindowAction::Zoom,
+                        "swap" => WindowAction::Swap,
+                        "resize" => WindowAction::Resize(spec.get("amount")?),
+                        "previous_turn" => WindowAction::PreviousTurn,
+                        "next_turn" => WindowAction::NextTurn,
+                        "select_turn" => WindowAction::SelectTurn,
+                        "set_turn" => WindowAction::SetTurn {
+                            cursor: spec.get("cursor")?,
+                            selection: spec.get("selection")?,
+                        },
+                        _ => return Err(mlua::Error::runtime("Unknown window action")),
+                    }),
+                };
+                app.dispatch(command)
+            }
         } else if let Some(draft) = draft {
             if focus.is_some() || open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
@@ -1284,7 +1403,7 @@ impl Runtime {
                 ));
             }
             if let Some(handle) = open.get::<Option<mlua::AnyUserData>>("resource")? {
-                let id = handle.borrow::<Resource>()?.0;
+                let id = handle.borrow::<Resource>()?.id;
                 let terminal = app
                     .terminals()
                     .iter()
@@ -1293,7 +1412,7 @@ impl Runtime {
                 let split = open
                     .get::<Option<String>>("split")?
                     .map(|direction| TerminalSplit {
-                        target: app.panel(),
+                        target: app.panels.owner(app.panel()),
                         side_by_side: direction == "right",
                     });
                 Effect::Terminal(terminal.spec.clone(), TerminalPlacement::Resume(id, split))
@@ -1314,10 +1433,11 @@ impl Runtime {
                         TerminalPlacement::Window
                     } else if let Some(direction) = open.get::<Option<String>>("split")? {
                         let fresh = open.get::<bool>("fresh")?;
-                        let target = if fresh && app.panels.window(app.panel()).is_none() {
+                        let focused = app.panels.owner(app.panel());
+                        let target = if fresh && app.panels.window(focused).is_none() {
                             app.panels.transcript()
                         } else {
-                            app.panel()
+                            focused
                         };
                         let split = TerminalSplit {
                             target,
@@ -1351,6 +1471,15 @@ impl Runtime {
             acted = organized || pending.contains_key("commit")?;
             Effect::None
         };
+        if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
+            && let Some(panel) = app.panels.list_id(&cursor.get::<String>("list")?)
+            && app.panel_available(panel)
+        {
+            let target = crate::workspace::item_key(cursor.get("id")?)?;
+            app.dispatch(Command::FocusPanel(panel));
+            app.panels.select(panel, Some(target));
+            acted = true;
+        }
         if acted || pending.contains_key("redraw")? {
             self.scene.refresh();
         }
@@ -1451,6 +1580,7 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         return Ok((ProcessRequest::CloseStdin(id), ProcessCallbacks::default()));
     }
     let callbacks = ProcessCallbacks {
+        binary: spec.get("binary")?,
         stdout: spec.get("on_stdout")?,
         stderr: spec.get("on_stderr")?,
         exit: spec.get("on_exit")?,

@@ -10,7 +10,8 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    Graphic, PixelRow, TAB, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
+    DiffLine, Graphic, HtmlRows, PixelRow, TAB, TextAction, TextFormat, TextRow, TextStyle,
+    Thumbnail, ToolBody, highlight_rows, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -54,6 +55,8 @@ pub enum ToolMode {
 
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
+    /// A full-screen surface or a minimal viewport obscures the split tree.
+    fn cover(&mut self, app: &mut App, fullscreen: Option<naive_client::ResourceId>);
     fn theme(&self) -> std::rc::Rc<Theme>;
 
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
@@ -153,6 +156,7 @@ pub enum FloatNode {
 }
 
 pub struct Line {
+    pub pixels: Option<std::sync::Arc<PixelRow>>,
     pub spans: Vec<Span>,
     pub background: Option<String>,
 }
@@ -229,7 +233,7 @@ pub struct List {
 pub struct Row {
     pub key: ItemId,
     pub background: Option<String>,
-    pub lines: Vec<Vec<Span>>,
+    pub lines: Vec<Line>,
     pub active: bool,
 }
 

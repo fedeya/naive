@@ -85,7 +85,7 @@ impl InputSpec {
     ) -> Result<Self> {
         let draft = node
             .get::<Option<AnyUserData>>("buffer")?
-            .map(|handle| match handle.borrow::<Resource>()?.0 {
+            .map(|handle| match handle.borrow::<Resource>()?.id {
                 ResourceId::Draft(id) => Ok(id),
                 _ => Err(Error::runtime("ui.input requires a draft resource")),
             })
