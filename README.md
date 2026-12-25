@@ -87,6 +87,8 @@ To navigate through internal Neovim splits before moving to the agent, configure
 
 Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
 
+Run `:help` in normal mode to [search this documentation](docs/ui.md#help) from Naive. Agents can read it with the [`naive_help` tool](docs/agent-tools.md#read-the-documentation).
+
 ## First walkthrough
 
 1. Choose a project on first launch. Type to filter by name, move with the arrow keys or mouse wheel, then press `Enter` or click a row.
@@ -440,7 +442,7 @@ end)
 
 Use `t.eq(expected, actual)` for scalars and plain tables. Unit tests can omit the `app` argument and require bundled modules directly. For saved sessions with parents or stages, see [sessions_spec.lua](runtime/tests/sessions_spec.lua).
 
-`app:feed` runs one printable normal-mode mapping bound to a Lua callback or one key sequence in the active dialog. It returns `"quit"` for a quit request. The runner simulates new terminal tabs and fresh splits without launching programs. It ignores backend connection requests and reports other unhandled effects as errors.
+`app:feed` runs one printable normal-mode mapping bound to a Lua callback or one key sequence in the active dialog. `<CR>` activates the selected row of a list. It returns `"quit"` for a quit request. The runner simulates new terminal tabs and fresh splits without launching programs. It ignores backend connection requests and reports other unhandled effects as errors.
 
 Use [the test API](runtime/tests/test.lua) to inspect panes, key previews and dialogs. [Picker tests](runtime/tests/picker_spec.lua) show how to filter results, select rows and verify callbacks. Keep tests of native effects, worker events and persistence in Rust.
 

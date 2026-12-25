@@ -442,6 +442,9 @@
 ---@field instructions? string|fun(ctx: Naive.AgentContext): string?
 ---@field run fun(ctx: Naive.AgentContext, args: table): unknown
 
+---Module `naive.source`. Text of the files Naive ships, by repository path such as `docs/ui.md`.
+---@alias Naive.Source table<string, string>
+
 ---@class Naive.Task
 ---@field join fun(self: Naive.Task): any ... Wait for the result or raise the task error.
 ---@field cancel fun(self: Naive.Task) Stop a suspended task.

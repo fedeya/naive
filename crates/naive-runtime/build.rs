@@ -1,6 +1,9 @@
 //! Bundle Lua modules by their require paths so adding a component needs no Rust edits.
 use std::{env, fs, path::Path};
 
+#[path = "src/bundle.rs"]
+mod bundle;
+
 fn modules(dir: &Path, prefix: &str, sources: &mut String) {
     let mut paths: Vec<_> = fs::read_dir(dir)
         .unwrap()
@@ -37,9 +40,20 @@ fn main() {
     let mut sources = String::from("[\n");
     modules(dir, "naive", &mut sources);
     sources.push_str("]\n");
-    fs::write(
-        Path::new(&env::var_os("OUT_DIR").unwrap()).join("modules.rs"),
-        sources,
-    )
-    .unwrap();
+    let out = env::var_os("OUT_DIR").unwrap();
+    let out = Path::new(&out);
+    fs::write(out.join("modules.rs"), sources).unwrap();
+
+    let root = Path::new("../..");
+    for path in ["README.md", "docs", "examples", "runtime/types"] {
+        println!("cargo::rerun-if-changed={}", root.join(path).display());
+    }
+    let mut files = String::from("[\n");
+    for name in bundle::files(root) {
+        files.push_str(&format!(
+            "({name:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../\", {name:?}))),\n"
+        ));
+    }
+    files.push_str("]\n");
+    fs::write(out.join("files.rs"), files).unwrap();
 }

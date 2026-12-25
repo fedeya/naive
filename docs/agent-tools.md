@@ -6,6 +6,20 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
 - To try the connection without changing anything, ask the agent to list this session's links with `list_links`.
 
+## Read the documentation
+
+Ask an agent to change a shortcut or write a plugin, and it can look up how Naive works with `naive_help`. The answers come from the running version, so they also work in projects without a Naive checkout. An agent that changes Naive itself should read the files in that checkout.
+
+| `query` | Result |
+| --- | --- |
+| Omitted | Every page with its sections, and the parts of the Lua API. |
+| `ui#key-preview`, or a link copied from a page | That section. A long one lists its subsections. |
+| `naive.keymap.set`, `Naive.Session` | The signature or fields, and the sections that mention it. |
+| `naive.components.header`, `examples/results.lua` | The source of a bundled module or example. |
+| `hide the sidebar` | The 12 closest topics. |
+
+An answer has up to 24,000 bytes. Longer ones say which `line` to pass to continue. [`:help`](ui.md#help) shows the same topics to you, including the [pages that plugins add](ui.md#document-a-plugin). To keep `:help` and take the tool away from agents, use `naive.tools.remove("naive_help")`.
+
 ## Session history
 
 Ask an agent to find a past decision, look up the session for a PR or read another agent's latest reply. These [Lua tools](../runtime/lua/naive/defaults/session_tools.lua) use Naive's session list and the provider's saved history. They leave focus and drafts alone. They do not scan conversations stored outside Naive. To find those, [import them](#import-sessions).

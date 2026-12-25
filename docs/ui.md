@@ -35,6 +35,7 @@ require("my-plugin").setup()
 ~/pro/my-plugin/
   lua/my-plugin/init.lua    require("my-plugin")
   lua/my-plugin/view.lua    require("my-plugin.view")
+  doc/my-plugin.md          :help my-plugin
 ```
 
 `add` takes the absolute path of an existing directory, or one starting with `~/`. It never runs anything in it. Only `require` does, so `init.lua` decides what loads and when. [Backends](backends.md#module-contract) search the directories added while `init.lua` runs, so a plugin can also bring its own agent.
@@ -48,11 +49,33 @@ Naive uses the first match for a module.
 
 `naive.runtimepath.list()` returns the first two groups. `naive.runtimepath.find("themes/*.json")` returns every existing path that matches in them, in the same order. A plugin can use it to read files that other plugins provide. `*` matches any text within one name and skips hidden files. The calls read the disk on the workspace thread, so keep the result instead of searching on each render.
 
+### Document a plugin
+
+Put Markdown files in `doc/`. Each one is a page in [`:help`](#help) and in the [`naive_help` tool](agent-tools.md#read-the-documentation), so agents can learn to use the plugin too. There is no index to build and the plugin does not need to be loaded.
+
+The file name and the headings make the tags. `## Move a card` in `doc/board.md` is `board#move-a-card`, the same anchor GitHub uses. A page takes priority over a bundled one with the same name, so name the file after the plugin.
+
 ### Replace a bundled module
 
 A file with the name of a bundled module takes its place. For example, `~/.config/naive/lua/naive/components/statusline.lua` replaces the [bundled statusline](../runtime/lua/naive/components/statusline.lua). Prefer the options and callbacks of a module when they are enough, because your copy does not receive later fixes. Run `naive doctor` to list the modules that you replaced.
 
 Naive loads many of its modules before `init.lua`. A directory added there can no longer replace those, and `naive doctor` says so. Put the replacement beside `init.lua` instead. If a replacement prevents Naive from starting, run `naive --clean`.
+
+## Help
+
+Run `:help` to search the documentation of the running version, or `:help naive.keymap.set` to go to a topic. `Tab` completes tags and also finds topics from a few words, such as `:help play a sound`.
+
+The topic opens beside the conversation. Press `Enter` on a topic at the end to follow it, `H` to go back and `q` to close. Without a session, read it in the picker preview with `Ctrl-f` and `Ctrl-b`.
+
+The [help module](../runtime/lua/naive/help/init.lua) finds and ranks topics, and the [view](../runtime/lua/naive/help/view.lua) shows them. A plugin can use the first one for its own view.
+
+```lua
+local help = require("naive.help")
+local topic = help.search("rename a tab", 1)[1]
+naive.notify(topic.tag .. " · " .. help.summary(topic))
+```
+
+`help.get(name)` returns the topics with that exact name and `help.markdown(topic)` returns the text. `require("naive.source")` returns the text of every file Naive ships, by its path in the repository. It contains the docs, examples, editor types and bundled modules. For example, a plugin can write `runtime/types/*.lua` next to `init.lua` for [LuaLS](#editor-support), or copy a module before replacing it.
 
 ## Key preview
 

@@ -1,5 +1,7 @@
 //! Lua configuration, view composition and callbacks for a single client.
 mod agent;
+#[cfg(feature = "live-lua")]
+mod bundle;
 pub mod config;
 mod expression;
 mod files;

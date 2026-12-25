@@ -112,7 +112,29 @@ pub fn install_modules(lua: &Lua) -> mlua::Result<()> {
     for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
         preload.set(name, lua.load(source).set_name(name).into_function()?)?;
     }
-    Ok(())
+    // Copy the files into Lua only when a plugin asks for them.
+    lua.globals()
+        .get::<Table>("package")?
+        .get::<Table>("preload")?
+        .set("naive.source", lua.create_function(|lua, ()| source(lua))?)
+}
+
+/// The text of each file that Naive ships, by its path in the repository.
+fn source(lua: &Lua) -> mlua::Result<Table> {
+    let files = lua.create_table()?;
+    #[cfg(not(feature = "live-lua"))]
+    for (name, text) in include!(concat!(env!("OUT_DIR"), "/files.rs")) {
+        files.set(name, text)?;
+    }
+    #[cfg(feature = "live-lua")]
+    {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        for name in crate::bundle::files(root) {
+            let text = std::fs::read_to_string(root.join(&name))?;
+            files.set(name, text)?;
+        }
+    }
+    Ok(files)
 }
 
 // Check the live turn before the update consumes the message. Take the

@@ -89,11 +89,22 @@ async fn exercise() {
     assert_eq!(info["serverInfo"]["name"], "naive");
     let list = request(2, "tools/list", json!({})).await;
     let tools = list["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
     let delegate = tools.iter().find(|tool| tool["name"] == "delegate_task");
     assert_eq!(
         delegate.unwrap()["inputSchema"]["required"],
         json!(["task"])
+    );
+    let help = request(
+        20,
+        "tools/call",
+        json!({"name":"naive_help","arguments":{"query":"naive.runtimepath.add"}}),
+    )
+    .await;
+    let text = help["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("# naive.runtimepath.add\n\n```lua\n"),
+        "{help}"
     );
     let link = json!({"name":"link_pull_request","arguments":{"url":url}});
     let bad = request(

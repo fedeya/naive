@@ -1,6 +1,6 @@
 //! Run Lua specs against the bundled configuration without a terminal or workers.
 use super::*;
-use mlua::{Error, Result, UserData, UserDataMethods};
+use mlua::{Error, Result, UserData, UserDataMethods, Value};
 use naive_client::{ItemId, ResourceId, TerminalPlacement, TerminalSpec};
 
 struct TestApp {
@@ -171,6 +171,14 @@ impl UserData for TestApp {
                     dialog.id(),
                     FloatAction::Key(parsed.concat()),
                 ));
+            }
+            if keys == "<CR>" {
+                let panel = this.app.panel();
+                let list = this.app.panels.get(panel).and_then(|p| p.list.as_ref());
+                let row = list
+                    .and_then(|list| list.cursor.clone())
+                    .ok_or_else(|| Error::runtime("expected a selected list row"))?;
+                return this.dispatch(Command::Activate(panel, Some(row)));
             }
             let mut pending = PendingKeys::default();
             let mut binding = None;
@@ -371,7 +379,11 @@ impl UserData for TestApp {
                 .ok_or_else(|| Error::runtime(format!("missing text: {key}")))?;
             this.dispatch(Command::Activate(panel, Some(ItemId::Integer(index - 1))))
         });
-        methods.add_method_mut("select", |_, this, (key, id): (String, i64)| {
+        methods.add_method_mut("select", |lua, this, (key, id): (String, Value)| {
+            let id = match id {
+                Value::Integer(id) => ItemId::Integer(id),
+                id => ItemId::Text(lua.unpack(id)?),
+            };
             this.runtime.compose(&mut this.app, 100, 24);
             let panel = this
                 .app
@@ -381,7 +393,7 @@ impl UserData for TestApp {
                 .map(|(id, _)| id)
                 .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;
-            this.dispatch(Command::SelectItem(panel, ItemId::Integer(id)))?;
+            this.dispatch(Command::SelectItem(panel, id))?;
             this.runtime.compose(&mut this.app, 100, 24);
             this.check_error()
         });
