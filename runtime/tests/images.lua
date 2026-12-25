@@ -33,6 +33,19 @@ assert(app:lua("=opened") == '"./screens/one shot.png"', app:lua("=opened"))
 app:lua("opened = nil")
 click("▀")
 assert(app:screen():find("Esc close") and app:lua("=opened") == "nil", app:screen())
+local function assert_centered(width, height)
+  local left, right, top, bottom = width, 0, height, 0
+  for x, y, symbol in app:cells() do
+    if symbol == "▀" then
+      left, right = math.min(left, x), math.max(right, x)
+      top, bottom = math.min(top, y), math.max(bottom, y)
+    end
+  end
+  assert(left <= right and top <= bottom)
+  assert(math.abs(left - (width - 1 - right)) <= 1)
+  assert(math.abs(top - (height - 1 - bottom)) <= 1)
+end
+assert_centered(130, 80)
 click("▀")
 assert(app:screen() == screen)
 app:resize(50, 24)
@@ -66,6 +79,7 @@ app:notify("image", {
 app:notify("reply", {session = 1, text = "Ready"})
 app:feed(":images<CR>")
 assert(app:screen():find("Image 2/2") and app:screen():find("1×2"), app:screen())
+assert_centered(110, 40)
 app:feed("<Left>")
 assert(app:screen():find("Image 1/2") and not app:screen():find("1×2"), app:screen())
 app:feed("l")

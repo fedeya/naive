@@ -9,7 +9,8 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ImageReader, Limits};
+use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+use image::{DynamicImage, ImageReader, Limits};
 use mlua::{Lua, Result, Table};
 
 const MAX_BYTES: u64 = 16 << 20;
@@ -83,15 +84,13 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
             let Some(image) = decode(&bytes) else {
                 return Ok(None);
             };
-            let small = image
-                .thumbnail(image.width().min(128), image.height().min(80))
-                .into_rgba8();
+            let (small, graphic) = previews(&image);
             let entry = Arc::new(Entry {
                 key,
                 original: (image.width(), image.height()),
                 size: small.dimensions(),
                 rgba: STANDARD.encode(small.as_raw()),
-                graphic: encode(&image),
+                graphic,
             });
             if let Ok(mut cache) = CACHE.lock() {
                 cache.push_back(entry.clone());
@@ -146,13 +145,40 @@ pub fn graphic(key: &str) -> Option<Graphic> {
     cache.iter().find(|entry| entry.key == key)?.graphic.clone()
 }
 
-fn encode(image: &image::DynamicImage) -> Option<Graphic> {
-    let scaled;
-    let image = if image.width() > 1440 || image.height() > 1080 {
-        scaled = image.thumbnail(1440, 1080);
-        &scaled
-    } else {
-        image
+// Filter before sampling so fine lines don't disappear at fractional scales.
+// Keep the decoded pixel format until after scaling, especially for grayscale.
+fn downsample(image: &DynamicImage, width: u32, height: u32) -> Option<DynamicImage> {
+    let scale = (width as f64 / image.width() as f64).min(height as f64 / image.height() as f64);
+    if scale >= 1.0 {
+        return None;
+    }
+    let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
+    let mut output =
+        DynamicImage::new(scaled(image.width()), scaled(image.height()), image.color());
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+    if Resizer::new().resize(image, &mut output, &options).is_err() {
+        return Some(image.thumbnail(width, height));
+    }
+    Some(output)
+}
+
+fn previews(image: &DynamicImage) -> (image::RgbaImage, Option<Graphic>) {
+    // Read a large source only once. Both renditions stay in the worker cache.
+    let scaled = downsample(image, 1440, 1080);
+    let image = scaled.as_ref().unwrap_or(image);
+    let small =
+        downsample(image, 128, 80).map_or_else(|| image.to_rgba8(), DynamicImage::into_rgba8);
+    (small, encode(image))
+}
+
+fn encode(image: &DynamicImage) -> Option<Graphic> {
+    let rgba;
+    let image = match image {
+        DynamicImage::ImageRgba8(_) | DynamicImage::ImageRgb8(_) => image,
+        _ => {
+            rgba = DynamicImage::ImageRgba8(image.to_rgba8());
+            &rgba
+        }
     };
     let mut png = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new_with_quality(
@@ -162,10 +188,10 @@ fn encode(image: &image::DynamicImage) -> Option<Graphic> {
     );
     image::ImageEncoder::write_image(
         encoder,
-        &image.to_rgba8(),
+        image.as_bytes(),
         image.width(),
         image.height(),
-        image::ExtendedColorType::Rgba8,
+        image.color().into(),
     )
     .ok()?;
     Some(Graphic {
@@ -191,4 +217,39 @@ pub(super) fn markdown_links(lua: &Lua, text: mlua::LuaString) -> Result<Table> 
         }
     }
     Ok(links)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn downsampling_keeps_hidden_colors_out_of_transparent_edges() {
+        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(4, 2, |x, _| {
+            if x % 2 == 0 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 0, 255, 0])
+            }
+        }));
+        let pixels = downsample(&source, 2, 2).unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), (2, 1));
+        for Rgba([red, _, blue, alpha]) in pixels.pixels() {
+            assert!(*red >= 254 && *blue == 0 && (1..255).contains(alpha));
+        }
+    }
+
+    #[test]
+    fn native_png_is_bounded_and_never_upscaled() {
+        for (w, h, expected) in [(3, 2, (3, 2)), (2880, 4, (1440, 2)), (1, 2200, (1, 1080))] {
+            let (small, graphic) = previews(&DynamicImage::new_rgb8(w, h));
+            assert!(small.width() <= 128 && small.height() <= 80);
+            let graphic = graphic.unwrap();
+            let bytes = STANDARD.decode(&*graphic.png).unwrap();
+            let pixels = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((graphic.width, graphic.height), expected);
+            assert_eq!((pixels.width(), pixels.height()), expected);
+        }
+    }
 }

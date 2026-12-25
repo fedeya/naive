@@ -14,18 +14,20 @@ use ratatui::{buffer::Buffer, layout::Rect};
 pub(crate) struct Strip {
     image: Arc<Graphic>,
     pub(crate) area: Rect,
-    first: u16,
-    total: u16,
+    layout: Layout,
+}
+
+#[derive(Debug)]
+enum Layout {
+    Inline { first: u16, total: u16 },
+    Centered { bounds: Rect },
 }
 
 pub(crate) fn line(
-    strips: &mut Vec<Strip>,
-    area: Rect,
     row: &PixelRow,
     palette: &crate::palette::Palette,
 ) -> ratatui::text::Line<'static> {
     use ratatui::style::Stylize;
-    record(strips, area, row);
     ratatui::text::Line::from_iter(
         row.cells
             .iter()
@@ -33,13 +35,14 @@ pub(crate) fn line(
     )
 }
 
-fn record(strips: &mut Vec<Strip>, area: Rect, row: &PixelRow) {
+pub(crate) fn record(strips: &mut Vec<Strip>, area: Rect, row: &PixelRow) {
     let Some(image) = &row.graphic else { return };
     if let Some(last) = strips.last_mut()
         && Arc::ptr_eq(&last.image, image)
         && last.area.x == area.x
         && last.area.bottom() == area.y
-        && last.first + last.area.height == row.index
+        && let Layout::Inline { first, .. } = last.layout
+        && first + last.area.height == row.index
     {
         last.area.height += 1;
         return;
@@ -47,8 +50,10 @@ fn record(strips: &mut Vec<Strip>, area: Rect, row: &PixelRow) {
     strips.push(Strip {
         image: image.clone(),
         area: Rect::new(area.x, area.y, area.width.min(row.cells.len() as u16), 1),
-        first: row.index,
-        total: row.count,
+        layout: Layout::Inline {
+            first: row.index,
+            total: row.count,
+        },
     });
 }
 
@@ -61,21 +66,44 @@ struct Placement {
 }
 
 impl Strip {
+    pub(crate) fn centered(image: Arc<Graphic>, area: Rect, bounds: Rect) -> Self {
+        Self {
+            image,
+            area,
+            layout: Layout::Centered { bounds },
+        }
+    }
+
     fn place(&self, screen: Rect, (cw, ch): (u16, u16)) -> Option<Placement> {
         // Fit within the shared cell layout even when clients use different fonts.
+        let (first, total) = match self.layout {
+            Layout::Inline { first, total } => (first, total),
+            Layout::Centered { .. } => (0, self.area.height),
+        };
         let w = self.image.width as f64 / f64::from(cw);
         let h = self.image.height as f64 / f64::from(ch);
-        let scale = (f64::from(self.area.width) / w).min(f64::from(self.total) / h);
+        let scale = (f64::from(self.area.width) / w).min(f64::from(total) / h);
         let columns = ((w * scale).round() as u16).clamp(1, self.area.width);
-        let rows = ((h * scale).round() as u16).clamp(1, self.total);
-        let mut cells = self.area.intersection(screen);
+        let rows = ((h * scale).round() as u16).clamp(1, total);
+        // Center once against the original bounds to avoid accumulating rounding
+        // errors. Keep the placement inside the shared click and fallback area.
+        let mut cells = match self.layout {
+            Layout::Inline { .. } => self.area,
+            Layout::Centered { bounds } => Rect::new(
+                bounds.x + (bounds.width - columns) / 2,
+                bounds.y + (bounds.height - rows) / 2,
+                columns,
+                rows,
+            ),
+        }
+        .intersection(screen);
         cells.width = cells.width.min(columns);
-        cells.height = cells.height.min(rows.saturating_sub(self.first));
+        cells.height = cells.height.min(rows.saturating_sub(first));
         if cells.is_empty() {
             return None;
         }
-        let y = u32::from(self.first) * self.image.height / u32::from(rows);
-        let bottom = u32::from(self.first + cells.height) * self.image.height / u32::from(rows);
+        let y = u32::from(first) * self.image.height / u32::from(rows);
+        let bottom = u32::from(first + cells.height) * self.image.height / u32::from(rows);
         Some(Placement {
             cells,
             y,
@@ -203,7 +231,7 @@ mod tests {
                 key:"sample".into(), width:1,height:2,
                 png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==".into(),
             }),
-            area: Rect::new(5,2,8,8), first:0, total:8,
+            area: Rect::new(5,2,8,8), layout: Layout::Inline { first:0, total:8 },
         };
         let mut graphics = Graphics::new(Some((8, 16)));
         let mut paint = |strips: &[Strip]| {
@@ -236,6 +264,30 @@ mod tests {
     }
 
     #[test]
+    fn centered_image_accounts_for_each_clients_cell_aspect() {
+        let image = Arc::new(Graphic {
+            key: "sample".into(),
+            width: 400,
+            height: 400,
+            png: "".into(),
+        });
+        let bounds = Rect::new(3, 4, 101, 40);
+        let strip = Strip::centered(image, Rect::new(13, 4, 80, 40), bounds);
+        for (cell, expected) in [
+            ((8, 16), Rect::new(13, 4, 80, 40)),
+            ((10, 16), Rect::new(21, 4, 64, 40)),
+            ((8, 20), Rect::new(13, 8, 80, 32)),
+        ] {
+            let placement = strip.place(bounds, cell).unwrap();
+            assert_eq!(placement.cells, expected);
+            assert_eq!(
+                (placement.y, placement.width, placement.height),
+                (0, 400, 400)
+            );
+        }
+    }
+
+    #[test]
     fn clipped_placement_and_chunk_boundaries() {
         let strip = Strip {
             image: Arc::new(Graphic {
@@ -245,8 +297,7 @@ mod tests {
                 png: "A".repeat(4100).into(),
             }),
             area: Rect::new(5, 0, 16, 3),
-            first: 2,
-            total: 5,
+            layout: Layout::Inline { first: 2, total: 5 },
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, 13, 2));
         let mut out = Vec::new();

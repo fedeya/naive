@@ -1,6 +1,7 @@
 use super::{TextFormat, TextRow};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{DynamicImage, RgbaImage, imageops::FilterType};
+use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+use image::RgbaImage;
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,9 +58,15 @@ impl Thumbnail {
         let width = width.clamp(1, 1000);
         let height = height.clamp(1, 1000);
         // A terminal cell holds two vertical samples.
-        let pixels = DynamicImage::ImageRgba8(self.image.clone())
-            .resize(width, height * 2, FilterType::Triangle)
-            .into_rgba8();
+        let (w, h) = self.image.dimensions();
+        let scale = (width as f64 / w as f64).min((height * 2) as f64 / h as f64);
+        let scaled = |n: u32| ((n as f64 * scale).round() as u32).max(1);
+        let mut pixels = RgbaImage::new(scaled(w), scaled(h));
+        let options =
+            ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
+        Resizer::new()
+            .resize(&self.image, &mut pixels, &options)
+            .expect("both images use RGBA8");
         let mut rows = Vec::new();
         for y in (0..pixels.height()).step_by(2) {
             let bottom = (y + 1).min(pixels.height() - 1);

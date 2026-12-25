@@ -895,7 +895,8 @@ impl Transcripts {
             }
             let summary;
             let mut line = if let Some(pixels) = &row.line.pixels {
-                crate::graphics::line(&mut hits.graphics, content, pixels, &palette)
+                crate::graphics::record(&mut hits.graphics, content, pixels);
+                crate::graphics::line(pixels, &palette)
             } else if let Part::Fold = row.part {
                 if state.is_some() {
                     hits.targets.push((rect, block(row.anchor, true)));
