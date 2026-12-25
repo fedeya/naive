@@ -1,4 +1,5 @@
 local ui = require("naive.ui")
+local idle = require("naive.idle")
 local active, slots = {}, {}
 local limit = 3
 local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
@@ -127,7 +128,7 @@ end, { desc = "Show agents that finished" })
 
 naive.group("notifications"):on("session.finish", function(event)
   local session = event.session
-  if event.outcome ~= "completed" or (session.background or 0) == 0 then return end
+  if event.outcome ~= "completed" or (session.background or 0) == 0 or idle.reports(session) then return end
   local message = "Agent waiting on background work"
   if not session.active then message = message .. " · " .. label(session) end
   naive.notify(message)

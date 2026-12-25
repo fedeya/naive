@@ -296,7 +296,7 @@ end)
 
 ### Notifications
 
-Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. One that ended its turn with work still running says that it is waiting. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
+Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. One that ended its turn with work still running says that it is waiting. A [delegated task](agent-tools.md#delegate-tasks) shows neither, because its parent hears about it. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
 
 The default provider accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
 
@@ -420,7 +420,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
-| `session.idle` | `session`, `outcome` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back. |
+| `session.idle` | `session`, `outcome` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back. It skips a delegated task that still has to report to its parent. Listen to `session.finish` for those. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
 | `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |

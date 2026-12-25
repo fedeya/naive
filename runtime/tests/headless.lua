@@ -1010,6 +1010,7 @@ do
   eventually(app, function() return app:lua("=naive.sessions.list()[1].busy") == "true" end)
   app:notify("reply", { session = 1, text = "Merged" })
   local screen = app:screen()
+  assert(not screen:find("Agent finished · Subtask", 1, true), screen)
   assert(not screen:find("↳", 1, true) and not screen:find("session_id", 1, true), screen)
   assert(screen:find("▸ ✓ Subtask  Codex · completed", 1, true) and not screen:find("Result", 1, true), screen)
   app:feed("<Esc><C-k>ggjjza")

@@ -3,10 +3,23 @@
 ---@type table<Naive.SessionId, Naive.Outcome>
 local waiting = {}
 
+local M = {}
+
+---Whether the parent still has to hear about this turn. It calls the user back
+---when it is done with the result, so the task itself stays quiet. Once it has
+---reported, only the user can be waiting for another turn.
+---@param session Naive.Session
+---@return boolean
+function M.reports(session)
+  return session.links ~= nil and session.links["naive:report"] == "pending"
+end
+
 local group = naive.group("idle", { clear = true })
 group:on("session.finish", function(event)
   local session = event.session
-  if (session.background or 0) > 0 then
+  if M.reports(session) then
+    waiting[session.id] = nil
+  elseif (session.background or 0) > 0 then
     waiting[session.id] = event.outcome
   else
     waiting[session.id] = nil
@@ -22,3 +35,5 @@ group:on("session.background", function(event)
   waiting[session.id] = nil
   naive.emit("session.idle", { session = session, outcome = outcome })
 end, { desc = "Report agents whose background work ended" })
+
+return M

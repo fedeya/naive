@@ -79,6 +79,28 @@ t.it("tells finished agents from those with background work", function()
   t.eq("Agent finished · Review parser", render()[1].view[2].text)
 end)
 
+t.it("leaves a delegated task to its parent until it has reported", function()
+  naive.group("delegation"):clear()
+  naive.group("github"):clear()
+  naive.group("sounds"):clear()
+  naive.defer = function(ms, callback) if ms == 0 then callback() end end
+  local idle = 0
+  naive.group("spec"):on("session.idle", function() idle = idle + 1 end)
+  local session = { id = 1, title = "Review parser", active = false, background = 0, links = { ["naive:report"] = "pending" } }
+  local function finish() naive.emit("session.finish", { session = session, outcome = "completed" }) end
+  finish()
+  -- Work that ends after the report does not call the user either.
+  session.background = 1
+  finish()
+  session.links["naive:report"], session.background = "sent", 0
+  naive.emit("session.background", { session = session })
+  t.eq({ nil, 0 }, { render(), idle })
+  -- The user continued the task, and its parent will not hear about it.
+  finish()
+  t.eq("Agent finished · Review parser", render()[1].view[2].text)
+  t.eq(1, idle)
+end)
+
 t.it("starts expiry on display and brings updated work to the front", function()
   local timers = {}
   naive.defer = function(ms, callback) timers[ms] = callback end
