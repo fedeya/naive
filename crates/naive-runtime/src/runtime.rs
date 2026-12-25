@@ -11,8 +11,8 @@ use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
-    ProcessSpec, ResourceId, Response, SessionId, SetupEvent, Stream, TerminalPlacement,
-    TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    ProcessSpec, Response, SessionId, SetupEvent, Stream, TerminalPlacement, TerminalSplit,
+    UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -296,13 +296,7 @@ impl Runtime {
                 let Some(view) = panels.window(id) else {
                     return Ok(None);
                 };
-                let snapshot = lua.create_table()?;
-                snapshot.set("id", id.get())?;
-                snapshot.set("resource", Resource(view.resource))?;
-                if matches!(view.resource, ResourceId::Conversation(_)) {
-                    snapshot.set("following", view.anchor.is_none())?;
-                }
-                snapshot.set("zoomed", view.zoomed)?;
+                let snapshot = crate::workspace::window_snapshot(lua, id, view)?;
                 snapshot.set(
                     "anchor_turn",
                     view.block.or(view.anchor).map(|a| a.turn + 1),
@@ -314,8 +308,6 @@ impl Runtime {
                         .filter(|a| !a.is_display())
                         .map(|a| a.item),
                 )?;
-                snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
-                snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
                 Ok(Some(snapshot))
             })?,
         )?;

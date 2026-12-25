@@ -27,9 +27,16 @@ return function(ctx, components, window)
     if not ctx.session or win.resource ~= ctx.session.conversation then return win:view() end
     draft = draft or draft_window(visible, win.resource, ctx.last_conversation)
     local rows = { win:view() }
-    local breadcrumb = require("naive.subagents").header(ctx, win)
-    if breadcrumb then table.insert(rows, 1, breadcrumb) end
-    if win ~= draft then return breadcrumb and ui.column(rows) or rows[1] end
+    local heading = require("naive.subagents").header(ctx, win)
+    if not heading and (win ~= draft or not status) and win.height >= 4 then
+      local position = require("naive.windows").position(win)
+      if position then
+        local line = { ui.span("  " .. position, win.focused and "normal" or "muted"), background = "panel" }
+        heading = ui.text({ line }, { height = 1 })
+      end
+    end
+    if heading then table.insert(rows, 1, heading) end
+    if win ~= draft then return heading and ui.column(rows) or rows[1] end
 
     local area = setmetatable({ width = win.width, height = win.height }, { __index = ctx })
     local pane = split and area or ctx

@@ -603,6 +603,8 @@ impl App {
                     return Err("Only one window");
                 }
                 group.zoom = !group.zoom;
+                // Layout callbacks read the selected window before the next mount.
+                self.panels.window_mut(id).unwrap().zoomed = group.zoom;
             }
             ResizeCells(direction, cells) => {
                 let (width, height) = group.tree.minimum();
@@ -648,6 +650,7 @@ impl App {
                     _ => unreachable!(),
                 }
                 group.zoom = false;
+                self.panels.window_mut(id).unwrap().zoomed = false;
             }
         }
         self.terminal_fullscreen = false;

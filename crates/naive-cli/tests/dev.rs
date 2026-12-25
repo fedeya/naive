@@ -128,7 +128,7 @@ fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
         "print(naive.projects.current()); naive.windows.split('right'); return 42",
     ]);
     assert!(result.starts_with("/work/gamma\n42\n"), "{result}");
-    assert_eq!(result.matches("Transcript · live").count(), 2);
+    assert_eq!(result.matches("The sidebar fits.").count(), 2);
     assert_eq!(run(&["save"]), saved);
     assert_eq!(run(&["screen"]), original);
 

@@ -618,7 +618,7 @@ require("naive.defaults").setup {
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
 - `follow` applies when a group first appears. `false` anchors the first turn and `true` follows the newest output. Omit it to use the saved position for the first group. Later renders preserve user navigation.
 - Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
-- `title` names the window in the status line and split headings. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
+- `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
 Use `ui.windows` for a group where Lua composes each visible split. This example adds a toolbar to each terminal in a conversation group.
 
@@ -638,7 +638,7 @@ ui.root(function(ctx)
 end)
 ```
 
-`render(win, visible)` runs once per visible window in tree order. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
+`render(win, visible)` runs once per visible window in tree order. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The renderer also receives `win.zoomed` and, for conversations, `win.following` and the optional one-based turn numbers `win.cursor` and `win.selection_start`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
 
 Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Keys must be unique across the workspace. Use `projection` for a custom transcript projection.
 
@@ -1183,6 +1183,7 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | Context field | Value |
 |---|---|
 | `width`, `height` | Full workspace size in terminal cells |
+| `conversation_window` | Snapshot of the last focused conversation window, including its resource, follow state, zoom and turn selection. Use it for status line indicators. |
 | `last_conversation` | ID of the last focused conversation window in the active session, if any. It can be hidden by zoom. |
 | `splits` | `splits[key]` is true for a group with splits, including zoomed groups and groups where only a different resource remains. |
 | `terminals` | Live terminals in most recently used order. Each entry has `id`, `resource`, `cwd` and `command`. |

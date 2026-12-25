@@ -64,9 +64,7 @@
 ---@field key string
 ---@field text string
 
----@class Naive.WindowLeaf
----@field id integer
----@field resource Naive.Conversation|Naive.TerminalResource
+---@class Naive.WindowLeaf: Naive.Window
 ---@field focused boolean
 ---@field view fun(self: Naive.WindowLeaf): Naive.Node
 ---@field width integer
@@ -143,6 +141,7 @@
 ---@field following? boolean
 ---@field panels Naive.Node[]
 ---@field splits table<string, boolean> Keys of groups with splits, including zoomed groups.
+---@field conversation_window? Naive.Window Last focused conversation window in this session.
 ---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.TerminalResource> Selected terminal resource by window key.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}

@@ -93,7 +93,9 @@ ui:feed("<Esc>:lua naive.g.hide_sidebar = true<CR>")
 assert(not ui:screen():find("Sessions"))
 ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
 eventually(ui, function() return ui:screen():find("• split", 1, true) end)
-assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
+assert(not ui:screen():find("Transcript ·", 1, true), ui:screen())
+ui:feed("<leader>wz")
+assert(ui:screen():find("zoom") and not ui:screen():find("live"), ui:screen())
 
 -- A reply below the viewport stays flagged until the reader returns to live output.
 local history = naive.headless.new({ width = 132, height = 16 })
@@ -105,6 +107,7 @@ history:lua("naive.windows.split('right')")
 local focused = history:inspect().focused
 history:scroll(45, 5, "up")
 history:scroll(45, 5, "up")
+assert(history:screen():find("reading"), history:screen())
 assert(not history:screen():find("New messages"))
 history:notify("reply", { session = 1, text = "All tests passed" })
 assert(select(2, history:screen():gsub("New messages", "")) == 1)
@@ -121,6 +124,7 @@ for x, y, symbol, fg, bg in history:cells() do
   outside, padding, previous = padding, previous, bg
 end
 assert(history:inspect().focused == focused)
+assert(not history:screen():find("reading"), history:screen())
 assert(select(2, history:screen():gsub("All tests passed", "")) == 2)
 assert(not history:screen():find("New messages"))
 history:scroll(45, 5, "up")
@@ -1001,6 +1005,7 @@ for _, step in ipairs({
       if win.resource.session == 2 then child = win end
     end
   end
+  assert(not app:screen():find(" · live", 1, true), app:screen())
   assert(child.bounds[axis] >= parent.bounds[axis] + parent.bounds[axis + 2], app:screen())
   assert(child.id == state.focused and composer.resource.session == 2)
 end

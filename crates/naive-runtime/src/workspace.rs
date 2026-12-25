@@ -35,6 +35,23 @@ pub(super) struct RequestTarget {
 
 impl UserData for RequestTarget {}
 
+pub(super) fn window_snapshot(
+    lua: &Lua,
+    id: PanelId,
+    view: &naive_client::ViewState,
+) -> Result<Table> {
+    let snapshot = lua.create_table()?;
+    snapshot.set("id", id.get())?;
+    snapshot.set("resource", Resource(view.resource))?;
+    if matches!(view.resource, ResourceId::Conversation(_)) {
+        snapshot.set("following", view.anchor.is_none())?;
+    }
+    snapshot.set("zoomed", view.zoomed)?;
+    snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
+    snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
+    Ok(snapshot)
+}
+
 fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
     let items = lua.create_table()?;
     let Some(turn) = session.active_turn() else {
@@ -116,8 +133,12 @@ impl Scene {
                 window,
                 session,
                 anchor,
-            }) if *window != app.panels.transcript()
-                || app.view_anchor(*window, *session).is_some() == anchor.is_some() => {}
+            }) if app.view_anchor(*window, *session).is_some() == anchor.is_some()
+                && app
+                    .panels
+                    .window(*window)
+                    .and_then(|view| view.cursor)
+                    .is_none() => {}
             Msg::Command(Command::FocusPanel(id)) if app.panels.window(*id).is_some() => {
                 self.size = None
             }
@@ -246,12 +267,7 @@ impl Scene {
                     let views = if let Some(callback) = render {
                         let visible = lua.create_table()?;
                         for &(id, area) in &windows {
-                            let win = lua.create_table()?;
-                            win.set("id", id.get())?;
-                            win.set(
-                                "resource",
-                                Resource(app.panels.window(id).unwrap().resource),
-                            )?;
+                            let win = window_snapshot(lua, id, app.panels.window(id).unwrap())?;
                             win.set("focused", app.panel() == id)?;
                             win.set("width", area.width)?;
                             win.set("height", area.height)?;
@@ -1066,10 +1082,12 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
         splits.set(key, true)?;
     }
     ctx.set("splits", splits)?;
-    ctx.set(
-        "last_conversation",
-        app.last_conversation_window().map(|id| id.get()),
-    )?;
+    if let Some(id) = app.last_conversation_window()
+        && let Some(view) = app.panels.window(id)
+    {
+        ctx.set("last_conversation", id.get())?;
+        ctx.set("conversation_window", window_snapshot(lua, id, view)?)?;
+    }
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;

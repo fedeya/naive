@@ -20,7 +20,7 @@ use crate::{
     transcript::Transcripts,
 };
 use naive_client::{
-    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status, ViewState,
+    App, Binding, Command, History, Mode, Outcome, Panel, PanelId, Panels, Setup, Status,
 };
 
 pub fn render(
@@ -435,33 +435,8 @@ fn workspace(
             }
         }
     }
-    let multiple = conversations.len() > 1;
-    let mut position = None;
-    for (id, mut content) in conversations {
+    for (id, content) in conversations {
         if app.current().is_some() {
-            if let Some(view) = app.panels.window(id) {
-                if content.height >= 4
-                    && (multiple || (status.is_none() && (view.cursor.is_some() || view.zoomed)))
-                {
-                    let [heading, rest] = Layout::vertical([Length(1), Fill(1)]).areas(content);
-                    let title = &app.panels.get(id).unwrap().title;
-                    let label = format!("  {title} · {}", window_position(view));
-                    let color = if id == app.panel() {
-                        palette.fg("normal")
-                    } else {
-                        palette.fg("text")
-                    };
-                    frame.render_widget(
-                        Line::from(label).fg(color).bg(palette.bg("panel")),
-                        heading,
-                    );
-                    content = rest;
-                } else if (!multiple || id == app.panel())
-                    && (view.cursor.is_some() || view.zoomed || view.anchor.is_some())
-                {
-                    position = Some(window_position(view));
-                }
-            }
             transcript(frame, app, layout, content, id, hits, transcripts);
         } else {
             welcome(palette, frame, content);
@@ -470,8 +445,7 @@ fn workspace(
     }
     transcripts.finish_frame();
     if let Some(status) = status
-        && let Some(project) =
-            status_line(palette, frame, app, status, visual, has_header, position)
+        && let Some(project) = status_line(palette, frame, app, status, visual, has_header)
     {
         hits.targets.push((project, Command::Pick));
     }
@@ -709,19 +683,6 @@ fn mode_style(
     }
 }
 
-fn window_position(view: &ViewState) -> String {
-    let mut position = match (view.selection, view.cursor) {
-        (Some(start), Some(end)) => format!("turns {}–{}", start.min(end) + 1, start.max(end) + 1),
-        (_, Some(turn)) => format!("turn {}", turn + 1),
-        _ if view.anchor.is_some() => "reading".into(),
-        _ => "live".into(),
-    };
-    if view.zoomed {
-        position.push_str(" · zoom");
-    }
-    position
-}
-
 fn project_path(palette: &Palette, directory: &std::path::Path) -> Line<'static> {
     let short = std::env::home_dir()
         .and_then(|home| directory.strip_prefix(home).ok())
@@ -730,13 +691,7 @@ fn project_path(palette: &Palette, directory: &std::path::Path) -> Line<'static>
     Line::from(path.to_string_lossy().replace(char::is_control, " ")).fg(palette.fg("text"))
 }
 
-fn status_details(
-    palette: &Palette,
-    app: &App,
-    position: Option<String>,
-    color: Color,
-    available: usize,
-) -> Line<'static> {
+fn status_details(palette: &Palette, app: &App, available: usize) -> Line<'static> {
     let pending = app
         .sessions()
         .iter()
@@ -763,9 +718,6 @@ fn status_details(
             right.push_span(span);
         }
     };
-    if let Some(position) = position {
-        detail(&position, color);
-    }
     if let Some(panel) = app.panels.get(app.panel())
         && app.current().is_some()
         && !matches!(
@@ -803,7 +755,6 @@ fn status_line(
     area: Rect,
     visual: Option<&'static str>,
     has_header: bool,
-    position: Option<String>,
 ) -> Option<Rect> {
     let mode = app.float().map_or(app.mode(), |float| float.mode);
     let (mode, color) = mode_style(palette, mode, visual);
@@ -818,7 +769,7 @@ fn status_line(
         2
     };
     let available = usize::from(rest.width.saturating_sub(gap + 6));
-    let right = status_details(palette, app, position, color, available);
+    let right = status_details(palette, app, available);
     let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(rest);
     frame.render_widget(right, details);
     if let Some(notice) = app.notice() {

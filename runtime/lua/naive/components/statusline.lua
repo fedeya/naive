@@ -23,7 +23,13 @@ return function(ctx, scope)
   local local_bar = scope == "agent"
   local native = ui.surface(ctx.surfaces.statusline, { height = 1 })
   local s = ctx.session
-  if not s or (not local_bar and ctx.width < 54) then return native end
+  if not s then return native end
+  local position = not local_bar and windows.position(ctx.conversation_window)
+  if not local_bar and ctx.width < 54 then
+    if not position or naive.str.width(position) + 16 > ctx.width then return native end
+    local line = { ui.span(" " .. position .. " ", "normal"), background = "panel" }
+    return ui.row { native, ui.text({ line }, { width = naive.str.width(position) + 2 }), height = 1 }
+  end
 
   -- Leave room for the mode, path, notices, pending requests and scroll position.
   local running, pending = 0, 0
@@ -59,6 +65,7 @@ return function(ctx, scope)
     return true
   end
 
+  if position then add("activity", { ui.span(position, "normal") }) end
   local label = labels[s.status]
   if scope ~= "workspace" and label and not (naive.tabs.key(s.id) and s.busy) then
     local icon = conversation.icons[s.status]
