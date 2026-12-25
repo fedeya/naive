@@ -6,6 +6,7 @@ use ghostty_vt::{
     Terminal,
     error::Result,
     key, mouse, paste,
+    screen::Screen,
     terminal::{Mode, ScrollViewport},
 };
 
@@ -46,15 +47,12 @@ impl Input {
             .set_macos_option_as_alt(key::OptionAsAlt::True);
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
-                // Crossterm decodes a legacy Ctrl-backslash (0x1c) as Ctrl-4.
                 if let Some(prefix) = self.prefix.take() {
                     if k.code == KeyCode::Char('n') && k.modifiers == Mods::CONTROL {
                         return Ok(Action::Hide);
                     }
                     self.encode_key(&prefix, &mut bytes)?;
-                } else if matches!(k.code, KeyCode::Char('\\' | '4'))
-                    && k.modifiers == Mods::CONTROL
-                {
+                } else if k.code == KeyCode::Char('\\') && k.modifiers == Mods::CONTROL {
                     self.prefix = Some(*k);
                     return Ok(Action::Ignore);
                 }
@@ -150,11 +148,30 @@ impl Input {
         self.keys.encode_to_vec(&event, bytes)
     }
 
+    fn wheel_keys(&mut self, term: &Terminal, wheel: MouseEventKind) -> Result<Action> {
+        if !term.mode(Mode::ALT_SCROLL)? {
+            return Ok(Action::Ignore);
+        }
+        let code = if wheel == MouseEventKind::ScrollUp {
+            KeyCode::Up
+        } else {
+            KeyCode::Down
+        };
+        self.keys.set_options_from_terminal(term);
+        let mut bytes = Vec::new();
+        for _ in 0..crate::input::WHEEL {
+            self.encode_key(&KeyEvent::new(code, Mods::NONE), &mut bytes)?;
+        }
+        Ok(Action::Write(bytes))
+    }
+
     fn mouse_event(&mut self, term: &mut Terminal, m: &MouseEvent) -> Result<Action> {
         use MouseEventKind::*;
         use mouse::{Action as Motion, Button};
         let rows = term.rows()?;
-        if m.row >= rows {
+        // The bar below a full-screen program. A drag that ends there still
+        // belongs to the program.
+        if m.row >= rows && !matches!(m.kind, Drag(_) | Up(_)) {
             if matches!(m.kind, Down(MouseButton::Left)) {
                 self.reset_prefix();
                 return Ok(Action::Hide);
@@ -167,6 +184,11 @@ impl Input {
                 ScrollDown => 3,
                 _ => return Ok(Action::Ignore),
             };
+            // Full-screen programs have no history. Like other terminals, turn
+            // the wheel into arrow keys for those that do not use the mouse.
+            if term.active_screen()? == Screen::Alternate {
+                return self.wheel_keys(term, m.kind);
+            }
             term.scroll_viewport(ScrollViewport::Delta(delta));
             return Ok(Action::Redraw);
         }
@@ -192,7 +214,7 @@ impl Input {
             .set_mods(modifiers(m.modifiers))
             .set_position(mouse::Position {
                 x: m.column.into(),
-                y: m.row.into(),
+                y: m.row.min(rows.saturating_sub(1)).into(),
             });
         let mut bytes = Vec::with_capacity(32);
         // Crossterm reports cell coordinates. Use one unit per cell throughout.
@@ -251,11 +273,10 @@ mod tests {
                 Action::Write(vec![ch as u8 & 31])
             );
         }
-        for ch in ['4', '\\'] {
-            assert_eq!(press(KeyCode::Char(ch), Mods::CONTROL), Action::Ignore);
-            assert_eq!(press(KeyCode::Char('n'), Mods::CONTROL), Action::Hide);
-        }
-        assert_eq!(press(KeyCode::Char('4'), Mods::CONTROL), Action::Ignore);
+        let prefix = KeyCode::Char('\\');
+        assert_eq!(press(prefix, Mods::CONTROL), Action::Ignore);
+        assert_eq!(press(KeyCode::Char('n'), Mods::CONTROL), Action::Hide);
+        assert_eq!(press(prefix, Mods::CONTROL), Action::Ignore);
         assert_eq!(
             press(KeyCode::Char('5'), Mods::CONTROL),
             Action::Write(vec![28, 29])
@@ -299,7 +320,36 @@ mod tests {
                 "{kind:?}"
             );
         }
+        // A drag that ends on the bar still reaches the program.
+        assert_eq!(
+            send(mouse(24, Up(left))),
+            Action::Write(b"\x1b[<0;4;24m".to_vec())
+        );
         assert_eq!(send(mouse(24, Down(left))), Action::Hide);
+    }
+
+    #[test]
+    fn the_wheel_moves_through_full_screen_programs_without_mouse_support() {
+        let mut term = Terminal::new(Default::default()).unwrap();
+        let mut input = Input::new().unwrap();
+        let mut wheel = |modes: &str, kind| {
+            term.vt_write(modes.as_bytes());
+            let event = Event::Mouse(MouseEvent {
+                row: 2,
+                column: 4,
+                kind,
+                modifiers: Mods::NONE,
+            });
+            input.handle(&mut term, &event).unwrap()
+        };
+        use MouseEventKind::{ScrollDown, ScrollLeft, ScrollUp};
+        let keys = |key: &str| Action::Write(key.repeat(3).into_bytes());
+        assert_eq!(wheel("", ScrollUp), Action::Redraw);
+        assert_eq!(wheel("\x1b[?1049h", ScrollUp), keys("\x1b[A"));
+        assert_eq!(wheel("", ScrollDown), keys("\x1b[B"));
+        assert_eq!(wheel("", ScrollLeft), Action::Ignore);
+        assert_eq!(wheel("\x1b[?1h", ScrollDown), keys("\x1bOB"));
+        assert_eq!(wheel("\x1b[?1007l", ScrollDown), Action::Ignore);
     }
 
     #[test]

@@ -10,11 +10,13 @@ use crossterm::{
 };
 use ratatui::{
     Frame, Terminal,
-    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
+    backend::{Backend, ClearType, WindowSize},
     buffer::{Buffer, Cell},
     layout::{Position, Rect, Size},
 };
 use tokio::sync::{oneshot, watch};
+
+use crate::decoration::{self, Decorated, Decorations};
 
 pub type ClientId = u64;
 
@@ -39,6 +41,15 @@ pub enum Input {
     Detach(ClientId),
 }
 
+/// What a frame needs from the outer terminal besides its cells.
+#[derive(Default)]
+pub(crate) struct Extras {
+    pub terminal_keys: bool,
+    pub cursor_shape: Option<SetCursorStyle>,
+    pub decorations: Vec<Decorated>,
+    pub graphics: Vec<crate::graphics::Strip>,
+}
+
 /// A finished frame. Each client compares it with what its terminal shows.
 #[derive(Default)]
 pub struct Picture {
@@ -47,6 +58,7 @@ pub struct Picture {
     cursor: Option<Position>,
     /// None leaves the shape to the user's terminal.
     cursor_shape: Option<SetCursorStyle>,
+    decorations: Decorations,
     /// An embedded program has the keyboard, so escape codes must be unambiguous.
     pub terminal_keys: bool,
 }
@@ -196,8 +208,10 @@ impl Screen {
         if latest {
             return (Some(event), false);
         }
-        // Moving the pointer across another window is not a sign of using it.
-        if matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
+        // Moving the pointer or the focus across another window is not a sign of using it.
+        if matches!(event, Event::FocusGained | Event::FocusLost)
+            || matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
+        {
             return (None, false);
         }
         self.views[index..].rotate_left(1);
@@ -216,21 +230,18 @@ impl Screen {
         changed
     }
 
-    pub fn draw(
-        &mut self,
-        render: impl FnOnce(&mut Frame) -> (bool, Option<SetCursorStyle>, Vec<crate::graphics::Strip>),
-    ) {
-        let mut result = (false, None, Vec::new());
-        let Ok(frame) = self.terminal.draw(|frame| result = render(frame));
-        let (keys, cursor_shape, graphics) = result;
+    pub fn draw(&mut self, render: impl FnOnce(&mut Frame) -> Extras) {
+        let mut extras = Extras::default();
+        let Ok(frame) = self.terminal.draw(|frame| extras = render(frame));
         let buffer = frame.buffer.clone();
         let canvas = self.terminal.backend();
         self.pictures.send_replace(Arc::new(Picture {
+            decorations: decoration::visible(extras.decorations, &buffer),
             buffer,
             cursor: canvas.visible.then_some(canvas.cursor),
-            cursor_shape,
-            terminal_keys: keys,
-            graphics,
+            cursor_shape: extras.cursor_shape,
+            terminal_keys: extras.terminal_keys,
+            graphics: extras.graphics,
         }));
     }
 }
@@ -242,6 +253,7 @@ pub struct Painter {
     shown: Buffer,
     cursor: Option<Position>,
     cursor_shape: Option<SetCursorStyle>,
+    decorations: Decorations,
 }
 
 impl Painter {
@@ -264,17 +276,18 @@ impl Painter {
         if resized {
             self.shown = Buffer::empty(area);
             self.cursor = None;
+            self.decorations.clear();
             queue!(out, Hide, Clear(Erase::All))?;
         }
         let before = out.len();
         self.graphics
             .paint(&picture.graphics, &mut next, resized, &mut out)?;
         let placed = out.len() != before;
-        let mut cells = self.shown.diff_iter(&next).peekable();
-        let moved = cells.peek().is_some();
-        if moved {
-            CrosstermBackend::new(&mut out).draw(cells)?;
-        }
+        let moved = decoration::paint(
+            &mut out,
+            (&self.shown, &self.decorations),
+            (&next, &picture.decorations),
+        )?;
         if moved || placed || cursor != self.cursor {
             match cursor {
                 Some(at) => queue!(out, MoveTo(at.x, at.y), Show)?,
@@ -287,6 +300,7 @@ impl Painter {
             let shape = self.cursor_shape;
             queue!(out, shape.unwrap_or(SetCursorStyle::DefaultUserShape))?;
         }
+        self.decorations.clone_from(&picture.decorations);
         self.shown = next;
         self.cursor = cursor;
         if out.len() == start {
@@ -408,7 +422,10 @@ mod tests {
                 if visible {
                     frame.set_cursor_position((0, 0));
                 }
-                (visible, shape, Vec::new())
+                Extras {
+                    cursor_shape: shape,
+                    ..Extras::default()
+                }
             });
             let picture = pictures.borrow().clone();
             String::from_utf8(painter.paint(&picture, size).unwrap()).unwrap()
@@ -423,6 +440,50 @@ mod tests {
     }
 
     #[test]
+    fn links_and_underline_styles_reach_the_outer_terminal() {
+        use crate::decoration::Decoration;
+        use ratatui::style::Stylize;
+        let mut screen = Screen::new();
+        let pictures = screen.pictures();
+        let size = Size::new(12, 1);
+        screen.attach(1, view(12, 1));
+        let mut painter = Painter::default();
+        let mut paint = |text: &'static str, underline, link: Option<&str>| {
+            let decorations = (0..2).map(|x| Decorated {
+                at: Position::new(x, 0),
+                symbol: "ab"[usize::from(x)..][..1].into(),
+                decoration: Decoration {
+                    underline,
+                    link: link.map(Into::into),
+                },
+            });
+            let decorations = decorations.collect();
+            screen.draw(|frame| {
+                frame.render_widget(text.underlined(), frame.area());
+                Extras {
+                    decorations,
+                    ..Extras::default()
+                }
+            });
+            let picture = pictures.borrow().clone();
+            String::from_utf8(painter.paint(&picture, size).unwrap()).unwrap()
+        };
+        let bytes = paint("abc", 3, Some("https://a.b"));
+        let (link, rest) = bytes.split_once("\x1b]8;;https://a.b\x1b\\").unwrap();
+        assert!(!link.contains('a'));
+        let (linked, rest) = rest.split_once("\x1b]8;;\x1b\\").unwrap();
+        assert!(linked.contains("\x1b[4:3m") && linked.contains("ab"));
+        assert!(rest.contains('c') && !rest.contains("4:3"));
+        assert_eq!(paint("abc", 3, Some("https://a.b")), "");
+        // Only the decoration changes.
+        let bytes = paint("abc", 0, None);
+        assert!(bytes.contains("ab") && !bytes.contains("]8;;"));
+        // A dialog covered the first cell.
+        let bytes = paint("xbc", 3, None);
+        assert_eq!(bytes.matches("4:3").count(), 1);
+    }
+
+    #[test]
     fn each_terminal_catches_up_from_whatever_it_shows() {
         let mut screen = Screen::new();
         let pictures = screen.pictures();
@@ -433,7 +494,7 @@ mod tests {
                 if let Some(cursor) = cursor {
                     frame.set_cursor_position(cursor);
                 }
-                (false, None, Vec::new())
+                Extras::default()
             });
             pictures.borrow().clone()
         };

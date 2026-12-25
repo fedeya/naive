@@ -4,6 +4,12 @@ Naive runs interactive programs in splits or full screen inside the TUI. Each ha
 
 The cursor follows the shape and blinking that the focused program requests, for example from a zsh vi-mode plugin or Neovim. Until a program chooses one, and in Naive's own inputs, your outer terminal's default applies.
 
+## Read earlier output
+
+Scroll with the wheel, or press `Ctrl-\` followed by `Ctrl-n` and use the keys that scroll a conversation. By default `k` and `j` move by lines, `Ctrl-u` and `Ctrl-d` by half a pane, `Ctrl-b` and `Ctrl-f` by a page, `gg` goes to the oldest line and `G` returns to the latest output. Your own mappings for those actions apply here too. Press `i` and type to continue at the prompt. Selecting text with the keyboard is not supported yet.
+
+In full-screen programs without mouse support, such as `less` and `man`, the wheel sends arrow keys.
+
 ## Work in tabs
 
 By default, sessions start in the agent tab. Try this while editing a draft. Press `Ctrl-a c`, start a dev server, and press `Ctrl-a c` again to run tests. Press `Ctrl-a 1` to return to your draft. The server keeps running. Switch sessions with `Ctrl-a Space` and come back to the same tabs. Without a session, the first tab is Home and new shells start in the launch directory.
@@ -143,7 +149,12 @@ Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [d
 - **Process.** The [terminal host](../crates/naive-tui/src/terminal/mod.rs) uses `portable-pty` to launch the command and exchange bytes through bounded queues. Each process has one libghostty-vt instance on the UI thread. After feeding output to Ghostty, Naive routes its PTY replies back to that child, including while the terminal is hidden.
 - **Display.** The [renderer](../crates/naive-tui/src/terminal/render.rs) reads a Ghostty snapshot into Ratatui cells, reserving a control row only in full-screen overlays. A temporary warning can occupy the last row of a split. The PTY and emulator resize together when the view is drawn. A hidden editor receives the new size when it becomes visible again.
 - **Input.** While a terminal has the keyboard, Naive asks the outer terminal to disambiguate escape codes through the Kitty keyboard protocol. The [input adapter](../crates/naive-tui/src/terminal/input.rs) uses Ghostty to encode key events, mouse events and pasted text according to the child's modes. The outer terminal determines which key combinations can be distinguished. Mouse coordinates have cell precision.
-- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. Only the attached client writes to stdout.
+- **Colors.** A pane uses the text and background of Naive's theme, and queries for them (OSC 10, OSC 11 and the light or dark color scheme) get the same answer. Without a theme background, programs get no answer. Colors that a program redefines apply to its own pane.
+- **Focus.** Programs that request focus events learn when they gain or lose the keyboard, including when you switch to another window of your desktop. That needs an outer terminal with focus reporting.
+- **Synchronized output.** While a program draws a frame between the marks of mode 2026, the pane keeps showing the previous one, for up to a second.
+- **Alerts.** Bells and notifications (OSC 9 and OSC 777) become the [Lua events](ui.md#event-listeners) `terminal.bell` and `terminal.notification`. The bundled listeners play a sound or show a message unless you are typing in that program.
+- **Decorations.** Curly, double, dotted and dashed underlines, underline colors and hyperlinks (OSC 8) reach the outer terminal. How to open a link while Naive captures the mouse depends on that terminal.
+- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
 
 The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
 

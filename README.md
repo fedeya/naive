@@ -109,6 +109,8 @@ require("naive.sounds").completed = "marimba"
 
 Use `:sounds` to toggle both alerts for the running workspace. To start muted, set `naive.g.sounds = false` in `~/.config/naive/init.lua`.
 
+A terminal bell plays two dry knocks unless you are typing in that program. Change or mute it with `sounds.bell`.
+
 Sounds play on the machine running the workspace, including when you connect over SSH. macOS uses `afplay` and Linux uses `canberra-gtk-play`. Naive [generates](runtime/lua/naive/synth.lua) the tones and saves them as WAV files in its data directory. If it cannot write there, it falls back to a system sound.
 
 Set either sound in `init.lua` to a tone name, to a program and its arguments, or to `false` to mute it. This macOS example plays Ping for requests and silences completions.

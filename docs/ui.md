@@ -356,7 +356,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | Group | What clearing it removes |
 |---|---|
 | `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption, option recall and resume labels. |
-| `sounds` | Input and completion sounds. Use `:sounds` to mute them temporarily instead. |
+| `sounds` | Input and completion sounds, and the bell of terminals in the background. Use `:sounds` to mute them temporarily instead. |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
@@ -368,12 +368,24 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.create` | `session` | A local action creates a session. Restoring saved sessions and syncing other clients do not count. |
 | `session.enter` | `session` | Focus changes to a different session. For new sessions this follows creation. |
 | `terminal.open_requested` | `session_id` | A Lua action requests a terminal or resumes one, including in a split. The ID is zero on Home. This precedes process startup. |
+| `terminal.bell` | `terminal` | A program rings the bell, at most four times per second. `terminal` has the fields of `naive.terminals.list()` plus `visible` and `focused`. |
+| `terminal.notification` | `terminal`, `title`, `body` | A program requests a desktop notification with OSC 9 or OSC 777. Treat both strings as untrusted text. The title can be empty. |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
 | `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |
+
+For example, forward notifications from background programs to macOS.
+
+```lua
+naive.on("terminal.notification", function(event)
+  if event.terminal.focused then return end
+  local script = "on run argv\ndisplay notification (item 1 of argv)\nend run"
+  naive.system({ "osascript", "-e", script, event.body }, { cwd = "/", timeout = 3000 }, function() end)
+end)
+```
 
 The session helpers `naive.sessions.on_request(function(id, request_id) ... end)` and `naive.sessions.on_finish(function(id, outcome) ... end)` keep their positional arguments.
 
