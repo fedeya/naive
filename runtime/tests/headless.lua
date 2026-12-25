@@ -30,6 +30,24 @@ for x, y, symbol, fg, bg in cells do
 end
 assert(count == 64 * 16 and styled)
 
+-- Live changes repaint existing rows and stay local to this client.
+do
+  local function has_background(app, color)
+    for _, _, _, _, bg in app:cells() do
+      if bg == color then return true end
+    end
+    return false
+  end
+  a:feed("<Esc>:colorscheme paper<CR>")
+  assert(has_background(a, "#ffffff") and not has_background(b, "#ffffff"))
+  a:lua([[naive.colorscheme("naive", { overrides = { ["sidebar.current"] = { bg = "#123456" } } })]])
+  assert(has_background(a, "#123456"))
+  a:feed(":colorscheme<CR>paper<C-c>")
+  assert(has_background(a, "#123456"))
+  a:feed(":colorscheme naive<CR>")
+  assert(not has_background(a, "#123456"))
+end
+
 -- Actions run inside the chosen UI state and go through normal dispatch.
 assert(a:lua("probe = 12; print('hi'); return naive.projects.current()") == 'hi\n"/work/project"')
 assert(a:lua("=probe") == "12" and b:lua("=probe") == "nil")
@@ -39,25 +57,13 @@ assert(#a:inspect().windows == before + 1)
 a:lua("naive.projects.open('/work/other')")
 assert(a:lua("=naive.projects.current()") == '"/work/other"')
 
--- Neither opening nor dismissing the sidebar menu activates the row under it.
+-- Only the heading button opens the new-session picker.
 local sidebar = naive.headless.new()
 sidebar:open("/work/first")
-sidebar:submit("First task")
-sidebar:open("/work/second")
-sidebar:submit("Second task")
-local function right_click(x, y)
-  sidebar:input({ Mouse = { kind = { Down = "Right" }, column = x, row = y, modifiers = "" } })
-end
 local original = sidebar:inspect()
-right_click(5, 3)
-assert(sidebar:screen():find("New session") and sidebar:inspect().dialog == "")
-sidebar:feed("<Esc>")
-local restored = sidebar:inspect()
-assert(restored.dialog == original.dialog and restored.focused == original.focused and restored.session == 2)
-right_click(5, 3)
-sidebar:click(7, 4)
-assert(sidebar:screen():find("Choose project"))
-sidebar:feed("<Esc><Esc>")
+sidebar:input({ Mouse = { kind = { Down = "Right" }, column = 5, row = 1, modifiers = "" } })
+local after = sidebar:inspect()
+assert(after.dialog == original.dialog and after.focused == original.focused)
 sidebar:click(28, 0)
 assert(sidebar:screen():find("Choose project"))
 
@@ -324,7 +330,6 @@ images:notify("image", {
   session = 1, name = "sample.png",
   base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg==",
 })
-images:notify("reply", { session = 1, text = "Done" })
 local left, top, red, blue
 for x, y, symbol, fg, bg in images:cells() do
   if symbol == "▀" then
@@ -334,10 +339,15 @@ for x, y, symbol, fg, bg in images:cells() do
   end
 end
 assert(red and blue and images:screen():find("1×2"))
+local function thumbnail_visible()
+  local screen = images:screen()
+  return screen:find(string.rep("▀", 10)) and not screen:find(string.rep("▀", 11))
+end
+assert(thumbnail_visible())
+images:notify("reply", { session = 1, text = "Done" })
+assert(images:screen():find("sample.png") and not images:screen():find("▀"), images:screen())
 images:click(left, top - 1)
-assert(images:screen():find(string.rep("▀", 40)))
-images:click(left, top - 1)
-assert(not images:screen():find(string.rep("▀", 11)))
+assert(thumbnail_visible(), images:screen())
 images:resize(36, 20)
 assert(images:screen():find("▀"))
 
@@ -355,6 +365,9 @@ images:feed(":images<CR>")
 assert(images:screen():find("Esc close"), images:screen())
 images:feed("q")
 assert(images:screen() == before)
+
+images:click(left, top - 1)
+assert(not images:screen():find("▀"))
 
 -- The prompt and approval belong to the chat, including while the shell has focus.
 local function pane(app, title)

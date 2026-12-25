@@ -61,7 +61,7 @@ struct Timer {
 pub struct Runtime {
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) started: Instant,
-    pub(crate) theme: std::rc::Rc<naive_ui::Theme>,
+    pub(crate) theme: std::rc::Rc<std::cell::RefCell<std::rc::Rc<naive_ui::Theme>>>,
     pub(crate) lua: Lua,
     pub(crate) scene: Scene,
     /// Private host state shared with the Lua runtime.
@@ -813,12 +813,6 @@ impl Runtime {
                     return Ok(Effect::None);
                 };
                 self.call(app, callback, value.as_ref())
-            }
-            UiEvent::RightClick(panel, x, y) => {
-                let Some(callback) = self.scene.right_click(panel) else {
-                    return Ok(Effect::None);
-                };
-                self.call(app, callback, (x, y))
             }
             UiEvent::Activate(panel, key) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {

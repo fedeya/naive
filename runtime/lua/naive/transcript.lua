@@ -61,7 +61,7 @@ local function tool(item, view)
   local available = room - (suffix == "" and 0 or width(suffix) + 2)
   title = naive.str.truncate(title, math.max(0, available), label:match("^Read ") and not command and "start" or nil)
   local line = { ui.span(view.expanded and "▾ " or "▸ ", color) }
-  if label ~= "" then line[#line + 1] = ui.span(label, "info", true) end
+  if label ~= "" then line[#line + 1] = ui.span(label, "tool.name", true) end
   if command and title ~= "" then
     for _, span in ipairs(ui.code(title, "sh", width(title))[1]) do line[#line + 1] = span end
   else
@@ -80,7 +80,7 @@ register("edit", tool)
 register("thinking", function(item, view)
   local title = item.status == "interrupted" and "Thinking interrupted" or item.title
   local icon = item.foldable and (view.expanded and "▾ " or "▸ ") or "· "
-  return { summary = { ui.span(icon .. title, "muted") } }
+  return { summary = { ui.span(icon .. title, "thinking") } }
 end)
 
 -- How to display the text of each kind. The others show it unchanged.
@@ -97,9 +97,10 @@ local function code(path)
 end
 
 local function image(thumbnail, view)
+  if not (view.expanded or view.live_preview) then return nil end
   return {
     format = "image", thumbnail = thumbnail, value = images.action(thumbnail),
-    columns = view.expanded and 128 or 48, rows = view.expanded and 40 or 10,
+    columns = 48, rows = 10,
   }
 end
 

@@ -19,9 +19,6 @@ pub fn draw(
     palette: &Palette,
 ) {
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
-    if list.right_click {
-        hits.right_clicks.push((area, panel));
-    }
     let mut lines = area.rows();
     if (list.heading.is_some() || list.button.is_some())
         && let Some(mut line) = lines.next()
@@ -62,7 +59,9 @@ pub fn draw(
             area.width,
             list.row_height,
         );
-        let bg = if focused && nav.selected == row.key {
+        let bg = if let Some(name) = &row.background {
+            palette.bg(name)
+        } else if focused && nav.selected == row.key {
             palette.fg("line")
         } else if row.active {
             palette.bg("selected")

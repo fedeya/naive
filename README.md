@@ -133,7 +133,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `/spawn <agent> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
 | `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
-| `<leader>n` | Choose a project or **No project** and start a new session in insert mode. Click **+** in the Sessions heading or right-click the sidebar and choose **New session**. |
+| `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
@@ -262,7 +262,7 @@ require("naive.defaults").setup { sidebar = false }
 
 The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same [draft input API](docs/ui.md#draft-inputs) as plugins. Try `cargo run --locked -- --config examples/composer.lua`. Open a session, press `i`, type a draft and press `Ctrl-r` to add a review prefix. Only `Enter` sends it to your configured backend.
 
-Change [colors and message layout](docs/ui.md#colors-and-message-layout) from `init.lua`. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
+Run `:colorscheme` to preview 13 [color schemes](docs/ui.md#colors-and-message-layout). Put `naive.colorscheme("paper")` in `init.lua` to start with a light theme. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
 
 Type `:set verbosity=compact` to group consecutive successful tool calls, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](docs/transcript.md#choosing-which-blocks-to-show) in Lua.
 

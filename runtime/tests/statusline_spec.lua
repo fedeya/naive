@@ -31,16 +31,16 @@ t.it("moves model controls between the status line and composer without hiding p
     t.eq(naive.str.width(text), node.width)
     return text
   end
-  t.eq("  #123 open  ", section(2, "status-git", "status_git"))
+  t.eq("  #123 open  ", section(2, "status-git", "statusline.git"))
   t.eq("  ● Working · ↗ 1 running  ", section(3, "status-activity", "panel"))
-  t.eq("  Codex  Large  High  ", section(4, "status-agent", "status_agent"))
+  t.eq("  Codex  Large  High  ", section(4, "status-agent", "statusline.agent"))
   t.eq("model", selected)
   local footer = composer(ctx, bar).footer(60)
   t.eq(1, #footer.right)
   t.eq("Workspace", footer.right[1].text)
   naive.g.statusline_icons = false
   bar = statusline(ctx)
-  t.eq("  #123 open  ", section(2, "status-git", "status_git"))
+  t.eq("  #123 open  ", section(2, "status-git", "statusline.git"))
   t.eq("  ● Working · ↗ 1 running  ", section(3, "status-activity", "panel"))
   ctx.width = 45
   bar = statusline(ctx)

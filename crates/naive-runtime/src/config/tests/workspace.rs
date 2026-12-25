@@ -1,6 +1,6 @@
 use super::*;
 use naive_client::{Action, AgentEvent, Change, ItemId};
-use naive_ui::{Bounds, Workspace};
+use naive_ui::{Bounds, ToolMode, Workspace};
 
 #[test]
 fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
@@ -979,11 +979,21 @@ fn transcript_renderers_receive_only_metadata_and_fail_locally() {
             data: Default::default(),
         },
     };
-    let summary = runtime.transcript_summary(&item, false, 70).unwrap();
+    let summary = runtime
+        .transcript_summary(&item, ToolMode::Folded, 70)
+        .unwrap();
     assert_eq!(summary[0].text, "Building");
     assert_eq!(summary[0].style, "info");
-    assert!(runtime.transcript_summary(&item, true, 70).is_none());
-    assert!(runtime.transcript_summary(&item, false, 70).is_some());
+    assert!(
+        runtime
+            .transcript_summary(&item, ToolMode::Expanded, 70)
+            .is_none()
+    );
+    assert!(
+        runtime
+            .transcript_summary(&item, ToolMode::Folded, 70)
+            .is_some()
+    );
 }
 
 #[test]
@@ -1051,17 +1061,23 @@ fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
         },
     };
     assert_eq!(
-        runtime.transcript_body(&item, false, 40),
+        runtime.transcript_body(&item, ToolMode::Folded, 40),
         ToolBody::Text(TextFormat::Markdown)
     );
     assert_eq!(
-        runtime.transcript_body(&item, true, 40),
+        runtime.transcript_body(&item, ToolMode::Expanded, 40),
         ToolBody::Code("json".into())
     );
     item.info.kind = "command".into();
-    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Shell);
+    assert_eq!(
+        runtime.transcript_body(&item, ToolMode::Expanded, 40),
+        ToolBody::Shell
+    );
     item.info.data = r#"{"actions":[{"type":"search"}]}"#.parse().unwrap();
-    assert_eq!(runtime.transcript_body(&item, true, 40), ToolBody::Search);
+    assert_eq!(
+        runtime.transcript_body(&item, ToolMode::Expanded, 40),
+        ToolBody::Search
+    );
 }
 
 #[test]

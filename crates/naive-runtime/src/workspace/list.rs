@@ -10,7 +10,6 @@ pub(super) struct ListSpec {
     heading: Option<String>,
     button: Option<String>,
     pub(super) on_button: Option<Function>,
-    pub(super) on_right_click: Option<Function>,
     render: Function,
     pub(super) activate: Function,
     row_height: u16,
@@ -61,7 +60,6 @@ impl ListSpec {
             key,
             button,
             on_button,
-            on_right_click: spec.get("on_right_click")?,
             items,
             keys,
             row_height,
@@ -98,7 +96,6 @@ impl ListSpec {
         let mut list = List {
             heading: self.heading.clone(),
             button: self.button.clone(),
-            right_click: self.on_right_click.is_some(),
             row_height: self.row_height,
             rows: vec![],
             navigation: None,
@@ -112,10 +109,14 @@ impl ListSpec {
                 state.set("selected", focused && key == &nav.selected)?;
                 state.set("active", active)?;
                 state.set("width", bounds.width)?;
-                let value = self.render.call((self.items[key].clone(), state))?;
+                let value: Value = self.render.call((self.items[key].clone(), state))?;
                 list.rows.push(Row {
                     key: key.clone(),
                     active,
+                    background: match &value {
+                        Value::Table(rows) => rows.get("background")?,
+                        _ => None,
+                    },
                     lines: lines(value, self.row_height)?,
                 });
             }

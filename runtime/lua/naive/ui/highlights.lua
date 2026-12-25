@@ -1,0 +1,36 @@
+local blend = require("naive.ui.color").blend
+
+return function(c, light)
+  local groups = {}
+  for name, hex in pairs(c) do groups[name] = { fg = hex } end
+  for _, name in ipairs({ "base", "panel", "surface", "selection" }) do
+    groups[name] = { bg = c[name] }
+  end
+  groups.border = { fg = c.border or blend(c.text, c.panel, 0.2) }
+  groups["sidebar.selected"] = { bg = groups.border.fg }
+  groups["sidebar.current"] = { link = "selected" }
+  groups.dim = { fg = "muted", bg = light and "#ffffff" or "#000000" }
+  groups.prompt = { bg = "surface" }
+  groups.composer = { bg = blend(c.accent, c.surface, 0.06) }
+  groups.code = { bg = blend(c.surface, c.base, 0.7) }
+  groups["diff.added"] = { fg = "success", bg = blend(c.success, c.base, 0.12) }
+  groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, 0.12) }
+  groups["syntax.section"] = { fg = "special", bold = true }
+  groups["syntax.comment"] = { fg = "muted", italic = true }
+  groups["statusline.agent"] = { fg = "base", bg = "accent" }
+  groups["statusline.git"] = { fg = "accent", bg = "surface" }
+  for name, target in pairs({
+    line = "border", removed = "error", selected = "selection", float = "panel",
+    normal = "info", insert = "accent", visual = "special", terminal = "warning",
+    ["sidebar.active"] = "accent", ["sidebar.detail"] = "muted",
+    ["tabs.active"] = "accent", ["tabs.inactive"] = "muted",
+    ["picker.match"] = "accent", ["picker.selected"] = "selected", ["picker.title"] = "info",
+    ["tool.name"] = "info", thinking = "muted",
+    ["markdown.heading"] = "accent", ["markdown.link"] = "info", ["markdown.code"] = "special",
+    ["syntax.keyword"] = "special", ["syntax.function"] = "info", ["syntax.property"] = "info",
+    ["syntax.string"] = "success", ["syntax.inserted"] = "success",
+    ["syntax.number"] = "warning", ["syntax.constant"] = "warning", ["syntax.escape"] = "warning",
+    ["syntax.type"] = "error", ["syntax.deleted"] = "error", ["syntax.error"] = "error",
+  }) do groups[name] = { link = target } end
+  return groups
+end

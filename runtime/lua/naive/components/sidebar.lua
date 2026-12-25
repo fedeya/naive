@@ -11,11 +11,13 @@ local expanded = false
 
 ---@param session Naive.Session
 ---@param state Naive.RowState
----@return Naive.Line[]
+---@return Naive.ListRows
 local function render(session, state)
+  local background = state.selected and "sidebar.selected" or state.active and "sidebar.current" or nil
   if session.id == SETTLED then
     ---@cast session unknown
     return {
+      background = background,
       "",
       { ui.span(("  %s Settled  %d"):format(expanded and "▾" or "▸", session.count),
         state.selected and "accent" or "muted") },
@@ -27,30 +29,15 @@ local function render(session, state)
   local indent = session.parent and padding .. "↳ " or ""
   local prs = github.label(session)
   return {
+    background = background,
     {
       ui.span(state.selected and "▸ " or session.active and "› " or "  ", "accent"),
       ui.span(indent, "muted"),
       settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
       ui.span(conversation.title(session),
-        session.active and "accent" or settled and "muted" or "text"),
+        session.active and "sidebar.active" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session), "muted") },
-  }
-end
-
----@param x integer
----@param y integer
-local function menu(x, y)
-  local label = " New session "
-  ui.float {
-    mode = "normal",
-    keys = { n = { ["<CR>"] = pickers.new_session } },
-    render = function()
-      return {
-        x = x, y = y, width = naive.str.width(label) + 2, height = 3,
-        view = ui.frame { ui.text(label, { on_click = pickers.new_session }) },
-      }
-    end,
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session), "sidebar.detail") },
   }
 end
 
@@ -72,7 +59,6 @@ return function(ctx)
     heading = "  Sessions  " .. open,
     button = " + ",
     on_button = pickers.new_session,
-    on_right_click = menu,
     items = items,
     active = ctx.active,
     follow_active = true,

@@ -150,6 +150,7 @@ fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, amount: f3
         return;
     }
     let bg = palette.bg("base");
+    let target = palette.bg("dim");
     for pos in area.positions() {
         let cell = &mut buffer[pos];
         if matches!(cell.fg, Color::Rgb(..)) {
@@ -158,7 +159,7 @@ fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, amount: f3
             // Embedded programs may use the terminal palette instead of RGB.
             cell.modifier.insert(ratatui::style::Modifier::DIM);
         }
-        cell.bg = blend(cell.bg, Color::Rgb(0, 0, 0), amount * 0.75);
+        cell.bg = blend(cell.bg, target, amount * 0.75);
     }
 }
 
@@ -173,15 +174,16 @@ fn dim_inactive(
     if amount == 0.0 || !panels.iter().any(|(id, _)| *id == focus) {
         return;
     }
-    let black = Color::Rgb(0, 0, 0);
+    let target = palette.bg("dim");
     let original_bg = palette.bg("base");
     let original_panel = palette.bg("panel");
     let original_text = palette.fg("text");
     let line = palette.fg("line");
     let alert = palette.fg("warning");
-    let bg = blend(original_bg, black, amount * 0.75);
-    let panel = blend(original_panel, black, amount * 0.75);
-    let text = blend(original_text, line, amount);
+    let bg = blend(original_bg, target, amount * 0.75);
+    let panel = blend(original_panel, target, amount * 0.75);
+    let muted = palette.fg("dim");
+    let text = blend(original_text, muted, amount);
     let conversation = [registry.prompt(), registry.transcript()];
     for &(id, area) in panels {
         if id == focus || (conversation.contains(&focus) && conversation.contains(&id)) {
@@ -198,7 +200,7 @@ fn dim_inactive(
             cell.fg = match cell.fg {
                 c if c == alert || c == line => c,
                 c if c == original_text => text,
-                other => blend(other, line, amount),
+                other => blend(other, muted, amount),
             };
         }
     }

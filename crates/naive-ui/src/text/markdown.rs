@@ -7,8 +7,8 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 use super::{Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, wrap};
 
 const MARKER: TextStyle = TextStyle::tone("accent");
-const CODE: TextStyle = TextStyle::tone("special");
-const LINK: TextStyle = TextStyle::tone("info");
+const CODE: TextStyle = TextStyle::tone("markdown.code");
+const LINK: TextStyle = TextStyle::tone("markdown.link");
 
 enum Container {
     Quote,
@@ -303,7 +303,7 @@ impl<'a> Renderer<'a> {
         } else if self.muted > 0 {
             MUTED.tone
         } else if matches!(self.heading, Some(HeadingLevel::H1 | HeadingLevel::H2)) {
-            "accent"
+            "markdown.heading"
         } else {
             ""
         };
@@ -387,8 +387,8 @@ impl<'a> Renderer<'a> {
             if is_diff && (range.start == 0 || glyphs[range.start - 1].text == "\n") {
                 let sign = glyphs.get(range.start).map(|g| g.text);
                 diff = match sign {
-                    Some("+") => Some("added"),
-                    Some("-") => Some("removed"),
+                    Some("+") => Some("diff.added"),
+                    Some("-") => Some("diff.removed"),
                     _ => None,
                 };
             }
@@ -647,8 +647,8 @@ mod tests {
         let spans: Vec<_> = rows[0].spans().collect();
         let find = |text: &str| spans.iter().find(|(t, _)| *t == text).unwrap().1;
         assert!(find("bold").bold && find("it").italic);
-        assert_eq!(find("code").tone, "special");
-        assert_eq!(find("docs").tone, "info");
+        assert_eq!(find("code").tone, "markdown.code");
+        assert_eq!(find("docs").tone, "markdown.link");
         assert_eq!(find(" (https://a.dev/x)").tone, "muted");
         assert!(rows[0].text.ends_with(" main.rs https://b.dev"));
     }
@@ -665,7 +665,7 @@ mod tests {
         }
         let rows = render("```diff\n-old\n+new\n same\n```", 30);
         let backgrounds: Vec<_> = rows.iter().map(|r| r.background.unwrap()).collect();
-        assert_eq!(backgrounds, ["removed", "added", "code"]);
+        assert_eq!(backgrounds, ["diff.removed", "diff.added", "code"]);
         assert_eq!(texts(&render("```\n```", 30)), [" "]);
     }
 
