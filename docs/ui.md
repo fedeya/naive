@@ -22,6 +22,38 @@ The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Contex
 
 Run `lua-language-server --check=. --checklevel=Hint` from the repository root to check the Lua files. Rust still validates plugin input at runtime.
 
+## Plugin directories
+
+A plugin is a directory. Add it in `init.lua` and require its module.
+
+```lua
+naive.runtimepath.add("~/pro/my-plugin")
+require("my-plugin").setup()
+```
+
+```text
+~/pro/my-plugin/
+  lua/my-plugin/init.lua    require("my-plugin")
+  lua/my-plugin/view.lua    require("my-plugin.view")
+```
+
+`add` takes the absolute path of an existing directory, or one starting with `~/`. It never runs anything in it. Only `require` does, so `init.lua` decides what loads and when. [Backends](backends.md#module-contract) search the directories added while `init.lua` runs, so a plugin can also bring its own agent.
+
+Naive uses the first match for a module.
+
+1. The directory of `init.lua`, which is always in the list.
+2. Directories in the order you added them. Adding one again does not move it.
+3. The modules bundled with Naive.
+4. Lua's own `package.path`.
+
+`naive.runtimepath.list()` returns the first two groups. `naive.runtimepath.find("themes/*.json")` returns every existing path that matches in them, in the same order. A plugin can use it to read files that other plugins provide. `*` matches any text within one name and skips hidden files. The calls read the disk on the workspace thread, so keep the result instead of searching on each render.
+
+### Replace a bundled module
+
+A file with the name of a bundled module takes its place. For example, `~/.config/naive/lua/naive/components/statusline.lua` replaces the [bundled statusline](../runtime/lua/naive/components/statusline.lua). Prefer the options and callbacks of a module when they are enough, because your copy does not receive later fixes. Run `naive doctor` to list the modules that you replaced.
+
+Naive loads many of its modules before `init.lua`. A directory added there can no longer replace those, and `naive doctor` says so. Put the replacement beside `init.lua` instead. If a replacement prevents Naive from starting, run `naive --clean`.
+
 ## Key preview
 
 Pause after a partial normal-mode mapping or the global prefix (`Ctrl-a` by default) to see the [bundled Lua preview](../runtime/lua/naive/components/which_key.lua). It shows one entry per next key and marks groups with `+`. For example, `Space` shows `w  + Windows` and typing `w` reveals the window commands. The preview floats above the status line and leaves focus, reading positions and terminal sizes intact. Press `Esc` to cancel. A click inside dismisses the preview and leaves the covered control untouched.
@@ -282,7 +314,8 @@ end)
 - `naive.sessions.promote(id)` detaches a child from its parent.
 - `naive.sessions.create({ parent = id, prompt = text, background = true }, function(child, reason) ... end)` tells the callback which child it created, or why it was refused. Call it once per action.
 - `naive.sessions.create({ parent = id, backend = name, native_id = thread })` attaches an unowned provider conversation to a new child without submitting anything. Creation fails without changing focus if the thread already belongs to a session, including its earlier history. Omit `prompt` and `consume`. Set `background = true` to attach the thread while keeping the current session focused. For inherited sessions you can supply an initial `title` and a string map of `links`.
-- `naive.sessions.create({ cwd = path, backend = name, native_id = thread }, function(session, reason) ... end)` does the same for an independent session in its own directory. It accepts `title`, `links`, `background` and an absolute `project`. The path resolves asynchronously and further input does not cancel it. The callback receives the session, or nil and why it was refused. Make one call per action. To attach several, start the next one from the callback, as the [import picker](projects.md#import-sessions) does.
+- `naive.sessions.create({ cwd = path, prompt = text, background = true }, function(session, reason) ... end)` starts an agent in any directory while the user keeps working. See [Start agents from a plugin](#start-agents-from-a-plugin).
+- `naive.sessions.create({ cwd = path, backend = name, native_id = thread }, function(session, reason) ... end)` attaches a conversation to an independent session in its own directory. It accepts `title`, `links`, `background` and an absolute `project`. To attach several, start the next one from the callback, as the [import picker](projects.md#import-sessions) does.
 - `naive.sessions.focus(id)` switches to a session using its cached history when available. To reconnect to an external task or a subagent, use `naive.sessions.focus(id, { follow = true })`. This asks the provider for a fresh snapshot and can join a running turn without resending the prompt. Sessions with active or queued work, multiple conversation segments, a different selected backend, or another writer keep ordinary focus behavior. Use `conversation_provider` and `native_id` from `naive.sessions.list()` to find the owner before deciding whether to create or focus. A session also owns its `previous_conversations`, a list of `{ provider, native_id }` from before it switched agents.
 - `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The optional `native_id` belongs to `conversation_provider`. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. `prompt_item` holds the delivery status and origin of the prompt. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
@@ -663,7 +696,7 @@ end, { desc = "Suggest a commit subject" })
 - The bundled providers run `claude --print` with Haiku and `codex exec` with `gpt-6-luna`, without a project, built-in tools or a saved conversation. Change the models in `naive.agent.defaults.models`. Each question uses your account and can consume quota.
 - OpenCode has no provider yet. `ask` fails instead of sending the input to a different agent. If OpenCode is your default, set `naive.agent.defaults.agent = "claude"`.
 
-For work that needs tools or files, create a session with `naive.sessions.create` instead.
+For work that needs tools or files, [start a session](#start-agents-from-a-plugin) with `naive.sessions.create` instead.
 
 A provider is a function that receives `{ text, schema, model, timeout }`, with the schema as JSON text. It can wait like any action and returns the answer, or nil and a reason. Replace a bundled one or add your own.
 
@@ -678,6 +711,38 @@ naive.agent.defaults.agent = "llm"
 ```
 
 The [review panel](projects.md#read-a-diff-in-order) uses `ask` to put the files of a diff in reading order, and [session titles](persistence.md#session-titles) come from it too.
+
+## Start agents from a plugin
+
+A task board, an issue tracker and a scheduler all need agents to start without the user opening a session first. This action starts one for each task.
+
+```lua
+local tasks = {
+  { path = "/work/api", text = "Fix the login test" },
+  { path = "/work/web", text = "Update the logo" },
+}
+
+local function launch(index)
+  local task = tasks[index]
+  if not task then return end
+  naive.sessions.create({
+    cwd = task.path, prompt = task.text, backend = "claude",
+    background = true, prepare = true, links = { ["board:task"] = tostring(index) },
+  }, function(session, reason)
+    if not session then naive.notify(reason) end
+    launch(index + 1)
+  end)
+end
+
+naive.keymap.set("n", "<leader>b", function() launch(1) end, { desc = "Start the tasks on the board" })
+```
+
+- The callback receives the session once its directory exists, or nil and why it was refused. Without a callback, Naive shows the reason. Make one call per action and start the next one from the callback.
+- `prepare = true` lets [naive.checkouts](projects.md#where-new-sessions-run) choose the directory, such as a new worktree. The callback runs before that. The prompt waits, and if preparing fails it returns to the session's draft.
+- Set `title` and `links` to recognize the session later in `naive.sessions.list()`. Listen with `naive.sessions.on_finish` to learn when its agent stops.
+- A choice in `options` must be one that the backend has already listed. Call `naive.sessions.connect(name)` first if no session has used that backend yet.
+- Typing cancels a new session while its directory resolves, but not if you set `prompt`, `background` or a callback.
+- [Agent tools](agent-tools.md#create-a-child-from-a-tool) can only create children of their own session.
 
 ## Text panels available today
 

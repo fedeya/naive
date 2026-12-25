@@ -51,8 +51,8 @@ Run `naive` to open the workspace or attach to the one already running. When wor
 | `naive --standalone` | Open an independent workspace that ends with this terminal. |
 | `naive --help` or `naive --version` | Print help or the installed version without loading Lua. |
 | `naive --clean` | Skip user configuration and use bundled defaults. Saved sessions still load from the usual database. |
-| `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. |
-| `naive doctor` | Load the selected configuration and every backend module, check executable availability and project roots, and report the data directory. |
+| `naive --config ./test.lua` | Load a specific file and search its neighboring `lua/` directory for modules. The file must exist. To load plugins from other places, [add their directories](docs/ui.md#plugin-directories). |
+| `naive doctor` | Load the selected configuration and every backend module, check executable availability and project roots, and report the data directory. Warn about [bundled modules that you replaced](docs/ui.md#replace-a-bundled-module). |
 | `naive completions zsh` | Write a completion script to stdout. Supported shells are Bash, Elvish, Fish, PowerShell and Zsh. |
 
 Use `naive doctor --clean` to troubleshoot a broken configuration or `naive doctor --config ./test.lua` to check a replacement. Choose one of the two options. Doctor works without a TTY and leaves the session database and agent connections untouched. Missing executables and unavailable project roots produce warnings. Configuration and module errors return a nonzero exit status.

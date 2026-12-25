@@ -69,19 +69,12 @@ fn parse(source: &str) -> mlua::Result<Config> {
     parse_config(source, None)
 }
 
-/// Give a configuration or controller its own sibling Lua module directory.
+/// Put the directory of a configuration or controller first in its runtimepath.
 pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
     let lua = Lua::new();
-    if let Some(dir) = file.and_then(Path::parent) {
-        let package: Table = lua.globals().get("package")?;
-        let modules = dir.join("lua");
-        let modules = modules.display();
-        let path = package.get::<String>("path")?;
-        package.set(
-            "path",
-            format!("{modules}/?.lua;{modules}/?/init.lua;{path}"),
-        )?;
-    }
+    let file = file.map(std::path::absolute).transpose()?;
+    let dir = file.as_deref().and_then(Path::parent);
+    naive_backend::runtimepath::install(&lua, dir.map(Path::to_owned).into_iter().collect())?;
     Ok(lua)
 }
 

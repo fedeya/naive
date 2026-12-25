@@ -1878,15 +1878,11 @@ fn a_tool_can_only_create_a_background_child_of_its_caller() {
         "parent = 2, prompt = 'x', background = true, consume = 'work'",
         "parent = 2, native_id = 'thread', background = true",
         "cwd = '/elsewhere'",
+        "cwd = '/elsewhere', prompt = 'x', background = true",
     ] {
-        let done = if opts.starts_with("cwd") {
-            ""
-        } else {
-            ", function() end"
-        };
         let mut rt = parse(&format!(
             "naive.tools.register('bad', {{ description = 'x', run = function()
-               naive.sessions.create({{ {opts} }}{done}) end }})"
+               naive.sessions.create({{ {opts} }}, function() end) end }})"
         ))
         .unwrap()
         .runtime;

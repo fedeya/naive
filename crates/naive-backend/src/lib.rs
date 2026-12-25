@@ -2,6 +2,7 @@
 //! ordinary Rust messages cross the boundary with the configuration VM.
 mod process;
 mod protocol;
+pub mod runtimepath;
 mod thumbnail;
 mod transport;
 
@@ -9,7 +10,10 @@ pub use protocol::InMemory;
 pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
 pub use transport::{Event, Host};
 
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
 use naive_core::Settings;
@@ -19,6 +23,7 @@ pub struct Provider {
     pub name: String,
     module: String,
     path: String,
+    dirs: Vec<PathBuf>,
 }
 
 pub struct Registry {
@@ -118,6 +123,7 @@ impl Registry {
             .globals()
             .get::<Table>("package")?
             .get::<String>("path")?;
+        let dirs = runtimepath::dirs(lua);
         let providers = lua
             .remove_app_data::<HashMap<String, String>>()
             .ok_or_else(|| mlua::Error::runtime("Missing backend registry"))?
@@ -129,6 +135,7 @@ impl Registry {
                         name,
                         module,
                         path: path.clone(),
+                        dirs: dirs.clone(),
                     },
                 )
             })
@@ -191,6 +198,12 @@ impl Provider {
             .transpose()
     }
 
+    /// Bundled backend modules that a file in the runtimepath replaces.
+    pub fn replacements(&self) -> Result<BTreeMap<String, runtimepath::Replacement>> {
+        let (lua, _) = self.load()?;
+        runtimepath::replacements(&lua)
+    }
+
     fn load(&self) -> Result<(Lua, Table)> {
         self.load_in(Lua::new())
     }
@@ -198,6 +211,7 @@ impl Provider {
     fn load_in(&self, lua: Lua) -> Result<(Lua, Table)> {
         let package = lua.globals().get::<Table>("package")?;
         package.set("path", self.path.clone())?;
+        runtimepath::install(&lua, self.dirs.clone())?;
         let preload = package.get::<Table>("preload")?;
         for (name, source) in [
             (

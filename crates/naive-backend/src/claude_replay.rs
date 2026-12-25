@@ -26,6 +26,7 @@ impl Agent {
             name: "claude".into(),
             module: "naive.backends.claude".into(),
             path: String::new(),
+            dirs: Vec::new(),
         })
         .unwrap();
         assert!(protocol.ready() && protocol.command.is_none());

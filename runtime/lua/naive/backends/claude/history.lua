@@ -4,20 +4,24 @@ local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
 local tools = require("naive.backends.claude.tools")
 
+---Never use io.popen here. A program that another thread starts meanwhile
+---inherits its pipe and keeps the reader waiting until that program exits.
 ---@param id string
----@return string?
-local function find(id)
-  -- The ID becomes part of a shell command.
-  if not id:match("^[%w-]+$") then return nil end
+---@param done fun(path?: string)
+local function find(id, done)
+  -- The ID becomes part of a pattern.
+  if not id:match("^[%w-]+$") then return done() end
   local root = os.getenv("CLAUDE_CONFIG_DIR")
   if not root or root == "" then root = (os.getenv("HOME") or "") .. "/.claude" end
-  local quoted = "'" .. root:gsub("'", "'\\''") .. "'"
+  ---@type string?
+  local path
   -- Its folder depends on the project path, which may have moved.
-  local list = io.popen("ls " .. quoted .. "/projects/*/" .. id .. ".jsonl 2>/dev/null")
-  if not list then return nil end
-  local path = list:read("l")
-  list:close()
-  return path
+  worker.spawn({
+    "find", "-L", root .. "/projects", "-mindepth", "2", "-maxdepth", "2", "-name", id .. ".jsonl",
+  }, {
+    on_line = function(line) if not path or line < path then path = line end end,
+    on_exit = function() done(path) end,
+  })
 end
 
 -- Slash commands are saved with the tags that describe them.
@@ -220,20 +224,16 @@ local function decode(lines)
   return turns
 end
 
----@param id string
----@param done Naive.HistoryDone
+---@param path? string
 ---@param cursor? string
 ---@param limit integer
-return function(id, done, cursor, limit)
-  local path = find(id)
-  local file = path and io.open(path, "rb")
-  if not file then return done(nil, "Claude Code no longer has this conversation") end
+---@return Naive.HistoricalTurn[]? turns, string? reason, string? cursor
+local function read(path, cursor, limit)
+  local file <close> = path and io.open(path, "rb")
+  if not file then return nil, "Claude Code no longer has this conversation" end
   local size = assert(file:seek("end"))
   local stop = tonumber(cursor) or size
-  if stop > size or stop < 0 then
-    file:close()
-    return done(nil, "Conversation changed while reading history")
-  end
+  if stop > size or stop < 0 then return nil, "Conversation changed while reading history" end
   local start = page_start(file, stop, limit)
   assert(file:seek("set", start))
   local pos = start
@@ -244,6 +244,17 @@ return function(id, done, cursor, limit)
     pos = pos + #line
     return line
   end)
-  file:close()
-  done(turns, nil, start > 0 and tostring(start) or nil)
+  return turns, nil, start > 0 and tostring(start) or nil
+end
+
+---@param id string
+---@param done Naive.HistoryDone
+---@param cursor? string
+---@param limit integer
+return function(id, done, cursor, limit)
+  find(id, function(path)
+    local ok, turns, reason, older = pcall(read, path, cursor, limit)
+    if not ok then return done(nil, tostring(turns)) end
+    done(turns, reason, older)
+  end)
 end

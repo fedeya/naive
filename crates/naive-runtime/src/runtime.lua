@@ -604,21 +604,18 @@ function naive.sessions.create(opts, done)
       prepare = opts.prepare, detached = opts.detached,
     })
   end
+  assert(not (opts.consume or opts.detached), "consume and detached require an inherited directory")
   if opts.native_id then
     assert(type(opts.native_id) == "string" and opts.backend, "expected a conversation ID and its backend")
-    assert(not (parent or opts.prompt or opts.consume or opts.options or opts.prepare or opts.detached),
+    assert(not (parent or opts.prompt or opts.options or opts.prepare),
       "an existing conversation only takes a title, links, project and background")
-    return request("open", {
-      path = opts.cwd, native_id = opts.native_id, backend = opts.backend, project = opts.project,
-      title = opts.title, links = opts.links, background = opts.background, done = done,
-    })
   end
-  assert(not done, "a creation callback requires an inherited directory")
-  assert(not opts.detached, "a detached session requires an inherited directory")
-  assert(not (opts.prompt or opts.consume or opts.background or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", {
-    path = opts.cwd, create = true, parent = parent, project = opts.project,
-    backend = opts.backend, prepare = opts.prepare, options = opts.options or {},
+    path = opts.cwd, create = true, parent = parent, project = opts.project, native_id = opts.native_id,
+    backend = opts.backend, prepare = opts.prepare, options = opts.options, title = opts.title,
+    links = opts.links, prompt = opts.prompt, background = opts.background, done = done,
+    -- Typing while the path resolves cancels an empty session, but not work.
+    launch = (opts.native_id or opts.prompt or opts.background or done) and true or false,
   })
 end
 
