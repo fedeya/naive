@@ -306,7 +306,7 @@ cargo run --locked -- --config examples/run.lua
 
 ### Panel focus
 
-The prompt and the current transcript both keep their full colors when either has focus. In the default layout, the cursor shows when the prompt has focus. Naive dims the other panels, including [Lua panels](docs/ui.md#text-panels-available-today). Errors and requests for input stay bright.
+Naive darkens the background of panels without focus, including [Lua panels](docs/ui.md#text-panels-available-today). Text keeps its colors, so you can keep reading a panel without focusing it. The prompt and the current transcript keep their background together when either has focus. In the default layout, the cursor shows when the prompt has focus. Between [split windows](docs/ui.md#conversation-windows), the separator around the focused window uses the accent color.
 
 Set `naive.g.inactive_dim` in `init.lua` to a number from `0` (off) to `1` (strongest). The default is `0.4`. For a subtler effect, try this setting.
 
