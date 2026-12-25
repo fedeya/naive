@@ -1,0 +1,211 @@
+use super::delegation::{Reply, Team};
+use super::*;
+use naive_client::{Action, AgentEvent, Change, Outcome, RunId, Submission};
+use serde_json::json;
+
+const TREE: &str = "worktree /trees/one\nHEAD 1\nbranch refs/heads/naive/one\n\n";
+
+fn report(team: &mut Team, run: RunId, path: &str) -> Vec<Effect> {
+    let path = path.into();
+    let event = AgentEvent::Directory { run, path };
+    team.rt.update(&mut team.app, Msg::Agent(event));
+    team.settle()
+}
+
+/// Let the host resolve the directory that a session moves to.
+fn arrive(team: &mut Team, effects: Vec<Effect>) -> Vec<Effect> {
+    let [Effect::Open(id, path)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    let msg = Msg::Resolved(*id, Ok(path.clone()));
+    assert!(team.rt.update(&mut team.app, msg).persist);
+    team.settle()
+}
+
+fn directory(team: &Team) -> &Path {
+    &team.app.sessions()[team.lead.index()].directory
+}
+
+fn follow_up(team: &mut Team, text: &str) -> Submission {
+    let effect = team.app.follow_up(team.lead, text.into(), None);
+    let Effect::Agent(Action::Submit(submit)) = effect else {
+        panic!("{effect:?}")
+    };
+    submit
+}
+
+/// Ask for a worktree and create it while the turn goes on.
+fn request(team: &mut Team) -> Reply {
+    let reply = team.call(team.lead, "move_to_worktree", json!({})).unwrap();
+    team.settle();
+    let (argv, _) = team.process(0, "abc123\n");
+    assert_eq!(argv[..2], ["git", "rev-parse"]);
+    team.process(0, "\n/work\n/work/.git\n1234\n");
+    let (argv, _) = team.process(0, "");
+    assert_eq!(argv[..3], ["git", "worktree", "add"]);
+    assert_eq!(argv.last().unwrap(), "abc123");
+    team.process(0, TREE);
+    let (argv, _) = team.process(0, " M src/a.rs\n?? b.txt\n");
+    assert_eq!(argv[..2], ["git", "status"]);
+    reply
+}
+
+fn team() -> Team {
+    Team::new("require('naive.checkouts').branch = function() return 'naive/one' end")
+}
+
+#[test]
+fn a_session_follows_its_agent_and_keeps_its_project() {
+    let mut team = team();
+    let first = team.turn;
+    assert_eq!(report(&mut team, first, "/work"), []);
+    let effects = report(&mut team, first, "/trees/own");
+    assert_eq!(directory(&team), Path::new("/work"));
+    assert_eq!(arrive(&mut team, effects), []);
+    assert_eq!(directory(&team), Path::new("/trees/own"));
+    let session = &team.app.sessions()[team.lead.index()];
+    assert_eq!(session.project(), Path::new("/work"));
+    assert!(notification(&team.rt).unwrap().starts_with("Moved to own"));
+
+    team.finish(first, "Moved");
+    team.settle();
+    let next = follow_up(&mut team, "go on");
+    assert_eq!(next.directory, Path::new("/trees/own"));
+    // A late report from an earlier turn says nothing about this one.
+    assert_eq!(report(&mut team, first, "/work"), []);
+}
+
+#[test]
+fn clearing_the_group_keeps_sessions_where_they_are() {
+    let mut team = Team::new("naive.group('moves'):clear()");
+    let run = team.turn;
+    assert_eq!(report(&mut team, run, "/trees/own"), []);
+    assert_eq!(directory(&team), Path::new("/work"));
+}
+
+#[test]
+fn a_directory_that_is_gone_leaves_the_session_in_place() {
+    let mut team = team();
+    let run = team.turn;
+    let effects = report(&mut team, run, "/gone");
+    let [Effect::Open(id, _)] = effects[..] else {
+        panic!("{effects:?}")
+    };
+    let msg = Msg::Resolved(id, Err("not found".into()));
+    team.rt.update(&mut team.app, msg);
+    assert_eq!(directory(&team), Path::new("/work"));
+    assert!(team.app.notice().unwrap().contains("not found"));
+}
+
+#[test]
+fn an_agent_moves_to_its_worktree_and_continues_there() {
+    let mut team = team();
+    let reply = request(&mut team);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert_eq!(team.settle(), [], "nothing moves during the turn");
+    let reply = reply.try_recv().unwrap().unwrap();
+    assert_eq!(reply["cwd"], "/trees/one");
+    assert_eq!(reply["uncommitted"], "2 uncommitted files stayed in /work.");
+    assert!(team.call(team.lead, "move_to_worktree", json!({})).is_err());
+    assert_eq!(directory(&team), Path::new("/work"));
+
+    let run = team.turn;
+    team.finish(run, "Moving");
+    let effects = team.settle();
+    let mut effects = arrive(&mut team, effects);
+    let Some(Effect::Agent(Action::Submit(next))) = effects.pop() else {
+        panic!("expected a prompt")
+    };
+    assert_eq!(effects, []);
+    assert_eq!(next.run.session, team.lead);
+    assert_eq!(next.directory, Path::new("/trees/one"));
+    for part in ["/trees/one", "2 uncommitted files stayed in /work"] {
+        assert!(next.text.contains(part), "{}", next.text);
+    }
+    team.start(next.run);
+    // It is no longer in the project directory.
+    assert!(team.call(team.lead, "move_to_worktree", json!({})).is_err());
+    team.finish(next.run, "Done");
+    assert_eq!(team.settle(), []);
+}
+
+#[test]
+fn a_worktree_that_is_gone_does_not_block_the_session() {
+    let mut team = team();
+    let _reply = request(&mut team);
+    let run = team.turn;
+    team.finish(run, "Moving");
+    let [Effect::Open(id, _)] = team.settle()[..] else {
+        panic!("expected a directory")
+    };
+    let msg = Msg::Resolved(id, Err("not found".into()));
+    team.rt.update(&mut team.app, msg);
+    let next = team.submitted();
+    assert_eq!(next.directory, Path::new("/work"));
+    assert!(next.text.contains("not found"), "{}", next.text);
+}
+
+#[test]
+fn a_task_reports_only_after_it_continues_in_its_worktree() {
+    let mut team = team();
+    let (_, task) = team.spawn("delegate_task", json!({"task":"Fix it"}));
+    team.start(task.run);
+    team.finish(team.turn, "Waiting");
+    assert_eq!(team.settle(), []);
+    let lead = std::mem::replace(&mut team.lead, task.run.session);
+    let _reply = request(&mut team);
+    team.finish(task.run, "Moving");
+    let effects = team.settle();
+    let effects = arrive(&mut team, effects);
+    let [Effect::Agent(Action::Submit(next))] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(next.run.session, team.lead);
+    team.start(next.run);
+    team.finish(next.run, "Fixed");
+    let wake = team.submitted();
+    assert_eq!(wake.run.session, lead);
+    assert!(wake.text.contains("> Fixed") && wake.text.contains("in /trees/one"));
+}
+
+#[test]
+fn a_failed_or_interrupted_move_stays_in_the_project() {
+    let mut team = team();
+    let reply = team.call(team.lead, "move_to_worktree", json!({})).unwrap();
+    team.settle();
+    team.process(128, "");
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert_eq!(team.settle(), []);
+    let error = reply.try_recv().unwrap().unwrap_err();
+    assert!(error.contains("Git repository with a commit"), "{error}");
+
+    // The user stops the turn after the worktree exists.
+    let _reply = request(&mut team);
+    let run = team.turn;
+    team.change(run, Change::Finished(Outcome::Interrupted));
+    assert_eq!(team.settle(), []);
+    assert_eq!(directory(&team), Path::new("/work"));
+    assert_eq!(
+        notification(&team.rt).as_deref(),
+        Some("Did not move · kept worktree one")
+    );
+}
+
+#[test]
+fn plugins_can_move_a_session_between_turns() {
+    let mut team = Team::new(
+        "naive.on('session.finish', function(event)
+           naive.sessions.move(event.session.id, { cwd = '/trees/one' })
+         end)
+         naive.on('session.moved', function(event)
+           naive.notify(event.from .. ' ' .. tostring(event.followed))
+         end)",
+    );
+    let run = team.turn;
+    team.finish(run, "Ready");
+    let effects = team.settle();
+    assert_eq!(arrive(&mut team, effects), []);
+    assert_eq!(notification(&team.rt).as_deref(), Some("/work false"));
+    let next = follow_up(&mut team, "go on");
+    assert_eq!(next.directory, Path::new("/trees/one"));
+}

@@ -1,5 +1,6 @@
 local delegation = require("naive.delegation")
 local schedules = require("naive.schedules")
+local moves = require("naive.moves")
 
 local function text(description) return { type = "string", description = description } end
 local task_id = text("The session_id returned by delegate_task.")
@@ -69,6 +70,10 @@ register("send_message", "Send a message to one of your tasks or to another sess
 
 register("create_session", "Start an independent session for the user, outside this conversation. It does not report to you. Use it only when the user asks for separate sessions, and delegate_task otherwise.",
   target("prompt", "The first prompt. The session does not see this conversation."), { "prompt" }, delegation.create)
+
+register("move_to_worktree", "Move this session to a new Git branch and worktree at its last commit. Uncommitted changes and commands in the background stay behind, so commit first what you need. Call it last and end your turn. Naive then sends you a message to continue there.",
+  {}, nil, moves.request,
+  [[When the user wants your work isolated in a worktree, call move_to_worktree instead of creating one yourself, so that Naive follows you there. Use delegate_task with isolation="worktree" for a task that another agent runs.]])
 
 register("schedule_prompt", "Send a prompt to this session later or repeatedly. Use it only when the user asks. Pass exactly one of every_minutes, time or run_at.", {
   prompt = text("What to do on each run."),

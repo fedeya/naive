@@ -70,16 +70,19 @@
 ---@field copied? fun(value: Naive.Object, name?: string) Runs after a yank in a draft.
 
 ---@class Naive.Modal
----@field workspace Naive.ModalView
+---@field workspace Naive.ModalView Loaded turns of a conversation.
+---@field list Naive.ModalView Rows of the focused list.
 ---@field text Naive.TextModal
 ---@field new fun(spec: Naive.ModalSpec): Naive.ModalView
 ---@field get fun(name?: string): Naive.Object?
 ---@field yank fun(value: Naive.Object, name?: string)
 ---@field operator fun(key: string, run: fun(value: Naive.Object, name?: string), opts?: {default?: string})
 
+---@alias Naive.Scope "draft"|"conversation"|"list"
+
 ---@class Naive.Keymap
----@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: "draft"|"conversation"}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
----@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: "draft"|"conversation"})
+---@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope})
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
@@ -200,6 +203,7 @@
 ---@field create fun(opts: Naive.CreateSession, done?: fun(session?: Naive.Session, reason?: string)) Calls done with the new session or why it was refused. Run in cwd. Set project to an absolute path when the session belongs to another directory. Set prepare to let `naive.checkouts` assign the working directory.
 ---@field prepare fun(id: Naive.SessionId) Start the checkout source for a waiting session. Does nothing if already running or ready.
 ---@field place fun(id: Naive.SessionId, checkout: Naive.Checkout) Finish preparing a session.
+---@field move fun(id: Naive.SessionId, opts: {cwd: string, followed?: boolean}, done?: fun(moved: boolean, reason?: string)) Work in another directory from the next turn on. The callback receives true once it does, or false and why not. The session keeps its project and open terminals stay where they are. Set followed if its agent is already there.
 ---@field report fun(id: Naive.SessionId, step: string) Show progress while a session waits for its directory.
 ---@field fail fun(id: Naive.SessionId, reason: string) Stop preparing. The user can try again.
 ---@field set_backend fun(name: string, options?: table<string,string>) Choose who answers the next prompt between turns.
@@ -434,6 +438,7 @@
 ---@class Naive.ConnectOptions: Naive.SocketHandlers
 ---@field on_open? fun(address: Naive.Address)
 ---@field timeout? integer Milliseconds to connect. Defaults to 10000.
+---@field tls? boolean Encrypt the connection and check the server's certificate. Needs a host and a port.
 ---@field keep_alive? boolean Keep a detached workspace running while it is open.
 
 ---@class Naive.ListenOptions
@@ -450,6 +455,27 @@
 ---@field id integer
 ---@field write fun(self: Naive.Socket, data: string) Queue bytes, even before it opens.
 ---@field close fun(self: Naive.Socket) Send what is queued, then close.
+
+---@class Naive.RequestOptions
+---@field method? string Defaults to POST with a body and to GET without one.
+---@field headers? table<string, string|number>
+---@field body? string Bytes to send as they are.
+---@field timeout? integer Milliseconds for the whole request, or until the response starts with `on_data`. Defaults to 30000.
+---@field max_bytes? integer Fail on a larger body. Defaults to 16 MiB. Not used with `on_data`.
+---@field redirect? boolean Follow up to 10 redirects. Defaults to true.
+---@field on_data? fun(data: string, response: Naive.Response) Receive the body as it arrives, split anywhere.
+---@field keep_alive? boolean Keep a detached workspace running until it ends. Defaults to true, or to false with `on_data`.
+
+---@class Naive.Response
+---@field status? integer Nil if no response arrived. A status such as 404 is not an error.
+---@field url? string Final address, after redirects.
+---@field headers table<string, string> Names in lowercase. Repeated headers are joined with ", ".
+---@field body? string Empty with `on_data` or after an error. Nil inside `on_data`.
+---@field error? string Why the request failed, without its address.
+
+---@class Naive.HttpRequest
+---@field id integer
+---@field cancel fun(self: Naive.HttpRequest) Stop it. `done` still runs, with an error.
 
 ---@class Naive.UdpOptions
 ---@field on_open? fun(address: Naive.Address) Ready, with the port that the system chose.
@@ -491,6 +517,7 @@
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
 ---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
+---@field request fun(url: string, opts?: Naive.RequestOptions, done?: fun(response: Naive.Response)): Naive.Response|Naive.HttpRequest Wait for the response, or return at once with `done`.
 ---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
 ---@field relay fun(options: Naive.RelayOptions): Naive.Relay?, string? A reason instead of a relay when none can open.
 
@@ -610,6 +637,13 @@
 ---@class Naive.PrepareEvent: Naive.SessionEvent
 ---@field source Naive.CheckoutSource Replace it to choose the directory of this session.
 
+---@class Naive.DirectoryEvent: Naive.SessionEvent
+---@field cwd string Where the agent says that it works.
+
+---@class Naive.MoveEvent: Naive.SessionEvent
+---@field from string Previous directory.
+---@field followed boolean Whether the agent was already there.
+
 ---@class Naive.BackendEvent: Naive.SessionEvent
 ---@field from string
 
@@ -638,6 +672,8 @@
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.directory", callback: fun(event: Naive.DirectoryEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.moved", callback: fun(event: Naive.MoveEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: string, callback: function, opts?: Naive.ListenerOptions): fun())
 

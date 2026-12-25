@@ -927,7 +927,7 @@ impl Vim {
                     continue;
                 };
                 for col in columns {
-                    frame.buffer_mut()[(row.x + col as u16, row.y)].set_bg(palette.bg("selected"));
+                    palette.select(&mut frame.buffer_mut()[(row.x + col as u16, row.y)]);
                 }
             }
         }
@@ -1205,7 +1205,7 @@ mod tests {
         editor.event(Event::Paste("first\n\nthird".into()));
         editor.keys("\x1bVk");
         let mut theme = naive_ui::Theme::default();
-        theme.styles.entry("selected".into()).or_default().bg = Some([1, 2, 3]);
+        theme.styles.entry("text.selected".into()).or_default().bg = Some([1, 2, 3]);
         let palette = Palette(theme.into());
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 3)).unwrap();
         term.draw(|frame| {
@@ -1215,9 +1215,9 @@ mod tests {
         })
         .unwrap();
         let buffer = term.backend().buffer();
-        assert_ne!(buffer[(8, 0)].bg, palette.bg("selected"));
-        assert_eq!(buffer[(8, 1)].bg, palette.bg("selected"));
-        assert_eq!(buffer[(8, 2)].bg, palette.bg("selected"));
+        assert_ne!(buffer[(8, 0)].bg, palette.bg("text.selected"));
+        assert_eq!(buffer[(8, 1)].bg, palette.bg("text.selected"));
+        assert_eq!(buffer[(8, 2)].bg, palette.bg("text.selected"));
     }
 
     #[test]

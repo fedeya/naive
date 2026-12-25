@@ -425,7 +425,10 @@ impl PendingKeys {
             self.clear();
             return None;
         }
+        let selecting = app.visual_selection();
+        // A shortcut acts on one item, so it would ignore the selection.
         if !self.global
+            && !selecting
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
             && !list.shortcuts.is_empty()
@@ -448,7 +451,6 @@ impl PendingKeys {
         if ch == '\t' {
             return None;
         }
-        let selecting = app.visual_selection();
         if self.sequence.is_empty() {
             let explicit = map.bindings.iter().any(|m| {
                 m.keys
@@ -459,8 +461,13 @@ impl PendingKeys {
         }
         if self.modal {
             let engine = map.modal.as_ref()?;
+            let surface = if app.focused_list().is_some() {
+                Surface::List
+            } else {
+                Surface::Workspace
+            };
             let result = modal::feed(&mut self.sequence, ch, |keys| {
-                engine.parse(Surface::Workspace, keys, Mode::indexed(selecting))
+                engine.parse(surface, keys, Mode::indexed(selecting))
             });
             match result {
                 Ok(Some(cmd)) if matches!(cmd.action, Op::Pending(_)) => return None,

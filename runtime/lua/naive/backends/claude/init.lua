@@ -81,11 +81,13 @@
 ---@field counts table<string, {streamed: integer, final: integer}> Text and thinking blocks counted separately per message.
 ---@field items table<string, Naive.ItemSnapshot> Tools without a result.
 ---@field requests table<string, Naive.ClaudePending>
+---@field moves table<string, true> Calls that enter or leave a worktree.
 
 ---@class Naive.ClaudeConversation
 ---@field integration? Naive.AgentIntegration
 ---@field id? string
----@field cwd string
+---@field cwd string Where Naive last asked it to work.
+---@field located? string Where Claude went by itself. It returns there when resumed.
 ---@field process? Naive.WorkerProcess
 ---@field launch? Naive.ClaudeLaunch
 ---@field mode? string
@@ -341,19 +343,34 @@ local function connect()
       elseif block.type == "tool_use" and block.name ~= "ExitPlanMode" then
         local item = tools.start(block.id, block.name, block.input, true)
         turn.items[block.id] = item
+        if block.name == "EnterWorktree" or block.name == "ExitWorktree" then turn.moves[block.id] = true end
         turn.run:item(item)
       end
     end
   end
 
+  ---@param conversation Naive.ClaudeConversation
+  ---@param cwd? string
+  local function locate(conversation, cwd)
+    if not cwd or cwd == (conversation.located or conversation.cwd) then return end
+    conversation.located = cwd
+    conversation.run:directory(cwd)
+  end
+
+  ---@param conversation Naive.ClaudeConversation
   ---@param turn Naive.ClaudeTurn
   ---@param message Naive.ClaudeMessage
-  local function results(turn, message)
+  local function results(conversation, turn, message)
     local content = message.message.content
     for _, block in ipairs(type(content) == "table" and content or {}) do
       local item = block.type == "tool_result" and turn.items[block.tool_use_id]
       if item then
         turn.items[block.tool_use_id] = nil
+        local detail = message.tool_use_result
+        if turn.moves[block.tool_use_id] and type(detail) == "table" then
+          -- Leaving a worktree also names the one it left.
+          locate(conversation, str(detail.restoredCwd) or str(detail.originalCwd) or str(detail.worktreePath))
+        end
         local done = tools.finish(item, block, message.tool_use_result)
         if done.status == "declined" and turn.interrupted then done.status = "interrupted" end
         turn.run:item(done)
@@ -567,10 +584,12 @@ local function connect()
     elseif kind == "assistant" then
       assistant(turn, message)
     elseif kind == "user" then
-      results(turn, message)
+      results(conversation, turn, message)
     elseif kind == "system" and message.subtype == "init" and conversation.fresh then
       -- An organization can forbid a mode. Approvals change it later on purpose.
       conversation.fresh = false
+      -- Later in the process, this follows every cd in a shell command.
+      locate(conversation, str(message.cwd))
       if options.mode(message.permissionMode) ~= conversation.mode then
         turn.run:notice("Claude Code is using other permissions · " .. tostring(message.permissionMode))
       end
@@ -729,6 +748,9 @@ local function connect()
       conversation.integration = integration
       conversations[run.session] = conversation
     end
+    local moved = cwd ~= conversation.cwd and cwd ~= conversation.located
+    if moved then conversation.located = nil end
+    conversation.cwd = cwd
     clock = clock + 1
     conversation.used = clock
     conversation.run, conversation.background, conversation.woken = run, 0, false
@@ -738,13 +760,14 @@ local function connect()
     end
     conversation.turn = {
       run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
-      counts = {}, items = {}, requests = {}, thoughts = {},
+      counts = {}, items = {}, requests = {}, thoughts = {}, moves = {},
     }
     local launch = options.launch(chosen)
     if not conversation.process then
       start(conversation, launch)
       send(conversation)
-    elseif conversation.launch.key ~= launch.key then
+    elseif moved or conversation.launch.key ~= launch.key then
+      -- A process cannot change its directory. Another one resumes there.
       conversation.launch = launch
       conversation.process:kill()
     elseif conversation.mode ~= launch.mode then

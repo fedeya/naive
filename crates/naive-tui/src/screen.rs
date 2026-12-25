@@ -184,6 +184,14 @@ impl Screen {
         self.latest()?.cell.filter(|&(w, h)| w > 1 && h > 2)
     }
 
+    /// Whether every terminal that draws images has the cells of the layout.
+    /// Pixels then land in the same place on all of them.
+    pub fn shares_cells(&self) -> bool {
+        let cell = self.cell();
+        let mut cells = self.views.iter().filter_map(|(_, view)| view.cell);
+        cells.all(|other| Some(other) == cell)
+    }
+
     /// Return whether the layout uses this size.
     pub fn set_cell(&mut self, id: ClientId, cell: Option<(u16, u16)>) -> bool {
         if let Some((_, view)) = self.views.iter_mut().find(|(other, _)| *other == id) {

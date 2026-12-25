@@ -407,6 +407,14 @@ impl UserData for Run {
             push(lua, Output::Event(AgentEvent::Background { run, count }));
             Ok(())
         });
+        methods.add_method("directory", |lua, run, path: String| {
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err(mlua::Error::runtime("Expected an absolute directory"));
+            }
+            let run = run.id;
+            push(lua, Output::Event(AgentEvent::Directory { run, path }));
+            Ok(())
+        });
         methods.add_method("context", |lua, run, (used, limit): (u64, u64)| {
             if limit == 0 {
                 return Err(mlua::Error::runtime("Expected a context limit above zero"));

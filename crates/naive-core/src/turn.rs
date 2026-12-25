@@ -163,6 +163,11 @@ pub enum AgentEvent {
         run: RunId,
         count: usize,
     },
+    /// Where the agent of this run works now, as the backend reports it.
+    Directory {
+        run: RunId,
+        path: String,
+    },
     /// How much of the model's window the conversation fills, even after its turn.
     Context {
         run: RunId,
@@ -444,6 +449,11 @@ impl Session {
 
     pub fn active_turn(&self) -> Option<&Turn> {
         self.latest().filter(|t| t.active())
+    }
+
+    /// Whether this is the latest run, which can still report after its turn.
+    pub fn is_latest_run(&self, run: RunId) -> bool {
+        self.background.0 == Some(run)
     }
 
     /// Unfinished work that the latest local run left behind. It can outlive the turn.
