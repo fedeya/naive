@@ -4,7 +4,7 @@ local references = require("naive.sources.references")
 local function github(kind, detail)
   local cache = {}
   local function lookup(cwd)
-    local snapshot = { items = {}, hint = "Loading " .. detail:lower() .. "…", waiting = {} }
+    local snapshot = { items = {}, hint = "◌ Loading " .. detail:lower() .. "…", waiting = {} }
     cache[cwd] = snapshot
     naive.defer(0, function()
       naive.system({

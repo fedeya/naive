@@ -386,6 +386,10 @@ fn workspace(
                         if editing(app, id)
                             && let Some(index) = editor.completion_index()
                         {
+                            if view.margin_top > 0 && !view.completion_hint.is_empty() {
+                                let row = Rect::new(inner.x, area.y, inner.width, 1);
+                                frame.render_widget(palette.line(&view.completion_hint), row);
+                            }
                             hits.completion = crate::completion::Menu::new(view, area, index);
                         }
                         editor.draw(

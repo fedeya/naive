@@ -1630,6 +1630,37 @@ async fn slash_menu_completes_the_draft_before_running_a_command() {
 }
 
 #[test]
+fn empty_completion_hint_uses_the_margin_without_capturing_input() {
+    let mut screen = projected_screen(
+        r#"table.insert(require("naive.defaults.completion").sources, {
+            name = "test", trigger = "!",
+            complete = function() return {}, "Searching" end,
+        })"#,
+    );
+    screen.render(90);
+    let panel = screen.app.panels.prompt();
+    screen.app.dispatch(Command::EditField(panel));
+    let session = screen.app.current().unwrap().id;
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Command(Command::SetDraft {
+            session,
+            text: "Find !".into(),
+        }),
+    );
+    let (hits, lines) = screen.render(90);
+    let area = hits.panels.iter().find(|(id, _)| *id == panel).unwrap().1;
+    assert!(
+        lines[area.y as usize].contains("Searching"),
+        "{}",
+        lines.join("\n")
+    );
+    assert!(hits.completion.is_none());
+    screen.app.dispatch(Command::Normal);
+    assert!(!screen.render(90).1.join("").contains("Searching"));
+}
+
+#[test]
 fn slash_menu_renders_clickable_rows_above_the_prompt() {
     let mut screen = Screen::new();
     screen.render(90);

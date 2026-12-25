@@ -134,30 +134,52 @@ t.describe("Chat references", function()
 end)
 
 t.describe("Agent mentions", function()
-  t.it("offers registered agents only at the start of a draft", function(app)
+  t.it("offers registered agents at each word boundary", function(app)
     app:open("/work")
     t.eq({ "@claude ", "@codex ", "@opencode " }, completions(app, "@"))
     t.eq({ "@claude " }, completions(app, "@cl"))
     t.eq({ "@codex " }, completions(app, "@co"))
-    for _, text in ipairs { "@claude Review this", "Ask @cl", "me@co", "/deleg" } do
+    t.eq({ "Ask @claude " }, completions(app, "Ask @cl"))
+    t.eq({ "@claude Ask @codex " }, completions(app, "@claude Ask @co"))
+    t.eq({ "See @codex\n@claude " }, completions(app, "See @codex\n@cl"))
+    for _, text in ipairs { "@claude Review this", "me@co", "/deleg" } do
       t.eq({}, completions(app, text))
     end
   end)
 
   t.it("leaves ordinary mentions and email addresses in the main chat", function()
     local side = require("naive.side")
-    for _, text in ipairs { "Ask @codex", "me@claude", "@somebody review", "@codex-ish test" } do
+    for _, text in ipairs { "@codex", "@claude Review", "Ask @codex", "me@claude", "@somebody review", "@codex-ish test" } do
       t.eq(false, side.submit(1, text))
     end
   end)
+end)
 
-  t.it("keeps a bare agent mention until the user adds a task", function(app)
+t.describe("Background tasks", function()
+  t.it("completes the command, then the agent, then references in the task", function(app)
     app:open("/work")
-    app:draft("@codex")
-    app:submit()
-    t.eq("Add a task after @codex", app:notice())
-    t.eq("@codex", app:current().preview)
-    t.eq(false, app:current().busy)
-    t.eq({ 1 }, app:list_ids("sessions"))
+    t.eq({ "/spawn " }, completions(app, "/spa"))
+    t.eq({ "/spawn claude ", "/spawn codex ", "/spawn opencode " }, completions(app, "/spawn "))
+    t.eq({ "/spawn codex " }, completions(app, "/spawn co"))
+    t.eq({}, completions(app, "/spawn codex Review"))
+    t.eq({ "/spawn codex Ask @claude " }, completions(app, "/spawn codex Ask @cl"))
+    t.eq({ "/spawn codex Read #pr:" }, completions(app, "/spawn codex Read #p"))
+    t.eq(false, require("naive.side").submit(1, "/spawned test"))
+  end)
+
+  t.it("preserves incomplete or invalid tasks without submitting them", function(app)
+    app:open("/work")
+    for text, notice in pairs({
+      ["/spawn"] = "Usage: /spawn <agent> <task>",
+      ["/spawn codex"] = "Add a task after codex",
+      ["/spawn unknown Review"] = "Unknown agent: unknown",
+    }) do
+      app:draft(text)
+      app:submit()
+      t.eq(notice, app:notice())
+      t.eq(text, app:current().preview)
+      t.eq(false, app:current().busy)
+      t.eq({ 1 }, app:list_ids("sessions"))
+    end
   end)
 end)

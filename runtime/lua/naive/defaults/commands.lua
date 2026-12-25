@@ -39,6 +39,7 @@ add("selectturn", naive.windows.select_turn, "Select turn")
 
 local side = require("naive.side")
 add("side", side.open, "Open side chat")
+add("spawn", side.spawn, { desc = "Start a background task <agent> <task>", args = true })
 add("parent", side.parent, "Go to parent session")
 add("children", side.children, "Find child session")
 add("promote", side.promote, "Make session independent")

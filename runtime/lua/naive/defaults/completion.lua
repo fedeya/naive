@@ -1,7 +1,10 @@
+local agents = require("naive.sources.agents")
+
 return require("naive.completion").new({
   sources = {
     require("naive.references").source,
-    require("naive.sources.agents"),
+    agents,
+    { name = "spawn", trigger = "/spawn ", scope = "start", complete = agents.complete },
     (require("naive.sources.commands")),
   },
 })

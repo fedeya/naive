@@ -177,6 +177,7 @@ pub struct InputView {
     pub hint: String,
     pub controls: Vec<char>,
     pub completions: std::rc::Rc<[Completion]>,
+    pub completion_hint: Vec<Span>,
 }
 
 pub struct Completion {
