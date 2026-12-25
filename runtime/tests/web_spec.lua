@@ -75,14 +75,35 @@ local function turn(requests)
   } }
 end
 
-t.it("folds activity between messages and names the running call", function()
+t.it("folds activity between messages behind its latest step", function()
   local web = require("naive.web")
   t.eq({
-    { kind = "fold", id = "a", title = "2 steps", lines = {
-      { text = "Shell rg harvest", tone = "" }, { text = "Edit src/harvest.rs", tone = "error" } } },
+    { kind = "fold", id = "a", count = "failed", tone = "error", busy = false, lines = {
+      { name = "Shell", text = "rg harvest", tone = "" }, { name = "Edit", text = "src/harvest.rs", tone = "error" } } },
     { kind = "message", id = "c", text = "Done" },
-    { kind = "fold", id = "e", title = "1 step · Shell cargo test", lines = { { text = "Shell cargo test", tone = "" } } },
+    { kind = "fold", id = "e", count = "", tone = "", busy = true, lines = {
+      { name = "Shell", text = "cargo test", tone = "" } } },
   }, web.blocks(turn()))
+end)
+
+t.it("takes every color from the current colorscheme", function()
+  local web = require("naive.web")
+  naive.colorscheme("rose-pine-main")
+  local dark = web.theme()
+  t.eq({ false, "#191724", "#ebbcba" }, { dark.light, dark.colors.base, dark.colors.accent })
+  for name in pairs(web.colors) do assert(dark.colors[name]:match("^#%x%x%x%x%x%x$"), name) end
+  naive.colorscheme("paper")
+  assert(web.theme().light)
+end)
+
+t.it("shows what a waiting session asks in the list", function()
+  naive.sessions.turns = function()
+    return { { requests = { { title = "Run a command", description = "cargo\ntest" } } } }
+  end
+  local web = require("naive.web")
+  t.eq("cargo test", web.entry(session(1, { status = "needs_input", busy = true })).note)
+  t.eq(nil, web.entry(session(1)).note)
+  t.eq({ text = "●", tone = "info", busy = true }, web.mark(session(1, { status = "working", busy = true, finished = false })))
 end)
 
 t.it("puts sessions that need the user first and leaves out settled ones", function()
@@ -117,13 +138,12 @@ t.it("starts one service and sends only what somebody watches", function()
   app.tick()
   t.eq(0, #app.sent)
   app.say { type = "watch", list = false, sessions = { "uuid-1" } }
-  t.eq(1, #app.sent)
-  t.eq("uuid-1", app.sent[1].id)
+  t.eq({ "theme", "uuid-1" }, { app.sent[1].type, app.sent[2].id })
   app.tick()
-  t.eq(1, #app.sent)
+  t.eq(2, #app.sent)
   app.say { type = "watch", list = true, sessions = { "gone" } }
-  t.eq("This session no longer exists", app.sent[2].notice)
-  t.eq("sessions", app.sent[3].type)
+  t.eq("This session no longer exists", app.sent[4].notice)
+  t.eq("sessions", app.sent[5].type)
 end)
 
 t.it("sends, steers and refuses messages for the reason shown on the page", function()

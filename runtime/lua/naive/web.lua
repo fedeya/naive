@@ -4,6 +4,8 @@ local conversation = require("naive.conversation")
 local projects = require("naive.projects")
 local questions = require("naive.ui.questions")
 local ui = require("naive.ui")
+local color = require("naive.ui.color")
+local theme = require("naive.ui.theme")
 
 local M = {
   port = 4280,
@@ -48,10 +50,6 @@ local function one_line(text)
   return (text:gsub("[%s%c]+", " "))
 end
 
-local function plural(count, noun)
-  return ("%d %s%s"):format(count, noun, count == 1 and "" or "s")
-end
-
 local function age(session)
   if session.updated_at == 0 then return "" end
   local minutes = math.max(0, os.time() - session.updated_at // 1000000) // 60
@@ -61,23 +59,56 @@ local function age(session)
   return minutes // (60 * 24) .. "d"
 end
 
----@type table<Naive.Status, string[]> Label and color of each status.
-M.status = {
-  needs_input = { "Needs you", "warning" },
-  working = { "Working", "accent" },
-  sending = { "Sending", "accent" },
-  preparing = { "Preparing", "accent" },
-  error = { "Failed", "error" },
+---Where each color of the pages comes from.
+---@type table<string, {[1]: string, [2]: "fg"|"bg"}>
+M.colors = {
+  base = { "base", "bg" }, panel = { "panel", "bg" }, surface = { "surface", "bg" }, selection = { "selection", "bg" },
+  border = { "border", "fg" }, text = { "text", "fg" }, muted = { "muted", "fg" }, accent = { "accent", "fg" },
+  special = { "special", "fg" }, info = { "info", "fg" }, success = { "success", "fg" },
+  warning = { "warning", "fg" }, error = { "error", "fg" },
+  prompt = { "prompt", "bg" }, composer = { "composer", "bg" }, code = { "code", "bg" },
+  heading = { "markdown.heading", "fg" }, literal = { "markdown.code", "fg" }, link = { "markdown.link", "fg" },
+  tool = { "tool.name", "fg" }, comment = { "syntax.comment", "fg" }, keyword = { "syntax.keyword", "fg" },
+  func = { "syntax.function", "fg" }, string = { "syntax.string", "fg" }, number = { "syntax.number", "fg" },
+  type = { "syntax.type", "fg" },
 }
+
+---The current colorscheme.
+function M.theme()
+  local colors = {}
+  for name, source in pairs(M.colors) do
+    colors[name] = (theme.get(source[1]) or {})[source[2]]
+  end
+  local r, g, b = color.rgb(colors.base)
+  return { type = "theme", light = r + g + b > 382, colors = colors }
+end
+
+---@type table<Naive.Status, string> States worth a word next to the title.
+M.status = {
+  needs_input = "Needs you", working = "Working", sending = "Sending", preparing = "Preparing", error = "Failed",
+}
+
+local function pending(id)
+  local turns = naive.sessions.turns(id, { last = 1, items = 0 })
+  return turns and turns[1] and turns[1].requests or {}
+end
+
+---@param session Naive.Session
+function M.mark(session)
+  local icon = conversation.icon(session)
+  return { text = icon.text, tone = icon.style, busy = session.busy and session.status ~= "needs_input" }
+end
 
 ---@param session Naive.Session
 function M.entry(session)
-  local label, tone = table.unpack(M.status[session.status] or {})
-  if session.status == "error" and session.finished and not session.unread then label, tone = nil, nil end
+  local request = session.status == "needs_input" and pending(session.id)[1]
+  local text = request and one_line(request.description or "")
   return {
     id = session.uuid, title = one_line(conversation.title(session)),
     detail = one_line(projects.label(session) .. " · " .. conversation.agent_label(session)),
-    label = label or age(session), tone = tone or "", unread = session.unread,
+    -- Enough to decide which one to open first.
+    note = request and naive.str.truncate(text ~= "" and text or one_line(request.title), 200) or nil,
+    time = age(session), mark = M.mark(session), unread = session.unread,
   }
 end
 
@@ -108,7 +139,7 @@ local problems = { failed = "error", declined = "warning", interrupted = "warnin
 ---Turn the items of a turn into messages and folded activity.
 ---@param turn Naive.Turn
 function M.blocks(turn)
-  local blocks, fold, calls = {}, nil, 0
+  local blocks, fold = {}, nil
   for _, item in ipairs(turn.items) do
     if item.kind == "message" or item.kind == "prompt" then
       fold = nil
@@ -118,22 +149,27 @@ function M.blocks(turn)
       end
     elseif item.kind ~= "thinking" or item.status == "running" then
       if not fold then
-        fold, calls = { kind = "fold", id = item.id, lines = {} }, 0
+        fold = { kind = "fold", id = item.id, count = "", tone = "", busy = false, lines = {} }
         blocks[#blocks + 1] = fold
       end
-      if item.kind ~= "thinking" then calls = calls + 1 end
-      local title = one_line(item.title)
-      fold.lines[#fold.lines + 1] = { text = naive.str.truncate(title, 400), tone = problems[item.status] or "" }
-      fold.title = calls == 0 and "Thinking" or plural(calls, "step")
-      -- The latest call shows progress without opening the group.
-      if item.status == "running" then fold.title = fold.title .. " · " .. naive.str.truncate(title, 120) end
+      -- Adapters align the argument with several spaces after the tool.
+      local name, text = item.title:match("^(%S+)%s%s+(.*)$")
+      text = naive.str.truncate(one_line(text or item.title), 400)
+      local tone = problems[item.status] or ""
+      fold.lines[#fold.lines + 1] = { name = name or "", text = text, tone = tone }
+      -- A failure stays visible while its group is closed.
+      if tone ~= "" and fold.tone ~= "error" then fold.tone, fold.count = tone, item.status end
+      if tone == "" and fold.tone == "" and #fold.lines > 1 then fold.count = #fold.lines .. " steps" end
+      fold.busy = item.status == "running"
     end
   end
   return blocks
 end
 
+---@type table<string, string[]> What to say below a turn, and its color.
 local notes = {
-  queued = "Queued", sending = "Sending…", working = "Working…", interrupted = "Interrupted",
+  queued = { "Queued" }, sending = { "Sending", "info" }, working = { "Working", "info" },
+  interrupted = { "Interrupted", "warning" },
 }
 
 ---@param item Naive.Request
@@ -169,18 +205,14 @@ function M.blocked(session, writable)
   end
 end
 
-local function pending(id)
-  local turns = naive.sessions.turns(id, { last = 1, items = 0 })
-  return turns and turns[1] and turns[1].requests or {}
-end
-
 ---@param session Naive.Session
 ---@param writable boolean
 function M.session(session, writable)
   local entry = M.entry(session)
   local view = {
-    type = "session", id = session.uuid, title = entry.title, detail = entry.detail,
-    label = entry.label, tone = entry.tone, blocked = M.blocked(session, writable),
+    type = "session", id = session.uuid, title = entry.title, detail = one_line(projects.label(session)),
+    mark = entry.mark, status = M.status[session.status] or "",
+    agent = one_line(conversation.agent_label(session)), blocked = M.blocked(session, writable),
     interruptible = session.busy and writable, turns = {}, requests = {},
   }
   local turns, reason = naive.sessions.turns(session.id, { last = M.turns, items = M.items })
@@ -190,8 +222,15 @@ function M.session(session, writable)
   end
   if #turns == 0 then view.notice = "No messages yet" end
   for i, turn in ipairs(turns) do
-    view.turns[i] = { id = turn.index, prompt = turn.prompt, note = turn.error or notes[turn.status], blocks = M.blocks(turn) }
-    for _, item in ipairs(turn.requests or {}) do view.requests[#view.requests + 1] = M.request(item) end
+    local note = turn.error and { turn.error, "error" } or notes[turn.status] or {}
+    local requests = turn.requests or {}
+    -- The request itself says what happens next.
+    if turn.status == "working" and #requests > 0 then note = {} end
+    view.turns[i] = {
+      id = turn.index, prompt = turn.prompt, blocks = M.blocks(turn),
+      note = note[1], tone = note[2] or "", busy = turn.status == "working" or turn.status == "sending",
+    }
+    for _, item in ipairs(requests) do view.requests[#view.requests + 1] = M.request(item) end
   end
   return view
 end
@@ -206,6 +245,7 @@ local function update()
   end
   if not changed then return end
   listed = os.time()
+  publish("theme", M.theme())
   local sessions, writable, known = naive.sessions.list(), {}, {}
   for _, session in ipairs(naive.sessions.list({ writable = true })) do writable[session.id] = true end
   for _, session in ipairs(sessions) do
@@ -299,6 +339,7 @@ end
 local handlers = {}
 function handlers.ready(event)
   address = event.address
+  publish("theme", M.theme())
 end
 function handlers.watch(event)
   watched = { list = event.list, sessions = {} }

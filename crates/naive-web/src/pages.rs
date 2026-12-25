@@ -24,10 +24,13 @@ use topcoat::{
 use crate::{
     hub::{Hub, Viewer},
     markdown,
-    protocol::{Action, Answer, Block, DeviceInfo, Output, Request, Session, Turn},
+    protocol::{Action, Answer, Block, DeviceInfo, Mark, Output, Request, Session, Turn},
 };
 
 const COOKIE: &str = "naive_device";
+
+/// The pixel letters of the mockup.
+const LOGO: &str = "M0 2h5v1h-5zM0 3h2v4h-2zM4 3h2v4h-2zM8 2h4v1h-4zM11 3h2v4h-2zM8 4h3v1h-3zM7 5h2v1h-2zM8 6h3v1h-3zM14 0h2v1h-2zM14 2h2v5h-2zM17 2h2v3h-2zM21 2h2v3h-2zM18 5h4v1h-4zM19 6h2v1h-2zM25 2h4v1h-4zM24 3h2v3h-2zM28 3h2v1h-2zM26 4h4v1h-4zM25 6h5v1h-5z";
 
 pub fn router(hub: Arc<Hub>, assets: AssetBundle) -> Router {
     Router::builder()
@@ -41,6 +44,7 @@ pub fn router(hub: Arc<Hub>, assets: AssetBundle) -> Router {
         .route(answer)
         .route(style)
         .route(script)
+        .route(icon)
         .route(submit)
         .route(press)
         .route(interrupt)
@@ -100,6 +104,11 @@ async fn script(cx: &Cx) -> Result<Response> {
     asset("text/javascript; charset=utf-8", include_str!("app.js"))
 }
 
+#[route(GET "/icon.svg")]
+async fn icon(cx: &Cx) -> Result<Response> {
+    asset("image/svg+xml", include_str!("icon.svg"))
+}
+
 fn asset(kind: &str, text: &'static str) -> Result<Response> {
     Ok(Response::builder()
         .header("content-type", kind)
@@ -109,15 +118,19 @@ fn asset(kind: &str, text: &'static str) -> Result<Response> {
 
 #[layout("/")]
 async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
+    let theme = hub(cx).theme().borrow().clone();
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en">
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-                <meta name="color-scheme" content="dark light">
+                <meta name="apple-mobile-web-app-capable" content="yes">
+                <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
                 <title>"Naive"</title>
+                <link rel="icon" href="/icon.svg">
                 <link rel="stylesheet" href="/style.css">
+                <style>(theme)</style>
                 topcoat::runtime::script()
                 <script src="/app.js" defer=""></script>
             </head>
@@ -126,13 +139,47 @@ async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     })
 }
 
+#[component]
+async fn logo(cx: &Cx) -> Result<impl View> {
+    Ok(view! {
+        <svg class="logo" role="img" aria-label="Naive" viewBox="0 0 30 7" fill="currentColor" shape-rendering="crispEdges">
+            <path d=(LOGO)></path>
+        </svg>
+    })
+}
+
+#[component]
+async fn mark_view(cx: &Cx, mark: Mark) -> Result<impl View> {
+    Ok(view! {
+        <span class=(format!("mark {}{}", mark.tone, if mark.busy { " busy" } else { "" })) aria-hidden="true">
+            if !mark.busy { (&mark.text) }
+        </span>
+    })
+}
+
+/// Follow `:colorscheme` while a page is open.
+#[component]
+async fn colors(cx: &Cx) -> Result<impl View> {
+    Ok(live! {
+        let mut theme = hub(cx).theme();
+        loop {
+            let css = theme.borrow_and_update().clone();
+            let token = emit! { <style>(css)</style> }?;
+            if !connected(cx) || theme.changed().await.is_err() {
+                break Ok(token);
+            }
+        }
+    })
+}
+
 #[page("/")]
 async fn home(cx: &Cx) -> Result<impl View> {
     device(cx)?;
     Ok(view! {
         <div class="app at-list">
+            colors()
             sidebar(current: "")
-            <main class="empty"><p>"Choose a session"</p></main>
+            <main class="empty">logo()<p>"Choose a session"</p></main>
         </div>
     })
 }
@@ -145,12 +192,15 @@ async fn conversation(cx: &Cx) -> Result<impl View> {
     let id = session_id(cx).to_owned();
     Ok(view! {
         <div class="app at-session">
+            colors()
             sidebar(current: &id)
             <main>
                 heading(id: &id)
                 turns(id: &id)
-                requests(id: &id)
-                composer(id: &id)
+                <div class="dock">
+                    requests(id: &id)
+                    composer(id: &id)
+                </div>
             </main>
         </div>
     })
@@ -166,7 +216,7 @@ async fn sidebar(cx: &Cx, current: &str) -> Result<impl View> {
         loop {
             let token = emit! {
                 <nav class="sessions">
-                    <h1>"Naive"</h1>
+                    <h1>logo()</h1>
                     if let Some(groups) = &groups {
                         if groups.is_empty() {
                             <p class="muted">"No sessions yet"</p>
@@ -174,20 +224,24 @@ async fn sidebar(cx: &Cx, current: &str) -> Result<impl View> {
                         #[key(group.title.clone())]
                         for group in groups.iter() {
                             <section>
-                                <h2>(&group.title)</h2>
+                                <h2>(&group.title) <span>(group.sessions.len().to_string())</span></h2>
                                 #[key(entry.id.clone())]
                                 for entry in &group.sessions {
                                     <div
                                         id=(format!("entry-{}", entry.id))
-                                        class=(format!("entry {}{}{}", entry.tone,
+                                        class=(format!("entry{}{}",
                                             if entry.id == current { " current" } else { "" },
                                             if entry.unread { " unread" } else { "" }))
                                     >
                                         link(
                                             href: format!("/s/{}", entry.id),
+                                            mark_view(mark: entry.mark.clone())
                                             <span class="title">(&entry.title)</span>
-                                            <span class="label">(&entry.label)</span>
+                                            <time>(&entry.time)</time>
                                             <span class="detail">(&entry.detail)</span>
+                                            if let Some(note) = &entry.note {
+                                                <span class="note">(note)</span>
+                                            }
                                         )
                                     </div>
                                 }
@@ -242,18 +296,28 @@ async fn heading(cx: &Cx, id: &str) -> Result<impl View> {
     let id = id.to_owned();
     Ok(live! {
         let mut part = Part::open(cx, &id, |s| {
-            [&s.title, &s.detail, &s.tone, &s.label].map(String::clone)
+            (s.title.clone(), s.detail.clone(), s.status.clone(), s.mark.clone())
         }).await?;
         loop {
-            let [title, detail, tone, label] = part.value.clone().unwrap_or_default();
+            let (title, detail, status, mark) = part.value.clone().unwrap_or_default();
+            let tone = mark.tone.clone();
             let token = emit! {
                 <header>
-                    link(href: "/", <span class="back" aria-label="Sessions">"‹"</span>)
-                    <div>
-                        <strong>(title)</strong>
-                        <span class="detail">(detail)</span>
-                    </div>
-                    <span class=(format!("label {tone}"))>(label)</span>
+                    link(
+                        href: "/",
+                        <svg class="back" role="img" aria-label="Sessions" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
+                            <path d="M10 3 5 8l5 5"></path>
+                        </svg>
+                    )
+                    mark_view(mark: mark)
+                    <strong>(title)</strong>
+                    <span class="detail">
+                        if !status.is_empty() {
+                            <span class=(tone)>(status)</span>
+                            " · "
+                        }
+                        (detail)
+                    </span>
                 </header>
             }?;
             if !connected(cx) {
@@ -325,12 +389,18 @@ async fn turn_view(cx: &Cx, id: &str, turn: usize) -> Result<impl View> {
                                     (Unescaped::new_unchecked(markdown::render(text)))
                                 </div>
                             }
-                            Block::Fold { id, title, lines } => {
-                                <details id=(format!("item-{turn}-{id}"))>
-                                    <summary>(title)</summary>
+                            Block::Fold { id, count, tone, busy, lines } => {
+                                <details id=(format!("item-{turn}-{id}")) class=(if *busy { "busy" } else { "" })>
+                                    <summary>
+                                        if let Some(line) = lines.last() {
+                                            <b>(&line.name)</b>
+                                            <span>(&line.text)</span>
+                                        }
+                                        <em class=(tone)>(count)</em>
+                                    </summary>
                                     <ul>
                                         for line in lines {
-                                            <li class=(&line.tone)>(&line.text)</li>
+                                            <li class=(&line.tone)><b>(&line.name)</b> <span>(&line.text)</span></li>
                                         }
                                     </ul>
                                 </details>
@@ -338,7 +408,7 @@ async fn turn_view(cx: &Cx, id: &str, turn: usize) -> Result<impl View> {
                         }
                     }
                     if let Some(note) = &current.note {
-                        <p class="note">(note)</p>
+                        <p class=(format!("state {}{}", current.tone, if current.busy { " busy" } else { "" }))>(note)</p>
                     }
                 </article>
             }?;
@@ -441,18 +511,17 @@ async fn composer(cx: &Cx, id: &str) -> Result<impl View> {
     Ok(view! {
         <div class="composer">
             <p class="error" :hidden=$(error.get().is_empty())>$(error.get())</p>
-            <div class="row">
-                <textarea
-                    rows="1"
-                    aria-label="Message"
-                    placeholder="Message"
-                    :value=$(draft.get())
-                    @input=$(|e: Event| draft.set(e.target.value))
-                ></textarea>
-                stop(id: id)
+            <textarea
+                rows="1"
+                aria-label="Message"
+                placeholder="Write a message…"
+                :value=$(draft.get())
+                @input=$(|e: Event| draft.set(e.target.value))
+            ></textarea>
+            <div class="tools">
+                tools(id: id)
                 <button
                     class="send"
-                    aria-label="Send"
                     :disabled=$(if sending.get() { true } else { draft.get().trim().is_empty() })
                     @click=$(async |_e| {
                         sending.set(true);
@@ -463,24 +532,33 @@ async fn composer(cx: &Cx, id: &str) -> Result<impl View> {
                         error.set(reason);
                         sending.set(false);
                     })
-                >"↑"</button>
+                >"Send"<kbd>"↵"</kbd></button>
             </div>
         </div>
     })
 }
 
+/// Who answers, or why nobody can now, and the way to stop it.
 #[component]
-async fn stop(cx: &Cx, id: &str) -> Result<impl View> {
+async fn tools(cx: &Cx, id: &str) -> Result<impl View> {
     let id = id.to_owned();
     Ok(live! {
-        let mut part = Part::open(cx, &id, |s| s.interruptible).await?;
+        let mut part = Part::open(cx, &id, |s| {
+            (s.agent.clone(), s.blocked.clone(), s.interruptible)
+        }).await?;
         loop {
             let session = id.clone();
+            let (agent, blocked, interruptible) = part.value.clone().unwrap_or_default();
             let token = emit! {
-                if part.value == Some(true) {
-                    <button class="stop" aria-label="Stop" @click=$(async |_e| {
+                if let Some(reason) = &blocked {
+                    <span class="about">(reason)</span>
+                } else {
+                    <span class="about agent">(agent)</span>
+                }
+                if interruptible {
+                    <button class="stop" @click=$(async |_e| {
                         interrupt(session).await;
-                    })>"■"</button>
+                    })>"Stop"</button>
                 }
             }?;
             if !connected(cx) {
@@ -550,7 +628,7 @@ async fn pairing(cx: &Cx) -> Result<impl View> {
     let valid = hub(cx).devices().offered(&code, Instant::now());
     Ok(view! {
         <main class="pair">
-            <h1>"Naive"</h1>
+            <h1>logo()</h1>
             if valid {
                 <form method="post" action="/pair">
                     <input type="hidden" name="code" value=(code)>

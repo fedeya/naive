@@ -1,7 +1,7 @@
 //! Shared state between the plugin and the pages. Each page follows the latest
 //! snapshot at its own pace, so a slow phone never holds back the workspace.
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -97,6 +97,7 @@ pub struct Hub {
     requests: AtomicU64,
     devices: Mutex<Devices>,
     revoked: watch::Sender<()>,
+    theme: watch::Sender<String>,
 }
 
 impl Hub {
@@ -109,6 +110,7 @@ impl Hub {
             requests: AtomicU64::new(1),
             devices: Mutex::new(devices),
             revoked: watch::channel(()).0,
+            theme: watch::channel(String::new()).0,
         })
     }
 
@@ -121,12 +123,25 @@ impl Hub {
         lock(&self.devices)
     }
 
+    /// The colors as a stylesheet, empty until the plugin sends them.
+    pub fn theme(&self) -> watch::Receiver<String> {
+        self.theme.subscribe()
+    }
+
     pub fn receive(&self, input: Input) -> io::Result<()> {
         match input {
             Input::Sessions { groups } => self.lists.publish("", groups),
             Input::Session(session) => {
                 let id = session.id.clone();
                 self.sessions.publish(&id, *session);
+            }
+            Input::Theme { light, colors } => {
+                let css = theme(light, &colors)?;
+                self.theme.send_if_modified(|current| {
+                    let changed = *current != css;
+                    *current = css;
+                    changed
+                });
             }
             Input::Result { request, error } => {
                 if let Some(reply) = lock(&self.replies).remove(&request) {
@@ -268,6 +283,25 @@ impl<T: PartialEq + Send + Sync + 'static> Drop for Viewer<T> {
     }
 }
 
+/// Only names and colors can reach the page.
+fn theme(light: bool, colors: &BTreeMap<String, String>) -> io::Result<String> {
+    let mut css = format!(
+        ":root{{color-scheme:{}",
+        if light { "light" } else { "dark" }
+    );
+    for (name, color) in colors {
+        let hex = color.strip_prefix('#').unwrap_or_default();
+        if !name.bytes().all(|b| b.is_ascii_lowercase())
+            || hex.len() != 6
+            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(io::Error::other(format!("Invalid color {name}")));
+        }
+        css += &format!(";--{name}:{color}");
+    }
+    Ok(css + "}")
+}
+
 /// Two modules per character, so the code stays square in a terminal.
 fn qr(text: &str) -> io::Result<Vec<String>> {
     let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::L)
@@ -298,6 +332,18 @@ fn qr(text: &str) -> io::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_theme_carries_only_colors() {
+        let css = |name: &str, color: &str| theme(true, &[(name.into(), color.into())].into());
+        assert_eq!(
+            css("base", "#Ff00aa").unwrap(),
+            ":root{color-scheme:light;--base:#Ff00aa}"
+        );
+        for (name, color) in [("base", "red"), ("base", "#fff;}"), ("a:b", "#ff00aa")] {
+            assert!(css(name, color).is_err());
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn pages_follow_the_latest_state_until_they_leave_or_lose_access() {

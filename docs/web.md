@@ -22,6 +22,8 @@ require("naive.web").setup()
 
 `:web` also lists the paired devices, removes one, stops sharing over Tailscale and turns the pages off. While they are on, the [background workspace](server.md) stays open after you detach. They never hold back `:restart` or `:update`, and open pages reconnect by themselves.
 
+The pages use the colors of your terminal. Run `:colorscheme` and every open page changes too.
+
 ## What a device can do
 
 **A paired device can do what you can do in a session.** It can send a prompt and approve a command, so an agent can change files and run programs for it. Pair only devices you control, and remove a lost one with **Paired devices**.
@@ -65,7 +67,9 @@ end
 | Function | Decides |
 |---|---|
 | `groups(sessions)` | Sections of the list and their order |
-| `entry(session)` | Title, detail, label and color of a session |
+| `entry(session)` | Title, detail, age and request of a session in the list |
+| `mark(session)` | The symbol and color of its state |
+| `theme()` | The colors of the pages, taken from the highlights in `web.colors` |
 | `session(session, writable)` | Everything a session page shows |
 | `blocks(turn)` | Messages and folded activity of a turn |
 | `request(item)` | How an approval or question appears |
