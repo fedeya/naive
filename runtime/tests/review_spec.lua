@@ -342,6 +342,11 @@ t.it("limits the diff in a question and keeps only known files from the answer",
   t.eq(false, select(2, key_files.input(pr)))
   pr.data.changedFiles = 4
   t.eq(true, select(2, key_files.input(pr)))
+  for i, file in ipairs(pr.files) do file.key = i end
+  pr.guide = { reasons = { ["a.lua"] = "x", ["c.lua"] = "y" } }
+  for _, case in ipairs({ { nil, 1, 1 }, { 1, 1, 3 }, { 3, 1, 1 }, { nil, -1, 3 }, { 3, -1, 1 }, { 1, -1, 3 } }) do
+    t.eq(case[3], key_files.jump(pr, case[1], case[2]))
+  end
   local reasons, count = key_files.reasons(pr, { files = {
     { path = "/etc/passwd", reason = "x" }, "junk", { path = "c.lua", reason = "Check\n\27[31mthis" },
     { path = "c.lua", reason = "again" }, { path = "a.lua" },
@@ -409,16 +414,20 @@ t.it("finds key files from the Diff tab, jumps between them and drops them with 
   app:panes(120, 40)
   app:feed("gd")
   assert(content():find("two.lua", 1, true), content())
-  app:feed("K")
+  app:feed("]k")
+  t.eq(0, asked)
+  app:feed("gk")
   assert(content():find("Asking test", 1, true), content())
-  app:feed("K")
+  app:feed("gk")
   t.eq(1, asked)
   answer = { files = { { path = "two.lua", reason = "Holds the lock" }, { path = "made/up.lua", reason = "No" } } }
   app:feed("T")
   local text = content()
   assert(text:find("1 key file", 1, true) and text:find("★ ▸  two.lua", 1, true), text)
   assert(text:find("Holds the lock", 1, true) and not text:find("made/up", 1, true), text)
-  app:feed("K")
+  t.eq("file:two.lua", key_files.jump(model, 2, 1))
+  t.eq("file:two.lua", key_files.jump(model, 3, -1))
+  app:feed("]k")
   app:feed("\t")
   assert(content():find("★ ▾  two.lua", 1, true), content())
   t.eq(1, asked)
@@ -426,7 +435,7 @@ t.it("finds key files from the Diff tab, jumps between them and drops them with 
   app:feed("Q")
   assert(not content():find("★", 1, true), content())
   -- An answer about the previous revision arrives late.
-  app:feed("K")
+  app:feed("gk")
   t.eq(2, asked)
   head = "d"
   app:feed("Q")
@@ -435,12 +444,12 @@ t.it("finds key files from the Diff tab, jumps between them and drops them with 
   -- A failure stays visible and can be retried, even with a customized prompt.
   key_files.prompt = key_files.prompt .. " Cover 100% of migrations."
   naive.agent.providers.test = function() return nil, "Not signed in" end
-  app:feed("K")
+  app:feed("gk")
   assert(content():find("Key files · Not signed in", 1, true), content())
   naive.agent.providers.test = function(question)
     assert(question.text:find("at most 5, and", 1, true) and question.text:find("100%", 1, true))
     return { files = {} }
   end
-  app:feed("K")
+  app:feed("gk")
   assert(content():find("★ No key files", 1, true), content())
 end)

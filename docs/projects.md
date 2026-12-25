@@ -186,7 +186,8 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `gs` / `gb` | Switch to Checks or Overview. |
 | `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
 | `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
-| `K` | In Diff, [ask an agent for the key files](#find-the-key-files). Afterwards, jump to the next one. |
+| `gk` | In Diff, [ask an agent for the key files](#find-the-key-files). Afterwards, return to the first one. |
+| `[k` / `]k` | In Diff, jump to the previous or next key file, wrapping at the ends. |
 | `[c` / `]c` | In Diff, jump to the previous or next hunk, expanding folded files and wrapping at the ends. |
 | `c` | Write a single-line PR comment. Enter posts it to the conversation. Esc cancels. |
 | `r` | Reply from any row in a review thread. You can also click **r reply**. Enter posts the single-line reply and Esc cancels. |
@@ -200,9 +201,9 @@ For a squash merge, press `m` then `s`. The other methods are merge commit (`m`)
 
 ### Find the key files
 
-Press `K` in **Diff** to ask an agent where to start reading. It marks up to five files with ★ and says what to check in each. Files stay in patch order. Press `K` again to jump to the next marked file.
+Press `gk` in **Diff** to ask an agent where to start reading. It marks up to five files with ★ and says what to check in each. Files stay in patch order. Press `]k` or `[k` to move between the marked files.
 
-Nothing is sent until you press `K`. The [plugin](../runtime/lua/naive/review/key_files.lua) then sends the title, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the answer covers only part of the diff. The marks last until the head or base commit changes. After a failure, press `K` to try again.
+Nothing is sent until you press `gk`. The [plugin](../runtime/lua/naive/review/key_files.lua) then sends the title, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the answer covers only part of the diff. The marks last until the head or base commit changes. After a failure, press `gk` to try again.
 
 The answer is a suggestion. The author of a pull request can write text that influences it, so an unmarked file can still matter. To change what it looks for, edit the prompt.
 

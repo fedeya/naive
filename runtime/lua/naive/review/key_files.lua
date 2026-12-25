@@ -78,16 +78,16 @@ function M.find(pr, changed)
   changed()
 end
 
----The key of the next marked file after a position, wrapping at the end.
-function M.next(pr, position)
-  local first
-  for i, file in ipairs(pr.files) do
-    if pr.guide.reasons[file.filename] then
-      if i > position then return file.key end
-      first = first or file.key
-    end
+---The key of the closest marked file before or after a position, wrapping at
+---the ends. Without a position, start from the matching end.
+---@param step 1|-1
+function M.jump(pr, position, step)
+  local count = #pr.files
+  position = position or (step > 0 and 0 or count + 1)
+  for offset = 1, count do
+    local file = pr.files[(position + step * offset - 1) % count + 1]
+    if pr.guide.reasons[file.filename] then return file.key end
   end
-  return first
 end
 
 return M

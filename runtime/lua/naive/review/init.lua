@@ -278,21 +278,29 @@ local function cycle(pr, step)
   end
 end
 
--- Ask once per revision, then move between the marked files.
-local function key_file(pr, item)
-  local model, guide = pr.model, pr.guide
-  if not pr.files or not pr.data then
-    if pr.data then load(model, "files") end
-    naive.notify(pr.errors.files or "Loading files · retry K in a moment")
+-- Motions never ask. A question sends the diff and can consume quota.
+local function key_file(pr, item, step)
+  if not pr.guide or pr.guide.status ~= "ready" then
+    naive.notify("No key files yet · press gk to find them")
     return
   end
-  if guide and guide.status == "loading" then return end
-  if guide and guide.status == "ready" then
-    local target = key_files.next(pr, item and item.file or 0)
-    if target then pr.expanded.Changes, pr.rows = true, nil end
-    return target
+  local target = key_files.jump(pr, item and item.file, step)
+  if target then pr.expanded.Changes, pr.rows = true, nil end
+  return target
+end
+
+-- Ask once per revision. Afterwards, return to the first marked file.
+local function find_key_files(pr)
+  local guide = pr.guide
+  if not pr.files or not pr.data then
+    if pr.data then load(pr.model, "files") end
+    naive.notify(pr.errors.files or "Loading files · retry gk in a moment")
+    return
   end
-  if #pr.files > 0 then key_files.find(model, function() invalidate(model) end) end
+  if guide and guide.status == "ready" then return key_file(pr, nil, 1) end
+  if guide and guide.status == "loading" or #pr.files == 0 then return end
+  local model = pr.model
+  key_files.find(model, function() invalidate(model) end)
 end
 
 function M.menu()
@@ -313,7 +321,7 @@ function M.menu()
   for _, tab in ipairs(tabs) do
     items[#items + 1] = { tab.name, function() select_tab(pr, tab.name) end, tab.key }
   end
-  if pr.tab == "Diff" and (not pr.guide or pr.guide.status == "failed") then items[#items + 1] = { "Find key files", key_file, "K" } end
+  if pr.tab == "Diff" and (not pr.guide or pr.guide.status == "failed") then items[#items + 1] = { "Find key files", find_key_files, "gk" } end
   items[#items + 1] = { "Refresh", pr.refresh, "R" }
   items[#items + 1] = { "Open on GitHub", browser }
   items[#items + 1] = { "Close", close, "q" }
@@ -395,7 +403,9 @@ local function shortcuts(pr, buffer)
     a = function() write(pr, "reviews") end,
   }
   if pr.tab ~= "Diff" then return keys end
-  keys.K = function(item) return key_file(pr, item) end
+  keys.gk = function() return find_key_files(pr) end
+  keys["]k"] = function(item) return key_file(pr, item, 1) end
+  keys["[k"] = function(item) return key_file(pr, item, -1) end
   keys["]c"] = function(item) return diff.jump(pr, item, 1) end
   keys["[c"] = function(item) return diff.jump(pr, item, -1) end
   for level = 1, 4 do
