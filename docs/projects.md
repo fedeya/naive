@@ -284,7 +284,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 
 `<leader>` defaults to Space. A partial mapping opens a [key preview](ui.md#key-preview) after a short pause. `Esc` or an unmatched key clears it without executing a command or changing focus. In a prompt or filter, printable keys enter text.
 
-Use `:quit` or `Ctrl-C` in normal mode to [detach this terminal](server.md). To restore the old `q` shortcut, add `naive.keymap.set("n", "q", "quit")` to your `init.lua`.
+Use `<prefix>d` from any mode or run `:quit` or `:qa` in normal mode to [detach this terminal](server.md). To restore the old `q` shortcut, add `naive.keymap.set("n", "q", "quit")` to your `init.lua`.
 
 ### Panel focus
 
@@ -294,11 +294,11 @@ Panel shortcuts work while editing. Moving away from the prompt returns to norma
 
 ### Lua configuration
 
-The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. [Terminal mappings](terminal.md#terminal-keybindings) use a separate mode (`"t"`). `Ctrl-c`, `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
+The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. [Terminal mappings](terminal.md#terminal-keybindings) use a separate mode (`"t"`). `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. The normal mapping for `Ctrl-c` interrupts the active turn. Editing, selections and partial key sequences handle cancellation before that mapping runs. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.
 
-`naive.g.prefix` defaults to `"<C-a>"`. Set it to another Ctrl letter or to `nil` to disable the global prefix. The same reserved keys apply. The prefix takes precedence over a standalone shortcut on that chord. Press it twice to pass the chord through once. Use `<prefix>` once at the start of a sequence followed by printable keys. You can include `<leader>` in that suffix. Keep the mode argument `"n"` for both maps. Naive intercepts `<prefix>` before routing input to the prompt, a picker or a running program.
+`naive.g.prefix` defaults to `"<C-a>"`. Set it to another Ctrl letter or to `nil` to disable the global prefix. The prefix cannot be `Ctrl-c`, Tab or Enter. The prefix takes precedence over a standalone shortcut on that chord. Press it twice to pass the chord through once. Use `<prefix>` once at the start of a sequence followed by printable keys. You can include `<leader>` in that suffix. Keep the mode argument `"n"` for both maps. Naive intercepts `<prefix>` before routing input to the prompt, a picker or a running program.
 
-The bundled shortcuts are registered in both maps. If your config previously relied on a `<leader>` remap or deletion also changing the global shortcut, repeat the edit with `<prefix>`. You can assign different actions to the same suffix.
+Most bundled shortcuts are registered in both maps. `<prefix>d` now detaches the client while `<leader>d` still settles or reopens a session. If your config previously relied on a `<leader>` remap or deletion also changing the global shortcut, repeat the edit with `<prefix>`. You can assign different actions to the same suffix.
 
 ```lua
 naive.g.mapleader = ","

@@ -61,7 +61,7 @@ Press `:` in normal mode to open the floating command line. Type a command and p
 
 Use `:set verbosity=compact` to group the tool calls between messages. This setting works before opening a session. If a backend also supplies a `verbosity` option, use `:set agent.verbosity=` for that option.
 
-Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. Use `:quit` to exit Naive.
+Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. Use `:q` or `:close` to close the focused window. The last conversation window stays open. Use `:quit` or `:qa` to exit Naive.
 
 ### Command arguments
 
