@@ -402,8 +402,8 @@
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
----@field binary? boolean Preserve raw stdout bytes. Incompatible with on_stdout.
----@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
+---@field binary? boolean Preserve raw stdout bytes. With on_stdout, receive them as they arrive.
+---@field on_stdout? fun(output: string[]|string) Receive lines, or raw bytes with binary. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
 
 ---@class Naive.ProcessResult
@@ -416,9 +416,58 @@
 ---@class Naive.Process
 ---@field id integer
 ---@field writable boolean Whether the process was started with stdin = true.
----@field write fun(self: Naive.Process, text: string) Queue text as-is, without adding a newline.
+---@field write fun(self: Naive.Process, text: string) Queue bytes as-is, without adding a newline.
 ---@field close_stdin fun(self: Naive.Process) Send EOF after all queued writes.
 ---@field kill fun(self: Naive.Process) Stop it with its descendants. `on_exit` still runs.
+
+---Set either `path` or `port`.
+---@class Naive.Address
+---@field host? string Name or IP. Defaults to 127.0.0.1.
+---@field port? integer Zero lets the system choose when listening or opening a UDP socket.
+---@field path? string Absolute path of a Unix socket.
+
+---@class Naive.SocketHandlers
+---@field on_data? fun(data: string) Bytes in order, split anywhere.
+---@field on_end? fun() The other side sends nothing more. Without it, the socket closes after its queued writes.
+---@field on_close? fun(reason?: string) Runs once, with a reason after a failure.
+
+---@class Naive.ConnectOptions: Naive.SocketHandlers
+---@field on_open? fun(address: Naive.Address)
+---@field timeout? integer Milliseconds to connect. Defaults to 10000.
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.ListenOptions
+---@field on_connection fun(socket: Naive.Socket): Naive.SocketHandlers? Return handlers to start reading, or nil to refuse it.
+---@field on_open? fun(address: Naive.Address) Listening, with the port that the system chose.
+---@field on_close? fun(reason?: string)
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.Listener
+---@field id integer
+---@field close fun(self: Naive.Listener) Refuse new connections. Accepted ones stay open.
+
+---@class Naive.Socket
+---@field id integer
+---@field write fun(self: Naive.Socket, data: string) Queue bytes, even before it opens.
+---@field close fun(self: Naive.Socket) Send what is queued, then close.
+
+---@class Naive.UdpOptions
+---@field on_open? fun(address: Naive.Address) Ready, with the port that the system chose.
+---@field on_message? fun(data: string, from: Naive.Address) One whole datagram and who sent it.
+---@field on_error? fun(reason: string) A datagram could not be sent or received. The socket stays open.
+---@field on_close? fun(reason?: string)
+---@field broadcast? boolean Allow sending to a broadcast address.
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.Datagrams
+---@field id integer
+---@field send fun(self: Naive.Datagrams, data: string, to: Naive.Address) Queue one datagram, even before it opens.
+---@field close fun(self: Naive.Datagrams) Send what is queued, then close.
+
+---@class Naive.Net
+---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
+---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
+---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string
@@ -589,6 +638,7 @@
 ---@field fs Naive.HostFiles
 ---@field paths Naive.Paths
 ---@field json Naive.Json
+---@field net Naive.Net
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))
 ---@field ui Naive.UI
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}

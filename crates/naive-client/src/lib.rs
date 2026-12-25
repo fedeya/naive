@@ -3,6 +3,7 @@ mod float;
 mod keymap;
 pub mod modal;
 mod navigation;
+mod net;
 mod panels;
 mod process;
 mod state;
@@ -13,6 +14,7 @@ pub use float::{
 };
 pub use keymap::{Binding, DEFAULT_LEADER, Expressions, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
+pub use net::{NetAddress, NetEvent, NetRequest, NetSpec, UdpSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
@@ -229,6 +231,7 @@ pub enum UiEvent {
     Float(FloatAction),
     Discovered(Vec<PathBuf>),
     Process(u64, ProcessEvent),
+    Net(u64, NetEvent),
     Timer,
 }
 
@@ -269,6 +272,8 @@ pub enum Msg {
     Discovered(u64, Vec<PathBuf>),
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
+    /// From a socket that Lua opened.
+    Net(u64, NetEvent),
     Timer,
     /// Programs asked for attention.
     Terminal(Vec<TerminalEvent>),
@@ -549,6 +554,7 @@ impl App {
             Msg::Wake | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
+            Msg::Net(id, event) => Effect::Ui(UiEvent::Net(id, event)),
             Msg::Resolved(id, result) if self.placing.contains_key(&id) => {
                 let (session, project) = self.placing.remove(&id).unwrap();
                 match result {

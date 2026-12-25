@@ -13,6 +13,8 @@ pub struct ProcessSpec {
     /// Report lines as they arrive instead of collecting them.
     pub stream_stdout: bool,
     pub stream_stderr: bool,
+    /// Report raw bytes of stdout instead of lines.
+    pub binary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +28,7 @@ pub enum ProcessInput {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProcessRequest {
     Start(u64, ProcessSpec),
-    Write(u64, String),
+    Write(u64, Vec<u8>),
     CloseStdin(u64),
     Kill(u64),
 }
@@ -40,6 +42,8 @@ pub enum Stream {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProcessEvent {
     Output(Stream, Vec<String>),
+    /// Raw bytes of stdout, split anywhere.
+    Data(Vec<u8>),
     /// Always the last event.
     Exited(ProcessResult),
 }
