@@ -344,6 +344,7 @@ pub struct PendingKeys {
     sequence: String,
     global: bool,
     modal: bool,
+    list: Option<crate::PanelId>,
 }
 
 impl PendingKeys {
@@ -364,6 +365,7 @@ impl PendingKeys {
     pub fn clear(&mut self) {
         self.global = false;
         self.modal = false;
+        self.list = None;
         self.sequence.clear();
     }
 
@@ -376,6 +378,36 @@ impl PendingKeys {
         binding: impl FnOnce(Binding) -> Option<Command>,
     ) -> Option<Command> {
         let map = &app.keymap;
+        // Local sequences can share a prefix with workspace mappings. A
+        // prefix started on one list must never run on a different panel.
+        let panel = app.panel();
+        if self.list.is_some_and(|id| id != panel) {
+            self.clear();
+            return None;
+        }
+        if !self.global
+            && (self.sequence.is_empty() || self.list.is_some())
+            && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
+            && !list.shortcuts.is_empty()
+        {
+            self.sequence.push(ch);
+            if list.shortcuts.contains(&self.sequence) {
+                let keys = std::mem::take(&mut self.sequence);
+                self.clear();
+                return Some(Command::ListKey(panel, keys));
+            }
+            if list.shortcuts.iter().any(|k| k.starts_with(&self.sequence)) {
+                self.list = Some(panel);
+                return None;
+            }
+            self.sequence.pop();
+            if self.list.is_some() {
+                return binding(self.push(map, ch)?);
+            }
+        }
+        if ch == '\t' {
+            return None;
+        }
         let selecting = app.visual_selection();
         if self.sequence.is_empty() {
             let explicit = map.bindings.iter().any(|m| {

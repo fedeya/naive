@@ -10,7 +10,8 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    Graphic, PixelRow, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
+    Graphic, HtmlRows, PixelRow, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
+    html_rows,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
@@ -153,6 +154,7 @@ pub enum FloatNode {
 }
 
 pub struct Line {
+    pub pixels: Option<std::sync::Arc<PixelRow>>,
     pub spans: Vec<Span>,
     pub background: Option<String>,
 }
@@ -229,7 +231,7 @@ pub struct List {
 pub struct Row {
     pub key: ItemId,
     pub background: Option<String>,
-    pub lines: Vec<Vec<Span>>,
+    pub lines: Vec<Line>,
     pub active: bool,
 }
 

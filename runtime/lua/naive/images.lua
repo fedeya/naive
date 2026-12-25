@@ -35,7 +35,10 @@ function M.open(key)
   local images, positions = collect(turns)
   if #images == 0 then return naive.notify("No images in this session") end
   if key and not positions[key] then return naive.notify("Image unavailable") end
-  local index = key and positions[key] or #images
+  return M.show(images, key and positions[key] or #images)
+end
+
+function M.show(images, index)
   local function previous() index = math.max(1, index - 1) end
   local function next_image() index = math.min(#images, index + 1) end
 

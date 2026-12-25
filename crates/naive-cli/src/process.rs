@@ -273,11 +273,22 @@ async fn execute(
         }
     };
     group.0 = None;
+    let (stdout, thumbnail) = if spec.thumbnail {
+        let image = if status.success() && error.is_none() {
+            tokio::task::spawn_blocking(move || naive_backend::preview(&stdout)).await?
+        } else {
+            None
+        };
+        (String::new(), image)
+    } else {
+        (String::from_utf8_lossy(&stdout).into_owned(), None)
+    };
     Ok(ProcessResult {
         code: status.code(),
         signal: signal(status),
         stdout,
-        stderr,
+        thumbnail,
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
         error,
     })
 }
@@ -296,7 +307,7 @@ fn signal(_: ExitStatus) -> Option<i32> {
 async fn read(
     mut pipe: impl AsyncRead + Unpin,
     report: Option<(u64, Stream, Events)>,
-) -> io::Result<String> {
+) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     loop {
         buffer.reserve(8 << 10);
@@ -320,7 +331,7 @@ async fn read(
             }
         }
         if ended {
-            return Ok(String::from_utf8_lossy(&buffer).into_owned());
+            return Ok(buffer);
         }
         if buffer.len() > LIMIT {
             return Err(io::Error::other("The process wrote more than 16 MiB"));
@@ -387,6 +398,7 @@ printf '%s\n' "$@"
             stdin: None,
             timeout: None,
             stream_stdout: false,
+            thumbnail: false,
             stream_stderr: false,
         }
     }
@@ -400,6 +412,24 @@ printf '%s\n' "$@"
                 ProcessEvent::Exited(result) => return (lines, result),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn binary_stdout_is_decoded_before_utf8_conversion() {
+        let mut processes = Processes::new();
+        let mut spec = shell(
+            r"printf '\107\111\106\070\071\141\001\000\001\000\200\000\000\377\000\000\000\000\000\054\000\000\000\000\001\000\001\000\000\002\002\104\001\000\073'",
+        );
+        spec.thumbnail = true;
+        let (_, result) = finish(&mut processes, spec).await;
+        assert!(result.stdout.is_empty());
+        let image = result.thumbnail.unwrap();
+        assert_eq!((image.width, image.height), (1, 1));
+        assert!(naive_backend::graphic(&image.graphic.unwrap()).is_some());
+        let mut spec = shell("echo not-an-image");
+        spec.thumbnail = true;
+        let (_, result) = finish(&mut processes, spec).await;
+        assert!(result.stdout.is_empty() && result.thumbnail.is_none());
     }
 
     #[tokio::test]

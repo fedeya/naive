@@ -138,6 +138,7 @@ pub enum Command {
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
     Activate(PanelId, Option<ItemId>),
+    ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -185,6 +186,7 @@ pub struct TitleTarget {
 pub enum UiEvent {
     TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>),
+    ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Projects,
     NewSession,
@@ -1424,6 +1426,11 @@ impl App {
             Command::TranscriptAction(session, value) => {
                 if self.current().is_some_and(|s| s.id == session) {
                     return Effect::Ui(UiEvent::TranscriptAction(value));
+                }
+            }
+            Command::ListKey(panel, keys) => {
+                if self.panel() == panel {
+                    return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
             Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),

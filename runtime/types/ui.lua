@@ -20,6 +20,8 @@
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
 ---@class Naive.StyledLine
+---@field images? string[] Image source URLs reported by ui.html.
+---@field pixels? userdata Opaque pixel row from ui.image_rows.
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
 
@@ -130,7 +132,8 @@
 ---@field follow_active? boolean
 ---@field items T[] Each item needs a unique string or integer id.
 ---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
----@field on_activate fun(item: T)
+---@field on_activate fun(item: T): Naive.Id? Return an item ID to focus the list and select that row.
+---@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
 
 ---@class Naive.Context
 ---@field width integer
@@ -294,6 +297,8 @@
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
+---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
+---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field markdown fun(text: string, width: integer): Naive.StyledLine[] Rows that fit the width.
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
 ---@field diff fun(text: string, width: integer): Naive.StyledLine[]
@@ -318,9 +323,15 @@ local ui = {}
 ---@return Naive.Node
 function ui.list(spec) end
 
----The item under the cursor while a list has focus.
+---The cursor of the named list or the focused list.
+---@param list? string
 ---@return {list: string, id?: Naive.Id}?
-function ui.cursor() end
+function ui.cursor(list) end
+
+---Focus a mounted list and select an item on the next draw.
+---@param list string
+---@param id Naive.Id
+function ui.set_cursor(list, id) end
 
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))

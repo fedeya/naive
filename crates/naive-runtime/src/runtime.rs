@@ -217,6 +217,33 @@ impl Runtime {
                 styled_rows(lua, rows, width)
             })?,
         )?;
+        ui.set(
+            "html",
+            lua.create_function(|lua, (html, width): (String, usize)| {
+                let rows = naive_ui::html_rows(&html, width).map_err(mlua::Error::external)?;
+                let lines = styled_rows(lua, rows.rows, width)?;
+                for (index, images) in rows.images {
+                    lines.raw_get::<Table>(index + 1)?.set("images", images)?;
+                }
+                Ok(lines)
+            })?,
+        )?;
+        ui.set(
+            "image_rows",
+            lua.create_function(|lua, (source, columns, rows): (Table, u32, u32)| {
+                let image = crate::workspace::parse_thumbnail(&source, columns, rows)?;
+                let lines = lua.create_table()?;
+                for pixels in image.fit(columns, rows) {
+                    let line = lua.create_table()?;
+                    line.set(
+                        "pixels",
+                        lua.create_any_userdata(std::sync::Arc::new(pixels))?,
+                    )?;
+                    lines.raw_push(line)?;
+                }
+                Ok(lines)
+            })?,
+        )?;
         for (name, format) in [
             ("markdown", TextFormat::Markdown),
             ("diff", TextFormat::Diff),
@@ -230,11 +257,15 @@ impl Runtime {
         }
         ui.set(
             "cursor",
-            lua.create_function(|lua, ()| {
+            lua.create_function(|lua, key: Option<String>| {
                 let Some(panels) = lua.app_data_ref::<Panels>() else {
                     return Ok(None);
                 };
-                let Some(panel) = panels.get(panels.focused()) else {
+                let id = match key {
+                    Some(key) => panels.list_id(&key),
+                    None => Some(panels.focused()),
+                };
+                let Some(panel) = id.and_then(|id| panels.get(id)) else {
                     return Ok(None);
                 };
                 let Some(list) = &panel.list else {
@@ -814,11 +845,21 @@ impl Runtime {
                 };
                 self.call(app, callback, value.as_ref())
             }
+            UiEvent::ListKey(panel, keys) => {
+                let Some((callback, item)) = self.scene.list_key(app, panel, &keys) else {
+                    return Ok(Effect::None);
+                };
+                self.list_action(app, panel, callback, item)
+            }
             UiEvent::Activate(panel, key) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };
-                self.call(app, callback, item)
+                if item.is_some() {
+                    self.list_action(app, panel, callback, item)
+                } else {
+                    self.call(app, callback, item)
+                }
             }
             UiEvent::Projects => self.call(app, self.pickers.get("projects")?, ()),
             UiEvent::NewSession => self.call(app, self.pickers.get("new_session")?, ()),
@@ -886,6 +927,12 @@ impl Runtime {
                 exit.set("code", result.code)?;
                 exit.set("signal", result.signal)?;
                 exit.set("stdout", result.stdout)?;
+                if let Some(image) = result.thumbnail {
+                    exit.set(
+                        "thumbnail",
+                        naive_backend::preview_table(&self.lua, &image)?,
+                    )?;
+                }
                 exit.set("stderr", result.stderr)?;
                 exit.set("error", result.error)?;
                 self.call(app, callback, exit)
@@ -923,6 +970,26 @@ impl Runtime {
         self.lua.remove_app_data::<Vec<LiveTerminal>>();
         app.panels = self.lua.remove_app_data::<Panels>().unwrap();
         result
+    }
+
+    fn list_action(
+        &mut self,
+        app: &mut App,
+        panel: naive_client::PanelId,
+        callback: Function,
+        item: Option<Table>,
+    ) -> mlua::Result<Effect> {
+        let pending = self.invoke(app, callback, false, item)?;
+        let target = pending
+            .get::<Option<Value>>("value")?
+            .map(crate::workspace::item_key)
+            .transpose()?;
+        let effect = self.apply(app, pending)?;
+        if let Some(target) = target {
+            app.dispatch(Command::FocusPanel(panel));
+            app.panels.select(panel, Some(target));
+        }
+        Ok(effect)
     }
 
     fn call(
@@ -1301,6 +1368,14 @@ impl Runtime {
             acted = organized || pending.contains_key("commit")?;
             Effect::None
         };
+        if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
+            && let Some(panel) = app.panels.list_id(&cursor.get::<String>("list")?)
+        {
+            let target = crate::workspace::item_key(cursor.get("id")?)?;
+            app.dispatch(Command::FocusPanel(panel));
+            app.panels.select(panel, Some(target));
+            acted = true;
+        }
         if acted || pending.contains_key("redraw")? {
             self.scene.refresh();
         }
@@ -1420,6 +1495,7 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
             .get::<Option<u64>>("timeout")?
             .map(Duration::from_millis),
         stream_stdout: callbacks.stdout.is_some(),
+        thumbnail: spec.get("thumbnail")?,
         stream_stderr: callbacks.stderr.is_some(),
     };
     Ok((ProcessRequest::Start(id, process), callbacks))

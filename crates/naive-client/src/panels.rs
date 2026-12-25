@@ -40,6 +40,7 @@ pub struct Panel {
 }
 
 pub struct ListState {
+    pub(crate) shortcuts: Vec<String>,
     pub cursor: Option<ItemId>,
     /// Where the cursor was last drawn, in case its item goes away.
     pub position: usize,
@@ -251,12 +252,19 @@ impl Panels {
         }
     }
 
+    pub fn list_id(&self, key: &str) -> Option<PanelId> {
+        self.iter()
+            .find(|(_, p)| p.list.is_some() && p.key.as_deref() == Some(key))
+            .map(|(id, _)| id)
+    }
+
     pub fn list(
         &mut self,
         key: &str,
         title: String,
         active: Option<ItemId>,
         follow_active: bool,
+        shortcuts: Vec<String>,
     ) -> PanelId {
         let (id, panel) = self.view(key, title, |p| p.list.is_some());
         let (cursor, position) = panel
@@ -265,6 +273,7 @@ impl Panels {
             .filter(|old| !follow_active || old.active == active)
             .map_or((None, 0), |old| (old.cursor, old.position));
         panel.list = Some(ListState {
+            shortcuts,
             cursor,
             position,
             active,

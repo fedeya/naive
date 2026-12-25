@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use mlua::{Error, Function, Lua, Result, Table, Value};
 use naive_client::{App, ItemId, PanelId};
-use naive_ui::{Bounds, List, Navigation, Row, Span};
+use naive_ui::{Bounds, Line, List, Navigation, Row, Span};
 
 pub(super) struct ListSpec {
     pub(super) key: String,
     pub(super) title: String,
+    pub(super) shortcuts: HashMap<String, Function>,
     heading: Option<String>,
     button: Option<String>,
     pub(super) on_button: Option<Function>,
@@ -23,7 +24,7 @@ fn clean(text: String) -> String {
     text.replace(char::is_control, " ")
 }
 
-fn item_key(value: Value) -> Result<ItemId> {
+pub(crate) fn item_key(value: Value) -> Result<ItemId> {
     match value {
         Value::String(s) if !s.as_bytes().is_empty() => Ok(ItemId::Text(s.to_str()?.to_string())),
         Value::Integer(i) => Ok(ItemId::Integer(i)),
@@ -47,6 +48,18 @@ impl ListSpec {
             }
             keys.push(id);
         }
+        let mut shortcuts = HashMap::new();
+        if let Some(bindings) = spec.get::<Option<Table>>("keys")? {
+            for pair in bindings.pairs::<String, Function>() {
+                let (mut key, handler) = pair?;
+                if key == "<Tab>" {
+                    key = "\t".into();
+                } else if key.is_empty() || key.chars().any(char::is_control) {
+                    return Err(Error::runtime("Expected printable list keys or <Tab>"));
+                }
+                shortcuts.insert(key, handler);
+            }
+        }
         let button = spec.get::<Option<String>>("button")?.map(clean);
         let on_button = spec.get::<Option<Function>>("on_button")?;
         if button.is_some() != on_button.is_some() {
@@ -56,6 +69,7 @@ impl ListSpec {
         }
         Ok(Self {
             title,
+            shortcuts,
             heading: spec.get::<Option<String>>("heading")?.map(clean),
             key,
             button,
@@ -152,13 +166,35 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
     }
 }
 
-pub(crate) fn lines(value: Value, height: u16) -> Result<Vec<Vec<Span>>> {
+pub(super) fn pixels(row: &Value) -> Result<Option<std::sync::Arc<naive_ui::PixelRow>>> {
+    let Value::Table(line) = row else {
+        return Ok(None);
+    };
+    let Some(data) = line.get::<Option<mlua::AnyUserData>>("pixels")? else {
+        return Ok(None);
+    };
+    let pixels = data.borrow::<std::sync::Arc<naive_ui::PixelRow>>()?;
+    Ok(Some(std::sync::Arc::clone(&pixels)))
+}
+
+pub(crate) fn lines(value: Value, height: u16) -> Result<Vec<Line>> {
+    let styled = |row: Value| {
+        let background = match &row {
+            Value::Table(parts) => parts.get("background")?,
+            _ => None,
+        };
+        Ok(Line {
+            pixels: pixels(&row)?,
+            spans: line(row)?,
+            background,
+        })
+    };
     match value {
-        Value::String(_) => Ok(vec![line(value)?]),
+        Value::String(_) => Ok(vec![styled(value)?]),
         Value::Table(rows) => rows
             .sequence_values::<Value>()
             .take(height.into())
-            .map(|row| line(row?))
+            .map(|row| styled(row?))
             .collect(),
         _ => Err(Error::runtime("Expected text or an array of lines")),
     }

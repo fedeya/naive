@@ -70,9 +70,10 @@ pub fn draw(
             area.width,
             list.row_height,
         );
+        let selected = focused && nav.selected == row.key;
         let bg = if let Some(name) = &row.background {
             palette.bg(name)
-        } else if focused && nav.selected == row.key {
+        } else if selected {
             palette.fg("line")
         } else if row.active {
             palette.bg("selected")
@@ -81,7 +82,25 @@ pub fn draw(
         };
         frame.render_widget(Block::new().bg(bg), area);
         for (line, rect) in row.lines.iter().zip(area.rows()) {
-            frame.render_widget(palette.line(line).bg(bg), rect);
+            let mut color = bg;
+            if row.background.is_none()
+                && !selected
+                && !row.active
+                && let Some(name) = &line.background
+            {
+                color = palette.bg(name);
+                frame.render_widget(Block::new().bg(color), rect);
+            }
+            let text = palette.line(&line.spans).bg(color);
+            let prefix = text.width().min(usize::from(rect.width)) as u16;
+            frame.render_widget(text, rect);
+            if let Some(pixels) = &line.pixels
+                && prefix < rect.width
+            {
+                let image = Rect::new(rect.x + prefix, rect.y, rect.width - prefix, 1);
+                crate::graphics::record(&mut hits.graphics, image, pixels);
+                frame.render_widget(crate::graphics::line(pixels, palette), image);
+            }
         }
         hits.targets.push((area, activate(&row.key)));
     }

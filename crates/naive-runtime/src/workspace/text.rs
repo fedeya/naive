@@ -53,6 +53,7 @@ pub(super) fn styled_text(
     let mut text = StyledText::default();
     for row in rows.sequence_values::<Value>().take(height.into()) {
         let row = row?;
+        let pixels = super::list::pixels(&row)?;
         let spans = line(row.clone())?;
         let mut background = None;
         if let Value::Table(parts) = row {
@@ -63,7 +64,11 @@ pub(super) fn styled_text(
         } else {
             actions.push(None);
         }
-        text.lines.push(Line { spans, background });
+        text.lines.push(Line {
+            spans,
+            background,
+            pixels,
+        });
     }
     text.clickable = actions.iter().map(Option::is_some).collect();
     Ok(text)

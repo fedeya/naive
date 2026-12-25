@@ -39,6 +39,7 @@ local lent = ...
 ---@field backend? {id: integer, from: string, name: string, remember: boolean}
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
 ---@field focus? integer
+---@field list_cursor? {list: string, id: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
@@ -46,7 +47,7 @@ local lent = ...
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -61,6 +62,10 @@ end
 
 function lent.follow(target)
   return function() request("window", { action = "follow", target = target }) end
+end
+
+function naive.ui.set_cursor(list, id)
+  request("list_cursor", { list = list, id = id })
 end
 
 function naive.quit()
@@ -176,11 +181,12 @@ local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
+  assert(not (opts.thumbnail and opts.on_stdout), "thumbnail and on_stdout are mutually exclusive")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
-    on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
+    thumbnail = opts.thumbnail, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
     on_exit = on_exit,
   })
   return setmetatable({ id = processes, writable = opts.stdin == true }, Process)
@@ -542,7 +548,7 @@ function naive.try_action(callback)
   if not ok then pending = previous end
   -- A plugin can also change Lua state read by the root layout.
   pending.redraw = true
-  local busy = pending.float or pending.window or pending.focus or pending.open
+  local busy = pending.float or pending.window or pending.focus or pending.list_cursor or pending.open
     or pending.discover or pending.draft or pending.response
   return ok, value, not not busy
 end

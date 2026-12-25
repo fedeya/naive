@@ -56,6 +56,10 @@ end
 local program
 function M.open(link)
   if not link then return end
+  if not require("naive.review").open(link) then M.external(link) end
+end
+
+function M.external(link)
   link = resolve(link)
   if not program then
     local platform = naive.system({ "uname", "-s" }, { cwd = "/" })

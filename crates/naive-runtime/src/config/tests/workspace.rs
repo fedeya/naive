@@ -83,7 +83,13 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
               key = key,
               items = { { id = 1, title = "same" }, { id = "1", title = "same" } },
               render = function(item) return item.title end,
-              on_activate = function(item) naive.notify(key .. " " .. type(item.id)) end,
+              on_activate = function(item)
+                assert(ui.cursor("one").id == "1")
+                assert(ui.cursor("two").id == 1)
+                assert(ui.cursor("missing") == nil)
+                ui.set_cursor("two", item.id)
+                naive.notify(key .. " " .. type(item.id))
+              end,
             }
           end
           return ui.column { list("one"), list("two") }
@@ -120,6 +126,11 @@ fn two_lists_keep_independent_cursors_and_activate_original_values() {
     );
     run(&mut runtime, &mut app, Command::Activate(one, Some(key)));
     assert_eq!(notification(&runtime).as_deref(), Some("one string"));
+    assert_eq!(app.panel(), two);
+    assert_eq!(
+        app.panels.get(two).unwrap().list.as_ref().unwrap().cursor,
+        Some(ItemId::Text("1".into()))
+    );
 }
 
 #[test]
@@ -1362,4 +1373,77 @@ fn passive_views_fit_the_screen_without_opening_an_editor() {
     assert_eq!(delay, None);
     assert!(app.notice().unwrap().contains("input fields"));
     assert!(app.float().is_none());
+}
+
+#[test]
+fn list_keys_are_local_and_can_move_the_cursor_by_id() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        ui.root(function(ctx)
+          return ui.row { ui.surface(ctx.surfaces.transcript), ui.list {
+            key = "search", items = { { id = 1 }, { id = "next" } },
+            render = function(item) return { { ui.span(tostring(item.id)), background = "diff.added" } } end,
+            on_activate = function(item) return item.id end,
+            keys = {
+              ["]c"] = function(item) assert(item.id == 1) return "next" end,
+              ["<Tab>"] = function(item) assert(item.id == "next") return 1 end,
+              q = function() naive.notify("local") end,
+            },
+          } }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    let panes = runtime.compose(&mut app, 100, 16);
+    let (chat, panel) = (panes[0].id, panes[1].id);
+    let first = &panes[1].list.as_ref().unwrap().rows[0];
+    assert_eq!(first.lines[0].background.as_deref(), Some("diff.added"));
+    let first = first.key.clone();
+    run(
+        &mut runtime,
+        &mut app,
+        Command::Activate(panel, Some(first)),
+    );
+    assert_eq!(app.panel(), panel);
+    let mut keys = naive_client::PendingKeys::default();
+    let global = |_| Some(Command::Quit);
+    assert!(keys.push_for(&app, ']', global).is_none());
+    let jump = keys.push_for(&app, 'c', global).unwrap();
+    run(&mut runtime, &mut app, jump);
+    runtime.compose(&mut app, 100, 16);
+    let cursor = |app: &App| {
+        app.panels
+            .get(panel)
+            .unwrap()
+            .list
+            .as_ref()
+            .unwrap()
+            .cursor
+            .clone()
+    };
+    assert_eq!(cursor(&app), Some(ItemId::Text("next".into())));
+    let tab = keys.push_for(&app, '\t', global).unwrap();
+    run(&mut runtime, &mut app, tab);
+    assert_eq!(cursor(&app), Some(ItemId::Integer(1)));
+    assert!(keys.push_for(&app, ']', global).is_none());
+    assert!(matches!(
+        keys.push_for(&app, 's', global),
+        Some(Command::Quit)
+    ));
+    assert!(matches!(
+        keys.push_for(&app, 'q', global),
+        Some(Command::ListKey(..))
+    ));
+    assert!(keys.push_for(&app, ']', global).is_none());
+    run(&mut runtime, &mut app, Command::FocusPanel(chat));
+    assert!(keys.push_for(&app, 'c', global).is_none());
+    assert!(matches!(
+        keys.push_for(&app, 'q', global),
+        Some(Command::Quit)
+    ));
+    assert!(keys.push_for(&app, '\t', global).is_none());
 }

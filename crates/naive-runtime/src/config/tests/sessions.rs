@@ -365,8 +365,12 @@ fn turns_leave_out_tool_output_unless_requested() {
 fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
     let panes = runtime.compose(app, 100, 24);
     let rows = &panes[0].list.as_ref().unwrap().rows;
-    let text =
-        |line: &Vec<naive_ui::Span>| line.iter().map(|s| s.text.as_str()).collect::<String>();
+    let text = |line: &naive_ui::Line| {
+        line.spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<String>()
+    };
     rows.iter()
         .map(|row| {
             let naive_client::ItemId::Integer(id) = row.key else {

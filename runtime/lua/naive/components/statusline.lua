@@ -95,8 +95,11 @@ return function(ctx, scope)
       if not add("git", spans) then add("git", { spans[1] }) end
     end
   end
-  local pr = github.label(s)
-  if not local_bar and pr ~= "" then add("git", { ui.span(pr, "special") }) end
+  if not local_bar then
+    for _, entry in ipairs(github.pull_requests(s)) do
+      add("git", { link(entry.label, "special", function() require("naive.links").open(entry.url) end) })
+    end
+  end
   if not next(sections) then
     if local_bar then return end
     return native

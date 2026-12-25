@@ -14,6 +14,7 @@
 ---@field statusline_git? boolean Show the Git branch and unstaged line counts.
 ---@field sounds? boolean Play sounds for agent requests and successful turns.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
+---@field github_review? boolean Open GitHub PR links inside Naive.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.
 ---@field mapleader string Printable character for <leader> in normal mode.
 ---@field default_tab "agent"|"shell"
@@ -288,6 +289,7 @@
 ---@field env? table<string, string> Added to the inherited environment.
 ---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
+---@field thumbnail? boolean Decode stdout as an image in the background. Incompatible with on_stdout.
 ---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
 
@@ -295,6 +297,7 @@
 ---@field code? integer Absent when a signal ended the process or it never started.
 ---@field signal? integer
 ---@field stdout string
+---@field thumbnail? Naive.Thumbnail Present when thumbnail mode successfully decoded an image.
 ---@field stderr string
 ---@field error? string Why Naive could not start the process or had to stop it.
 

@@ -6,10 +6,12 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 mod diff;
+mod html;
 mod markdown;
 mod syntax;
 mod thumbnail;
 mod tool;
+pub use html::{HtmlRows, html_rows};
 pub use thumbnail::{Graphic, PixelRow, Thumbnail};
 pub use tool::ToolBody;
 

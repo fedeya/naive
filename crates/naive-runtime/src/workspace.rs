@@ -23,7 +23,7 @@ mod list;
 mod transcript;
 use input::{InputActions, InputSpec};
 use list::ListSpec;
-pub(crate) use list::{line, lines};
+pub(crate) use list::{item_key, line, lines};
 
 pub(super) struct Resource(pub ResourceId);
 
@@ -152,6 +152,18 @@ impl Scene {
             InputAction::Submit => Some(handlers.submit.clone()),
             InputAction::Control(ch) => handlers.controls.get(&ch).cloned(),
         }
+    }
+
+    pub fn list_key(
+        &self,
+        app: &App,
+        panel: PanelId,
+        keys: &str,
+    ) -> Option<(Function, Option<Table>)> {
+        let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
+        let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
+        let item = cursor.and_then(|id| list.items.get(id)).cloned();
+        Some((list.shortcuts.get(keys)?.clone(), item))
     }
 
     pub fn action(
@@ -320,6 +332,7 @@ impl Scene {
                         spec.title.clone(),
                         spec.active.clone(),
                         spec.follow_active,
+                        spec.shortcuts.keys().cloned().collect(),
                     );
                     (id, Some(*spec), None)
                 }
@@ -451,6 +464,7 @@ impl Workspace for Runtime {
         self.footer(app, window, width, height)
             .unwrap_or_else(|error| naive_ui::StyledText {
                 lines: vec![naive_ui::Line {
+                    pixels: None,
                     spans: vec![Span {
                         text: format!("Lua · {error}").replace(char::is_control, " "),
                         style: "warning".into(),
@@ -811,17 +825,20 @@ pub(super) fn styled_rows(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize)
 }
 
 fn thumbnail(entry: &Table, bounds: &Table) -> Result<naive_ui::Thumbnail> {
-    let mut image = parse_thumbnail(entry, bounds.get("columns")?, bounds.get("rows")?)?;
+    let mut image = parse_thumbnail(
+        &entry.get("thumbnail")?,
+        bounds.get("columns")?,
+        bounds.get("rows")?,
+    )?;
     image.action = entry.get::<Option<String>>("value")?.map(Into::into);
     Ok(image)
 }
 
 pub(crate) fn parse_thumbnail(
-    entry: &Table,
+    source: &Table,
     columns: u32,
     rows: u32,
 ) -> Result<naive_ui::Thumbnail> {
-    let source: Table = entry.get("thumbnail")?;
     let rgba: mlua::LuaString = source.get("rgba")?;
     let mut image = naive_ui::Thumbnail::new(
         &rgba.as_bytes(),

@@ -12,6 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageReader, Limits};
 use mlua::{Lua, Result, Table};
+use naive_core::ImagePreview;
 
 const MAX_BYTES: u64 = 16 << 20;
 
@@ -71,7 +72,17 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         None
     };
     let Some(bytes) = bytes else { return Ok(None) };
-    let key = format!("{:016x}", HASH.hash_one(&bytes));
+    preview(&bytes)
+        .map(|image| preview_table(lua, &image))
+        .transpose()
+}
+
+/// Decode off the workspace thread, sharing the cache with provider images.
+pub fn preview(bytes: &[u8]) -> Option<ImagePreview> {
+    if bytes.len() > MAX_BYTES as usize {
+        return None;
+    }
+    let key = format!("{:016x}", HASH.hash_one(bytes));
     let cached = CACHE.lock().ok().and_then(|mut cache| {
         let index = cache.iter().position(|entry| entry.key == key)?;
         let entry = cache.remove(index)?;
@@ -81,9 +92,7 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
     let entry = match cached {
         Some(entry) => entry,
         None => {
-            let Some(image) = decode(&bytes) else {
-                return Ok(None);
-            };
+            let image = decode(bytes)?;
             let (small, graphic) = previews(&image);
             let entry = Arc::new(Entry {
                 key,
@@ -102,16 +111,25 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
             entry
         }
     };
+    Some(ImagePreview {
+        graphic: entry.graphic.as_ref().map(|_| entry.key.clone()),
+        width: entry.original.0,
+        height: entry.original.1,
+        columns: entry.size.0,
+        rows: entry.size.1,
+        rgba: entry.rgba.clone(),
+    })
+}
+
+pub fn preview_table(lua: &Lua, image: &ImagePreview) -> Result<Table> {
     let result = lua.create_table()?;
-    if entry.graphic.is_some() {
-        result.set("graphic", entry.key.as_str())?;
-    }
-    result.set("width", entry.original.0)?;
-    result.set("height", entry.original.1)?;
-    result.set("columns", entry.size.0)?;
-    result.set("rows", entry.size.1)?;
-    result.set("rgba", entry.rgba.as_str())?;
-    Ok(Some(result))
+    result.set("graphic", image.graphic.as_deref())?;
+    result.set("width", image.width)?;
+    result.set("height", image.height)?;
+    result.set("columns", image.columns)?;
+    result.set("rows", image.rows)?;
+    result.set("rgba", image.rgba.as_str())?;
+    Ok(result)
 }
 
 // Keep display bytes out of item metadata and the per-frame Lua bridge. The

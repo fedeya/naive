@@ -302,6 +302,13 @@ fn styled_text(
             }
             x += width;
         }
+        if let Some(pixels) = &line.pixels
+            && x < row.right()
+        {
+            let image = Rect::new(x, row.y, row.right() - x, 1);
+            crate::graphics::record(&mut hits.graphics, image, pixels);
+            frame.render_widget(crate::graphics::line(pixels, palette), image);
+        }
     }
 }
 
