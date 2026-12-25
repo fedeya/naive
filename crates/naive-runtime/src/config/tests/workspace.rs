@@ -335,13 +335,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     let mut app = App::default();
     let open = app.resolve(
         "/project".into(),
-        naive_client::OpenIntent::Create {
-            parent: None,
-            project: None,
-            backend: None,
-            options: Default::default(),
-            prepare: false,
-        },
+        naive_client::OpenIntent::Create(Default::default()),
     );
     let Effect::Open(token, _) = open else {
         panic!()
@@ -693,7 +687,7 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
     else {
         panic!()
     };
-    assert_eq!(editor.argv, ["nvim", "."]);
+    assert_editor(&editor);
     assert_eq!(split.target, transcript);
     assert!(split.side_by_side);
     let size = app
@@ -730,12 +724,12 @@ fn terminal_windows_reuse_a_process_without_taking_the_conversation_anchor() {
         run(&mut rt, &mut app, open()),
         Effect::Terminal(
             editor.clone(),
-            naive_client::TerminalPlacement::Split(split)
+            naive_client::TerminalPlacement::Resume(resource, Some(split))
         )
     );
     app.show_terminal(
         editor.clone(),
-        naive_client::TerminalPlacement::Split(split),
+        naive_client::TerminalPlacement::Resume(resource, Some(split)),
     )
     .unwrap();
     let reopened = app.panel();

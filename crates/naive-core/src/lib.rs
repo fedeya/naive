@@ -100,6 +100,9 @@ pub struct Session {
     pub updated_at: i64,
     // The latest local run and its unfinished background work.
     background: (Option<RunId>, usize),
+    /// The last report about the active conversation, which can belong to another
+    /// provider than the selected one until the next submission.
+    pub context: Option<ContextWindow>,
     // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
     /// Advances when historical turns change or leave the cache.
@@ -139,6 +142,7 @@ impl Session {
             stage,
             parent,
             links,
+            context,
             deleted,
         } = record;
         Self {
@@ -171,6 +175,7 @@ impl Session {
             activity,
             summary,
             background: (None, 0),
+            context,
             updated_at,
             seen_activity: activity,
             history_revision: 0,
@@ -360,6 +365,15 @@ pub fn title_from_prompt(prompt: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
+/// What a plugin or an agent may store as a title.
+pub fn valid_title(title: &str) -> Option<String> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
+        return None;
+    }
+    Some(title.to_owned())
+}
+
 /// What survives a restart, apart from the directory.
 #[derive(Debug, Default)]
 pub struct Record {
@@ -381,6 +395,7 @@ pub struct Record {
     pub stage: Option<String>,
     pub parent: Option<SessionId>,
     pub links: std::collections::BTreeMap<String, String>,
+    pub context: Option<ContextWindow>,
     pub deleted: bool,
 }
 
@@ -468,6 +483,12 @@ impl Workspace {
     pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) {
         if let Some(session) = self.sessions.get_mut(id.0) {
             session.stage = stage;
+        }
+    }
+
+    pub fn set_title(&mut self, id: SessionId, title: String) {
+        if let Some(session) = self.sessions.get_mut(id.0) {
+            session.title = Some(title);
         }
     }
 
@@ -589,6 +610,7 @@ impl Workspace {
             stage,
             parent,
             links,
+            context,
             deleted: _,
         } = record;
         let placed = !pending
@@ -607,6 +629,7 @@ impl Workspace {
                 && s.parent == parent
                 && s.summary == summary
                 && s.links == links
+                && s.context == context
                 && (s.activity, s.updated_at, &s.backend, &s.stage)
                     == (activity, updated_at, &backend, &stage)
         {
@@ -648,6 +671,7 @@ impl Workspace {
         s.parent = parent;
         s.stage = stage;
         s.links = links;
+        s.context = context;
         true
     }
 
@@ -857,6 +881,12 @@ impl Workspace {
                 .filter(|s| s.background.0 == Some(run) && s.background.1 != count)
                 .map(|s| s.background.1 = count)
                 .is_some(),
+            AgentEvent::Context { run, context } => self
+                .sessions
+                .get_mut(run.session.0)
+                .filter(|s| s.background.0 == Some(run) && s.context != Some(context))
+                .map(|s| s.context = Some(context))
+                .is_some(),
             AgentEvent::History {
                 session,
                 conversation,
@@ -958,6 +988,18 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accept_only_short_single_line_titles() {
+        assert_eq!(
+            valid_title("  SQLite session titles ").as_deref(),
+            Some("SQLite session titles")
+        );
+        assert_eq!(valid_title(&"ñ".repeat(80)), Some("ñ".repeat(80)));
+        for invalid in ["", "   ", "Title\nMore", "a\x1b[0m", &"x".repeat(81)] {
+            assert_eq!(valid_title(invalid), None);
+        }
+    }
 
     #[test]
     fn an_unavailable_previous_thread_can_be_retried_without_losing_the_new_one() {

@@ -27,10 +27,7 @@ M.tones = {
   },
 }
 
-local function exists(path)
-  local file <close> = io.open(path, "rb")
-  return file ~= nil
-end
+local function exists(path) return naive.fs.stat(path) ~= nil end
 
 local mac = exists("/usr/bin/afplay")
 
@@ -50,22 +47,13 @@ local fallbacks = {
 }
 local files = {}
 
--- Write each tone on first use. Renaming keeps another workspace from playing
--- a partial file.
+-- Write each tone on first use.
 local function render(name)
   local tone = assert(M.tones[name], "Unknown sound: " .. name)
   local saved = files[name]
   if saved and saved.tone == tone and exists(saved.path) then return saved.path end
   local path = require("naive.paths").data() .. "/sound-" .. name:gsub("[^%w_-]", "_") .. ".wav"
-  local partial = path .. "." .. tostring(tone):match("%w+$")
-  local file = io.open(partial, "wb")
-  if not file then return end
-  local written = file:write(require("naive.synth").wav(tone))
-  local closed = file:close()
-  if not (written and closed and os.rename(partial, path)) then
-    os.remove(partial)
-    return
-  end
+  if not naive.fs.write(path, require("naive.synth").wav(tone)) then return end
   files[name] = { tone = tone, path = path }
   return path
 end

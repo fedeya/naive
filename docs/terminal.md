@@ -65,6 +65,22 @@ naive.keymap.set("t", "<C-s>", require("naive.pickers").sessions)
 
 To share a shortcut between normal and terminal modes, pass both modes in one call, for example `naive.keymap.set({ "n", "t" }, "<C-r>", "panels.right")`. Mappings can also change inside a Lua action. The global prefix takes priority. Press it twice to send it to the program. Unmapped keys, pasted text and panel moves with no visible neighbor go to the program.
 
+### Choose an action when a key is pressed
+
+Set `expr = true` on a terminal mapping to decide on each press whether Naive or the program gets the key, as with [Neovim's expression mappings](https://neovim.io/doc/user/map/#%3Amap-expression). Return a command name or a function to run it. Return nil to send the key to the program. For example, this keeps `Ctrl-j` and `Ctrl-k` working inside `fzf` and moves between panels everywhere else.
+
+```lua
+for key, action in pairs({ j = "panels.down", k = "panels.up" }) do
+  naive.keymap.set("t", "<C-" .. key .. ">", function()
+    if naive.terminals.current().process ~= "fzf" then return action end
+  end, { expr = true })
+end
+```
+
+The function takes no arguments and runs before the key goes anywhere. Keep it fast. It can read the workspace, but anything that changes it, like opening a window, belongs in the returned function. After an error the status line says why and the program does not receive the key. Unlike in Neovim, the result is an action instead of more keys, and only mode `"t"` accepts expressions.
+
+`naive.terminals.current()` returns the full-screen terminal or the one in the focused window, also in normal mode, and nil when there is none. Its `process` is the name of the program in the foreground. Naive asks the operating system, so it follows an editor that you start from a shell. It is nil outside macOS and Linux. Linux shortens names to 15 characters. A program on another machine appears as `ssh`.
+
 ## Review a Git diff
 
 Press `<leader>gd` or run `:diff` to open `git diff` on the right in the session's working directory. This shows unstaged changes to tracked files.
@@ -77,13 +93,17 @@ Git uses your configured pager, including `delta`. If paging is disabled, Naive 
 
 The optional [Naive backend](../integrations/smart-splits-backend-naive/lua/smart-splits-backend-naive.lua) implements the [smart-splits.nvim v3 protocol](https://github.com/smart-splits-nvim/smart-splits.nvim/blob/v3.0.0/PROTOCOL.md) on Unix. It works when Neovim starts directly in a split or from an embedded shell.
 
-To let Neovim handle the navigation keys first, remove the terminal mappings in Naive's `init.lua`. This applies to all programs. You can still use `Ctrl-a w h/j/k/l` in any pane.
+To let Neovim handle the navigation keys first, add these [expression mappings](#choose-an-action-when-a-key-is-pressed) to Naive's `init.lua`. The keys still leave a shell or any other program directly.
 
 ```lua
-for _, key in ipairs({ "h", "j", "k", "l" }) do
-  naive.keymap.del("t", "<C-" .. key .. ">")
+for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
+  naive.keymap.set("t", "<C-" .. key .. ">", function()
+    if naive.terminals.current().process ~= "nvim" then return "panels." .. direction end
+  end, { expr = true })
 end
 ```
+
+Set up the Neovim side below as well. Without it these keys stay inside Neovim, and you need `Ctrl-a w h/j/k/l` to leave.
 
 With [smart-splits.nvim](https://github.com/smart-splits-nvim/smart-splits.nvim) v3 on your Neovim runtime path, load the [example](../integrations/smart-splits-backend-naive/example.lua) from your Neovim configuration. Adjust the checkout path as needed.
 
@@ -132,17 +152,35 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 ## Return to a full-screen editor
 
 1. Leave a draft in the composer and press `Esc`. You can also start without an agent by pressing `Esc` twice at the first project picker.
-2. Press `<leader>o`, enter `~/.config`, and press `Enter`. Naive starts `nvim .` there, without creating an agent thread.
+2. Press `<leader>o`, enter `~/.config`, and press `Enter`. Naive starts Neovim there, without creating an agent thread.
 3. Make an unsaved edit and press `F12`. Check your original draft and reading position. Use `<leader>t` to open a shell in the project. Run a command and return with `Ctrl-\` followed by `Ctrl-n`.
 4. Press `<leader>o` and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.
 
-`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. These shortcuts reuse the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
+`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. `<leader>e`, `<leader>we` and [file links](transcript.md#open-a-link) share one Neovim per directory. `<leader>t` reuses the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
 
 Use `<prefix>` in a split or full-screen terminal to run a [global shortcut](../README.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 
-The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix, `F12` and the two-key return sequence. In a full-screen overlay, click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history and dragging [copies text](ui.md#copy-text). The PTY advertises `xterm-256color`. Advanced terminal extensions such as Kitty graphics and clipboard forwarding are outside this implementation.
+The program receives `Esc`, `Ctrl-c`, the printable leader and any panel keys that do not move focus. Naive reserves the global prefix, `F12` and the two-key return sequence. In a full-screen overlay, click the bottom bar to return with the mouse. When a program requests mouse events, Naive forwards clicks, drags and wheel input. Otherwise the wheel scrolls terminal history and dragging [copies text](ui.md#copy-text). The PTY advertises `xterm-256color`. Programs can [show images](#show-images-in-a-terminal). Clipboard forwarding is outside this implementation.
 
 Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [detaches this window](server.md) and leaves every process running. Run `naive` again to return to it. `naive stop` refuses to end live terminals unless you add `--force`. **Save files first.** With `naive --standalone`, there is no server to detach from. With live terminals, repeat `:quit`, `:qa` or `<prefix>d` within three seconds to confirm exit and stop them. SQLite holds agent workspace data only.
+
+## Show images in a terminal
+
+On Kitty, Ghostty and WezTerm, a program in a split, a tab or a full-screen terminal can draw images with the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/). Try `kitten icat photo.png` in a shell tab, or browse a folder of pictures with `yazi`. An image scrolls with the output, stops at the edges of its pane and goes away when the program clears it. Animations play while the terminal is visible.
+
+A plugin needs nothing else to show a tool that draws pixels. This mapping opens a file manager with image previews next to the conversation.
+
+```lua
+naive.keymap.set("n", "<leader>y", function()
+  naive.terminals.open({ command = { "yazi" }, split = "right" })
+end, { desc = "files" })
+```
+
+- **Detection.** Programs that ask the terminal find the support by themselves. `TERM` stays `xterm-256color`, so a program that only reads the environment needs its own option, such as `chafa -f kitty`.
+- **Outer terminal.** Images need an outer terminal that reports its size in pixels. A program started from one without graphics, or inside tmux, gets no answer to its query. Start it again after attaching from a terminal that draws images. Set `NAIVE_GRAPHICS=text` to keep images off.
+- **Transfers.** Programs send PNG, RGB or RGBA pixels, compressed or not. They travel inline, in shared memory or in a file the program leaves in the temporary directory, which are the quick ways for a browser or a video player on the same machine. Naive reads no other file for a program. Each screen of a terminal keeps up to 64 MiB of pixels and drops the oldest images first.
+- **Updates.** When a program changes a small part of an image, only that part goes to the outer terminal. The whole image goes again when the change covers more than half of it, has transparent pixels, or the program stretches the image over its cells. It also does when terminals with different fonts are attached.
+- **Overlays.** A dialog or a popup over the pane hides its images until it closes. A second terminal attached with another font shows each image over the same cells. One without graphics shows the cells empty.
 
 ## How the terminal works today
 
@@ -154,7 +192,8 @@ Use `exit` in a shell or `:q` in Neovim to close that process. Quitting Naive [d
 - **Synchronized output.** While a program draws a frame between the marks of mode 2026, the pane keeps showing the previous one, for up to a second.
 - **Alerts.** Bells and notifications (OSC 9 and OSC 777) become the [Lua events](ui.md#event-listeners) `terminal.bell` and `terminal.notification`. The bundled listeners play a sound or show a message unless you are typing in that program.
 - **Decorations.** Curly, double, dotted and dashed underlines, underline colors and hyperlinks (OSC 8) reach the outer terminal. How to open a link while Naive captures the mouse depends on that terminal.
-- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables image storage, host clipboard writes and pixel size reports. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
+- **Images.** With an outer terminal that draws them, the PTY and the emulator learn the size of a cell in pixels, and Ghostty stores the images a program sends. Each frame, the [image reader](../crates/naive-tui/src/terminal/images.rs) copies the placements in view and the [painter](../crates/naive-tui/src/graphics.rs) of each attached terminal draws them as its own images. See [how the pixels travel](#images-and-the-kitty-graphics-protocol).
+- **Capabilities.** The child sees `xterm-256color` and true color. Naive disables host clipboard writes and image transfers from files outside the temporary directory. It reports pixel sizes only with an outer terminal that draws images. It does not advertise the clipboard to programs that ask. Only the attached client writes to stdout.
 
 The workspace pins the `ghostty-vt` Rust binding at 0.9.0, which builds or links libghostty-vt 1.0.1 by default. On macOS the build downloads a checksum-verified XCFramework. On Linux the default source build needs Zig 0.17. The [engine evaluation](../spikes/terminal-engine/README.md) includes the macOS override for 1.1.0. Run `cargo test --locked -p naive-tui terminal::` from the repository root to exercise the embedded implementation.
 
@@ -184,7 +223,7 @@ The [Lua tab plugin](../runtime/lua/naive/tabpages.lua) owns per-session state. 
 
 The bundled [tab actions](../runtime/lua/naive/tabs.lua) use the public terminal API. In an action callback, use `naive.tabs.current()` and `naive.tabs.count()` to read the selected number and total. Use `naive.tabs.is_terminal()` to check the tab type and `naive.tabs.agent()` to open the prompt. The same namespace provides `select(2)`, `last()`, `next()`, `previous()`, `rename("server")`, `close()` and `toggle_bar()`. To hide the sidebar at startup set `naive.g.hide_sidebar = true`.
 
-Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
+Omit `command` to run the interactive shell from `$SHELL`. Command arguments are passed directly to the program. Naive expands a leading `~/` in `cwd`. During an action, `naive.projects.current()` returns the current session directory or `nil`. `naive.terminals.list()` returns live launch specs with `cwd`, `command`, the foreground `process` and an opaque `resource` handle, most recently used first. Pass one to `naive.terminals.open(spec)` to resume it. See the [bundled picker](../runtime/lua/naive/pickers.lua).
 
 A custom layout can also [mount an existing terminal](ui.md#terminal-windows) through `ui.windows`. The resource handle lasts until the child exits. Launching the same command again after exit creates a new resource.
 
@@ -256,7 +295,7 @@ A [PTY](https://man7.org/linux/man-pages/man7/pty.7.html) connects the program t
 
 The backend caches up to 128 previews within 32 MiB. It also keeps up to 64 MiB of compressed sources for images that the previews scaled down. The [image viewer](transcript.md#image-previews) decodes one of them at a time and sends up to 24 MiB of encoded pixels, scaling down only beyond that. This takes longer over a remote connection, so the preview stays visible until then. Zooming and moving only change the placement. Each attached terminal has its own image IDs. The [painter](../crates/naive-tui/src/graphics.rs) transmits each visible PNG in chunks, repositions or crops it while scrolling, and frees it when it disappears. A resize that clears the screen triggers a fresh transmission. Text clients and evicted previews keep their cell-based rendition. A dialog replaces transcript placements with its own images. Popups temporarily suppress native placements.
 
-Embedded programs still run with graphics disabled. Supporting graphics in a child PTY would require handling its own capability queries, placements and deletes inside the pane. The [terminal engine evaluation](../spikes/terminal-engine/README.md) tested `kitten icat` in isolation.
+[Images of embedded programs](#show-images-in-a-terminal) take the same path. Ghostty answers the program's queries, stores its images and resolves placements, Unicode placeholders, scrolling and deletes inside the pane. No control sequence of the program reaches the outer terminal. The [image reader](../crates/naive-tui/src/terminal/images.rs) keeps the pixels of each visible image and gives the painter the geometry of every placement. When the program edits a frame, the reader compares the pixels with the ones it sent. A small opaque change becomes a second image with only those pixels, placed over the first. Each image gets a depth of its own in the outer terminal, in the order the program stacked them, and a part sits right over its image. After eight such parts, or when a part could not line up, one fresh image replaces them all. The painter cuts it at the edges of the pane. A terminal with the cells the program measured shows the pixels unscaled. One with another font fills the same cells, as far as whole cells allow. Hiding the terminal frees its images in the outer terminal, and showing it sends them again. The size of a cell comes from the terminal that sets the layout, and a font change reaches the program as a resize.
 
 ## Tests that inform the design
 
@@ -273,4 +312,4 @@ The [runnable experiment](../spikes/html/README.md) covers the first graphics us
 
 ## What we've verified
 
-On macOS, a shell in a local PTY kept its PID and directory while resizing to 83 × 22, 140 × 38, and 52 × 12 columns and rows. The test ran `stty size` inside the shell. A separate macOS PTY test drove the Naive binary with both libghostty-vt 1.0.1 and 1.1.0. It made an unsaved Unicode edit in a clean Neovim session, switched to a shell, resized to 68 × 22 usable cells, returned to the editor, verified its dimensions, saved the file and quit. Image composition in a desktop terminal and Linux builds still need testing.
+On macOS, a shell in a local PTY kept its PID and directory while resizing to 83 × 22, 140 × 38, and 52 × 12 columns and rows. The test ran `stty size` inside the shell. A separate macOS PTY test drove the Naive binary with both libghostty-vt 1.0.1 and 1.1.0. It made an unsaved Unicode edit in a clean Neovim session, switched to a shell, resized to 68 × 22 usable cells, returned to the editor, verified its dimensions, saved the file and quit. A macOS PTY test of embedded images drove the Naive binary from a terminal that claimed 8 × 16 pixel cells and replayed its output into libghostty-vt 1.0.1 as the outer terminal. A script standing in for `icat` saw the pixel size of its pane and an answer to its query, and its image reached the outer terminal at the cell where it was drawn and left it after `clear`. `yazi` 26.9.1 showed a preview through Unicode placeholders and removed it on exit. A second script used the sequences of terminal-browser. Its probes found inline transfers, shared memory and frame edits. It sent a 192 × 128 frame through shared memory and repainted a 32 × 16 region, and the outer terminal received one image of each size, the small one two columns right and one row down. In a Ghostty 1.4.0 window on macOS with 16 × 34 pixel cells, a script sent a 480 × 240 frame through shared memory, repainted five regions and stacked a second image over one of them. Every region appeared at its pixel, the second image stayed on top, a split cut the frame and a region at the edge of its pane, and switching to another session left no pixels behind. `yazi` showed its preview there, and `kitten icat` 0.51.1 drew the same picture through shared memory, a temporary file and inline data. Its `--detect-support` chose inline data, as it does in Ghostty without Naive. terminal-browser itself, Kitty, WezTerm, a second attached terminal with another font, SSH and Linux builds still need testing.

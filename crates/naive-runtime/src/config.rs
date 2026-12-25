@@ -17,7 +17,8 @@ pub struct Config {
     pub appearance: Appearance,
     pub keymap: Keymap,
     pub panels: Panels,
-    pub title_model: Option<String>,
+    /// Let an agent replace the title taken from the first prompt.
+    pub titles: bool,
 }
 
 #[derive(Clone)]
@@ -68,19 +69,12 @@ fn parse(source: &str) -> mlua::Result<Config> {
     parse_config(source, None)
 }
 
-/// Give a configuration or controller its own sibling Lua module directory.
+/// Put the directory of a configuration or controller first in its runtimepath.
 pub fn lua_for(file: Option<&Path>) -> mlua::Result<Lua> {
     let lua = Lua::new();
-    if let Some(dir) = file.and_then(Path::parent) {
-        let package: Table = lua.globals().get("package")?;
-        let modules = dir.join("lua");
-        let modules = modules.display();
-        let path = package.get::<String>("path")?;
-        package.set(
-            "path",
-            format!("{modules}/?.lua;{modules}/?/init.lua;{path}"),
-        )?;
-    }
+    let file = file.map(std::path::absolute).transpose()?;
+    let dir = file.as_deref().and_then(Path::parent);
+    naive_backend::runtimepath::install(&lua, dir.map(Path::to_owned).into_iter().collect())?;
     Ok(lua)
 }
 
@@ -116,6 +110,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
     };
     let mut map = Keymap::new(leader);
     map.modal = Some(runtime.modal.clone());
+    map.expressions = Some(runtime.expressions.clone());
     map.prefix = match settings.get::<Option<String>>("prefix")? {
         None => None,
         Some(keys) => match Keymap::control_chord(&keys) {
@@ -135,14 +130,13 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
     map.insert_timeout =
         std::time::Duration::from_millis(settings.get::<u32>("insert_timeout")?.into());
     runtime.apply_keymaps(&mut map, edits)?;
-    let title_model = settings.get::<Option<String>>("title_model")?;
-    if title_model.as_ref().is_some_and(|m| {
-        m.is_empty() || m.starts_with('-') || m.chars().any(|c| c.is_whitespace() || c.is_control())
-    }) {
-        return Err(mlua::Error::runtime(
-            "naive.g.title_model must be a model ID",
-        ));
-    }
+    let titles = match settings.get::<mlua::Value>("titles")? {
+        mlua::Value::Nil => true,
+        mlua::Value::Boolean(enabled) => enabled,
+        _ => {
+            return Err(mlua::Error::runtime("naive.g.titles must be true or false"));
+        }
+    };
     let mut appearance = Appearance::default();
     if let Some(delay) = settings.get::<Option<u32>>("which_key_delay")? {
         appearance.key_preview_delay = std::time::Duration::from_millis(delay.into());
@@ -161,7 +155,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         appearance,
         keymap: map,
         panels,
-        title_model,
+        titles,
     })
 }
 

@@ -34,6 +34,7 @@ pub fn render(
 ) -> Hits {
     let palette = &Palette(layout.theme());
     let mut hits = Hits::default();
+    app.set_displayed(Vec::new());
     let area = frame.area();
     if let Some(live) = app.terminal()
         && let Some(child) = children.get_mut(&live.resource)
@@ -71,6 +72,7 @@ pub fn render(
         &mut hits,
         transcripts,
     );
+    hits.report(app);
     for (id, area) in hits.panels.clone() {
         if let Some(live) = app.window_terminal(id)
             && let Some(child) = children.get_mut(&live.resource)
@@ -182,31 +184,22 @@ fn dim_inactive(
     let target = palette.bg("dim");
     let original_bg = palette.bg("base");
     let original_panel = palette.bg("panel");
-    let original_text = palette.fg("text");
-    let line = palette.fg("line");
-    let alert = palette.fg("warning");
     let bg = blend(original_bg, target, amount * 0.75);
     let panel = blend(original_panel, target, amount * 0.75);
-    let muted = palette.fg("dim");
-    let text = blend(original_text, muted, amount);
     let conversation = [registry.prompt(), registry.transcript()];
     for &(id, area) in panels {
         if id == focus || (conversation.contains(&focus) && conversation.contains(&id)) {
             continue;
         }
         for pos in area.positions() {
+            // Text keeps its colors so an unfocused panel stays readable.
+            // Highlights with their own background stay distinct too.
             let cell = &mut buffer[pos];
-            // Keep session highlights and requests for attention distinct.
-            cell.bg = match cell.bg {
-                c if c == original_bg => bg,
-                c if c == original_panel => panel,
-                other => other,
-            };
-            cell.fg = match cell.fg {
-                c if c == alert || c == line => c,
-                c if c == original_text => text,
-                other => blend(other, muted, amount),
-            };
+            if cell.bg == original_bg {
+                cell.bg = bg;
+            } else if cell.bg == original_panel {
+                cell.bg = panel;
+            }
         }
     }
 }
@@ -337,10 +330,11 @@ fn workspace(
         naive_ui::DraftCursor::Inactive
     };
     let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
-        children.get_mut(&id).map(|term| term.title().to_owned())
+        children.get(&id).map(|term| term.title())
     });
     editors.prune(app);
     let mut status = None;
+    let mut badge = None;
     let mut has_header = false;
     let mut visual = app.visual_selection().then_some(" VISUAL ");
     let mut conversations = Vec::new();
@@ -361,6 +355,10 @@ fn workspace(
         }
         if let Some(text) = &pane.text {
             styled_text(frame, palette, hits, id, area, text);
+            continue;
+        }
+        if id == app.panels.mode() {
+            badge = Some(area);
             continue;
         }
         if id == app.panels.statusline() {
@@ -403,6 +401,10 @@ fn workspace(
                     visual = editors.vim(app).and_then(|editor| editor.mode_label());
                 }
                 let inner = input_area(palette, frame, app, id, area, view, visual);
+                if let Some(footer) = &view.footer {
+                    let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
+                    input_footer(palette, frame, id, row, footer, hits);
+                }
                 if view.vim {
                     if app.panels.prompt() == id {
                         hits.vim = Some(id);
@@ -465,10 +467,20 @@ fn workspace(
             hits.redraw_after(std::time::Duration::ZERO);
         }
     }
-    if let Some(status) = status
-        && let Some(project) = status_line(palette, frame, app, status, visual, has_header)
-    {
-        hits.targets.push((project, Command::Pick));
+    if let Some(area) = badge {
+        mode_badge(palette, frame, app, area, visual);
+    }
+    if let Some(mut status) = status {
+        // A separate badge owns the mode, as a header owns the project.
+        if badge.is_none() {
+            let width = mode_label(app, palette, visual).0.len() as u16;
+            let [badge, rest] = Layout::horizontal([Length(width), Fill(1)]).areas(status);
+            mode_badge(palette, frame, app, badge, visual);
+            status = rest;
+        }
+        if let Some(project) = status_line(palette, frame, app, status, has_header) {
+            hits.targets.push((project, Command::Pick));
+        }
     }
 }
 
@@ -616,16 +628,46 @@ fn input_area(
     let mut inner = area.inner(Margin::new(view.padding.into(), 0));
     inner.y += u16::from(view.top);
     inner.height -= u16::from(view.top) + u16::from(view.bottom);
-    if let Some(footer) = &view.footer {
-        inner.height -= 1;
-        let row = Rect::new(inner.x, inner.bottom(), inner.width, 1);
-        let left = palette.line(&footer.left);
-        let used = left.width().min(row.width.into()) as u16;
-        let right = Rect::new(row.x + used, row.y, row.width - used, 1);
-        frame.render_widget(left, row);
-        frame.render_widget(palette.line(&footer.right).right_aligned(), right);
-    }
+    // The caller draws the footer in the row below.
+    inner.height -= u16::from(view.footer.is_some());
     inner
+}
+
+/// Draw both sides of the row and register its clickable spans.
+fn input_footer(
+    palette: &Palette,
+    frame: &mut Frame,
+    id: PanelId,
+    row: Rect,
+    footer: &naive_ui::Footer,
+    hits: &mut Hits,
+) {
+    let left = palette.line(&footer.left);
+    let used = left.width().min(row.width.into()) as u16;
+    let right = Rect::new(row.x + used, row.y, row.width - used, 1);
+    let line = palette.line(&footer.right);
+    // A line that is too long loses its start.
+    let start = i32::from(right.right()) - line.width() as i32;
+    let sides = [(i32::from(row.x), row, &left), (start, right, &line)];
+    let mut index = 0;
+    for (mut x, area, line) in sides {
+        for span in &line.spans {
+            let end = x + span.width() as i32;
+            let from = x.clamp(area.left().into(), area.right().into()) as u16;
+            let to = end.clamp(area.left().into(), area.right().into()) as u16;
+            if footer.clickable[index] && from < to {
+                let key = naive_client::ItemId::Integer(index as i64);
+                hits.targets.push((
+                    Rect::new(from, area.y, to - from, 1),
+                    Command::Activate(id, Some(key)),
+                ));
+            }
+            x = end;
+            index += 1;
+        }
+    }
+    frame.render_widget(left, row);
+    frame.render_widget(line.right_aligned(), right);
 }
 
 /// Takes the place of the conversation until the session has a directory.
@@ -769,19 +811,32 @@ fn status_details(palette: &Palette, app: &App, available: usize) -> Line<'stati
     right
 }
 
-fn status_line(
+fn mode_label(app: &App, palette: &Palette, visual: Option<&'static str>) -> (&'static str, Color) {
+    let mode = app.float().map_or(app.mode(), |float| float.mode);
+    mode_style(palette, mode, visual)
+}
+
+/// Center the label so a wider surface keeps its neighbors in place across modes.
+fn mode_badge(
     palette: &Palette,
     frame: &mut Frame,
     app: &App,
     area: Rect,
     visual: Option<&'static str>,
+) {
+    let (label, color) = mode_label(app, palette, visual);
+    let text = Line::from(label.fg(palette.bg("base")).bold()).centered();
+    frame.render_widget(Paragraph::new(text).bg(color), area);
+}
+
+fn status_line(
+    palette: &Palette,
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
     has_header: bool,
 ) -> Option<Rect> {
-    let mode = app.float().map_or(app.mode(), |float| float.mode);
-    let (mode, color) = mode_style(palette, mode, visual);
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
-    let [badge, rest] = Layout::horizontal([Length(mode.len() as u16), Fill(1)]).areas(area);
-    frame.render_widget(mode.fg(palette.bg("base")).bg(color).bold(), badge);
 
     // Reserve a gap after the mode and keep the end of the directory visible.
     let gap = if has_header || app.notice().is_some() {
@@ -789,9 +844,9 @@ fn status_line(
     } else {
         2
     };
-    let available = usize::from(rest.width.saturating_sub(gap + 6));
+    let available = usize::from(area.width.saturating_sub(gap + 6));
     let right = status_details(palette, app, available);
-    let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(rest);
+    let [left, details] = Layout::horizontal([Fill(1), Length(right.width() as u16)]).areas(area);
     frame.render_widget(right, details);
     if let Some(notice) = app.notice() {
         frame.render_widget(
@@ -845,7 +900,7 @@ pub(super) mod tests {
         )
     }
 
-    fn passive_text(runtime: &Runtime, app: &mut App) -> String {
+    pub(super) fn passive_text(runtime: &Runtime, app: &mut App) -> String {
         let (views, _) = runtime.passive_floats(app, 90, 24, None);
         let mut text = String::new();
         for (_, node) in views.into_iter().flat_map(|v| v.views) {
@@ -1018,7 +1073,8 @@ pub(super) mod tests {
         let active = (palette.fg("text"), palette.bg("base"));
         let (left, dimmed) = draw(first, Appearance::default());
         assert_eq!(left, active);
-        assert_ne!(dimmed.0, palette.fg("text"));
+        // Only the background changes, so unfocused text stays readable.
+        assert_eq!(dimmed.0, palette.fg("text"));
         assert_ne!(dimmed.1, palette.bg("base"));
         assert_eq!(draw(second, Appearance::default()), (dimmed, active));
         assert_eq!(
@@ -1034,7 +1090,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn prompt_and_transcript_share_full_colors_only_while_either_has_focus() {
+    fn prompt_and_transcript_share_their_background_only_while_either_has_focus() {
         let palette = &Palette(bundled().theme());
         let mut app = App::default();
         app.open("/work".into());
@@ -1057,14 +1113,14 @@ pub(super) mod tests {
             for (id, area) in panels {
                 let cell = &buffer[(area.x, area.y)];
                 let bright = (id == notes) == (focus == notes);
-                assert_eq!(cell.fg == palette.fg("text"), bright);
+                assert_eq!(cell.fg, palette.fg("text"));
                 assert_eq!(cell.bg == palette.bg("base"), bright);
             }
         }
     }
 
     #[test]
-    fn dimming_preserves_alerts_and_the_current_session_highlight() {
+    fn dimming_preserves_text_colors_and_the_current_session_highlight() {
         let palette = &Palette(bundled().theme());
         let mut app = App::default();
         let notes = app.panels.add_text("Notes", "Read");

@@ -177,6 +177,11 @@ local function connect()
       local event = update.sessionUpdate
       if event == "session_info_update" then
         suggest_title(state, update.title)
+      elseif event == "usage_update" then
+        local used, limit = update.used, update.size
+        if state.run and type(used) == "number" and type(limit) == "number" and limit > 0 then
+          state.run:context(used, limit)
+        end
       elseif state.finished then
         return
       elseif event == "config_option_update" then

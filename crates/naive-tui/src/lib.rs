@@ -173,8 +173,10 @@ impl Tui {
                 || ratatui::layout::Size::new(size.width, size.height.saturating_sub(1)),
                 |area| ratatui::layout::Size::new(area.width, area.height),
             );
-            match terminal::Terminal::spawn(&spec, size, tx, id, socket) {
+            let cell = self.screen.cell();
+            match terminal::Terminal::spawn(&spec, size, tx, id, socket, cell) {
                 Ok(child) => {
+                    app.set_foreground(resource, child.watch());
                     entry.insert(child);
                 }
                 Err(e) => {
@@ -328,7 +330,12 @@ impl Tui {
             self.cancel_prefix();
             self.hits.prefix_visible = false;
         }
-        workspace.set_cell(self.screen.cell());
+        let cell = self.screen.cell();
+        workspace.set_cell(cell);
+        let shared = self.screen.shares_cells();
+        for child in self.children.values_mut() {
+            child.set_cell(cell, shared);
+        }
         self.screen.draw(|frame| {
             self.hits = view::render(
                 frame,
@@ -702,9 +709,21 @@ impl Tui {
                 && let KeyCode::Char(ch) = key.code
                 && Some(ch) != app.keymap.prefix
                 && let Some(binding) = app.keymap.terminal_control(ch)
-                && let Some(command) = input::binding_command(app, &self.hits, binding)
             {
-                return Some(command);
+                match naive_client::Keymap::resolve(app, binding) {
+                    Ok(binding) => {
+                        let command =
+                            binding.and_then(|b| input::binding_command(app, &self.hits, b));
+                        if command.is_some() {
+                            return command;
+                        }
+                    }
+                    // Sending the key instead would hide a broken mapping.
+                    Err(error) => {
+                        app.notify(format!("Lua · {error}"));
+                        return None;
+                    }
+                }
             }
             let target = if let Some(live) = app.terminal() {
                 Some((live, Command::ToggleTerminal))

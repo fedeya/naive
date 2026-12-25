@@ -222,8 +222,13 @@ assert(screen:find("First reply") and screen:find("Next draft"), screen)
 local links = naive.headless.new({ width = 80, height = 20 })
 links:open("/work/links")
 links:lua([[
+  require("naive.editor").open = function(path, position)
+    opened = path .. ":" .. position.line
+    return true
+  end
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin\n" } end
+    if argv[1] == "sh" then return { code = 0, stdout = "text\n" } end
     assert(argv[1] == "open" and #argv == 2)
     opened = argv[2]
     return { code = 0 }
@@ -243,9 +248,9 @@ local function click_glyph(symbol, expected, offset)
   end
   error(links:screen())
 end
-click_glyph("G", '"/work/links/docs/start.md"')
+click_glyph("G", '"/work/links/docs/start.md:4"')
 click_glyph("G", "nil", -1)
-click_glyph("F", '"/work/links/src/File.rs"')
+click_glyph("F", '"/work/links/src/File.rs:3"')
 click_glyph("Z", '"' .. url .. '"')
 click_glyph("Z", "nil", 1)
 click_glyph("W", '"https://example.org/Q"')
@@ -253,6 +258,49 @@ click_glyph("Q", '"https://example.org/Q"')
 click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
+
+-- A plugin can hand out work in any project without disturbing the user.
+local board = naive.headless.new({ width = 100, height = 24 })
+board:open("/work/project")
+board:feed("i")
+board:type("unfinished")
+board:lua([[
+  require("naive.checkouts").create = function(path, done) done({ cwd = path .. "-tree" }) end
+  results = {}
+  local tasks = { { "/work/api", "Fix the login" }, { "/work/web", "Update the logo" } }
+  local function launch(index)
+    local task = tasks[index]
+    if not task then return end
+    naive.sessions.create({
+      cwd = task[1], prompt = task[2], title = "Task " .. index, links = { ["board:task"] = tostring(index) },
+      background = true, prepare = index == 2,
+    }, function(session, reason)
+      results[index] = assert(session, reason).uuid
+      launch(index + 1)
+    end)
+  end
+  launch(1)
+]])
+board:type(" draft")
+board:lua([[
+  local sessions = naive.sessions.list()
+  assert(#sessions == 3 and sessions[1].active)
+  for index, cwd in ipairs({ "/work/api", "/work/web-tree" }) do
+    local session = sessions[index + 1]
+    assert(session.uuid == results[index] and session.cwd == cwd and not session.parent)
+    assert(session.title == "Task " .. index and session.links["board:task"] == tostring(index))
+    assert(naive.sessions.turns(session.id)[1].status == "working")
+  end
+  assert(sessions[3].root == "/work/web")
+  assert(naive.sessions.turns(sessions[3].id)[1].prompt == "Update the logo")
+  assert(naive.sessions.draft(1) == "unfinished draft")
+  for _, field in ipairs({ "consume", "detached" }) do
+    assert(not pcall(naive.sessions.create, { cwd = "/work/api", [field] = "x" }))
+  end
+]])
+-- Without background it takes focus and still sends the prompt.
+board:lua([[naive.sessions.create({ cwd = "/work/api", prompt = "Look at this" })]])
+assert(board:inspect().session == 4 and board:screen():find("Look at this", 1, true), board:screen())
 
 -- Open delegated sessions from their rows in the parent's transcript.
 local lead = naive.headless.new({ width = 160, height = 30 })
@@ -771,6 +819,85 @@ assert(mapped:inspect().focused == pane(mapped, "Transcript").id)
 mapped:feed("<C-h>")
 assert(mapped:inspect().focused == pane(mapped, "Sessions").id)
 
+-- An expression picks the action from the program in front. Without one, the
+-- program receives the key. Nothing runs here, so the pane leaves typing instead.
+local expr = naive.headless.new({ width = 100, height = 24 })
+expr:open("/work/chat")
+expr:lua([[
+  assert(naive.terminals.current() == nil)
+  naive.keymap.set("t", "<C-h>", function()
+    local term = naive.terminals.current()
+    seen = term.process .. " " .. term.resource.uri
+    if term.process ~= "nvim" then return "panels.left" end
+  end, { expr = true })
+  naive.keymap.set("t", "<C-g>", function()
+    return function() naive.notify("chosen") end
+  end, { expr = true })
+  naive.terminals.open({ command = { "/usr/bin/nvim", "." }, split = "right" })
+]])
+local editor = expr:inspect().focused
+assert(expr:inspect().mode == "Terminal")
+expr:feed("<C-h>")
+assert(expr:lua("=seen"):find("nvim terminal://", 1, true), expr:lua("=seen"))
+assert(expr:inspect().focused == editor and expr:inspect().mode == "Normal")
+assert(expr:lua("=naive.terminals.current().process") == '"nvim"')
+expr:lua('naive.terminals.open({ split = "right", fresh = true })')
+expr:feed("<C-h>")
+assert(expr:lua("=seen"):find("sh terminal://", 1, true), expr:lua("=seen"))
+assert(expr:inspect().focused == editor)
+expr:feed("<C-g>")
+assert(expr:screen():find("chosen"), expr:screen())
+-- Lua moves by direction with the geometry that shortcuts use.
+local move = naive.headless.new({ width = 100, height = 24 })
+move:open("/work/chat")
+move:submit("Inspect")
+move:feed("<prefix>%")
+local transcript, program = pane(move, "Transcript").id, pane(move, "Terminal").id
+assert(move:inspect().focused == program)
+assert(move:lua('=naive.panels.neighbor("left")') == "true")
+assert(move:lua('=naive.panels.neighbor("right")') == "false")
+assert(move:lua('=naive.panels.focus("right")') == "false")
+assert(move:inspect().focused == program)
+assert(move:lua('=naive.panels.focus("left")') == "true")
+assert(move:inspect().focused == transcript and move:inspect().mode == "Normal")
+move:lua('naive.panels.focus("down")')
+assert(move:inspect().focused == pane(move, "Prompt").id)
+move:lua('naive.panels.focus("up"); naive.panels.neighbor("up")')
+move:lua('naive.panels.focus("left")')
+assert(move:inspect().focused == pane(move, "Sessions").id)
+move:lua('naive.panels.focus("right")')
+-- The command line covers the panels and still acts on the ones below it.
+move:feed(":")
+move:type('lua if naive.panels.focus("right") then naive.windows.zoom() end')
+move:feed("<CR>")
+assert(move:inspect().focused == program and move:inspect().mode == "Terminal")
+assert(not pane(move, "Transcript"), move:screen())
+move:feed("<prefix>wz")
+-- An expression can look around, but only the function it returns can move.
+move:lua([[
+  naive.keymap.set("t", "<C-g>", function()
+    if naive.panels.neighbor("left") then return function() naive.panels.focus("left") end end
+  end, { expr = true })
+]])
+move:feed("<C-g>")
+assert(move:inspect().focused == transcript)
+local ok, err = pcall(move.lua, move, 'naive.panels.focus("north")')
+assert(not ok and tostring(err):find("expected left, down, up or right", 1, true), tostring(err))
+
+-- A broken expression reports the problem and never types the key.
+for body, message in pairs({
+  ['return "missing.command"'] = "Unknown command · missing.command",
+  ["return 42"] = "to return an action or nil, got integer",
+  ["naive.windows.close()"] = "from an action callback",
+}) do
+  local broken = naive.headless.new({ width = 100, height = 24 })
+  broken:open("/work/chat")
+  broken:lua(('naive.keymap.set("t", "<C-e>", function() %s end, { expr = true })'):format(body))
+  broken:feed("<prefix>%")
+  local ok, err = pcall(broken.feed, broken, "<C-e>")
+  assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+end
+
 -- Two views of the same stream share one draft, attached to the last focused view.
 local views = naive.headless.new({ width = 60, height = 18 })
 views:open("/work/chat")
@@ -786,6 +913,20 @@ assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
 -- The divider is shared by both windows and joins splits on either side.
 views:feed("<leader>ws")
 assert(views:screen():find("─┤"), views:screen())
+
+-- Only the divider cells that touch the focused window use the active color.
+local function dividers(app)
+  local names, colors = { ["#6be5bb"] = "active", ["#3f4352"] = "idle" }, {}
+  for x, y, symbol, fg in app:cells() do
+    if symbol == "│" or symbol == "─" then colors[x .. "," .. y] = names[fg] or fg end
+  end
+  return colors
+end
+-- The lower left window has focus. Its top and right edges are active.
+local focus, marks = pane(views, "Prompt").bounds, dividers(views)
+local edge = focus[1] + focus[3]
+assert(marks[edge .. "," .. focus[2]] == "active", views:screen())
+assert(marks["0,8"] == "active" and marks[edge .. ",0"] == "idle", views:screen())
 views:feed("<C-l><leader>ws")
 assert(views:screen():find("─┼─"), views:screen())
 views:feed("<leader>wz")
@@ -1193,7 +1334,7 @@ do
   app:feed("<C-h>")
   assert(status():find("Working") and not status():find("1 running"), app:screen())
   app:feed("<C-l>")
-  assert(status():find("Done") and status():find("Codex"), app:screen())
+  assert(status():find("Done") and not status():find("Codex") and app:screen():find("Codex"), app:screen())
 end
 
 -- Enter changes only the resource. A new tab keeps an independent selection.
@@ -1432,19 +1573,19 @@ review:lua([[
   pr.bodyHTML = pr.bodyHTML .. screenshot .. '<img src="https://example.org/logo.png" alt="Logo">'
   pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
   downloads, lookups = 0, 0
-  reads, files, merges, approvals, posts, replies = 0, 0, 0, 0, 0, 0
-  naive.system = function(argv, opts, done)
-    if argv[1] == "curl" then
-      assert(not table.concat(argv):find("jwt") and argv[2] == "--disable")
-      if not opts.binary then
-        assert(opts.stdin:find(asset, 1, true))
-        lookups = lookups + 1
-        return done({ code = 0, stdout = signed })
-      end
-      assert(opts.stdin:find(signed, 1, true))
-      downloads = downloads + 1
-      return done({ code = 0, stdout = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  reads, files, merges, approvals, posts, replies, stacks = 0, 0, 0, 0, 0, 0, 0
+  naive.net.request = function(url, opts, done)
+    assert(opts.redirect == false)
+    if opts.method == "HEAD" then
+      assert(url == asset)
+      lookups = lookups + 1
+      return done({ status = 302, headers = { location = signed }, body = "" })
     end
+    assert(url == signed)
+    downloads = downloads + 1
+    return done({ status = 200, headers = {}, body = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  end
+  naive.system = function(argv, opts, done)
     assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
     local reply
     if argv[3]:match("/files%?") then
@@ -1473,6 +1614,12 @@ review:lua([[
           pull.commits = { nodes = { { commit = { statusCheckRollup = { contexts = page(pr.statusCheckRollup[1]) } } } } }
         end
         reply = { data = { repository = { pullRequest = pull } } }
+      elseif input.query:find("ReviewStack") then
+        assert(vars.owner == "example" and vars.name == "repo" and vars.below == "main" and vars.above == "feature")
+        stacks = stacks + 1
+        reply = { data = { repository = { defaultBranchRef = { name = "main" }, below = { nodes = {} },
+          above = { nodes = stacked and { { number = 13, title = "Follow up", headRefName = "next",
+            baseRefName = "feature", mergeable = "CONFLICTING" } } or {} } } } }
       elseif input.query:find("addPullRequestReviewThreadReply") then
         assert(vars.id == "thread1" and vars.body == "Fixed!")
         replies = replies + 1
@@ -1588,7 +1735,7 @@ review:lua('assert(naive.ui.cursor().id == "inline:thread1")')
 assert(not review:screen():find("Question"), review:screen())
 review:lua("poll()")
 review:wait(20)
-review:lua("assert(reads == 2 and files == 1)")
+review:lua("assert(reads == 2 and files == 1 and stacks == 1)")
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(77, 3)
 assert(not review:screen():find("+new", 1, true), review:screen())

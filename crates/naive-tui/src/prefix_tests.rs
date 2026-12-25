@@ -641,3 +641,60 @@ async fn dragging_over_a_program_without_mouse_support_selects_its_unwrapped_lin
         assert_eq!(selected, Some(Command::SelectText(text)));
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn expression_mappings_follow_the_foreground_program_of_the_same_pty() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("init.lua");
+    let mapping = r#"
+        naive.keymap.set("t", "<C-h>", function()
+          if naive.terminals.current().process ~= "head" then return "panels.left" end
+        end, { expr = true })
+    "#;
+    std::fs::write(&file, mapping).unwrap();
+    let config = Source::Explicit(file).load().unwrap();
+    let (mut app, _, mut tui, tx) = setup();
+    let mut runtime = config.runtime;
+    app.keymap = config.keymap;
+    tui.draw(&mut app, &mut runtime);
+    let chat = app.panel();
+    let (output, mut rx) = mpsc::channel(8);
+    // Job control gives each command its own foreground process group.
+    let script = "stty raw -echo; set -m; head -c 1; cat";
+    let spec = TerminalSpec {
+        cwd: std::env::temp_dir(),
+        argv: ["/bin/sh", "-c", script].map(Into::into).into(),
+    };
+    let split = TerminalSplit {
+        target: chat,
+        side_by_side: true,
+    };
+    let placement = TerminalPlacement::Split(split);
+    tui.open_terminal(&mut app, spec, placement, None, output);
+    tui.draw(&mut app, &mut runtime);
+
+    async fn running(app: &App, name: &str) {
+        let process = || app.focused_terminal().unwrap().process();
+        let wait = async {
+            while process().as_deref() != Some(name) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let done = timeout(Duration::from_secs(5), wait).await;
+        assert!(done.is_ok(), "expected {name}, found {:?}", process());
+    }
+    running(&app, "head").await;
+    press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
+    let idle = timeout(Duration::from_millis(50), tui.next_command(&mut app)).await;
+    assert!(idle.is_err(), "Naive took the key: {idle:?}");
+    let echo = timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(echo.unwrap().bytes, b"\x08");
+
+    running(&app, "cat").await;
+    press(&tx, KeyCode::Char('h'), KeyModifiers::CONTROL);
+    assert_eq!(
+        next(&mut tui, &mut app).await,
+        Some(Command::FocusPanel(chat))
+    );
+}

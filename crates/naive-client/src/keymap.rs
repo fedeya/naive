@@ -1,6 +1,6 @@
 //! Character sequences and single Ctrl chords. Only complete mappings resolve to actions.
 //! The frontend supplies the targets from its last presented frame.
-use crate::{Command, Direction};
+use crate::{App, Command, Direction};
 use std::rc::Rc;
 
 use crate::modal::{self, Modal, Mode, Op, Surface};
@@ -28,6 +28,14 @@ pub enum Binding {
     NextTool,
     Panel(Direction),
     Callback(usize),
+    /// Chooses another binding when its key is pressed.
+    Expression(usize),
+}
+
+/// Runs a mapping that chooses its action, before the key goes anywhere.
+pub trait Expressions {
+    /// None leaves the key to whoever would receive it without the mapping.
+    fn resolve(&self, app: &mut App, id: usize) -> Result<Option<Binding>, String>;
 }
 
 const DEFAULTS: &[(&str, &str, Binding)] = &[
@@ -113,6 +121,7 @@ pub enum InsertAction {
 #[derive(Clone)]
 pub struct Keymap {
     pub modal: Option<Rc<dyn Modal>>,
+    pub expressions: Option<Rc<dyn Expressions>>,
     pub insert_timeout: std::time::Duration,
     insert: Vec<(String, InsertAction)>,
     /// Control chord that starts a global sequence in any input mode.
@@ -134,6 +143,7 @@ impl Keymap {
     pub fn new(leader: char) -> Self {
         let mut map = Self {
             modal: None,
+            expressions: None,
             insert_timeout: std::time::Duration::from_millis(Self::DEFAULT_INSERT_TIMEOUT_MS),
             insert: Vec::new(),
             prefix: Some('a'),
@@ -246,6 +256,17 @@ impl Keymap {
         self.terminal.get(&ch).copied()
     }
 
+    /// Settle an expression into the binding it chooses.
+    pub fn resolve(app: &mut App, binding: Binding) -> Result<Option<Binding>, String> {
+        let Binding::Expression(id) = binding else {
+            return Ok(Some(binding));
+        };
+        let Some(expressions) = app.keymap.expressions.clone() else {
+            return Ok(None);
+        };
+        expressions.resolve(app, id)
+    }
+
     pub fn set_insert(&mut self, keys: &str, action: Option<InsertAction>) -> Result<(), String> {
         let keys = crate::parse_keys(&self.expand(keys))?;
         if keys.iter().any(|k| k.chars().count() != 1) {
@@ -326,9 +347,16 @@ impl Keymap {
             .chain(insert)
             .chain(self.terminal.values().copied())
             .filter_map(|binding| match binding {
-                Binding::Callback(id) => Some(id),
+                Binding::Callback(id) | Binding::Expression(id) => Some(id),
                 _ => None,
             })
+    }
+
+    pub fn expression_ids(&self) -> impl Iterator<Item = usize> + '_ {
+        self.terminal.values().filter_map(|binding| match binding {
+            Binding::Expression(id) => Some(*id),
+            _ => None,
+        })
     }
 
     pub fn hints(&self) -> impl Iterator<Item = (Binding, &str)> {

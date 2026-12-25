@@ -11,6 +11,7 @@ fn connect() -> Protocol {
         name: "opencode".into(),
         module: "naive.backends.opencode".into(),
         path: String::new(),
+        dirs: Vec::new(),
     })
     .unwrap();
     assert!(p.ready() && p.command.is_none() && p.capabilities.steer);
@@ -205,6 +206,13 @@ fn configure_stream_approve_and_cancel() {
         ws.get(id).unwrap().latest().unwrap().progress.as_deref(),
         None
     );
+    update(
+        &mut p,
+        &mut ws,
+        json!({"sessionUpdate":"usage_update","used":50,"size":200,"cost":{"amount":0.1,"currency":"USD"}}),
+    );
+    let context = ws.get(id).unwrap().context.unwrap();
+    assert_eq!((context.used, context.limit), (50, 200));
     update(
         &mut p,
         &mut ws,

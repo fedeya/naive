@@ -59,6 +59,7 @@
 ---@field requestedSchema? {properties?: table}
 ---@field networkApprovalContext? {host?: string}
 ---@field grantRoot? string
+---@field tokenUsage? {last?: {totalTokens?: integer}, modelContextWindow?: integer}
 
 ---@class Naive.CodexConfig
 ---@field developer? string
@@ -337,6 +338,11 @@ local function connect(rpc)
       end
     elseif method == "item/fileChange/patchUpdated" then
       patch({ id = p.itemId, type = "fileChange", status = "inProgress", changes = p.changes })
+    elseif method == "thread/tokenUsage/updated" then
+      local usage = type(p.tokenUsage) == "table" and p.tokenUsage or {}
+      local used, limit = type(usage.last) == "table" and usage.last.totalTokens, usage.modelContextWindow
+      -- Codex omits the window of a model it does not know.
+      if type(used) == "number" and type(limit) == "number" and limit > 0 then run:context(used, limit) end
     elseif method == "error" then
       run:notice(error_message(p.error, "Codex error"))
     elseif method == "turn/completed" then
@@ -494,7 +500,6 @@ local backend = {
   connect = connect,
   command = { "codex", "app-server", "--stdio" },
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
-  title = require("naive.backends.codex.title"),
 }
 
 return backend

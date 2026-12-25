@@ -112,8 +112,6 @@ impl Origin {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The provider defines a separate background job for session titles.
-    pub title_job: bool,
     pub history: bool,
     pub interrupt: bool,
     pub steer: bool,
@@ -140,6 +138,13 @@ pub enum Action {
     Respond(Response),
 }
 
+/// Both in tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextWindow {
+    pub used: u64,
+    pub limit: u64,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum AgentEvent {
     /// Native title generation can finish after the turn that requested it.
@@ -162,6 +167,11 @@ pub enum AgentEvent {
     Directory {
         run: RunId,
         path: String,
+    },
+    /// How much of the model's window the conversation fills, even after its turn.
+    Context {
+        run: RunId,
+        context: ContextWindow,
     },
     History {
         session: SessionId,
@@ -596,6 +606,7 @@ impl Session {
                         conversation: old,
                         end: self.activity,
                     });
+                    self.context = None;
                 }
                 turn.status = Status::Running;
                 turn.progress = None;

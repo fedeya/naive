@@ -111,3 +111,30 @@ assert(now_x == x and now_y == y)
 mouse("Up", x + 4, y)
 eq("<cargo>", copied())
 assert(not app:screen():find("cargo test", 1, true))
+
+-- A table copies the text of its cells with tabs between them, and leaves its box.
+app = naive.headless.new({ width = 60, height = 24 })
+app:open("/work/gamma")
+app:submit("Compare")
+app:notify("reply", { session = 1, text = [[
+Before.
+
+| File | Why it matters | Lines |
+|---|---|--:|
+| `markdown.rs` | Lays out replies while they arrive, and tables with them | 824 |
+| `html.rs` | | 635 |
+
+After.]] })
+assert(app:screen():find("│ arrive, and tables", 1, true), app:screen())
+eq(
+  "Before.\n\nFile\tWhy it matters\tLines\n"
+    .. "markdown.rs\tLays out replies while they arrive, and tables with them\t824\n"
+    .. "html.rs\t\t635\n\nAfter.",
+  select("Before", "After.")
+)
+eq("markdown.rs\tLays out replies while they", select("markdown.rs", "while they"))
+eq("out replies", select("out", "replies"))
+-- A drag inside one column stays in it, down a cell or down the table.
+eq("Lays out replies while they arrive, and tables with them", select("Lays", "with them"))
+eq("File\nmarkdown.rs\nhtml.rs", select("File", "html.rs"))
+eq("824\n635", select("824", "635"))

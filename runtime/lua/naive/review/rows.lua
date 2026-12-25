@@ -1,4 +1,5 @@
 local diff = require("naive.review.diff")
+local order = require("naive.review.order")
 local ui = require("naive.ui")
 local compact = require("naive.review.bots")
 local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
@@ -142,6 +143,44 @@ local function review_status(pr)
   return summary
 end
 
+local function merge_status(data)
+  if data.state ~= "OPEN" then return end
+  local base = text(data.baseRefName, "the base")
+  if data.mergeable == "CONFLICTING" then return span("✗ Conflicts with " .. base, "removed") end
+  if data.mergeable == "MERGEABLE" then return span("✓ No conflicts with " .. base, "accent") end
+  -- GitHub works this out in the background after each push.
+  if data.mergeable == "UNKNOWN" then return span("◷ Checking conflicts with " .. base, "muted") end
+end
+
+-- List the stack in the order it can merge. Enter on a row opens that pull request.
+local function stack(pr, add, cells)
+  local entries = pr.stack and pr.stack.entries or {}
+  if #entries < 2 then return end
+  local position = 0
+  for index, entry in ipairs(entries) do
+    if entry.current then position = index end
+  end
+  add("")
+  add(aligned(cells, {
+    span("Stack", "info", true), span(" on " .. text(pr.stack.base, "the base"), "muted"),
+  }, { span(position .. " of " .. #entries .. (pr.stack.more and "+" or ""), "muted") }), nil, nil, "Stack")
+  for _, entry in ipairs(entries) do
+    local right = {}
+    if entry.mergeable == "CONFLICTING" then right[1] = span("  ✗ Conflicts", "removed")
+    elseif entry.isDraft then right[1] = span("  Draft", "muted") end
+    local label = "#" .. entry.number .. " "
+    local room = cells - width(label) - 3 - (right[1] and width(right[1].text) or 0)
+    local title = truncate(text(entry.title):gsub("%c", " "), math.max(1, room))
+    local row = add(aligned(cells, {
+      span(entry.current and "● " or "  ", "accent"),
+      span(label, entry.current and "accent" or "special", entry.current),
+      span(title, entry.current and "text" or "muted"),
+    }, right), nil, nil, "stack:" .. entry.number)
+    if not entry.current then row.url = "https://github.com/" .. pr.repo .. "/pull/" .. entry.number end
+  end
+  if pr.stack.more then add("  More on GitHub", "warning") end
+end
+
 local function comments(pr, add, cells, buffer)
   local pending, closed = {}, {}
   for _, thread in ipairs(pr.threads or {}) do
@@ -213,8 +252,20 @@ local function patch_rows(file, hunk, add, cells, anchors, buffer)
   end
 end
 
+-- Agent text is literal. Markdown could turn it into links.
+local function wrap(value, cells)
+  local lines = {}
+  for word in value:gmatch("%S+") do
+    local joined = lines[1] and lines[#lines] .. " " .. word
+    if joined and width(joined) <= cells then lines[#lines] = joined
+    else lines[#lines + 1] = truncate(word, cells) end
+  end
+  return lines
+end
+
 local function files(pr, add, cells, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
+  if order.shown(pr) and pr.guide.partial then add("   The agent saw only part of this diff", "muted", nil, "order") end
   local anchors = {}
   for _, thread in ipairs(pr.threads or {}) do
     if not thread.isOutdated then
@@ -225,7 +276,8 @@ local function files(pr, add, cells, buffer)
       table.insert(anchors[path][key], thread)
     end
   end
-  for position, file in ipairs(pr.files) do
+  local function file_rows(position)
+    local file = pr.files[position]
     local path = file.filename
     local expanded = buffer:open(file.key)
     local changes = stats(file)
@@ -243,6 +295,29 @@ local function files(pr, add, cells, buffer)
     end)
     header.file = position
     attach(buffer, header, anchors[path] and anchors[path].file)
+  end
+  local steps = order.shown(pr)
+  for index, step in ipairs(steps or {}) do
+    local key = order.key(index)
+    local prefix = (buffer:open(key) and " ▾ " or " ▸ ") .. index .. "  "
+    local lines = wrap(step.title, math.max(1, cells - width(prefix)))
+    -- The file lets hunk motions start from the title.
+    local function title(row) row.step, row.file = index, step.files[1] end
+    local function rest()
+      for i = 2, #lines do
+        local row = add({ span(string.rep(" ", width(prefix))), span(lines[i], "info", true) }, nil, nil, key .. ":" .. i)
+        title(row)
+        row.parent = key
+      end
+    end
+    title(buffer:fold(key, { span(prefix, "accent"), span(lines[1], "info", true) }, function()
+      rest()
+      for _, position in ipairs(step.files) do file_rows(position) end
+    end))
+    if not buffer:open(key) then rest() end
+  end
+  if not steps then
+    for position in ipairs(pr.files) do file_rows(position) end
   end
   if #pr.files < pr.data.changedFiles then add("    More files on GitHub", "warning") end
 end
@@ -276,6 +351,8 @@ return function(pr, columns)
     for index, line in ipairs(ui.markdown(data.title, cells, { bold = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
+    -- Set the title apart from the facts about the pull request.
+    add("")
     add(aligned(cells, {
       span(author(data.author) .. "  ", "muted"), span(data.headRefName, "special"),
       span(" → ", "muted"), span(data.baseRefName, "info"),
@@ -283,6 +360,9 @@ return function(pr, columns)
     local changes = stats(data)
     table.insert(changes, 1, span(data.changedFiles .. (data.changedFiles == 1 and " file  " or " files  "), "muted"))
     add(aligned(cells, changes, { review_status(pr) }))
+    local merge = merge_status(data)
+    if merge then add({ merge }) end
+    stack(pr, add, cells)
     add("")
     local lines = body_rows(data, cells)
     if #lines == 0 then add("No description.", "muted") end

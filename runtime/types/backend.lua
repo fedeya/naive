@@ -84,6 +84,7 @@
 ---@field finish fun(self: Naive.Run, status: Naive.Outcome, reason?: string)
 ---@field directory fun(self: Naive.Run, path: string) Report the absolute directory where the agent works now, even after finish.
 ---@field background fun(self: Naive.Run, count: integer) Report work that outlives the turn, even after finish.
+---@field context fun(self: Naive.Run, used: integer, limit: integer) Report the tokens in the conversation and in the model's window.
 
 ---@class Naive.HistoricalTurn
 ---@field prompt string
@@ -105,12 +106,6 @@
 ---@field interrupt? fun(run: Naive.Run)
 ---@field respond? fun(run: Naive.Run, request_id: string, action_id: string, text?: string)
 ---@field decline? fun(run: Naive.Run, request_id: string)
-
----@class Naive.TitleJob
----@field command string[]
----@field files? table<string, string>
----@field stdin string
----@field output? string JSON file name. Omit to read JSON from stdout.
 
 ---@class Naive.WorkerExit
 ---@field code? integer Absent when a signal ended the program or it never started.
@@ -135,4 +130,3 @@
 ---@field command? string[]
 ---@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean, decline?: boolean}
 ---@field connect fun(rpc: Naive.Rpc): Naive.Handlers
----@field title? fun(model: string, project: string, prompt: string): Naive.TitleJob

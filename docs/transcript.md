@@ -26,9 +26,36 @@ A successful read takes one line. A failure shows a short diagnostic even when t
 
 ## Open a link
 
-Click an underlined file or web link in an agent reply to open it with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory. A reference like `src/main.rs:42` opens the file without jumping to the line.
+Click an underlined link in an agent reply. Code and other text open in your editor, in a split on the right. Images, PDFs, folders and web links open with the default app on the workspace host. A Markdown label and its displayed URL lead to the same destination. Relative paths start in the session directory.
 
-Press `<leader>u` or run `:links` to search the loaded replies in this session, newest first. Each destination appears once. Press `Enter` or click a result. The [bundled plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux.
+- **Line.** `src/main.rs:42`, `src/main.rs:42:7` and `src/main.rs#L42` open the file at that position. HTML, RTF and SVG files open in the default app unless the reply cites a line.
+- **Neovim.** Files opened from the same directory share one Neovim, including the one from `<leader>we` or `<leader>e`. Its splits and unsaved changes stay as you left them. If you closed the split, a link brings it back. A Neovim that you started by hand in a shell stays separate.
+- **Other editors.** Naive uses `$VISUAL`, then `$EDITOR`, and starts a program per link. Without either, it uses `nvim` if it is installed, or else the default app.
+- **Missing files.** Naive shows `File not found` with the path.
+
+Press `<leader>u` or run `:links` to search the loaded replies in this session, newest first. Each destination and line appears once. Press `Enter` or click a result. The [link plugin](../runtime/lua/naive/links.lua) uses `open` on macOS and `xdg-open` on Linux for the default app.
+
+### Choose the editor
+
+The [editor plugin](../runtime/lua/naive/editor.lua) is a regular link handler. Change it from `init.lua`.
+
+```lua
+local editor = require("naive.editor")
+
+-- Use another program than $EDITOR. It runs in a terminal split.
+editor.command = "hx"
+
+-- Tell an editor how to start at a line. Others receive just the path.
+editor.arguments.joe = function(path, line) return { "+" .. line, path } end
+
+-- Keep Markdown in the default app. Text is false for binary files.
+local accepts = editor.accepts
+function editor.accepts(path, position, text)
+  return not path:find("%.md$") and accepts(path, position, text)
+end
+```
+
+To open files some other way, [register a link handler](ui.md#open-a-resource-from-a-link). It runs before this plugin.
 
 ### Clickable ranges for plugins
 
@@ -304,7 +331,7 @@ The size is a bounding box in cells. Naive preserves the aspect ratio and fits t
 
 ![Example conversation with a highlighted Rust block and the composer in insert mode](transcript.png)
 
-Your messages use a slightly lighter background with a `›` mark and one row of padding above and below the text. A blank row separates them from the reply. Replies render as Markdown while they arrive. Headings, emphasis, lists, tasks, quotes, tables and code blocks have their own look, and `diff` blocks get colors. Words wrap under their list marker, and tables shrink their widest columns to fit. Line breaks stay where the agent put them. A web link shows its address, while a link to a file only shows its label. Fenced code blocks use the language after the opening fence, such as `rust`, `py`, `ts` or `sh`. Highlighting starts before the closing fence arrives. Missing and unknown languages keep the plain code background.
+Your messages use a slightly lighter background with a `›` mark and one row of padding above and below the text. A blank row separates them from the reply. Replies render as Markdown while they arrive. Headings, emphasis, lists, tasks, quotes, tables and code blocks have their own look, and `diff` blocks get colors. Words wrap under their list marker. A table has a box around its cells and a rule under its header. When it is wider than the window, its columns share the room so that the table stays short and words stay whole, and a rule separates the rows that wrap. A table with too many columns for the window lists each row under the names of its columns. Line breaks stay where the agent put them. A web link shows its address, while a link to a file only shows its label. Fenced code blocks use the language after the opening fence, such as `rust`, `py`, `ts` or `sh`. Highlighting starts before the closing fence arrives. Missing and unknown languages keep the plain code background.
 
 `naive.transcript.formats` maps each item kind to `"markdown"`, `"diff"` or `"text"`. Kinds without an entry show their text unchanged. Use the kind `prompt` for your own messages. Set these in `init.lua`.
 

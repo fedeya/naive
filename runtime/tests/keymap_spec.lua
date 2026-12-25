@@ -70,3 +70,11 @@ t.it("keeps only changes from successful nested actions", function(app)
   app:feed("R")
   t.eq(nil, hint(install))
 end)
+
+local function refuses(message, ...)
+  local ok, err = pcall(map, ...)
+  assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+end
+refuses("terminal mode", "n", "<C-h>", function() end, { expr = true })
+refuses("terminal mode", { "n", "t" }, "<C-h>", function() end, { expr = true })
+refuses("require a function", "t", "<C-h>", "panels.left", { expr = true })

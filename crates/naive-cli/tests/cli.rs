@@ -85,6 +85,41 @@ fn doctor_uses_the_selected_configuration_and_its_lua_directory() {
 }
 
 #[test]
+fn doctor_lists_bundled_modules_that_a_plugin_directory_replaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "naive/init.lua",
+        &format!("naive.runtimepath.add({:?})", dir.join("plugin")),
+    );
+    assert!(naive(dir, &["doctor"], 1).contains("Plugin directory not found"));
+    write("plugin/lua/naive/paths.lua", "return {}");
+    write("plugin/lua/naive/tools.lua", "return {}");
+    write(
+        "plugin/lua/naive/backends/claude/init.lua",
+        "return { connect = function() end }",
+    );
+    write("plugin/lua/naive/unrelated.lua", "return {}");
+    let report = naive(dir, &["doctor"], 0);
+    assert!(report.contains("Backend claude · Lua only"), "{report}");
+    assert!(
+        report.contains("Module naive.backends.claude · replaced by"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Module naive.tools · already loaded"),
+        "{report}"
+    );
+    assert!(!report.contains("unrelated"), "{report}");
+    assert!(!naive(dir, &["doctor", "--clean"], 0).contains("Module naive."));
+}
+
+#[test]
 fn invalid_arguments_fail_before_entering_the_workspace() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

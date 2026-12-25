@@ -29,6 +29,7 @@ fn restored(count: usize) -> (Runtime, App, Command) {
         parent_uuid: None,
         stage: None,
         links: Default::default(),
+        context: None,
         deleted: false,
     });
     let (mut app, first) = App::restore(SavedState {
@@ -713,7 +714,6 @@ fn interrupt_command_observes_the_current_run_and_provider_capabilities() {
                 naive_client::Capabilities {
                     interrupt,
                     history: true,
-                    title_job: false,
                     steer: false,
                     respond: false,
                 },
@@ -1263,6 +1263,31 @@ fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
 }
 
 #[test]
+fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
+    const OTHER: &str = "https://github.com/team/library/pull/7";
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    app.set_link(session, OTHER.into(), Some("linked".into()));
+    let open = format!("feature\t{PR}\tOPEN\tCONFLICTING\n");
+    let mut check = |output: &str, other: &str| {
+        tick(&mut runtime, &mut app);
+        let others = [(OTHER, Some(other))];
+        finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
+        sidebar(&mut runtime, &mut app)[0].1.clone()
+    };
+    let detail = check(&open, "OPEN\tMERGEABLE\n");
+    assert!(detail.contains("#42 conflicts · #7 open"), "{detail}");
+    // GitHub answers UNKNOWN while it recomputes after a push.
+    let unknown = open.replace("CONFLICTING", "UNKNOWN");
+    let detail = check(&unknown, "OPEN\tCONFLICTING\n");
+    assert!(detail.contains("#42 conflicts · #7 conflicts"), "{detail}");
+    let clean = open.replace("CONFLICTING", "MERGEABLE");
+    let detail = check(&clean, "MERGED\tUNKNOWN\n");
+    assert!(detail.contains("#42 open · #7 merged"), "{detail}");
+    assert_eq!(app.sessions()[0].links[PR], "open");
+}
+
+#[test]
 fn clearing_the_merge_listener_preserves_github_tracking() {
     let (_, mut app) = worktree();
     let mut runtime = parse("naive.group('auto_settle'):clear()").unwrap().runtime;
@@ -1351,6 +1376,29 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     runtime
         .call_tool(&mut app, session, "unlink_pull_request", args)
         .unwrap();
+    // An agent can rename only its own session, with a title Naive can store.
+    let rename = |runtime: &mut Runtime, app: &mut App, args| {
+        runtime.call_tool(app, session, "rename_session", args)
+    };
+    let reply = rename(
+        &mut runtime,
+        &mut app,
+        serde_json::json!({"title":"  Parser rewrite "}),
+    );
+    assert_eq!(
+        reply.unwrap(),
+        crate::ToolReply::Value(serde_json::json!({"title":"Parser rewrite"}))
+    );
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"title":"Two\nlines"}),
+        serde_json::json!({"title":"x".repeat(81)}),
+        serde_json::json!({"title":"Other","session":2}),
+    ] {
+        assert!(rename(&mut runtime, &mut app, bad).is_err());
+    }
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
     runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
     assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!runtime.keep_alive());
@@ -1855,15 +1903,11 @@ fn a_tool_can_only_create_a_background_child_of_its_caller() {
         "parent = 2, prompt = 'x', background = true, consume = 'work'",
         "parent = 2, native_id = 'thread', background = true",
         "cwd = '/elsewhere'",
+        "cwd = '/elsewhere', prompt = 'x', background = true",
     ] {
-        let done = if opts.starts_with("cwd") {
-            ""
-        } else {
-            ", function() end"
-        };
         let mut rt = parse(&format!(
             "naive.tools.register('bad', {{ description = 'x', run = function()
-               naive.sessions.create({{ {opts} }}{done}) end }})"
+               naive.sessions.create({{ {opts} }}, function() end) end }})"
         ))
         .unwrap()
         .runtime;
