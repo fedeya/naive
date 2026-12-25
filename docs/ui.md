@@ -372,6 +372,21 @@ end, { desc = "Mark for review" })
 
 Call `set_stage(id)` without a name to clear it. A session has one stage at a time.
 
+### Session titles
+
+`naive.sessions.set_title(id, title)` renames a session from an action and saves the title. It accepts a single line of up to 80 characters, returns it without the spaces around it and raises an error for anything else. The bundled [titles plugin](persistence.md#session-titles) uses it with the answer of an agent, and agents call it through the [`rename_session` tool](agent-tools.md#session-titles). This command renames the current session.
+
+```lua
+naive.commands.add("rename", function()
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.active then
+      local title = naive.ui.input("Title")
+      if title and title:find("%S") then naive.sessions.set_title(session.id, title) end
+    end
+  end
+end, "Rename session")
+```
+
 ### Session links and timers
 
 `session.links` maps a string key to its last recorded state. In an action callback, call `naive.sessions.set_link(id, key, state)` to add or update a link. Omit the state to remove it. The host saves the strings unchanged. The [GitHub module](../runtime/lua/naive/github.lua) uses PR URLs as keys and `open`, `merged` and `closed` as states. A plugin can use its own keys and states.
@@ -419,6 +434,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `backend.options` | `backend` | The named backend published its option catalog. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
+| `session.start` | `session`, `untitled` | The agent accepted a prompt. `untitled` is true when the session had no title and Naive took one from this prompt. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
 | `session.idle` | `session`, `outcome`, `delegated` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back, unless `delegated` is true. In that case the parent session was waiting for the turn. |
@@ -642,7 +658,7 @@ end, { desc = "Suggest a commit subject" })
 ```
 
 - `prompt` holds your instructions. `input` takes any JSON-compatible value and is marked as data for the agent. This makes instructions hidden in a diff or a comment less effective, but it cannot rule them out. Check the answer before acting on it.
-- With `schema`, the answer is a decoded table. Codex needs `additionalProperties = false` and every property in `required`. Without a schema, the answer is text. On failure, `ask` returns nil and a reason you can show.
+- With `schema`, the answer is a decoded table. Codex needs `additionalProperties = false` and every property in `required`. Pass the schema as JSON text when the order of its properties matters. Without a schema, the answer is text. On failure, `ask` returns nil and a reason you can show.
 - `agent` defaults to `naive.agent.defaults.agent`, or `naive.g.backend` when that is unset. `model` needs an explicit `agent`. `timeout` defaults to 60 seconds.
 - The bundled providers run `claude --print` with Haiku and `codex exec` with `gpt-6-luna`, without a project, built-in tools or a saved conversation. Change the models in `naive.agent.defaults.models`. Each question uses your account and can consume quota.
 - OpenCode has no provider yet. `ask` fails instead of sending the input to a different agent. If OpenCode is your default, set `naive.agent.defaults.agent = "claude"`.
@@ -661,7 +677,7 @@ end
 naive.agent.defaults.agent = "llm"
 ```
 
-The [review panel](projects.md#read-a-diff-in-order) uses `ask` to put the files of a diff in reading order.
+The [review panel](projects.md#read-a-diff-in-order) uses `ask` to put the files of a diff in reading order, and [session titles](persistence.md#session-titles) come from it too.
 
 ## Text panels available today
 

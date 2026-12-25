@@ -184,7 +184,7 @@ async fn run(
     } = local;
     app.keymap = config.keymap;
     app.panels = config.panels;
-    app.title_model = config.title_model;
+    app.titles = config.titles;
     app.default_backend = config.backends.default.clone();
     app.option_defaults = config.backends.options.clone();
     let control = ipc::Server::start()?;
@@ -388,19 +388,6 @@ async fn event_loop(
                             .map_err(|e| e.to_string()),
                     )
                 });
-            }
-            Effect::GenerateTitle {
-                target,
-                model,
-                project,
-                prompt,
-            } => {
-                if let Some(provider) = host.registry.get(&target.conversation.provider).cloned() {
-                    jobs.spawn(async move {
-                        let suggestion = provider.generate_title(model, project, prompt).await;
-                        Msg::TitleGenerated(target, suggestion)
-                    });
-                }
             }
             Effect::Connect(name) => {
                 // Sending a prompt reports the same failure without losing it.

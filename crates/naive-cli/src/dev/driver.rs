@@ -150,7 +150,7 @@ impl Preview {
                         "Preview requested quit. Use dev start to reset",
                     ));
                 }
-                Effect::None | Effect::Connect(_) | Effect::GenerateTitle { .. } => (),
+                Effect::None | Effect::Connect(_) => (),
                 Effect::Ui(_) => unreachable!("handled by runtime"),
             }
             let Some(msg) = queue.pop_front() else {

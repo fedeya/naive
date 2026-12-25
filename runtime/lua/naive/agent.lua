@@ -89,10 +89,11 @@ function M.ask(opts)
       .. naive.json.encode(opts.input)
   end
   local ok, answer, reason = pcall(provider, {
-    text = text, schema = opts.schema and naive.json.encode(opts.schema),
+    text = text, schema = type(opts.schema) == "table" and naive.json.encode(opts.schema) or opts.schema,
     model = opts.model or M.defaults.models[agent], timeout = opts.timeout or M.defaults.timeout,
   })
   if not ok then return nil, tostring(answer) end
+  assert(opts.schema == nil or type(opts.schema) == "table" or type(opts.schema) == "string", "expected a schema")
   local expected = opts.schema and "table" or "string"
   if type(answer) == expected then return answer end
   return nil, type(reason) == "string" and reason:find("%S") and reason or agent .. " gave no usable answer"

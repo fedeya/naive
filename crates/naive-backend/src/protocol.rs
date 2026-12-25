@@ -295,7 +295,7 @@ impl UserData for Run {
         });
         methods.add_method_mut("title", |lua, run, text: String| {
             if let Some(native_id) = &run.expected
-                && let Some(title) = crate::title::valid_title(&text)
+                && let Some(title) = naive_core::valid_title(&text)
                 && let Some(seed) = run.title_seed.take()
             {
                 push(
@@ -579,7 +579,6 @@ impl Protocol {
         let respond = check("respond")?;
         let legacy_decline = check("decline")? && !respond;
         let capabilities = Capabilities {
-            title_job: module.get::<Option<Function>>("title")?.is_some(),
             history: check("history")?,
             interrupt: check("interrupt")?,
             steer: check("steer")?,

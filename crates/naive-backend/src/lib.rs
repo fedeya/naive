@@ -3,7 +3,6 @@
 mod process;
 mod protocol;
 mod thumbnail;
-mod title;
 mod transport;
 
 pub use protocol::InMemory;
@@ -244,14 +243,6 @@ impl Provider {
             (
                 "naive.backends.session",
                 include_str!("../../../runtime/lua/naive/backends/session.lua"),
-            ),
-            (
-                "naive.backends.title",
-                include_str!("../../../runtime/lua/naive/backends/title.lua"),
-            ),
-            (
-                "naive.backends.codex.title",
-                include_str!("../../../runtime/lua/naive/backends/codex/title.lua"),
             ),
             (
                 "naive.backends.claude",

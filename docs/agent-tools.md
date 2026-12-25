@@ -122,6 +122,14 @@ Run `:schedules` to see the schedules of every session. Press `Enter` on one to 
 
 Set `naive.g.schedules = false` in `init.lua` to disable them.
 
+## Session titles
+
+Ask an agent to rename its session, such as "call this session Parser rewrite". The `rename_session` tool takes a `title` of one line and up to 80 characters, saves it and returns it. An agent can also call it when the work has moved on from what the title says. It only renames the session that calls it. A rename is final for the [automatic title](persistence.md#session-titles), which never replaces it.
+
+```lua
+naive.tools.remove("rename_session")
+```
+
 ## Pull requests
 
 When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request. Neither tool creates, modifies or merges a PR on GitHub.
@@ -163,7 +171,7 @@ naive.tools.register("session_directory", {
 
 The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
-Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
+Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 
 ```lua
 naive.tools.remove("unlink_pull_request") -- Also removes its instructions.

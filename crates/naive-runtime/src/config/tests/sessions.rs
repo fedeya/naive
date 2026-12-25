@@ -714,7 +714,6 @@ fn interrupt_command_observes_the_current_run_and_provider_capabilities() {
                 naive_client::Capabilities {
                     interrupt,
                     history: true,
-                    title_job: false,
                     steer: false,
                     respond: false,
                 },
@@ -1352,6 +1351,29 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     runtime
         .call_tool(&mut app, session, "unlink_pull_request", args)
         .unwrap();
+    // An agent can rename only its own session, with a title Naive can store.
+    let rename = |runtime: &mut Runtime, app: &mut App, args| {
+        runtime.call_tool(app, session, "rename_session", args)
+    };
+    let reply = rename(
+        &mut runtime,
+        &mut app,
+        serde_json::json!({"title":"  Parser rewrite "}),
+    );
+    assert_eq!(
+        reply.unwrap(),
+        crate::ToolReply::Value(serde_json::json!({"title":"Parser rewrite"}))
+    );
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"title":"Two\nlines"}),
+        serde_json::json!({"title":"x".repeat(81)}),
+        serde_json::json!({"title":"Other","session":2}),
+    ] {
+        assert!(rename(&mut runtime, &mut app, bad).is_err());
+    }
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
     runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
     assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!runtime.keep_alive());

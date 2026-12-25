@@ -27,7 +27,7 @@ pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
     History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec,
     Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment, Session,
-    SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid,
+    SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -207,13 +207,6 @@ pub enum Command {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct TitleTarget {
-    pub session: SessionId,
-    pub conversation: ConversationRef,
-    pub seed: String,
-}
-
-#[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
     Selected(String),
     TranscriptAction(std::sync::Arc<str>),
@@ -266,12 +259,6 @@ pub enum Effect {
     Discover(u64),
     Open(u64, PathBuf),
     Terminal(TerminalSpec, TerminalPlacement),
-    GenerateTitle {
-        target: TitleTarget,
-        model: String,
-        project: String,
-        prompt: String,
-    },
     Agent(Action),
 }
 
@@ -286,7 +273,6 @@ pub enum Msg {
     /// Programs asked for attention.
     Terminal(Vec<TerminalEvent>),
     Resolved(u64, Result<PathBuf, String>),
-    TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
     BackendCapabilities(String, Capabilities),
     BackendOptions(String, Vec<OptionSpec>),
@@ -321,7 +307,8 @@ impl DraftEdits {
 pub struct App {
     draft_edits: RefCell<HashMap<SessionId, DraftEdits>>,
     pub keymap: Keymap,
-    pub title_model: Option<String>,
+    /// Whether an agent may replace the title taken from the first prompt.
+    pub titles: bool,
     mode: Mode,
     pub panels: Panels,
     float: Option<Float>,
@@ -652,25 +639,10 @@ impl App {
                     }
                 }
             }
-            Msg::TitleGenerated(target, suggestion) => {
-                let changed = suggestion.is_some_and(|title| {
-                    self.workspace.replace_title(
-                        target.session,
-                        &target.conversation,
-                        &target.seed,
-                        title,
-                    )
-                });
-                return Update {
-                    effect: Effect::None,
-                    redraw: changed,
-                    persist: changed,
-                };
-            }
             Msg::Agent(event) => {
                 let (session, content) = match &event {
                     AgentEvent::Title { .. } => {
-                        let changed = self.title_model.is_some() && self.workspace.apply(event);
+                        let changed = self.titles && self.workspace.apply(event);
                         return Update {
                             effect: Effect::None,
                             redraw: changed,
@@ -703,14 +675,6 @@ impl App {
                         .visible
                         .iter()
                         .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
-                let initial = matches!(
-                    &event,
-                    AgentEvent::Turn {
-                        change: Change::Started(_),
-                        ..
-                    }
-                ) && self.needs_title(session)
-                    && self.capabilities(session).is_none_or(|caps| caps.title_job);
                 let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
                 let before = self.workspace.get(session).map_or(0, |s| s.turns.len());
                 if let AgentEvent::History { result, .. } = &event {
@@ -778,9 +742,7 @@ impl App {
                     self.touch_history(session);
                 }
                 redraw = applied && (visible || !content);
-                if initial && applied {
-                    self.title_request(session).unwrap_or(Effect::None)
-                } else if applied && loaded {
+                if applied && loaded {
                     // Another client may have finished a turn during the request.
                     self.refresh_history()
                 } else {
@@ -848,25 +810,11 @@ impl App {
     }
 
     fn needs_title(&self, id: SessionId) -> bool {
-        self.title_model.is_some()
+        self.titles
             && self
                 .workspace
                 .get(id)
                 .is_some_and(|s| s.conversation.is_none() && s.title.is_none())
-    }
-
-    fn title_request(&self, id: SessionId) -> Option<Effect> {
-        let session = self.workspace.get(id)?;
-        Some(Effect::GenerateTitle {
-            target: TitleTarget {
-                session: id,
-                conversation: session.conversation.clone()?,
-                seed: session.title.clone()?,
-            },
-            model: self.title_model.clone()?,
-            project: project_name(session.project()).into_owned(),
-            prompt: session.active_turn()?.prompt.chars().take(8_000).collect(),
-        })
     }
 
     /// Every slot by index, including those of deleted sessions.
@@ -1105,6 +1053,16 @@ impl App {
             return false;
         }
         self.workspace.set_stage(id, stage);
+        self.organized += 1;
+        true
+    }
+
+    /// Rename a session. The caller checks the title first.
+    pub fn set_title(&mut self, id: SessionId, title: String) -> bool {
+        if self.workspace.get(id).is_none() || !self.claim(id) {
+            return false;
+        }
+        self.workspace.set_title(id, title);
         self.organized += 1;
         true
     }
@@ -1416,7 +1374,7 @@ impl App {
             return Effect::None;
         };
         // The first prompt can leave before the backend describes its capabilities.
-        if self.needs_title(id) && self.capabilities(id).is_none_or(|caps| !caps.title_job) {
+        if self.needs_title(id) {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
         submission.options = self.settings(id);
@@ -2278,7 +2236,6 @@ mod async_tests {
         app.update(Msg::BackendCapabilities(
             provider,
             Capabilities {
-                title_job: true,
                 history: true,
                 interrupt: true,
                 respond: true,
@@ -2325,45 +2282,24 @@ mod async_tests {
     }
 
     #[test]
-    fn generate_once_for_the_original_session_even_if_focus_or_draft_changes() {
-        let mut app = App {
-            title_model: Some("small".into()),
-            ..App::default()
-        };
+    fn a_rename_is_saved_and_survives_later_prompts() {
+        let mut app = App::default();
         app.open("/src/app".into());
         let run = send(&mut app, "Keep the title after restart");
         edit(&mut app, "next draft");
         app.open("/other".into());
-        let started = |run| {
-            Msg::Agent(AgentEvent::Turn {
-                run,
-                change: Change::Started(ConversationRef {
-                    provider: "codex".into(),
-                    native_id: "one".into(),
-                }),
-            })
-        };
-        let update = app.update(started(run));
-        assert!(update.persist);
-        let Effect::GenerateTitle {
-            target,
-            model,
-            project,
-            prompt,
-        } = update.effect
-        else {
-            panic!("missing title request");
-        };
-        assert_eq!(model, "small");
-        assert_eq!(project, "app");
-        assert_eq!(prompt, "Keep the title after restart");
-        assert_eq!(app.update(started(run)).effect, Effect::None);
+        event(
+            &mut app,
+            run,
+            Change::Started(ConversationRef {
+                provider: "codex".into(),
+                native_id: "one".into(),
+            }),
+        );
         event(&mut app, run, Change::Finished(Outcome::Completed));
-        let update = app.update(Msg::TitleGenerated(
-            target,
-            Some("Persistent session titles".into()),
-        ));
-        assert!(update.redraw && update.persist);
+        let before = app.organized();
+        assert!(app.set_title(run.session, "Persistent session titles".into()));
+        assert_eq!(app.organized(), before + 1);
         assert_eq!(
             app.saved_state().sessions[0].title.as_deref(),
             Some("Persistent session titles")
@@ -2372,14 +2308,18 @@ mod async_tests {
         assert_eq!(app.current().unwrap().title, None);
         app.dispatch(Command::Alternate);
         let followup = send(&mut app, "Another question");
-        assert_eq!(app.update(started(followup)).effect, Effect::None);
+        event(&mut app, followup, Change::Finished(Outcome::Completed));
+        assert_eq!(
+            app.sessions()[0].title.as_deref(),
+            Some("Persistent session titles")
+        );
     }
 
     #[test]
     fn native_titles_follow_the_setting_and_preserve_manual_renames() {
         for enabled in [true, false] {
             let mut app = App {
-                title_model: enabled.then(|| "small".into()),
+                titles: enabled,
                 default_backend: "opencode".into(),
                 ..App::default()
             };
@@ -2400,18 +2340,16 @@ mod async_tests {
             app.update(Msg::BackendCapabilities(
                 "opencode".into(),
                 Capabilities {
-                    title_job: false,
                     history: true,
                     steer: true,
                     interrupt: true,
                     respond: true,
                 },
             ));
-            let started = app.update(Msg::Agent(AgentEvent::Turn {
+            app.update(Msg::Agent(AgentEvent::Turn {
                 run,
                 change: Change::Started(conversation.clone()),
             }));
-            assert_eq!(started.effect, Effect::None);
             event(&mut app, run, Change::Finished(Outcome::Completed));
             app.open("/b".into());
             let suggest = || {
@@ -2445,42 +2383,6 @@ mod async_tests {
             };
             assert!(next.title_seed.is_none());
         }
-    }
-
-    #[test]
-    fn failed_or_stale_suggestions_leave_the_current_title_alone() {
-        let mut app = App {
-            title_model: Some("small".into()),
-            ..App::default()
-        };
-        app.open("/app".into());
-        let run = send(&mut app, "Original");
-        let conversation = ConversationRef {
-            provider: "codex".into(),
-            native_id: "one".into(),
-        };
-        let update = app.update(Msg::Agent(AgentEvent::Turn {
-            run,
-            change: Change::Started(conversation.clone()),
-        }));
-        let Effect::GenerateTitle { target, .. } = update.effect else {
-            panic!()
-        };
-        let failure = app.update(Msg::TitleGenerated(target, None));
-        assert!(!failure.redraw && !failure.persist);
-        assert_eq!(app.current().unwrap().title.as_deref(), Some("Original"));
-        let Effect::GenerateTitle { target, .. } = app.title_request(run.session).unwrap() else {
-            panic!()
-        };
-        assert!(app.workspace.replace_title(
-            run.session,
-            &conversation,
-            "Original",
-            "Manual".into()
-        ));
-        let stale = app.update(Msg::TitleGenerated(target, Some("Too late".into())));
-        assert!(!stale.redraw && !stale.persist);
-        assert_eq!(app.current().unwrap().title.as_deref(), Some("Manual"));
     }
 
     #[test]
