@@ -7,8 +7,9 @@ use mlua::{
     UserDataMethods,
 };
 use naive_core::{
-    Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, ItemInfo,
-    ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction, RunId,
+    Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
+    ItemInfo, ItemSnapshot, ItemStatus, OptionChoice, OptionSpec, Outcome, Request, RequestAction,
+    RunId,
 };
 use serde_json::Value;
 
@@ -404,6 +405,14 @@ impl UserData for Run {
         methods.add_method("background", |lua, run, count: usize| {
             let run = run.id;
             push(lua, Output::Event(AgentEvent::Background { run, count }));
+            Ok(())
+        });
+        methods.add_method("context", |lua, run, (used, limit): (u64, u64)| {
+            if limit == 0 {
+                return Err(mlua::Error::runtime("Expected a context limit above zero"));
+            }
+            let (run, context) = (run.id, ContextWindow { used, limit });
+            push(lua, Output::Event(AgentEvent::Context { run, context }));
             Ok(())
         });
         methods.add_method("finish", |lua, run, (status, error)| {

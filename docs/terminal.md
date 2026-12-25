@@ -152,11 +152,11 @@ Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_T
 ## Return to a full-screen editor
 
 1. Leave a draft in the composer and press `Esc`. You can also start without an agent by pressing `Esc` twice at the first project picker.
-2. Press `<leader>o`, enter `~/.config`, and press `Enter`. Naive starts `nvim .` there, without creating an agent thread.
+2. Press `<leader>o`, enter `~/.config`, and press `Enter`. Naive starts Neovim there, without creating an agent thread.
 3. Make an unsaved edit and press `F12`. Check your original draft and reading position. Use `<leader>t` to open a shell in the project. Run a command and return with `Ctrl-\` followed by `Ctrl-n`.
 4. Press `<leader>o` and pick the running editor. Check its unsaved buffer, cursor and undo history. Press `F12` twice to switch back and forth.
 
-`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. These shortcuts reuse the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
+`<leader>e` opens Neovim directly in the current project. Both it and `<leader>t` use the directory where you ran `naive` when there is no active agent session. `<leader>e`, `<leader>we` and [file links](transcript.md#open-a-link) share one Neovim per directory. `<leader>t` reuses the most recently used program matching the resolved launch directory and exact command arguments. Each process has its own resource ID, so the picker can distinguish identical commands. A shell and an editor in the same directory are distinct. Changing directories inside a shell keeps its original identity.
 
 Use `<prefix>` in a split or full-screen terminal to run a [global shortcut](../README.md#controls). For example, `Ctrl-a s` opens the session picker over the program. Dismiss the picker to keep typing there. In a split, `Ctrl-a w z` toggles zoom and keeps keyboard focus. Press `Ctrl-a Ctrl-a` to send a single `Ctrl-a` to the program, for example to move to the beginning of a shell command.
 

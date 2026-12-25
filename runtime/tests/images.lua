@@ -18,6 +18,7 @@ assert(screen:find("Done", bottom))
 app:lua([[
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin" } end
+    if argv[1] == "sh" then return { code = 0, stdout = "\137PNG\0" } end
     opened = argv[2]
     return { code = 0 }
   end

@@ -296,7 +296,7 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `Ctrl-l` | `panels.right` | Leave Sessions and return to the current transcript. |
 | `<leader>o` | `pickers.open` | Resume a live terminal or choose a directory for Neovim. |
 | `<leader>t` | `pickers.shell` | Open an interactive shell. |
-| `<leader>e` | `pickers.editor` | Open Neovim in the current project. |
+| `<leader>e` | `pickers.editor` | Open Neovim in the current project. [File links](transcript.md#open-a-link) reuse it. |
 | `<leader>s` | `pickers.sessions` | [Find a session](#find-a-session) and preview its conversation. |
 | `<leader>n` | `pickers.new_session` | Choose a project and focus a fresh prompt. An optional [worktree](#where-new-sessions-run) is created on first send. |
 | `<leader>p` | `pickers.projects` | Return to the session last focused in that project during this run. Fall back to its newest session or open its first one. |

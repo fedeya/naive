@@ -363,3 +363,56 @@ fn turn_listeners_skip_duplicate_requests_and_stale_events() {
     assert_eq!(events, "1/a/1,1/b/2,1/interrupted");
     assert!(rt.process_requests().is_empty());
 }
+
+#[test]
+fn context_use_hides_while_a_switch_to_another_agent_is_pending() {
+    use naive_client::{ContextWindow, ConversationRef, Outcome};
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.default_backend = "codex".into();
+    app.open("/a".into());
+    let session = app.current().unwrap().id;
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "work".into(),
+    });
+    let Effect::Agent(Action::Submit(task)) = app.dispatch(Command::Submit) else {
+        panic!("expected submission")
+    };
+    let run = task.run;
+    let context = ContextWindow {
+        used: 84,
+        limit: 200,
+    };
+    for event in [
+        AgentEvent::Turn {
+            run,
+            change: Change::Started(ConversationRef {
+                provider: "codex".into(),
+                native_id: "a".into(),
+            }),
+        },
+        AgentEvent::Context { run, context },
+        AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Completed),
+        },
+    ] {
+        rt.update(&mut app, Msg::Agent(event));
+    }
+    for (backend, shown) in [("codex", true), ("claude", false), ("codex", true)] {
+        let switch = Command::SetBackend {
+            options: Default::default(),
+            remember: true,
+            session,
+            backend: backend.into(),
+        };
+        rt.update(&mut app, Msg::Command(switch));
+        let mut texts = String::new();
+        for pane in rt.compose(&mut app, 120, 24) {
+            let lines = pane.text.iter().flat_map(|t| &t.lines);
+            texts.extend(lines.flat_map(|l| &l.spans).map(|s| s.text.as_str()));
+        }
+        assert_eq!(texts.contains("ctx 42%"), shown, "{backend}: {texts}");
+    }
+}

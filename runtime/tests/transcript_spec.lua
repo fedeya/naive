@@ -146,6 +146,7 @@ t.describe("Image previews", function()
     local opened
     naive.system = function(argv)
       if argv[1] == "uname" then return { code = 0, stdout = "Darwin" } end
+      if argv[1] == "sh" then return { code = 0, stdout = "\0\0\0 ftypmp42" } end
       opened = argv
       return { code = 0 }
     end

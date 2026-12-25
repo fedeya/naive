@@ -26,7 +26,6 @@ return function(c, light)
   groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, 0.12) }
   groups["syntax.section"] = { fg = "special", bold = true }
   groups["syntax.comment"] = { fg = "muted", italic = true }
-  groups["statusline.agent"] = { fg = "base", bg = "accent" }
   groups["statusline.git"] = { fg = "accent", bg = "surface" }
   for name, target in pairs({
     line = "border", removed = "error", selected = "selection", float = "panel",

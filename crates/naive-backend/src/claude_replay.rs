@@ -573,6 +573,60 @@ fn failures_explain_themselves_and_the_next_prompt_starts_again() {
 }
 
 #[test]
+fn context_use_combines_the_window_of_the_model_with_the_last_message() {
+    let mut agent = Agent::new();
+    let context = |agent: &Agent| {
+        let session = agent.workspace.get(agent.session).unwrap();
+        session.context.map(|c| (c.used, c.limit))
+    };
+    let usage = |agent: &mut Agent, parent: Value, cached: u64| {
+        agent.receive(json!({"type":"stream_event","parent_tool_use_id":parent,"event":{
+            "type":"message_delta","delta":{},"usage":{"input_tokens":2,"cache_creation_input_tokens":30,
+            "cache_read_input_tokens":cached,"output_tokens":8}}}));
+    };
+    let asked = |agent: &Agent| {
+        let asks = |m: &&Value| m["request"]["subtype"] == "get_context_usage";
+        agent.sent.iter().filter(asks).cloned().collect::<Vec<_>>()
+    };
+    agent.submit("one");
+    agent.begin();
+    usage(&mut agent, Value::Null, 60);
+    assert_eq!(context(&agent), None);
+    let request = asked(&agent).remove(0);
+    agent.receive(
+        json!({"type":"control_response","response":{"subtype":"success",
+        "request_id":request["request_id"],"response":{"totalTokens":5,"maxTokens":200}}}),
+    );
+    assert_eq!(context(&agent), Some((100, 200)));
+    // A subagent has a window of its own.
+    usage(&mut agent, "task".into(), 1000);
+    assert_eq!(context(&agent), Some((100, 200)));
+    agent.finish();
+    agent.submit("two");
+    agent.begin();
+    usage(&mut agent, Value::Null, 80);
+    assert_eq!(context(&agent), Some((120, 200)));
+    assert_eq!(asked(&agent).len(), 1);
+    // The totals count the shared context again for each model that answered.
+    agent.receive(json!({"type":"stream_event","parent_tool_use_id":null,"event":{
+        "type":"message_delta","delta":{},"usage":{"input_tokens":290,"output_tokens":9,"iterations":[
+            {"type":"message","input_tokens":140,"output_tokens":4},
+            {"type":"advisor_message","input_tokens":140,"output_tokens":4},
+            {"type":"message","input_tokens":150,"output_tokens":5}]}}}));
+    assert_eq!(context(&agent), Some((155, 200)));
+    agent.receive(json!({"type":"system","subtype":"compact_boundary",
+        "compact_metadata":{"trigger":"auto","pre_tokens":155,"post_tokens":20}}));
+    assert_eq!(context(&agent), Some((20, 200)));
+    // Claude can close a compaction with an empty message.
+    agent.receive(
+        json!({"type":"stream_event","parent_tool_use_id":null,"event":{
+        "type":"message_delta","delta":{},"usage":{"input_tokens":0,"output_tokens":0}}}),
+    );
+    assert_eq!(context(&agent), Some((20, 200)));
+    agent.finish();
+}
+
+#[test]
 fn background_work_lasts_until_claude_answers_its_last_task() {
     let mut agent = Agent::new();
     let count = |agent: &Agent| agent.workspace.get(agent.session).unwrap().background();

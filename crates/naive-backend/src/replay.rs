@@ -167,6 +167,25 @@ fn early_events_wait_for_the_matching_turn_and_final_text_replaces_deltas() {
 }
 
 #[test]
+fn token_usage_reports_the_latest_request_against_a_known_window() {
+    let (mut p, run) = starting();
+    p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+    let mut usage = |turn: &str, window: Value| {
+        p.receive(
+            json!({"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":turn,
+            "tokenUsage":{"total":{"totalTokens":900},"last":{"totalTokens":120},"modelContextWindow":window}}}),
+        )
+    };
+    assert!(usage("current", Value::Null).is_empty());
+    assert!(usage("stale", json!(400)).is_empty());
+    let output = usage("current", json!(400));
+    let [Output::Event(AgentEvent::Context { run: id, context })] = &output[..] else {
+        panic!("{output:?}")
+    };
+    assert_eq!((*id, context.used, context.limit), (run, 120, 400));
+}
+
+#[test]
 fn approvals_answer_the_original_wire_id_with_exactly_what_was_chosen() {
     let (mut p, run) = starting();
     p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
