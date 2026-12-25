@@ -180,10 +180,10 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in sidebar order, skipping settled ones. |
 | `i` | `prompt.insert` | Edit the current prompt. |
 | `k` / `j` | `transcript.up` / `transcript.down` | Move between transcript blocks or move the cursor in Sessions. |
-| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Scroll a quarter of a page. |
-| `Ctrl-b` / `Ctrl-f` | `transcript.page_up` / `transcript.page_down` | Scroll a full page. |
-| `gg` | `transcript.first` | Jump to the first transcript block. |
-| `G` | `transcript.follow` | Follow new output. |
+| `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Move a quarter page in the transcript or half a page in a list. |
+| `Ctrl-b` / `Ctrl-f` | `transcript.page_up` / `transcript.page_down` | Move a full page in the transcript or a list. |
+| `gg` | `transcript.first` | Jump to the first transcript block or list item. |
+| `G` | `transcript.follow` | Follow new output or jump to the last list item. |
 | `x` | `turn.interrupt` | Interrupt the active turn. |
 | `<leader>r` | `pickers.requests` | Choose a response to any pending request in the current session. |
 | `<leader>ay` | `naive.requests.approve` | Approve the first request if it offers that action. |

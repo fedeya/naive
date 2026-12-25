@@ -142,14 +142,14 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `[s` / `]s` | Move to the previous or next session in sidebar order, skipping settled ones. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
-| `Ctrl-u` / `Ctrl-d` | Scroll the focused transcript up or down a quarter of a page. |
-| `Ctrl-b` / `Ctrl-f` | Scroll up or down a full page. |
+| `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
+| `Ctrl-b` / `Ctrl-f` | Move up or down a full page in the transcript or session list. |
 | `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
 | `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `V` for lines or `Ctrl-v` for blocks. [Draft mappings](docs/ui.md#draft-inputs) also include `r`, `R` and `.`. Use `u` to undo and `Ctrl-r` to redo. |
 | `[i` / `]i` | Select the previous or next tool or thinking block in the focused conversation. |
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
-| `gg` | Jump to the first block in the transcript. |
-| `G` or `End` | In the transcript, follow new output again. |
+| `gg` | Jump to the first transcript block or the first list item. |
+| `G` or `End` | Follow new output in the transcript or jump to the last list item. |
 | `Ctrl-a x`, `<leader>x`, `:interrupt` | Interrupt the current turn. Use `Ctrl-a x` while typing to keep editing your draft. |
 | `x` | Delete a character in the prompt. In the transcript, interrupt the current turn. |
 | `n` | Decline the first pending request. |

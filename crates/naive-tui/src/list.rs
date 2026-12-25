@@ -1,5 +1,5 @@
 //! Paint a visible list window and bind input to the objects in this frame.
-use naive_client::{Command, ItemId, PanelId};
+use naive_client::{Binding, Command, ItemId, PanelId};
 use naive_ui::List;
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 use unicode_width::UnicodeWidthStr;
@@ -41,6 +41,17 @@ pub fn draw(
     let select = |key: &ItemId| Command::SelectItem(panel, key.clone());
     let activate = |key: &ItemId| Command::Activate(panel, Some(key.clone()));
     hits.enter.push((panel, activate(&nav.selected)));
+    for (binding, target) in [
+        (Binding::Up, &nav.up),
+        (Binding::Down, &nav.down),
+        (Binding::FirstBlock, &nav.first),
+        (Binding::ScrollUp, &nav.half_page_up),
+        (Binding::ScrollDown, &nav.half_page_down),
+        (Binding::PageUp, &nav.page_up),
+        (Binding::PageDown, &nav.page_down),
+    ] {
+        hits.bindings.push((panel, binding, select(target)));
+    }
     hits.scrolls.push((
         panel,
         Scroll {

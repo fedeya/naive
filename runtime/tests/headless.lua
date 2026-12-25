@@ -67,6 +67,25 @@ assert(after.dialog == original.dialog and after.focused == original.focused)
 sidebar:click(28, 0)
 assert(sidebar:screen():find("Choose project"))
 
+-- Four two-line sessions fit below the header row. Only Enter changes sessions.
+local sessions = naive.headless.new({ width = 80, height = 11 })
+for i = 1, 9 do
+  sessions:open("/work/project-" .. i)
+  sessions:submit("Task " .. i)
+  sessions:notify("reply", { session = i, text = "Done" })
+end
+sessions:feed("<Esc><C-h>")
+for _, step in ipairs {
+  { "G", 1 }, { "gg", 9 }, { "<C-d>", 7 }, { "<C-f>", 3 }, { "<C-u>", 5 },
+  { "<C-b>", 9 }, { "j", 8 }, { "k", 9 }, { "G", 1 },
+} do
+  sessions:feed(step[1])
+  assert(sessions:lua("=naive.ui.cursor().id") == tostring(step[2]), step[1] .. "\n" .. sessions:screen())
+  assert(sessions:inspect().session == 9)
+end
+sessions:feed("<CR>")
+assert(sessions:inspect().session == 1)
+
 local ui = naive.headless.new()
 ui:open("/work/example")
 assert(ui:screen():find("Sessions"))
