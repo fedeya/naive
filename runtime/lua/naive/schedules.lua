@@ -2,18 +2,36 @@
 -- waits for happens. Each schedule is a link of its session, so it survives a
 -- restart and goes away with the session.
 local ui = require("naive.ui")
+
+---What a prompt can wait for. A trigger reports it with `happened`.
+---@class Naive.ScheduleTrigger
+---@field describe fun(item: Naive.Schedule, ids: boolean): string When the prompt runs, as in "when #12 merges". With ids, name things as an agent has to.
+---@field argument? string Describes the `schedule_prompt` argument that has the trigger's name. Without one, only `wait` starts it.
+---@field start? fun(session: Naive.Session, value: any): {key: string, name?: string, state?: table, note?: string} Check that argument for the session that asks. Raise to refuse it.
+---@field problem? fun(item: Naive.Schedule): string? Why it cannot tell yet.
+---@field watch? fun(waits: Naive.Schedule[], now: integer): integer?, boolean? Look for what no event reports, among the waits of sessions that are not settled. Returns the seconds until the next look and whether a detached workspace stays up for it.
+
+---@class Naive.Schedule
+---@field id string
+---@field prompt string
+---@field next? integer When it runs. A wait has none until what it waits for happens.
+---@field on? string Name of the trigger that it waits for.
+---@field key? string What it waits for, as the trigger names it.
+---@field name? string The same for a person, short enough for the sidebar.
+---@field state? table What the trigger remembers. Record a change with `save`.
+---@field session? Naive.Session Whose it is, for a trigger that watches.
+
 local M = {
-  poll_seconds = 60, -- Between checks of the pull requests that sessions wait for.
+  ---@type table<string, Naive.ScheduleTrigger>
+  triggers = {},
 }
 local prefix = "naive:schedule:"
-local pull = "^https://github%.com/[%w_.-]+/[%w_.-]+/pull/(%d+)$"
 
--- A schedule that waits has no time until what it waits for happens.
 local function decode(session, key)
   if key:sub(1, #prefix) ~= prefix then return end
   local ok, item = pcall(naive.json.decode, session.links[key])
   if ok and type(item) == "table" and type(item.prompt) == "string"
-    and (type(item.next) == "number" or type(item.pr) == "string" or type(item.session) == "string") then
+    and (type(item.next) == "number" or type(item.on) == "string") then
     item.id = key:sub(#prefix + 1)
     return item
   end
@@ -21,6 +39,7 @@ end
 
 ---In the order they run. Those that still wait come last.
 ---@param session Naive.Session
+---@return Naive.Schedule[]
 function M.list(session)
   local items = {}
   for key in pairs(session.links) do items[#items + 1] = decode(session, key) end
@@ -31,28 +50,14 @@ function M.list(session)
   return items
 end
 
-local function waits(item) return not item.next and (item.pr or item.session) end
-
----Whether a session has a prompt for the end of this pull request. Settling the
----session on that merge would leave the prompt unsent.
----@param session Naive.Session
----@param url string
-function M.awaits(session, url)
-  if naive.g.schedules == false then return false end
-  for _, item in ipairs(M.list(session)) do
-    if item.pr and item.pr:lower() == url:lower() then return true end
-  end
-  return false
-end
+local function waits(item) return not item.next and item.on ~= nil end
 
 ---What a session waits for, short enough for a list of sessions.
 ---@param session Naive.Session
 function M.label(session)
   local names = {}
   for _, item in ipairs(M.list(session)) do
-    if waits(item) then
-      names[#names + 1] = item.pr and "#" .. item.pr:match(pull) or naive.str.truncate(item.title or "a session", 16)
-    end
+    if waits(item) then names[#names + 1] = naive.str.truncate(item.name or item.key or item.on, 16) end
   end
   if #names == 0 then return "" end
   return "waits " .. names[1] .. (#names > 1 and " +" .. #names - 1 or "")
@@ -87,38 +92,34 @@ function M.after(item, now)
   end
 end
 
--- Lookups that keep failing, by URL. The user may have removed the pull
--- request or signed out of GitHub.
----@type table<string, {count: integer, reason: string}>
-local problems = {}
-local checked = 0 -- When the last round of lookups started.
-
----@param item table
+---@param item Naive.Schedule
 ---@param ids boolean Name what it waits for as an agent has to, instead of as a person reads it.
-local function trigger(item, ids)
+local function when(item, ids)
   if item.every then return "every " .. item.every .. " minutes" end
   if item.time then return (item.days and "weekly" or "daily") .. " at " .. item.time end
-  if item.pr then return "when " .. (ids and item.pr or "#" .. item.pr:match(pull)) .. " merges or closes" end
-  if item.session then
-    return "when " .. (ids and "session " .. item.session or item.title or "a session") .. " finishes a turn"
-  end
-  return "once"
+  if not item.on then return "once" end
+  local trigger = M.triggers[item.on]
+  -- The plugin that started it may be gone. It can still be deleted.
+  return trigger and trigger.describe(item, ids) or "when " .. (item.name or item.key or item.on) .. " happens"
 end
 
 local function describe(item, ids)
-  local problem = waits(item) and item.pr and problems[item.pr]
-  return { schedule_id = item.id, prompt = item.prompt, when = trigger(item, ids), days = item.days,
+  local trigger = waits(item) and M.triggers[item.on]
+  return { schedule_id = item.id, prompt = item.prompt, when = when(item, ids), days = item.days,
     next_run = item.next and os.date("%Y-%m-%d %H:%M", item.next) or nil,
-    problem = problem and problem.reason or nil }
+    problem = trigger and trigger.problem and trigger.problem(item) or nil }
 end
 
-local function save(session, item, id)
+---Record a change to a schedule, such as what its trigger remembers.
+---@param session Naive.SessionId
+---@param item Naive.Schedule
+function M.save(session, item)
   local fields = {}
-  for _, key in ipairs({ "prompt", "every", "time", "days", "next", "pr", "session", "title", "running",
+  for _, key in ipairs({ "prompt", "every", "time", "days", "next", "on", "key", "name", "state",
     "happened", "label" }) do
     fields[key] = item[key]
   end
-  naive.sessions.set_link(session, prefix .. id, naive.json.encode(fields))
+  naive.sessions.set_link(session, prefix .. item.id, naive.json.encode(fields))
 end
 
 local tick
@@ -128,15 +129,58 @@ local function arm(seconds, keep)
   naive.defer(math.max(0, seconds) * 1000, tick, keep ~= false)
 end
 
--- What a session waited for happened. Its prompt is due like any other, so it
--- still waits for a turn to end and survives a restart.
+local function create(session, item)
+  local id = 1
+  while session.links[prefix .. id] do id = id + 1 end
+  item.id = tostring(id)
+  M.save(session.id, item)
+  arm(1)
+  return describe(item, true)
+end
+
+---Hold a prompt of a session until `happened` reports what it waits for.
 ---@param id Naive.SessionId
----@param item table
----@param happened string Sentence for the agent.
----@param label string Name of the row in the transcript.
-local function due(id, item, happened, label)
-  item.next, item.happened, item.label = os.time(), happened, label
-  save(id, item, item.id)
+---@param opts {prompt: string, on: string, key: string, name?: string, state?: table}
+---@return table schedule As `list_schedules` returns it.
+function M.wait(id, opts)
+  assert(naive.g.schedules ~= false, "The user has disabled scheduled prompts")
+  assert(type(opts.prompt) == "string" and type(opts.on) == "string" and type(opts.key) == "string",
+    "Expected a prompt, a trigger and what to wait for")
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.id == id then
+      return create(session, { prompt = opts.prompt, on = opts.on, key = opts.key, name = opts.name, state = opts.state })
+    end
+  end
+  error("Unknown session")
+end
+
+-- A wait that happened during a pass still has to run after it.
+local woke = false
+
+---Run the prompts that waited for something. Each one is due like any other
+---schedule from then on, so it still waits for a turn to end and survives a restart.
+---@param on string Name of the trigger.
+---@param match string|fun(item: Naive.Schedule, session: Naive.Session): boolean Their key, or which of them.
+---@param happened string Tells the agent what happened, as a sentence.
+---@param label? string Names the row in the transcript.
+---@return integer count
+function M.happened(on, match, happened, label)
+  local count = 0
+  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+    for _, item in ipairs(M.list(session)) do
+      local wanted = type(match) == "function" and match or function() return item.key == match end
+      if waits(item) and item.on == on and wanted(item, session) then
+        item.next, item.happened, item.label = os.time(), happened, label
+        M.save(session.id, item)
+        count = count + 1
+      end
+    end
+  end
+  if count > 0 then
+    woke = true
+    arm(1)
+  end
+  return count
 end
 
 local function current(ctx)
@@ -147,18 +191,33 @@ local function current(ctx)
 end
 
 ---@param ctx Naive.AgentContext
----@param args {prompt: string, every_minutes?: integer, time?: string, days?: integer[], run_at?: string, pull_request?: string, session_id?: string}
+---@param args {prompt: string, every_minutes?: integer, time?: string, days?: integer[], run_at?: string, [string]: any}
 function M.add(ctx, args)
   local session, now = current(ctx), os.time()
   assert(naive.g.schedules ~= false, "The user has disabled scheduled prompts")
-  local chosen = 0
-  for _, key in ipairs({ "every_minutes", "time", "run_at", "pull_request", "session_id" }) do
-    if args[key] then chosen = chosen + 1 end
+  local names, started = { "every_minutes", "time", "run_at" }, {}
+  for name, trigger in pairs(M.triggers) do
+    if trigger.start then started[#started + 1] = name end
   end
-  assert(chosen == 1, "Choose one of every_minutes, time, run_at, pull_request or session_id")
+  table.sort(started)
+  table.move(started, 1, #started, #names + 1, names)
+  local chosen = {}
+  for _, name in ipairs(names) do
+    if args[name] ~= nil then chosen[#chosen + 1] = name end
+  end
+  assert(#chosen == 1, "Choose one of " .. table.concat(names, ", ", 1, #names - 1) .. " or " .. names[#names])
   assert(not args.days or args.time, "Days require a time")
+  local trigger = M.triggers[chosen[1]]
+  if trigger then
+    local wait = trigger.start(session, args[chosen[1]])
+    local reply = create(session, {
+      prompt = args.prompt, on = chosen[1], key = wait.key, name = wait.name, state = wait.state,
+    })
+    reply.note = wait.note
+    reply.next = "Naive sends you the prompt in a new message once that happens. Do not poll."
+    return reply
+  end
   local item = { prompt = args.prompt }
-  local note
   if args.every_minutes then
     assert(args.every_minutes > 0, "Expected at least one minute")
     item.every = args.every_minutes
@@ -169,21 +228,6 @@ function M.add(ctx, args)
     end
     item.time, item.days = args.time, args.days and #args.days > 0 and args.days or nil
     item.next = assert(M.after(item, now))
-  elseif args.pull_request then
-    assert(naive.g.github ~= false, "The user has disabled GitHub checks")
-    assert(#args.pull_request <= 512 and args.pull_request:match(pull),
-      "Expected https://github.com/owner/repo/pull/number")
-    item.pr = args.pull_request
-    checked = 0 -- Look it up now. It may have merged already.
-  elseif args.session_id then
-    local target
-    for _, other in ipairs(naive.sessions.list()) do
-      if other.uuid == args.session_id then target = other end
-    end
-    assert(target, "Unknown session")
-    assert(target.id ~= session.id, "Choose another session")
-    item.session, item.title, item.running = target.uuid, target.title, target.busy or nil
-    note = not target.busy and "That session is idle now, so this waits for the end of its next turn." or nil
   else
     local year, month, day, hour, minute = args.run_at:match("^(%d+)-(%d+)-(%d+)[ T](%d+):(%d+)$")
     assert(year, "Expected a local time as YYYY-MM-DD HH:MM")
@@ -191,17 +235,7 @@ function M.add(ctx, args)
       hour = tonumber(hour), min = tonumber(minute) })
     assert(item.next > now, "That time has passed")
   end
-  local id = 1
-  while session.links[prefix .. id] do id = id + 1 end
-  item.id = tostring(id)
-  save(session.id, item, item.id)
-  arm(1)
-  local reply = describe(item, true)
-  if waits(item) then
-    reply.note = note
-    reply.next = "Naive sends you the prompt in a new message once that happens. Do not poll."
-  end
-  return reply
+  return create(session, item)
 end
 
 ---@param ctx Naive.AgentContext
@@ -237,11 +271,11 @@ local function run(id, schedule)
   if not naive.sessions.turns(id, { last = 1, items = 0 }) then
     -- Try again later instead of losing a run to a slow provider.
     item.next = now + 300
-    return save(id, item, schedule)
+    return M.save(id, item)
   end
   -- Record the run first. A prompt that fails must not repeat in a loop.
   item.next = M.after(item, now)
-  if item.next then save(id, item, schedule) else naive.sessions.set_link(id, prefix .. schedule) end
+  if item.next then M.save(id, item) else naive.sessions.set_link(id, prefix .. schedule) end
   local intro = "Naive: scheduled prompt " .. schedule .. "." .. (item.happened and " " .. item.happened or "") .. "\n\n"
   naive.sessions.follow_up(id, intro .. item.prompt, {
     origin = { kind = "naive.schedule", data = { first = #intro + 1, label = item.label } },
@@ -265,162 +299,56 @@ naive.transcript.origins["naive.schedule"] = function(item, view)
   } }
 end
 
-local outcomes = { done = "completed", interrupted = "interrupted", error = "failed" }
-
--- A session that delegated tasks gets another turn with their results.
-local function expects(sessions, id)
-  for _, child in ipairs(sessions) do
-    if child.parent == id and child.links["naive:report"] == "pending" then return true end
-  end
-  return false
-end
-
--- What happened to a session, for the agent and for the row in the transcript.
----@param title? string
----@param uuid string
----@param what string
----@param short string
-local function about(title, uuid, what, short)
-  title = title and title:gsub("[%s%c]+", " ") or "Untitled session"
-  return ('Session "%s" (session_id %s) %s.'):format(title, uuid, what), naive.str.truncate(title, 24) .. " · " .. short
-end
-
----@param target Naive.Session
----@param outcome string
-local function ended(target, outcome)
-  local background = (target.background or 0) > 0 and ", with background work still running" or ""
-  return about(target.title, target.uuid, "finished its turn: " .. outcome .. background, outcome)
-end
-
----Run the prompts that waited for a turn of this session.
----@param target Naive.Session As it was when the turn ended.
----@param outcome Naive.Outcome
-function M.finished(target, outcome)
-  local sessions, found = naive.sessions.list({ writable = true }), false
-  if outcome == "completed" and expects(sessions, target.id) then return end
-  for _, session in ipairs(sessions) do
-    for _, item in ipairs(M.list(session)) do
-      if waits(item) and item.session == target.uuid then
-        due(session.id, item, ended(target, outcome))
-        found = true
-      end
-    end
-  end
-  if found then arm(1) end
-end
-
----Run the prompts that waited for this pull request.
----@param url string
----@param merged boolean Whether it merged, instead of closing without that.
-function M.resolved(url, merged)
-  local found, number = false, url:match(pull)
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
-    for _, item in ipairs(M.list(session)) do
-      if waits(item) and item.pr and item.pr:lower() == url:lower() then
-        due(session.id, item, item.pr .. (merged and " was merged." or " was closed without merging."),
-          "#" .. number .. (merged and " merged" or " closed"))
-        found = true
-      end
-    end
-  end
-  if found then arm(1) end
-end
-
--- One lookup at a time. GitHub only says whether a pull request changed when asked.
-local polling = false
-local function poll(urls)
-  polling = true
-  local function check(i)
-    local url = urls[i]
-    if not url then
-      polling = false
-      return tick()
-    end
-    naive.system({ "gh", "pr", "view", url, "--json", "state", "--jq", ".state" }, {
-      cwd = "/", timeout = 15000, env = { GH_PROMPT_DISABLED = "1" },
-    }, function(result)
-      local state = not result.error and result.code == 0 and result.stdout:match("%u+")
-      if state then
-        problems[url] = nil
-        if state ~= "OPEN" then M.resolved(url, state == "MERGED") end
-      else
-        local problem = problems[url] or { count = 0 }
-        problem.count = problem.count + 1
-        problem.reason = result.error or (result.stderr or ""):match("[^\r\n]+") or "PR lookup failed"
-        problems[url] = problem
-        if problem.count == 3 then naive.notify("Cannot check " .. url .. " · " .. problem.reason) end
-      end
-      check(i + 1)
-    end)
-  end
-  check(1)
-end
-
--- A turn can end without its event, for example across a restart.
----@return boolean changed
-local function follow(session, item, sessions)
-  local target
-  for _, other in ipairs(sessions) do
-    if other.uuid == item.session then target = other end
-  end
-  if not target then
-    due(session.id, item, about(item.title, item.session, "no longer exists", "deleted"))
-    return true
-  end
-  if target.busy and not item.running then
-    item.running = true
-    save(session.id, item, item.id)
-  elseif not target.busy and item.running and outcomes[target.status]
-    and not (target.status == "done" and expects(sessions, target.id)) then
-    due(session.id, item, ended(target, outcomes[target.status]))
-    return true
-  end
-  return false
-end
+-- A trigger that fails must not stop the other schedules. Say so once.
+local broken = {}
 
 function tick()
   if naive.g.schedules == false then return end
   local now, nearest, keep = os.time(), nil, false
-  local urls, seen = {}, {}
-  local sessions = naive.sessions.list({ writable = true })
-  local everyone = naive.sessions.list()
-  for _, session in ipairs(sessions) do
+  local function within(seconds, hold)
+    nearest, keep = math.min(nearest or seconds, seconds), keep or hold
+  end
+  woke = false
+  local waiting, names = {}, {}
+  for _, session in ipairs(naive.sessions.list({ writable = true })) do
     -- Settled work is over. Reopening the session resumes its schedules.
     if session.stage ~= "settled" then
       for _, item in ipairs(M.list(session)) do
-        if item.session and waits(item) then
-          if follow(session, item, everyone) then nearest, keep = math.min(nearest or 1, 1), true end
-        elseif item.pr and waits(item) then
-          if not seen[item.pr] and naive.g.github ~= false then
-            seen[item.pr] = true
-            urls[#urls + 1] = item.pr
-            -- A pull request that cannot be read must not keep the workspace up forever.
-            keep = keep or (problems[item.pr] and problems[item.pr].count or 0) < 3
+        if waits(item) then
+          item.session = session
+          if not waiting[item.on] then
+            waiting[item.on] = {}
+            names[#names + 1] = item.on
           end
+          table.insert(waiting[item.on], item)
         elseif item.next <= now then
-          keep, nearest = true, math.min(nearest or 5, 5)
+          within(5, true)
           if not session.busy then
             naive.defer(0, function() run(session.id, item.id) end, true)
             break
           end
         else
-          keep = true
-          nearest = math.min(nearest or 60, item.next - now)
+          within(math.min(60, item.next - now), true)
         end
       end
     elseif #M.list(session) > 0 then
-      keep = true
-      nearest = nearest or 60
+      within(60, true)
     end
   end
-  if #urls > 0 then
-    table.sort(urls)
-    if not polling and now >= checked + M.poll_seconds then
-      checked = now
-      poll(urls)
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local trigger = M.triggers[name]
+    if trigger and trigger.watch then
+      local ok, seconds, hold = pcall(trigger.watch, waiting[name], now)
+      if ok and seconds then
+        within(math.max(1, seconds), hold ~= false)
+      elseif not ok and not broken[name] then
+        broken[name] = true
+        naive.notify("Schedule trigger " .. name .. " failed · " .. tostring(seconds))
+      end
     end
-    nearest = math.min(nearest or 60, math.max(1, checked + M.poll_seconds - now))
   end
+  if woke then within(1, true) end
   if nearest then arm(nearest, keep) end
 end
 
@@ -449,14 +377,5 @@ function M.pick()
 end
 
 -- Also picks up saved schedules after a restart. Nothing runs without one.
-local group = naive.group("schedules", { clear = true })
-group:on("session.enter", function() tick() end, { desc = "Resume scheduled prompts" })
-group:on("session.finish", function(event)
-  if naive.g.schedules ~= false then M.finished(event.session, event.outcome) end
-end, { desc = "Run prompts that waited for a turn" })
--- The session that owns the pull request already knows. Do not wait for a lookup.
-group:on("github.merged", function(event)
-  if naive.g.schedules == false then return end
-  for _, url in ipairs(event.urls) do M.resolved(url, true) end
-end, { desc = "Run prompts that waited for a merge" })
+naive.group("schedules", { clear = true }):on("session.enter", function() tick() end, { desc = "Resume scheduled prompts" })
 return M

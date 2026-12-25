@@ -139,8 +139,47 @@ Work often depends on a PR that has not merged or on what another session is bui
 To change how often GitHub is asked, set the interval in `init.lua`.
 
 ```lua
-require("naive.schedules").poll_seconds = 300
+require("naive.waits.pull_request").poll_seconds = 300
 ```
+
+### Wait for something else
+
+A build server, an issue tracker and a file watcher each know about events that work can depend on. A plugin registers a trigger in [`naive.schedules`](../runtime/lua/naive/schedules.lua), starts waits from its own tool and reports what happened. The [pull request](../runtime/lua/naive/waits/pull_request.lua) and [session](../runtime/lua/naive/waits/session.lua) triggers have no other access.
+
+```lua
+local schedules = require("naive.schedules")
+
+schedules.triggers.build = {
+  describe = function(item) return "when the build of " .. item.key .. " ends" end,
+}
+
+naive.tools.register("wait_for_build", {
+  description = "Send a prompt to this session once a build ends. Returns at once.",
+  input_schema = {
+    type = "object", required = { "prompt", "target" },
+    properties = { prompt = { type = "string" }, target = { type = "string" } },
+  },
+  run = function(ctx, args)
+    return schedules.wait(ctx.session, { prompt = args.prompt, on = "build", key = args.target, name = args.target })
+  end,
+})
+
+naive.on("build.finished", function(event)
+  schedules.happened("build", event.target, "The build of " .. event.target .. " " .. event.result .. ".",
+    event.target .. " " .. event.result)
+end)
+```
+
+- `wait(session, opts)` saves the prompt with the trigger's name in `on` and what it waits for in `key`. `name` is what the sidebar and `:schedules` show. `state` is a table that the trigger wants back after a restart.
+- `happened(on, match, sentence, label)` makes the matching prompts due and returns how many there were. `match` is a key or a function of the wait and its session. The agent reads the sentence before its prompt. The label names the row in the transcript. From there the prompt behaves like any schedule. It waits for the turn to end, survives a restart and stays paused while its session is settled.
+- A wait whose plugin is gone stays in `list_schedules` and `:schedules`, where you can delete it.
+
+| Trigger field | Purpose |
+| --- | --- |
+| `describe(item, ids)` | Required. When the prompt runs, as in `when #12 merges`. With `ids`, name things the way an agent has to pass them. |
+| `watch(waits, now)` | Look for what no event reports, such as a remote state or a turn that ended across a restart. It receives the waits of sessions that are not settled, each with its `session`, whenever schedules are checked. Return the seconds until the next look and `false` if a detached workspace need not stay up for it. Call `schedules.save(item.session.id, item)` after changing `item.state`. |
+| `problem(item)` | Why it cannot tell yet. `list_schedules` and `:schedules` show it. |
+| `argument`, `start(session, value)` | Let `schedules.add` accept an argument with the trigger's name. `start` checks the value and returns `key`, `name`, `state` and an optional `note` for the agent. The bundled `schedule_prompt` declares the arguments of the triggers that exist when Naive registers it, so a plugin offers its own tool. |
 
 ## Session titles
 

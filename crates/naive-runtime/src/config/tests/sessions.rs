@@ -1110,7 +1110,7 @@ fn a_prompt_that_waits_for_the_merge_keeps_its_session_open() {
     let open = format!("feature\t{PR}\tOPEN\n");
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     let id = app.sessions()[0].id;
-    let wait = format!(r#"{{"prompt":"Deploy","pr":"{PR}"}}"#);
+    let wait = format!(r#"{{"prompt":"Deploy","on":"pull_request","key":"{PR}"}}"#);
     app.set_link(id, "naive:schedule:1".into(), Some(wait));
     let merged = open.replace("OPEN", "MERGED");
     assert!(lookup(&mut runtime, &mut app, &merged, "feature"));

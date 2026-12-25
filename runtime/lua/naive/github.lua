@@ -1,6 +1,6 @@
 -- Discover PRs only for separate checkouts. Sessions in the project itself
 -- can share a branch even when they are working on unrelated tasks.
-local schedules = require("naive.schedules")
+local waits = require("naive.waits.pull_request")
 local M = {}
 local group = naive.group("github", { clear = true })
 local pr = "^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)$"
@@ -111,7 +111,7 @@ naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
   if not live or live.busy or live.has_draft or tracking(live) then return end
   -- A prompt that waited for the merge still has work to do here.
   for _, url in ipairs(event.urls) do
-    if schedules.awaits(live, url) then return end
+    if waits.awaits(live, url) then return end
   end
   for _, url in ipairs(event.urls) do
     if live.links[url] == "merged" then return naive.sessions.set_stage(live.id, "settled") end
