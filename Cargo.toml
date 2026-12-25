@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 base64 = "0.22"
+fast_image_resize = { version = "6.2", features = ["image"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 naive-mcp = { path = "crates/naive-mcp" }
 naive-backend = { path = "crates/naive-backend" }
@@ -59,6 +60,9 @@ opt-level = 0
 opt-level = 3
 
 [profile.dev.package.ghostty-vt]
+opt-level = 3
+
+[profile.dev.package.fast_image_resize]
 opt-level = 3
 
 [profile.dev.package.image]

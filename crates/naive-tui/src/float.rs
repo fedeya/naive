@@ -77,11 +77,15 @@ pub fn draw(
                     width,
                     height,
                 );
+                if let Some(graphic) = &thumbnail.graphic {
+                    dialog.graphics.push(crate::graphics::Strip::centered(
+                        graphic.clone(),
+                        image,
+                        area,
+                    ));
+                }
                 for (rect, row) in image.rows().zip(&rows) {
-                    frame.render_widget(
-                        crate::graphics::line(&mut dialog.graphics, rect, row, palette),
-                        rect,
-                    );
+                    frame.render_widget(crate::graphics::line(row, palette), rect);
                 }
                 if *clickable {
                     dialog.clicks.push((image, index));
