@@ -133,6 +133,7 @@ impl Runtime {
         spec.set("index", index + 1)?;
         spec.set("session", turn.id.session.index() + 1)?;
         status(&spec, turn)?;
+        spec.set("waiting", !turn.requests.is_empty())?;
         let sources = lua.create_table()?;
         let prompt = lua.create_table()?;
         prompt.set("kind", "prompt")?;

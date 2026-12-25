@@ -287,7 +287,7 @@ The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same 
 
 Run `:colorscheme` to preview 13 [color schemes](docs/ui.md#colors-and-message-layout). Put `naive.colorscheme("paper")` in `init.lua` to start with a light theme. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.
 
-Type `:set verbosity=compact` to group consecutive successful tool calls, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](docs/transcript.md#choosing-which-blocks-to-show) in Lua.
+Type `:set verbosity=compact` to group the tool calls between messages, `:set verbosity=minimal` to hide completed activity, or `:set verbosity=full` to restore all items. You can also [customize the transcript](docs/transcript.md#choosing-which-blocks-to-show) in Lua.
 
 Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace. Try either example with your usual session database. Open a session and press `Space b` to switch views.
 

@@ -1417,6 +1417,11 @@ fn tools_appear_and_remain_navigable_after_a_queued_prompt() {
         screen.keys("gg");
         screen.keys("]i");
         screen.keys("za");
+        if !config.is_empty() {
+            // The first key opened the group. Open the call inside it.
+            screen.keys("j");
+            screen.keys("za");
+        }
         assert!(screen.render(120).1.join("").contains("body-alpha"));
     }
 }
@@ -1455,6 +1460,55 @@ fn example_cycles_projections_while_streaming_and_keeps_source_folds() {
     let text = screen.render(120).1.join("");
     assert!(
         text.contains("body-alpha") && text.contains("Read beta"),
+        "{text}"
+    );
+}
+
+#[test]
+fn compact_shows_a_pending_diff_until_the_request_is_resolved() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus, Request};
+    let mut screen = projected_screen("naive.transcript.render = naive.transcript.views.compact");
+    let run = screen.start("Inspect");
+    let send = |screen: &mut Screen, change| {
+        screen.runtime.update(
+            &mut screen.app,
+            Msg::Agent(AgentEvent::Turn { run, change }),
+        );
+        screen.render(120).1.join("\n")
+    };
+    let text = send(
+        &mut screen,
+        Change::Item(ItemSnapshot {
+            id: "edit".into(),
+            info: ItemInfo {
+                kind: "edit".into(),
+                status: ItemStatus::Running,
+                title: "Edit    a.rs".into(),
+                data: Default::default(),
+            },
+            text: Some("@@ -1 +1 @@\n-before\n+after\n".into()),
+        }),
+    );
+    assert!(
+        text.contains("▸ 1 edit") && !text.contains("after"),
+        "{text}"
+    );
+    let text = send(
+        &mut screen,
+        Change::Requested(Request {
+            id: "ask".into(),
+            kind: "approval".into(),
+            title: "Approval".into(),
+            description: String::new(),
+            data: Default::default(),
+            actions: Vec::new(),
+            responding: false,
+        }),
+    );
+    assert!(text.contains("after") && !text.contains("1 edit"), "{text}");
+    let text = send(&mut screen, Change::Resolved("ask".into()));
+    assert!(
+        text.contains("▸ 1 edit") && !text.contains("after"),
         "{text}"
     );
 }
