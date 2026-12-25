@@ -18,6 +18,40 @@ Choose **No project** in **New session** (`<leader>n`) or run `:scratch`. Naive 
 
 Find the conversation again with `<leader>s` by title or by typing `No project`. These folders stay out of the project picker. Restarting Naive preserves the directory and draft. Deleting the session leaves its files on disk.
 
+## Import sessions
+
+Run `:import` to continue a conversation that you started in Codex, Claude Code, OpenCode or T3 Code. Search by title, project or program and press `Enter` to open it. To import several, mark each one with `Ctrl-x` before pressing `Enter`. They appear in the sidebar without changing focus.
+
+Importing copies no messages. The session refers to the agent's own conversation, so replies from Naive and from the original program share one history. Stop the other program before you reply here, because two writers can conflict. Naive reminds you if the conversation was active in the last ten minutes. Your Naive defaults for model and permissions apply to the next prompt.
+
+| Program | What the list reads |
+|---|---|
+| Codex | `thread/list` from the App Server |
+| Claude Code | The first prompt and the end of each file under `~/.claude/projects`, or `CLAUDE_CONFIG_DIR` |
+| OpenCode | `opencode api GET /api/session` |
+| T3 Code | Its local database under `~/.t3`, or `T3CODE_HOME`, through `sqlite3` |
+
+T3 Code runs other agents, so its threads continue with Codex, Claude Code or OpenCode. If a thread used several agents, Naive imports the active conversation. If its worktree is gone, the session opens in the project directory.
+
+The list leaves out conversations that Naive already has, subagents, archived sessions and scripted `claude -p` runs. A session you deleted from Naive can appear again, because the agent keeps its history. The formats of Claude Code and T3 Code are undocumented and can change with a release.
+
+Add a program from `init.lua`. Each source calls `done` once with its conversations, or with nil and a reason.
+
+```lua
+local import = require("naive.import")
+table.insert(import.sources, {
+  name = "Team notes",
+  list = function(done)
+    done({ {
+      backend = "codex", id = "native-thread-id", title = "Fix the parser",
+      cwd = "/work/parser", updated = os.time(),
+    } })
+  end,
+})
+```
+
+The first source that lists a conversation supplies its title and directory. Return an item with `hidden = true` to keep later sources from offering it. To build another interface, call `import.list(done)` and `import.attach(item, opts, done)`.
+
 ## Side chats
 
 Type `/side How does the parser handle empty input?` in the prompt and press Enter. Naive opens a child session and sends the question there. The parent can keep working. Both sessions use the same working directory, so changes to files are visible to both. The child starts with the same agent and option choices.
