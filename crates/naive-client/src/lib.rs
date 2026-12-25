@@ -184,7 +184,8 @@ pub enum Command {
         window: WindowId,
         session: SessionId,
         target: Anchor,
-        top: Anchor,
+        /// The first visible row, or None to follow new output.
+        top: Option<Anchor>,
         toggle: bool,
     },
     Read {
@@ -1939,7 +1940,7 @@ impl App {
                     && view.resource == ResourceId::Conversation(session)
                 {
                     view.block = Some(target);
-                    view.anchor = Some(top);
+                    view.move_to(top);
                     view.cursor = None;
                     view.selection = None;
                     if toggle && !view.expanded.remove(&target) {
@@ -1947,7 +1948,7 @@ impl App {
                     }
                     self.focus_panel(window);
                     if !toggle {
-                        return self.earlier(session, Some(top));
+                        return self.earlier(session, top);
                     }
                 }
             }

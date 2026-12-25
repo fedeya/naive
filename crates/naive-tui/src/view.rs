@@ -459,6 +459,12 @@ fn workspace(
         }
     }
     transcripts.finish_frame();
+    for (window, session, at_end) in std::mem::take(&mut hits.settled) {
+        // The footer was laid out first and may still offer to jump to the end.
+        if app.settle_window(window, session, at_end) {
+            hits.redraw_after(std::time::Duration::ZERO);
+        }
+    }
     if let Some(status) = status
         && let Some(project) = status_line(palette, frame, app, status, visual, has_header)
     {

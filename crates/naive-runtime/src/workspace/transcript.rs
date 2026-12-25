@@ -40,7 +40,7 @@ impl Runtime {
         status(&ctx, turn)?;
         ctx.set("window", window.get())?;
         ctx.set("session", turn.id.session.index() + 1)?;
-        if app.view_anchor(window, turn.id.session).is_some() {
+        if app.reading(window, turn.id.session) {
             let target = self.lua.create_any_userdata((window, turn.id.session))?;
             let follow = self
                 .lent

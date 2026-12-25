@@ -130,6 +130,21 @@ assert(not history:screen():find("New messages"))
 history:scroll(45, 5, "up")
 assert(not history:screen():find("New messages"))
 
+-- Nothing is out of sight here, whichever block is selected.
+local short = naive.headless.new({ width = 100, height = 24 })
+short:open("/work/short")
+short:submit("Check the build")
+short:notify("reply", { session = 1, text = "Build passed" })
+short:submit("Run the tests")
+short:feed("<Esc><C-k>kk")
+short:notify("reply", { session = 1, text = "All tests passed" })
+assert(short:screen():find("All tests passed"))
+assert(not short:screen():find("New messages") and not short:screen():find("reading"), short:screen())
+short:submit("List the files")
+short:notify("reply", { session = 1, text = ("A file\n"):rep(40) .. "Last file" })
+assert(short:screen():find("Last file"), short:screen())
+assert(not short:screen():find("New messages"), short:screen())
+
 -- Interrupt from the composer without losing the draft or touching another session.
 local stop = naive.headless.new()
 stop:open("/work/background")
