@@ -3,6 +3,7 @@ local layout = require("naive.defaults.layout")
 local M = {}
 local remove_hints
 require("naive.handoff")
+require("naive.idle")
 require("naive.notifications")
 require("naive.clipboard")
 

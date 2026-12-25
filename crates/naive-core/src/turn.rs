@@ -116,6 +116,11 @@ pub enum AgentEvent {
         run: RunId,
         change: Change,
     },
+    /// Work that outlives the turn that started it, such as a shell command.
+    Background {
+        run: RunId,
+        count: usize,
+    },
     History {
         session: SessionId,
         conversation: ConversationRef,
@@ -380,6 +385,11 @@ impl Session {
         self.latest().filter(|t| t.active())
     }
 
+    /// Unfinished work that the latest local run left behind. It can outlive the turn.
+    pub fn background(&self) -> usize {
+        self.background.1
+    }
+
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> String {
         // There is one recoverable draft per session. Keep both unsent texts.
@@ -412,6 +422,7 @@ impl Session {
         let revision = prompt.is_none().then_some(self.draft_revision);
         let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.draft));
         self.turns.push(Turn::new(run, text, revision));
+        self.background = (Some(run), 0);
         self.revision += 1;
     }
 

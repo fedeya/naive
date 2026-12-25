@@ -1266,6 +1266,7 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
         lua.create_table_from(s.links.iter().map(|(k, v)| (k.as_str(), v.as_str())))?,
     )?;
     item.set("busy", s.busy())?;
+    item.set("background", s.background())?;
     item.set("has_draft", !s.draft.is_empty())?;
     let text = s
         .latest()

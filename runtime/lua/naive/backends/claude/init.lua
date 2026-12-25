@@ -44,7 +44,7 @@
 ---@field user_message_uuid? string
 ---@field command_uuid? string
 ---@field state? string
----@field tasks? table[]
+---@field tasks? {task_id?: string}[]
 ---@field permissionMode? string
 ---@field attempt? integer
 ---@field max_retries? integer
@@ -92,7 +92,11 @@
 ---@field turn? Naive.ClaudeTurn
 ---@field fresh? boolean Whether the process has not reported its settings yet.
 ---@field failure? string
----@field tasks integer Commands still running in the background.
+---@field run? Naive.Run The latest one, which also reports work that outlives it.
+---@field tasks table[] Commands and agents still running in the background.
+---@field earlier table<string, true> Tasks from before the latest prompt, such as a development server.
+---@field woken boolean Claude is answering a finished task without a prompt.
+---@field background integer What the latest run reported.
 ---@field used integer
 ---@field controls table<string, fun(reply: table?, err: string?)>
 
@@ -167,7 +171,8 @@ local function connect()
     ---@type Naive.ClaudeConversation[]
     local idle = {}
     for _, conversation in pairs(conversations) do
-      if conversation.process and not conversation.turn and conversation.tasks == 0 then
+      if conversation.process and not conversation.turn and #conversation.tasks == 0
+          and not conversation.woken then
         idle[#idle + 1] = conversation
       end
     end
@@ -176,6 +181,18 @@ local function connect()
       idle[i].process:close()
       idle[i].process = nil
     end
+  end
+
+  -- A finished task wakes Claude, so the work goes on until that answer ends.
+  ---@param conversation Naive.ClaudeConversation
+  local function background(conversation)
+    local count = conversation.woken and 1 or 0
+    for _, task in ipairs(conversation.tasks) do
+      if not conversation.earlier[task.task_id or ""] then count = count + 1 end
+    end
+    if count == conversation.background then return end
+    conversation.background = count
+    conversation.run:background(count)
   end
 
   ---@param conversation Naive.ClaudeConversation
@@ -321,7 +338,8 @@ local function connect()
     if not turn or not turn.begun then
       -- A failure to start arrives before the prompt is accepted.
       if message.is_error then conversation.failure = reason end
-      return
+      conversation.woken = false
+      return background(conversation)
     end
     local prompt = str(message.user_message_uuid)
     if prompt and prompt ~= turn.uuid then return end
@@ -475,8 +493,13 @@ local function connect()
     elseif kind == "result" then
       return result(conversation, message)
     elseif kind == "system" and message.subtype == "background_tasks_changed" then
-      conversation.tasks = #message.tasks
-      return
+      conversation.tasks = message.tasks
+      return background(conversation)
+    elseif not turn and kind == "system"
+        and (message.subtype == "task_notification" or message.subtype == "init") then
+      -- The notification precedes the empty task list and the answer.
+      conversation.woken = true
+      return background(conversation)
     end
     if not turn then return end
     local pending = turn.steering
@@ -552,7 +575,7 @@ local function connect()
     table.move(launch.args, 1, #launch.args, #command + 1, command)
     if conversation.id then table.move({ "--resume", conversation.id }, 1, 2, #command + 1, command) end
     conversation.launch, conversation.mode, conversation.fresh = launch, launch.mode, true
-    conversation.controls, conversation.tasks, conversation.failure = {}, 0, nil
+    conversation.controls, conversation.tasks, conversation.failure = {}, {}, nil
     ---@type Naive.WorkerProcess
     local process
     process = worker.spawn(command, {
@@ -563,6 +586,8 @@ local function connect()
       on_exit = function(exit)
         if conversation.process ~= process then return end
         conversation.process = nil
+        conversation.tasks, conversation.woken = {}, false
+        background(conversation)
         if conversation.launch ~= launch then
           -- It only stopped to apply other options.
           start(conversation, conversation.launch)
@@ -635,12 +660,17 @@ local function connect()
     local conversation = conversations[run.session]
     if not conversation or conversation.id ~= native_id then
       if conversation and conversation.process then conversation.process:kill() end
-      conversation = { id = native_id, cwd = cwd, tasks = 0, used = 0, controls = {} }
+      conversation = { id = native_id, cwd = cwd, tasks = {}, used = 0, controls = {} }
       conversation.integration = integration
       conversations[run.session] = conversation
     end
     clock = clock + 1
     conversation.used = clock
+    conversation.run, conversation.background, conversation.woken = run, 0, false
+    conversation.earlier = {}
+    for _, task in ipairs(conversation.tasks) do
+      if task.task_id then conversation.earlier[task.task_id] = true end
+    end
     conversation.turn = {
       run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
       counts = {}, items = {}, requests = {}, thoughts = {},

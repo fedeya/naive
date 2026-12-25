@@ -111,15 +111,27 @@ function naive.notify(content, opts)
   return toast
 end
 
-naive.group("notifications", { clear = true }):on("session.finish", function(event)
+local function label(session)
+  return session.title or session.project or ("Session " .. session.id)
+end
+
+naive.group("notifications", { clear = true }):on("session.idle", function(event)
   if event.outcome ~= "completed" then return end
   local session = event.session
   local message = "Agent finished"
   if not session.active then
-    message = message .. " · " .. (session.title or session.project or ("Session " .. session.id))
+    message = message .. " · " .. label(session)
   end
   naive.notify(message, { kind = "success" })
-end, { desc = "Show completed agent turns" })
+end, { desc = "Show agents that finished" })
+
+naive.group("notifications"):on("session.finish", function(event)
+  local session = event.session
+  if event.outcome ~= "completed" or (session.background or 0) == 0 then return end
+  local message = "Agent waiting on background work"
+  if not session.active then message = message .. " · " .. label(session) end
+  naive.notify(message)
+end, { desc = "Show agents with background work" })
 
 naive.group("notifications"):on("terminal.notification", function(event)
   -- Whoever is typing in that program already sees it.

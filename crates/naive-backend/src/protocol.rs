@@ -401,6 +401,11 @@ impl UserData for Run {
             }
             Ok(())
         });
+        methods.add_method("background", |lua, run, count: usize| {
+            let run = run.id;
+            push(lua, Output::Event(AgentEvent::Background { run, count }));
+            Ok(())
+        });
         methods.add_method("finish", |lua, run, (status, error)| {
             run.emit(lua, Change::Finished(outcome(status, error)?))
         });
