@@ -992,18 +992,35 @@ fn lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> b
 }
 
 fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &str) -> bool {
+    finish_lookup_with(runtime, app, output, &[], branch)
+}
+
+/// Also answer for each linked PR that the branch does not list.
+fn finish_lookup_with(
+    runtime: &mut Runtime,
+    app: &mut App,
+    output: &str,
+    others: &[(&str, Option<&str>)],
+    branch: &str,
+) -> bool {
     let mut persisted = false;
-    for (program, text) in [
-        ("git", "git@github.com:Owner/Project.git\n"),
-        ("git", "feature\n"),
-        ("gh", output),
-        ("git", branch),
-    ] {
+    let mut steps = vec![
+        ("git", Some("git@github.com:Owner/Project.git\n")),
+        ("git", Some("feature\n")),
+        ("gh", Some(output)),
+    ];
+    steps.extend(others.iter().map(|(url, state)| (*url, *state)));
+    steps.push(("git", Some(branch)));
+    for (program, text) in steps {
         let requests = runtime.process_requests();
         let [ProcessRequest::Start(id, spec)] = &requests[..] else {
             panic!("{requests:?} {:?}", app.notice());
         };
-        assert_eq!(spec.argv[0], program);
+        if program.starts_with("https:") {
+            assert_eq!(&spec.argv[..4], ["gh", "pr", "view", program]);
+        } else {
+            assert_eq!(spec.argv[0], program);
+        }
         assert_eq!(spec.cwd.as_deref(), Some(Path::new("/work/project-1")));
         if program == "gh" {
             assert_eq!(
@@ -1024,8 +1041,8 @@ fn finish_lookup(runtime: &mut Runtime, app: &mut App, output: &str, branch: &st
             );
         }
         let exit = ProcessEvent::Exited(ProcessResult {
-            code: Some(0),
-            stdout: text.into(),
+            code: Some(i32::from(text.is_none())),
+            stdout: text.unwrap_or_default().into(),
             ..Default::default()
         });
         persisted |= runtime.update(app, Msg::Process(*id, exit)).persist;
@@ -1097,7 +1114,15 @@ fn worktree_checks_ignore_unrelated_stale_and_incomplete_results() {
     assert!(!lookup(&mut runtime, &mut app, &unrelated, "feature"));
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!lookup(&mut runtime, &mut app, &merged, "different"));
-    assert!(!lookup(&mut runtime, &mut app, "", "feature"));
+    tick(&mut runtime, &mut app);
+    let unchanged = [(PR, Some("OPEN\n"))];
+    assert!(!finish_lookup_with(
+        &mut runtime,
+        &mut app,
+        "",
+        &unchanged,
+        "feature"
+    ));
     assert!(lookup(
         &mut runtime,
         &mut app,
@@ -1190,7 +1215,15 @@ fn shared_checkout_requires_an_explicit_pr_command() {
     assert_eq!(notification(&runtime).as_deref(), Some("#42 open"));
     assert!(runtime.keep_alive());
     let other = open.replace("/42", "/43");
-    assert!(!lookup(&mut runtime, &mut app, &other, "feature"));
+    tick(&mut runtime, &mut app);
+    let unchanged = [(PR, Some("OPEN\n"))];
+    assert!(!finish_lookup_with(
+        &mut runtime,
+        &mut app,
+        &other,
+        &unchanged,
+        "feature"
+    ));
     assert_eq!(app.sessions()[0].links.len(), 1);
     assert!(lookup(
         &mut runtime,
@@ -1199,6 +1232,34 @@ fn shared_checkout_requires_an_explicit_pr_command() {
         "feature"
     ));
     assert_eq!(app.sessions()[0].stage.as_deref(), Some("settled"));
+}
+
+#[test]
+fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
+    const FIX: &str = "https://github.com/owner/project/pull/43";
+    const OTHER: &str = "https://github.com/team/library/pull/7";
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    for url in [PR, FIX, OTHER] {
+        app.set_link(session, url.into(), Some("linked".into()));
+    }
+    let open = format!("feature\t{PR}\tOPEN\n");
+    let merged = open.replace("OPEN", "MERGED");
+    let mut check = |output: &str, others: &[(&str, Option<&str>)]| {
+        tick(&mut runtime, &mut app);
+        finish_lookup_with(&mut runtime, &mut app, output, others, "feature");
+        let session = &app.sessions()[0];
+        let states = [PR, FIX, OTHER].map(|url| session.links[url].clone());
+        (states.join(" "), session.stage.is_some())
+    };
+    let seen = check(&open, &[(FIX, Some("OPEN\n")), (OTHER, Some("OPEN\n"))]);
+    assert_eq!(seen, ("open open open".into(), false));
+    // One failed lookup neither hides the others nor settles the session.
+    let seen = check(&merged, &[(FIX, Some("MERGED\n")), (OTHER, None)]);
+    assert_eq!(seen, ("merged merged open".into(), false));
+    let seen = check(&merged, &[(OTHER, Some("MERGED\n"))]);
+    assert_eq!(seen, ("merged merged merged".into(), true));
+    assert!(!runtime.keep_alive());
 }
 
 #[test]
