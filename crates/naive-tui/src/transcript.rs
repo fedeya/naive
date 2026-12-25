@@ -4,7 +4,9 @@ mod projection;
 use projection::Projection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use naive_client::{Anchor, App, Binding, Command, Item, ItemStatus, Session, SessionId, WindowId};
+use naive_client::{
+    Anchor, App, Binding, Command, History, Item, ItemStatus, Session, SessionId, WindowId,
+};
 use naive_ui::{MessageStyle, TextFormat, TextRow, ToolBody, ToolMode, Workspace};
 use ratatui::{
     Frame,
@@ -723,6 +725,15 @@ impl Transcripts {
         let top = position.map_or(bottom, |p| {
             rows.position(projection.position(p)).min(bottom)
         });
+        let has_older = session.has_older();
+        // A position waits for the history it refers to. The first load restores
+        // it and an older page arrives above it.
+        if position.is_some()
+            && !session.loading_older
+            && matches!(session.history, History::Ready | History::Failed(_))
+        {
+            hits.settled.push((window, session.id, top >= bottom));
+        }
         let first = rows.get(top).anchor;
         let last = rows
             .get((top + usize::from(area.height)).min(rows.len) - 1)
@@ -737,23 +748,26 @@ impl Transcripts {
                     session: session.id,
                     target,
                     toggle,
-                    top: target,
+                    top: Some(target),
                 };
             }
             let start = rows.position(target);
             let focus = rows.first_content(start);
             // A block can begin on screen while its first text is below it.
-            let top = if start < top || focus >= top + page {
-                rows.get(start.max((focus + 1).saturating_sub(page))).anchor
+            let row = if start < top || focus >= top + page {
+                start.max((focus + 1).saturating_sub(page))
             } else {
-                first
+                top
             };
+            // Moving between blocks at the end keeps following. A toggle holds
+            // its place, since an opened body can push the end out of view.
+            let hold = toggle || row < bottom || (bottom == 0 && has_older);
             Command::Block {
                 window,
                 session: session.id,
                 target: projection.source(target),
                 toggle,
-                top: projection.source(top),
+                top: hold.then(|| projection.source(rows.get(row).anchor)),
             }
         };
         let read = |start: usize| Command::Read {
@@ -763,7 +777,6 @@ impl Transcripts {
         };
         // Even a whole page of short turns can fit on screen. Scrolling up
         // must still anchor the first row so the client requests older turns.
-        let has_older = session.has_older();
         let read_up = |distance| {
             if bottom == 0 && has_older {
                 Command::Read {

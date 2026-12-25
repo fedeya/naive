@@ -1289,7 +1289,8 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     assert_ne!(left, right);
     assert_eq!(lines.join("").matches("body-alpha").count(), 1);
     assert!(screen.app.view_anchor(left, run.session).is_none());
-    assert!(screen.app.view_anchor(right, run.session).is_some());
+    let block = |screen: &Screen, id| screen.app.panels.window(id).unwrap().block;
+    assert!(block(&screen, left).is_none() && block(&screen, right).is_some());
     let (rect, _) = hits
         .targets
         .iter()
@@ -1821,4 +1822,102 @@ async fn passive_views_block_covered_clicks_and_keep_the_keyboard_focus() {
     send(Event::Key(KeyEvent::from(KeyCode::Char('i'))));
     assert_eq!(tui.next_command(&mut app).await, Some(Command::Insert));
     assert_eq!(app.panel(), focus);
+}
+
+fn say(screen: &mut Screen, run: naive_client::RunId, text: String) {
+    let change = Change::Delta {
+        item: "answer".into(),
+        text,
+    };
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn { run, change }),
+    );
+}
+
+#[test]
+fn moving_between_visible_blocks_keeps_following_the_end() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    say(&mut screen, run, "line\n".repeat(40));
+    add_call(&mut screen, run, "alpha");
+    add_call(&mut screen, run, "beta");
+    screen.render(120);
+    let panel = screen.app.panel();
+    for key in ["k", "j", "k"] {
+        screen.keys(key);
+        // Output can arrive before the next frame.
+        assert_eq!(screen.app.view_anchor(panel, run.session), None, "{key}");
+        add_call(&mut screen, run, &format!("later-{key}"));
+    }
+    let selected = screen.app.panels.window(panel).unwrap().block;
+    assert!(selected.is_some());
+    add_call(&mut screen, run, "gamma");
+    let text = screen.render(120).1.join("");
+    assert!(text.contains("Read gamma"), "{text}");
+    assert!(!text.contains("New messages"), "{text}");
+    assert_eq!(screen.app.panels.window(panel).unwrap().block, selected);
+}
+
+#[test]
+fn reaching_the_end_without_scrolling_resumes_following() {
+    let mut screen = Screen::new();
+    let run = screen.start("Inspect");
+    say(&mut screen, run, "Short reply\n".into());
+    add_call(&mut screen, run, "alpha");
+    screen.render(120);
+    let panel = screen.app.panel();
+    let anchor = |screen: &Screen| screen.app.view_anchor(panel, run.session);
+
+    // Everything fits, so there is nothing to miss after opening a body.
+    screen.keys("za");
+    assert!(screen.render(120).1.join("").contains("body-alpha"));
+    assert_eq!(anchor(&screen), None);
+    say(&mut screen, run, "More\n".into());
+    assert!(!screen.render(120).1.join("").contains("New messages"));
+
+    // Text that wraps in a narrow terminal can fit in a wide one.
+    say(&mut screen, run, "word ".repeat(150));
+    screen.render(40);
+    let (hits, _) = screen.render(40);
+    let scroll = &hits.scrolls.iter().find(|(id, _)| *id == panel).unwrap().1;
+    screen
+        .runtime
+        .update(&mut screen.app, Msg::Command(scroll.wheel_up[0].clone()));
+    say(&mut screen, run, "unread ".into());
+    screen.render(40);
+    say(&mut screen, run, "unread ".into());
+    assert!(screen.render(40).1.join("").contains("New messages"));
+    assert!(anchor(&screen).is_some());
+    let (hits, _) = screen.render(160);
+    assert_eq!(anchor(&screen), None);
+    // The footer goes first, so the stale notice needs another frame.
+    assert!(hits.redraw_at.is_some());
+    assert!(!screen.render(160).1.join("").contains("New messages"));
+}
+
+#[test]
+fn a_window_opened_at_the_first_turn_stays_there_until_the_user_moves() {
+    let mut screen = projected_screen(
+        r#"
+        naive.transcript.footer = require("naive.components.activity")
+        naive.ui.root(function(ctx)
+          return naive.ui.windows { key = "plan", resource = ctx.session.conversation, follow = false }
+        end)
+    "#,
+    );
+    let run = screen.start("First prompt");
+    say(&mut screen, run, "Short\n".into());
+    for _ in 0..2 {
+        say(&mut screen, run, "More\n".into());
+        let text = screen.render(120).1.join("");
+        assert!(!text.contains("New messages"), "{text}");
+    }
+    say(&mut screen, run, "line\n".repeat(60));
+    screen.render(120);
+    say(&mut screen, run, "Last line".into());
+    screen.render(120);
+    let text = screen.render(120).1.join("");
+    assert!(text.contains("First prompt"), "{text}");
+    assert!(!text.contains("Last line"), "{text}");
 }

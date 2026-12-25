@@ -49,6 +49,10 @@ pub struct ViewState {
     pub(crate) child: Option<WindowId>,
     pub(crate) collapse_below: u16,
     pub anchor: Option<Anchor>,
+    /// Opened at the first turn. Stay there until the user moves.
+    pub(crate) pinned: bool,
+    /// The last frame showed the newest row.
+    pub(crate) at_end: bool,
     pub cursor: Option<usize>,
     pub selection: Option<usize>,
     pub block: Option<Anchor>,
@@ -63,6 +67,8 @@ impl ViewState {
             child: None,
             collapse_below: 0,
             anchor,
+            pinned: false,
+            at_end: false,
             cursor: None,
             selection: None,
             block: None,
@@ -102,11 +108,18 @@ impl ViewState {
             _ => unreachable!(),
         };
         self.cursor = Some(turn);
-        self.anchor = Some(Anchor {
+        self.move_to(Some(Anchor {
             turn,
             item: 0,
             offset: 0,
-        });
+        }));
+    }
+
+    /// The user chose this position. None follows new output.
+    pub(crate) fn move_to(&mut self, anchor: Option<Anchor>) {
+        self.anchor = anchor;
+        self.pinned = false;
+        self.at_end = false;
     }
 }
 
@@ -553,11 +566,39 @@ impl App {
             && let Some(view) = self.panels.window_mut(window)
             && view.resource == ResourceId::Conversation(session)
         {
-            view.anchor = anchor;
+            view.move_to(anchor);
             view.block = None;
             view.cursor = None;
             view.selection = None;
+            if anchor.is_none() {
+                self.anchors.remove(&session);
+            }
         }
+    }
+
+    /// The renderer reports whether a window with a reading position shows the
+    /// newest row. Only layout knows, since folding, resizing or a shorter
+    /// footer can reach the end without a scroll. Resume following there, but
+    /// keep the selected block. Return whether the frame is now out of date.
+    pub fn settle_window(&mut self, window: WindowId, session: SessionId, at_end: bool) -> bool {
+        let Some(view) = self.panels.window_mut(window) else {
+            return at_end && self.anchors.remove(&session).is_some();
+        };
+        if view.resource != ResourceId::Conversation(session) {
+            return false;
+        }
+        let changed = std::mem::replace(&mut view.at_end, at_end) != at_end;
+        if !at_end || view.pinned {
+            return changed;
+        }
+        self.anchors.remove(&session);
+        view.anchor.take().is_some()
+    }
+
+    /// Whether newer output can be out of sight in this window.
+    pub fn reading(&self, window: WindowId, session: SessionId) -> bool {
+        self.view_anchor(window, session).is_some()
+            && self.panels.window(window).is_none_or(|view| !view.at_end)
     }
 
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {

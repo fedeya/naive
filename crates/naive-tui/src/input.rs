@@ -5,7 +5,7 @@ use ratatui::layout::{Position, Rect};
 
 use naive_client::{
     App, Binding, Command, Direction, InputAction, Mode, PanelId, PendingKeys, ResourceId,
-    TerminalScroll,
+    SessionId, TerminalScroll,
 };
 
 /// The renderer records clickable regions for the frame actually on screen.
@@ -16,6 +16,8 @@ pub struct Hits {
     pub cursor_shape: Option<crossterm::cursor::SetCursorStyle>,
     pub(crate) decorations: Vec<crate::decoration::Decorated>,
     pub fill_history: Option<Command>,
+    /// Windows with a reading position, and whether they show the newest row.
+    pub(crate) settled: Vec<(PanelId, SessionId, bool)>,
     pub redraw_at: Option<tokio::time::Instant>,
     pub prefix_visible: bool,
     pub passive: Vec<Rect>,
