@@ -14,7 +14,7 @@ end
 ---@param keys? string
 ---@param clipped boolean
 local function answers(item, room, keys, clipped)
-  local choices = { ui.span(" ") }
+  local choices = { ui.span("  ") }
   local shortcut = keys and width(keys) + 2 or 0
   local used = 0
   for _, action in ipairs(item.actions) do
@@ -32,7 +32,7 @@ local function answers(item, room, keys, clipped)
   end
   if used == 0 or used + shortcut > room or clipped then
     local open = naive.str.truncate(" View options → ", room)
-    choices = { ui.span(" "), link(open, "question.choice", pickers.requests) }
+    choices = { ui.span("  "), link(open, "question.choice", pickers.requests) }
     used = width(open)
   end
   if keys and used + shortcut <= room then
@@ -51,7 +51,7 @@ local function question(ctx, item, hint)
   local keys = hint and hint:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
   local data = type(item.data) == "table" and item.data or {}
   local progress = data.index and data.total and ("%s/%s"):format(data.index, data.total)
-  -- One cell outside and two inside on either side, including the accent bar.
+  -- One cell outside and two inside on each side.
   local inner = math.max(1, ctx.width - 6)
   local room = math.max(1, inner - (progress and width(progress) + 2 or 0))
   if #ctx.session.requests > 1 then
@@ -76,7 +76,7 @@ local function question(ctx, item, hint)
       line[#line + 1] = ui.span(string.rep(" ", gap))
       line[#line + 1] = ui.span(progress, "question.progress")
     end
-    table.insert(line, 1, ui.span(" "))
+    table.insert(line, 1, ui.span("  "))
     for _, span in ipairs(line) do span.on_click = pickers.requests end
     rows[i] = line
   end
@@ -90,7 +90,6 @@ local function question(ctx, item, hint)
   end
   for _, row in ipairs(rows) do
     row.background = "question"
-    table.insert(row, 1, ui.span("▎", "question.border"))
   end
   return ui.row {
     ui.text({}, { width = 1 }), ui.text(rows), ui.text({}, { width = 1 }),

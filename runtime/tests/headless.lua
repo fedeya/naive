@@ -431,10 +431,13 @@ end
 -- Repaint a pending batch in place, including the clickable space around a choice.
 local function question_colors()
   local cells = {}
-  for x, y, _, fg, bg in questions:cells() do
-    if y == 9 then cells[x] = bg end
+  for x, y, symbol, _, bg in questions:cells() do
+    if y == 9 then
+      if x == 1 then assert(symbol == " ", "Unexpected left border") end
+      cells[x] = bg
+    end
   end
-  assert(cells[0] ~= cells[2] and cells[2] ~= cells[3])
+  assert(cells[0] ~= cells[1] and cells[1] == cells[2] and cells[2] ~= cells[3])
   assert(cells[3] == cells[4] and cells[3] == cells[31])
   return cells[2], cells[3]
 end
