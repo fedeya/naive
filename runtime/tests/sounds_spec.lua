@@ -29,7 +29,7 @@ t.describe("Agent sounds", function()
       assert(length / 2 / rate < 2.5, name)
       local peak = 0
       for at = 45, #wav, 2 do peak = math.max(peak, math.abs((string.unpack("<i2", wav, at)))) end
-      assert(math.abs(peak - 0.25 * 32767) <= 1, name .. " peak " .. peak)
+      assert(math.abs(peak - (tone.level or 0.25) * 32767) <= 1, name .. " peak " .. peak)
       assert(math.abs((string.unpack("<i2", wav, 45))) < 100, name .. " clicks at the start")
       assert(math.abs((string.unpack("<i2", wav, #wav - 1))) < 100, name .. " clicks at the end")
     end
@@ -84,6 +84,6 @@ t.describe("Agent sounds", function()
     app:filter("sounds nope")
     app:feed("<CR>")
     t.eq("marimba", sounds.completed)
-    t.eq({ "Completion sound: marimba", "Choose a sound: bowl, chime, marimba, rise" }, notices)
+    t.eq({ "Completion sound: marimba", "Choose a sound: ask, bowl, chime, marimba, rise, tap" }, notices)
   end)
 end)

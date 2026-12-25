@@ -6,13 +6,14 @@ local rate = 44100
 ---@class Naive.Tone
 ---@field partials number[][] Frequency ratio, gain and seconds to fade by 60 dB.
 ---@field notes number[][] Frequency in Hz, start in seconds and gain.
+---@field attack? number Fade-in in seconds. Defaults to 0.004.
 ---@field level? number Peak amplitude from 0 to 1. Defaults to 0.25.
 
 ---@param tone Naive.Tone
 ---@return string
 function M.wav(tone)
   local samples, length, peak = {}, 0, 0
-  local attack = rate * 4 // 1000
+  local attack = (tone.attack or 0.004) * rate
   for _, note in ipairs(tone.notes) do
     local hz, start, gain = note[1], math.floor(note[2] * rate), note[3]
     for _, partial in ipairs(tone.partials) do

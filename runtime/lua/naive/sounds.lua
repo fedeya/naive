@@ -10,8 +10,11 @@ local bell = { { 1, 1, 1.1 }, { 2, 0.3, 0.7 }, { 3, 0.1, 0.35 }, { 5.4, 0.04, 0.
 local wood = { { 1, 1, 0.45 }, { 3.9, 0.25, 0.12 }, { 9.2, 0.06, 0.04 } }
 
 M.tones = {
-  -- G5 to C6. A rising fourth sounds resolved.
-  chime = { partials = bell, notes = { { 783.99, 0, 0.8 }, { 1046.5, 0.13, 1 } } },
+  -- D5 up to G5 sounds resolved. D5 down to G4 sounds like a question.
+  chime = { partials = { { 1, 1, 0.55 }, { 2, 0.05, 0.3 } }, attack = 0.015, level = 0.35, notes = { { 587.33, 0, 1 }, { 783.99, 0.09, 0.8 } } },
+  ask = { partials = { { 1, 1, 1.05 }, { 2, 0.09, 0.8 } }, attack = 0.012, level = 0.35, notes = { { 587.33, 0, 1 }, { 392, 0.1, 1 } } },
+  -- Two dry knocks.
+  tap = { partials = { { 1, 1, 0.09 }, { 1.42, 0.35, 0.05 }, { 3.9, 0.15, 0.025 } }, attack = 0.001, notes = { { 830.61, 0, 0.7 }, { 1174.66, 0.08, 1 } } },
   -- C5, E5, G5 and C6.
   rise = { partials = bell, notes = { { 523.25, 0, 0.7 }, { 659.26, 0.08, 0.75 }, { 783.99, 0.16, 0.85 }, { 1046.5, 0.24, 1 } } },
   -- G4, D5 and G5.
@@ -35,9 +38,13 @@ local function system_sound(name, theme)
   return { "canberra-gtk-play", "-i", theme }
 end
 
-M.request = system_sound("Glass", "dialog-question")
+M.request = "ask"
 M.completed = "chime"
 
+local fallbacks = {
+  request = system_sound("Glass", "dialog-question"),
+  completed = system_sound("Tink", "complete"),
+}
 local files = {}
 
 -- Write each tone on first use. Renaming keeps another workspace from playing
@@ -60,12 +67,12 @@ local function render(name)
   return path
 end
 
-local function play(sound)
+local function play(sound, fallback)
   if naive.g.sounds == false or not sound then return end
   if type(sound) == "string" then
     local path = render(sound)
     if not path then
-      sound = system_sound("Tink", "complete")
+      sound = fallback
     elseif mac then
       sound = { "/usr/bin/afplay", path }
     else
@@ -77,11 +84,11 @@ end
 
 local group = naive.group("sounds", { clear = true })
 group:on("session.request", function()
-  play(M.request)
+  play(M.request, fallbacks.request)
 end, { desc = "Play input alert" })
 
 group:on("session.finish", function(event)
-  if event.outcome == "completed" then play(M.completed) end
+  if event.outcome == "completed" then play(M.completed, fallbacks.completed) end
 end, { desc = "Play completion alert" })
 
 function M.toggle()
@@ -101,7 +108,7 @@ function M.command(name)
   end
   M.completed = name
   naive.g.sounds = true
-  play(name)
+  play(name, fallbacks.completed)
   naive.notify("Completion sound: " .. name)
 end
 
