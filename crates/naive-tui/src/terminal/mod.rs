@@ -124,8 +124,9 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         ..Default::default()
     })?;
     term.set_scrollback_max_lines(Some(2000))?;
-    // Never let the embedded program access files or the host clipboard via
-    // VT. It can draw images once an outer terminal that shows them is known.
+    // Never let the embedded program access the host clipboard via VT, or
+    // files other than the images it hands over in a temporary one. It can
+    // draw images once an outer terminal that shows them is known.
     term.set_kitty_image_storage_limit(0)?
         .set_kitty_image_from_file_allowed(false)?
         .set_kitty_image_temp_file_dir(None)?
@@ -268,9 +269,11 @@ impl Terminal {
     }
 
     /// Follow the cells of the outer terminal that sets the layout. One that
-    /// draws no images leaves the pixels as they were.
-    pub fn set_cell(&mut self, cell: Option<(u16, u16)>) {
+    /// draws no images leaves the pixels as they were. Outer terminals that
+    /// share those cells can receive only the part of an image that changed.
+    pub fn set_cell(&mut self, cell: Option<(u16, u16)>, shared: bool) {
         self.cell = cell.or(self.cell);
+        self.hold.borrow_mut().renderer.set_image_parts(shared);
     }
 
     /// Bells and notifications since the last call.
@@ -700,7 +703,8 @@ mod tests {
             term.vt_write(b"\x1b[14t\x1b[16t");
             assert_eq!(replies(&mut term), b"\x1b[4;400;640t\x1b[6;16;8t");
         }
-        // Files and shared memory stay out of reach.
+        // Neither a regular file nor a path outside the temporary directory
+        // nor a missing shared memory object becomes an image.
         for medium in ["f", "t", "s"] {
             term.vt_write(
                 format!("\x1b_Gi=5,s=1,v=1,a=q,t={medium},f=24;L2V0Yy9ob3N0cw==\x1b\\").as_bytes(),
@@ -719,7 +723,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(8);
         let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None, None).unwrap();
         let mut limit = |cell, columns| {
-            term.set_cell(cell);
+            term.set_cell(cell, true);
             let size = content_size(Size::new(columns, 2), false, term.cell);
             term.resize(size).unwrap();
             let pixels = (term.emulator.width_px().unwrap(), term.size.pixel_width);

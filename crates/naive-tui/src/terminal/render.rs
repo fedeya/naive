@@ -168,6 +168,11 @@ impl Renderer {
         })
     }
 
+    /// Let a change to an image travel as a part drawn over it.
+    pub fn set_image_parts(&mut self, allowed: bool) {
+        self.images.parts = allowed;
+    }
+
     pub fn capture(&mut self, term: &Terminal) -> Result<Shot> {
         let area = Rect::new(0, 0, term.cols()?, term.rows()?);
         let colors = Colors::new(term)?;

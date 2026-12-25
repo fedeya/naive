@@ -332,8 +332,9 @@ impl Tui {
         }
         let cell = self.screen.cell();
         workspace.set_cell(cell);
+        let shared = self.screen.shares_cells();
         for child in self.children.values_mut() {
-            child.set_cell(cell);
+            child.set_cell(cell, shared);
         }
         self.screen.draw(|frame| {
             self.hits = view::render(

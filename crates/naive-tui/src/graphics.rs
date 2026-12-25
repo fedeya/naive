@@ -127,7 +127,7 @@ impl Strip {
         }
         let cells = |at: i32, offset: u32, size: u32, cell: i64, limit: u16| {
             let end = i64::from(at) + ceil(i64::from(offset) + i64::from(size), cell);
-            let start = i64::from(at).clamp(0, i64::from(limit));
+            let start = (i64::from(at) + i64::from(offset) / cell).clamp(0, i64::from(limit));
             (
                 start as u16,
                 (end.clamp(start, i64::from(limit)) - start) as u16,

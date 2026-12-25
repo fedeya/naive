@@ -15,7 +15,7 @@ pub enum Pixels {
     Rgba,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Graphic {
     pub key: String,
     pub width: u32,

@@ -36,22 +36,192 @@ impl DecodePng for Decoder {
     }
 }
 
-/// Let programs send images, with the pixels inline. Reading files or shared
-/// memory on their behalf stays off.
+/// Let programs send images inline, in temporary files or in shared memory.
+/// Reading any other file on their behalf stays off.
 pub(super) fn enable(term: &mut Terminal) -> Result<()> {
     if term.kitty_image_storage_limit()? != STORAGE {
         // The decoder belongs to the thread that feeds the emulator.
         set_png_decoder(Some(Box::new(Decoder(RustPngDecoder::new()))))?;
-        term.set_kitty_image_storage_limit(STORAGE)?;
+        term.set_kitty_image_storage_limit(STORAGE)?
+            .set_kitty_image_temp_file_dir(std::env::temp_dir().to_str())?
+            .set_kitty_image_from_shared_mem_allowed(true)?;
         term.set_size_reports(true);
     }
     Ok(())
 }
 
+/// More parts than this over one image and a fresh copy replaces them all.
+const PARTS: usize = 8;
+
+/// A rectangle of an image, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Region {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl Region {
+    fn contains(&self, other: &Region) -> bool {
+        self.intersection(other) == Some(*other)
+    }
+
+    fn intersection(&self, other: &Region) -> Option<Region> {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        (x < right && y < bottom).then(|| Region {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        })
+    }
+}
+
+/// What the outer terminals hold of one image of a program.
+struct Mirror {
+    stamp: u64,
+    format: Pixels,
+    size: (u32, u32),
+    /// The pixels on screen, to find what the next change touches.
+    pixels: Vec<u8>,
+    base: Arc<Graphic>,
+    /// What changed after the base, drawn over it from the oldest.
+    parts: Vec<(Region, Arc<Graphic>)>,
+}
+
+impl Mirror {
+    fn new(stamp: u64, size: (u32, u32), format: Pixels, pixels: Vec<u8>) -> Self {
+        let mut copy = Self {
+            stamp,
+            format,
+            size,
+            pixels,
+            base: Arc::default(),
+            parts: Vec::new(),
+        };
+        copy.renew();
+        copy
+    }
+
+    fn whole(&self) -> Region {
+        Region {
+            x: 0,
+            y: 0,
+            width: self.size.0,
+            height: self.size.1,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self.format {
+            Pixels::Rgba => 4,
+            _ => 3,
+        }
+    }
+
+    /// Send everything again as one image.
+    fn renew(&mut self) {
+        self.base = self.graphic(self.whole());
+        self.parts.clear();
+    }
+
+    /// Follow the pixels of the program. A small opaque change travels alone
+    /// when `part` allows it, and anything else replaces the whole image.
+    fn update(&mut self, stamp: u64, pixels: &[u8], part: bool) {
+        self.stamp = stamp;
+        let Some(changed) = self.changed(pixels) else {
+            return;
+        };
+        self.pixels.copy_from_slice(pixels);
+        let small = u64::from(changed.width) * u64::from(changed.height) * 2
+            <= u64::from(self.size.0) * u64::from(self.size.1);
+        if part && small && self.opaque(changed) {
+            // A part under the new one no longer shows.
+            self.parts.retain(|(old, _)| !changed.contains(old));
+            if self.parts.len() < PARTS {
+                let graphic = self.graphic(changed);
+                return self.parts.push((changed, graphic));
+            }
+        }
+        self.renew();
+    }
+
+    /// The smallest rectangle that holds every pixel that differs.
+    fn changed(&self, pixels: &[u8]) -> Option<Region> {
+        let bytes = self.bytes();
+        let row = self.size.0 as usize * bytes;
+        let rows = || self.pixels.chunks_exact(row).zip(pixels.chunks_exact(row));
+        let top = rows().position(|(old, new)| old != new)?;
+        let bottom = rows().rposition(|(old, new)| old != new)?;
+        let (mut left, mut right) = (row, 0);
+        for (old, new) in rows().skip(top).take(bottom - top + 1) {
+            let differ = || old.iter().zip(new).map(|(old, new)| old != new);
+            if let Some(first) = differ().position(|differs| differs) {
+                left = left.min(first);
+                right = right.max(differ().rposition(|differs| differs).unwrap_or(first));
+            }
+        }
+        let (left, right) = (left / bytes, right / bytes);
+        Some(Region {
+            x: left as u32,
+            y: top as u32,
+            width: (right - left + 1) as u32,
+            height: (bottom - top + 1) as u32,
+        })
+    }
+
+    fn rows(&self, region: Region) -> impl Iterator<Item = &[u8]> {
+        let bytes = self.bytes();
+        let row = self.size.0 as usize * bytes;
+        let rows = self.pixels.chunks_exact(row);
+        let (from, to) = (
+            region.x as usize * bytes,
+            (region.x + region.width) as usize * bytes,
+        );
+        rows.skip(region.y as usize)
+            .take(region.height as usize)
+            .map(move |row| &row[from..to])
+    }
+
+    /// A part drawn over the base must hide what is under it.
+    fn opaque(&self, region: Region) -> bool {
+        self.format != Pixels::Rgba
+            || self
+                .rows(region)
+                .all(|row| row.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255))
+    }
+
+    fn graphic(&self, region: Region) -> Arc<Graphic> {
+        let data = if region == self.whole() {
+            STANDARD.encode(&self.pixels)
+        } else {
+            STANDARD.encode(self.rows(region).collect::<Vec<_>>().concat())
+        };
+        // Stamps never repeat in this process, also across terminals. Keys sort
+        // by age, and each outer terminal draws the newest image over the rest.
+        let mut key = format!("terminal:{:020}", self.stamp);
+        if region != self.whole() {
+            key.push_str(":part");
+        }
+        Arc::new(Graphic {
+            key,
+            width: region.width,
+            height: region.height,
+            pixels: self.format,
+            data: data.into(),
+        })
+    }
+}
+
 pub(super) struct Images {
     placements: ImageIterator,
-    /// The copy of each visible image, with the stamp of the pixels it holds.
-    copies: HashMap<u32, (u64, Arc<Graphic>)>,
+    /// The copy of each visible image.
+    copies: HashMap<u32, Mirror>,
+    /// Whether a change can travel as a part drawn over the image.
+    pub parts: bool,
 }
 
 impl Images {
@@ -59,6 +229,7 @@ impl Images {
         Ok(Self {
             placements: ImageIterator::new()?,
             copies: HashMap::new(),
+            parts: true,
         })
     }
 
@@ -84,46 +255,93 @@ impl Images {
             placed.push(placement?);
         }
         placed.sort_by_key(|placement| (placement.layer, placement.z));
+        // Parts only line up over an image that is drawn at its own size.
+        let mut scaled = std::collections::HashSet::new();
+        for placement in &placed {
+            let size = (placement.pixel_width, placement.pixel_height);
+            if size != (placement.source_width, placement.source_height) {
+                scaled.insert(placement.image_id);
+            }
+        }
         let mut images = Vec::new();
         for placement in placed {
             let stamp = placement.image_generation;
             let id = placement.image_id;
-            let known = self.copies.get(&id).cloned();
-            let graphic = match known.or_else(|| previous.remove(&id)) {
-                Some((known, graphic)) if known == stamp => graphic,
-                _ => {
-                    let image = term.kitty_graphics()?.image(id);
-                    match image.map(|image| copy(&image, stamp)).transpose()? {
-                        Some(Some(graphic)) => Arc::new(graphic),
-                        _ => continue,
-                    }
+            let parts = self.parts && !scaled.contains(&id);
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.copies.entry(id) {
+                let mut copy = previous.remove(&id);
+                if copy.as_ref().is_none_or(|copy| copy.stamp != stamp) {
+                    let Some(image) = term.kitty_graphics()?.image(id) else {
+                        continue;
+                    };
+                    let Some((size, format, pixels)) = pixels(&image)? else {
+                        continue;
+                    };
+                    copy = Some(match copy {
+                        Some(mut copy) if (copy.size, copy.format) == (size, format) => {
+                            copy.update(stamp, &pixels, parts);
+                            copy
+                        }
+                        _ => Mirror::new(stamp, size, format, pixels.into_owned()),
+                    });
                 }
+                let Some(mut copy) = copy else { continue };
+                if !parts && !copy.parts.is_empty() {
+                    copy.renew();
+                }
+                entry.insert(copy);
+            }
+            let copy = &self.copies[&id];
+            let whole = Embedded {
+                at: (placement.viewport_col, placement.viewport_row),
+                offset: (placement.cell_offset_x, placement.cell_offset_y),
+                size: (placement.pixel_width, placement.pixel_height),
+                source: [
+                    placement.source_x,
+                    placement.source_y,
+                    placement.source_width,
+                    placement.source_height,
+                ],
+                cell: (width, height),
+                z: placement.z,
             };
-            self.copies.insert(id, (stamp, graphic.clone()));
-            images.push((
-                graphic,
-                Embedded {
-                    at: (placement.viewport_col, placement.viewport_row),
-                    offset: (placement.cell_offset_x, placement.cell_offset_y),
-                    size: (placement.pixel_width, placement.pixel_height),
+            images.push((copy.base.clone(), whole));
+            let source = Region {
+                x: placement.source_x,
+                y: placement.source_y,
+                width: placement.source_width,
+                height: placement.source_height,
+            };
+            for (region, part) in &copy.parts {
+                let Some(shown) = source.intersection(region) else {
+                    continue;
+                };
+                let offset = (
+                    whole.offset.0 + shown.x - source.x,
+                    whole.offset.1 + shown.y - source.y,
+                );
+                let placed = Embedded {
+                    offset,
+                    size: (shown.width, shown.height),
                     source: [
-                        placement.source_x,
-                        placement.source_y,
-                        placement.source_width,
-                        placement.source_height,
+                        shown.x - region.x,
+                        shown.y - region.y,
+                        shown.width,
+                        shown.height,
                     ],
-                    cell: (width, height),
-                    z: placement.z,
-                },
-            ));
+                    ..whole
+                };
+                images.push((part.clone(), placed));
+            }
         }
         Ok(images)
     }
 }
 
-/// Pixels in a form that every outer terminal accepts. None for an image that
-/// is still arriving.
-fn copy(image: &Image, stamp: u64) -> Result<Option<Graphic>> {
+/// Pixels in a form that every outer terminal accepts, with their size. None
+/// for an image that is still arriving.
+#[allow(clippy::type_complexity)]
+fn pixels<'t>(image: &Image<'t>) -> Result<Option<((u32, u32), Pixels, Cow<'t, [u8]>)>> {
     let (width, height) = (image.width()?, image.height()?);
     let data = image.data()?;
     let count = width as usize * height as usize;
@@ -146,14 +364,7 @@ fn copy(image: &Image, stamp: u64) -> Result<Option<Graphic>> {
         }
         _ => return Ok(None),
     };
-    Ok(Some(Graphic {
-        // Stamps never repeat in this process, also across terminals.
-        key: format!("terminal:{stamp}"),
-        width,
-        height,
-        pixels,
-        data: STANDARD.encode(bytes).into(),
-    }))
+    Ok(Some(((width, height), pixels, bytes)))
 }
 
 #[cfg(test)]
@@ -225,6 +436,45 @@ mod tests {
         fn pixels(&self, id: u32) -> Vec<u8> {
             let image = self.term.kitty_graphics().unwrap().image(id).unwrap();
             image.data().unwrap().to_vec()
+        }
+
+        /// The colors of a rectangle of the screen, as the terminal would
+        /// draw its unscaled images over black, newest on top at equal depth.
+        fn colors(&self, shown: &[ImagePlacement], area: Region) -> Vec<u8> {
+            let mut screen = vec![0; (area.width * area.height * 3) as usize];
+            let mut shown = shown.to_vec();
+            shown.sort_by_key(|placement| (placement.z, placement.image_id));
+            for placed in shown {
+                assert_eq!(
+                    (placed.pixel_width, placed.pixel_height),
+                    (placed.source_width, placed.source_height)
+                );
+                let image = self.term.kitty_graphics().unwrap().image(placed.image_id);
+                let image = image.unwrap();
+                let bytes = if image.format().unwrap() == ImageFormat::Rgba {
+                    4
+                } else {
+                    3
+                };
+                let (data, width) = (image.data().unwrap(), image.width().unwrap());
+                let left = placed.viewport_col as u32 * 8 + placed.cell_offset_x;
+                let top = placed.viewport_row as u32 * 16 + placed.cell_offset_y;
+                for (y, x) in (0..placed.source_height)
+                    .flat_map(|y| (0..placed.source_width).map(move |x| (y, x)))
+                {
+                    let (to_x, to_y) = (left + x, top + y);
+                    if to_x < area.x || to_y < area.y {
+                        continue;
+                    }
+                    let (to_x, to_y) = (to_x - area.x, to_y - area.y);
+                    if to_x < area.width && to_y < area.height {
+                        let from = ((placed.source_y + y) * width + placed.source_x + x) as usize;
+                        let to = ((to_y * area.width + to_x) * 3) as usize;
+                        screen[to..to + 3].copy_from_slice(&data[from * bytes..][..3]);
+                    }
+                }
+            }
+            screen
         }
     }
 
@@ -320,6 +570,206 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].viewport_col, 0);
         assert_eq!(outer.pixels(shown[0].image_id).len(), 8);
+    }
+
+    /// The same pixels with an opaque alpha channel, as browsers send them.
+    fn rgba(width: u32, height: u32) -> Vec<u8> {
+        let pixels = rgb(width, height);
+        let pixels = pixels.as_chunks::<3>().0.iter();
+        pixels.flat_map(|&[r, g, b]| [r, g, b, 255]).collect()
+    }
+
+    /// Change a rectangle of image 7 the way a browser repaints a region.
+    fn repaint(term: &mut Terminal, at: (u32, u32), size: (u32, u32), shade: u8) {
+        let keys = format!(
+            "a=f,f=32,i=7,r=1,X=1,x={},y={},s={},v={}",
+            at.0, at.1, size.0, size.1
+        );
+        let pixel = [shade, shade, shade, 255];
+        send(term, &keys, &pixel.repeat((size.0 * size.1) as usize));
+    }
+
+    #[test]
+    fn a_small_change_travels_alone_and_lands_on_the_same_pixels() {
+        let mut program = emulator(20, 6, (8, 16));
+        let mut outer = Outer::new((8, 16));
+        // The pane cuts the image on the right and at the bottom.
+        let pane = Rect::new(3, 1, 9, 3);
+        let seen = Region {
+            x: 24,
+            y: 16,
+            width: 72,
+            height: 48,
+        };
+        program.vt_write(b"\x1b[1;2H");
+        send(
+            &mut program,
+            "a=T,f=32,s=80,v=64,i=7,X=3,Y=5",
+            &rgba(80, 64),
+        );
+        let mut model = rgb(80, 64);
+        let expected = |model: &[u8]| {
+            // The image starts 8 + 3 pixels right and 5 down from the pane.
+            let mut screen = vec![0; (seen.width * seen.height * 3) as usize];
+            for (y, x) in (0..43u32).flat_map(|y| (0..61u32).map(move |x| (y, x))) {
+                let to = (((y + 5) * seen.width + x + 11) * 3) as usize;
+                let from = ((y * 80 + x) * 3) as usize;
+                screen[to..to + 3].copy_from_slice(&model[from..from + 3]);
+            }
+            screen
+        };
+        let shown = outer.show(&program, pane);
+        assert_eq!(outer.colors(&shown, seen), expected(&model));
+        let whole = shown[0].image_id;
+
+        // A change inside the pane, one cut by its edge and one outside of it.
+        for (at, size, shade) in [
+            ((10, 6), (12, 9), 200),
+            ((55, 30), (20, 20), 90),
+            ((70, 50), (5, 5), 30),
+        ] {
+            repaint(&mut program, at, size, shade);
+            for (y, x) in (0..size.1).flat_map(|y| (0..size.0).map(move |x| (y, x))) {
+                let to = (((at.1 + y) * 80 + at.0 + x) * 3) as usize;
+                model[to..to + 3].fill(shade);
+            }
+            let shown = outer.show(&program, pane);
+            assert_eq!(outer.colors(&shown, seen), expected(&model));
+            // The first image stays and only the changes are added.
+            assert!(shown.iter().any(|placement| placement.image_id == whole));
+            let other = shown.iter().filter(|placement| placement.image_id != whole);
+            assert!(other.clone().all(|placement| placement.image_id > whole));
+            for part in other {
+                assert!(outer.pixels(part.image_id).len() <= 20 * 20 * 4);
+            }
+        }
+        // A change over an earlier one takes its place.
+        let before = outer.show(&program, pane).len();
+        repaint(&mut program, (8, 4), (16, 13), 250);
+        for (y, x) in (4..17u32).flat_map(|y| (8..24u32).map(move |x| (y, x))) {
+            model[((y * 80 + x) * 3) as usize..][..3].fill(250);
+        }
+        let shown = outer.show(&program, pane);
+        assert_eq!(shown.len(), before);
+        assert_eq!(outer.colors(&shown, seen), expected(&model));
+
+        // Most of the image changes, so it is sent whole and the parts go.
+        repaint(&mut program, (0, 0), (80, 40), 7);
+        for pixel in model[..80 * 40 * 3].iter_mut() {
+            *pixel = 7;
+        }
+        let shown = outer.show(&program, pane);
+        assert_eq!(shown.len(), 1);
+        assert_ne!(shown[0].image_id, whole);
+        assert_eq!(outer.colors(&shown, seen), expected(&model));
+    }
+
+    #[test]
+    fn parts_give_way_when_they_could_not_line_up_or_cover() {
+        let pane = Rect::new(0, 0, 20, 6);
+        let whole_again = |setup: &dyn Fn(&mut Terminal, &mut Outer)| {
+            let mut program = emulator(20, 6, (8, 16));
+            let mut outer = Outer::new((8, 16));
+            setup(&mut program, &mut outer);
+            let first = outer.show(&program, pane)[0].image_id;
+            repaint(&mut program, (2, 2), (3, 3), 99);
+            let shown = outer.show(&program, pane);
+            assert_eq!(shown.len(), 1);
+            shown[0].image_id != first
+        };
+        // Outer terminals with other cells would scale each part by itself.
+        assert!(whole_again(&|term, outer| {
+            send(term, "a=T,f=32,s=40,v=32,i=7", &rgba(40, 32));
+            outer.renderer.set_image_parts(false);
+        }));
+        // So would an image that the program stretches.
+        assert!(whole_again(&|term, _| {
+            send(term, "a=T,f=32,s=40,v=32,i=7,c=10,r=4", &rgba(40, 32));
+        }));
+
+        // A change that lets the image show through cannot be drawn over it.
+        let mut program = emulator(20, 6, (8, 16));
+        let mut outer = Outer::new((8, 16));
+        send(&mut program, "a=T,f=32,s=40,v=32,i=7", &[255; 40 * 32 * 4]);
+        let first = outer.show(&program, pane)[0].image_id;
+        send(
+            &mut program,
+            "a=f,f=32,i=7,r=1,X=1,x=2,y=2,s=1,v=1",
+            &[9, 9, 9, 0],
+        );
+        let shown = outer.show(&program, pane);
+        assert_eq!(shown.len(), 1);
+        assert_ne!(shown[0].image_id, first);
+        // An opaque one can.
+        send(
+            &mut program,
+            "a=f,f=32,i=7,r=1,X=1,x=2,y=2,s=1,v=1",
+            &[9, 9, 9, 255],
+        );
+        assert_eq!(outer.show(&program, pane).len(), 2);
+
+        // Many separate changes end in one fresh image, and start over.
+        let mut counts = Vec::new();
+        for step in 0..PARTS as u32 + 2 {
+            repaint(&mut program, (step * 3, 20), (1, 1), 50);
+            counts.push(outer.show(&program, pane).len());
+        }
+        assert_eq!(counts, [3, 4, 5, 6, 7, 8, 9, 1, 2, 3]);
+    }
+
+    #[test]
+    fn images_arrive_in_temporary_files_and_no_other_file_is_read() {
+        use ratatui::layout::Size;
+        let size = super::super::content_size(Size::new(20, 6), false, Some((8, 16)));
+        let mut program = super::super::emulator(size).unwrap();
+        let mut outer = Outer::new((8, 16));
+        let pane = Rect::new(0, 0, 20, 6);
+        let name = format!("tty-graphics-protocol-naive-{}.rgb", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, rgb(4, 2)).unwrap();
+        let file = path.to_str().unwrap().as_bytes();
+        // A regular file transfer is refused and leaves the file alone.
+        send(&mut program, "a=T,t=f,f=24,s=4,v=2,i=7", file);
+        assert!(outer.show(&program, pane).is_empty());
+        assert!(path.exists());
+        send(&mut program, "a=T,t=t,f=24,s=4,v=2,i=7", file);
+        let shown = outer.show(&program, pane);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(outer.pixels(shown[0].image_id), rgb(4, 2));
+        // The terminal removes a temporary file once it has the pixels.
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn images_arrive_in_shared_memory() {
+        use ratatui::layout::Size;
+        let size = super::super::content_size(Size::new(20, 6), false, Some((8, 16)));
+        let mut program = super::super::emulator(size).unwrap();
+        let mut outer = Outer::new((8, 16));
+        let name = format!("/naive-image-{}", std::process::id());
+        let object = std::ffi::CString::new(name.as_str()).unwrap();
+        let pixels = rgb(4, 2);
+        // SAFETY: the mapping is as long as the object and outlives the copy.
+        unsafe {
+            let flags = libc::O_CREAT | libc::O_EXCL | libc::O_RDWR;
+            let file = libc::shm_open(object.as_ptr(), flags, 0o600 as libc::c_uint);
+            assert!(file >= 0);
+            assert_eq!(libc::ftruncate(file, pixels.len() as libc::off_t), 0);
+            let (access, kind) = (libc::PROT_WRITE, libc::MAP_SHARED);
+            let memory = libc::mmap(std::ptr::null_mut(), pixels.len(), access, kind, file, 0);
+            assert_ne!(memory, libc::MAP_FAILED);
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), memory.cast(), pixels.len());
+            libc::munmap(memory, pixels.len());
+            libc::close(file);
+        }
+        send(&mut program, "a=T,t=s,f=24,s=4,v=2,i=7", name.as_bytes());
+        let shown = outer.show(&program, Rect::new(0, 0, 20, 6));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(outer.pixels(shown[0].image_id), pixels);
+        // The terminal removes the object once it has the pixels.
+        // SAFETY: the name is a valid C string.
+        assert!(unsafe { libc::shm_open(object.as_ptr(), libc::O_RDONLY, 0 as libc::c_uint) } < 0);
     }
 
     #[test]
