@@ -20,7 +20,7 @@ pub use terminals::{
     TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, ViewState, WindowAction, WindowLeaf};
+pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,

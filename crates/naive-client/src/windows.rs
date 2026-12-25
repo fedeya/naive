@@ -30,6 +30,12 @@ pub enum WindowAction {
     },
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WindowLayout {
+    pub windows: Vec<(WindowId, Bounds)>,
+    pub separators: Vec<Bounds>,
+}
+
 pub struct WindowLeaf<'a> {
     pub group: &'a str,
     pub independent: bool,
@@ -181,20 +187,20 @@ impl Tabpage {
         min
     }
 
-    fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> Vec<(WindowId, Bounds)> {
+    fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> WindowLayout {
         self.area = area;
         let (width, height) = self.tree.minimum();
-        let mut out = Vec::new();
+        let mut out = WindowLayout::default();
         if self.zoom
             || area.width < self.collapse_below(panels)
             || area.width < width
             || area.height < height
         {
-            out.push((self.selected, area));
+            out.windows.push((self.selected, area));
         } else {
             self.tree.layout(area, &mut out);
         }
-        for (id, _) in &out {
+        for (id, _) in &out.windows {
             let label = if matches!(self.root, ResourceId::Conversation(_))
                 && matches!(
                     panels.window(*id).unwrap().resource,
@@ -229,9 +235,13 @@ impl Tabpage {
             return Err("Not enough space to split this window");
         }
         self.zoom = false;
-        let mut layout = Vec::new();
+        let mut layout = WindowLayout::default();
         self.tree.layout(self.area, &mut layout);
-        Ok(layout.into_iter().find(|(id, _)| *id == next).unwrap())
+        Ok(layout
+            .windows
+            .into_iter()
+            .find(|(id, _)| *id == next)
+            .unwrap())
     }
 }
 
@@ -323,9 +333,9 @@ impl Tree {
                 let (w, h) = children[0].minimum();
                 let (x, y) = children[1].minimum();
                 if *side_by_side {
-                    (w + x, h.max(y))
+                    (w + 1 + x, h.max(y))
                 } else {
-                    (w.max(x), h + y)
+                    (w.max(x), h + 1 + y)
                 }
             }
         }
@@ -352,6 +362,7 @@ impl Tree {
         if *side_by_side != horizontal {
             return children[side].resize_cells(id, horizontal, length, delta);
         }
+        let length = length - 1;
         let (min, max) = Self::limits(children, horizontal, length);
         let cut = share.of(length).clamp(min, max);
         let child_length = if side == 0 { cut } else { length - cut };
@@ -374,9 +385,9 @@ impl Tree {
         )
     }
 
-    fn layout(&self, area: Bounds, out: &mut Vec<(WindowId, Bounds)>) {
+    fn layout(&self, area: Bounds, out: &mut WindowLayout) {
         match self {
-            Self::Leaf(id) => out.push((*id, area)),
+            Self::Leaf(id) => out.windows.push((*id, area)),
             Self::Split {
                 side_by_side,
                 share,
@@ -386,19 +397,24 @@ impl Tree {
                     area.width
                 } else {
                     area.height
-                };
+                } - 1;
                 let (min, max) = Self::limits(children, *side_by_side, length);
                 let cut = share.of(length).clamp(min, max);
-                let (mut a, mut b) = (area, area);
+                let (mut a, mut divider, mut b) = (area, area, area);
                 if *side_by_side {
                     a.width = cut;
-                    b.x += cut;
-                    b.width -= cut;
+                    divider.x += cut;
+                    divider.width = 1;
+                    b.x = divider.x + 1;
+                    b.width = length - cut;
                 } else {
                     a.height = cut;
-                    b.y += cut;
-                    b.height -= cut;
+                    divider.y += cut;
+                    divider.height = 1;
+                    b.y = divider.y + 1;
+                    b.height = length - cut;
                 }
+                out.separators.push(divider);
                 children[0].layout(a, out);
                 children[1].layout(b, out);
             }

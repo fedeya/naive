@@ -404,7 +404,8 @@ mod tests {
                         height: 24,
                     },
                 )
-                .unwrap()[0]
+                .unwrap()
+                .windows[0]
                 .0;
             assert_eq!(app.view_anchor(window, session), Some(old));
             assert_eq!(

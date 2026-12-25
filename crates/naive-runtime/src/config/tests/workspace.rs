@@ -518,7 +518,7 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     let (right, bounds) = views[1];
     assert_eq!(app.panel(), right);
     assert_eq!(views[0].0, left);
-    assert_eq!(views[0].1.width + bounds.width, full.width);
+    assert_eq!(views[0].1.width + 1 + bounds.width, full.width);
     assert_eq!(app.view_anchor(left, b), Some(anchor));
     assert_eq!(app.view_anchor(right, b), None);
     key(&mut rt, &mut app, ",w+");
@@ -532,7 +532,7 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     assert_eq!(three.len(), 3);
     let bottom = app.panel();
     assert_eq!(three[1].0, bottom);
-    assert_eq!(three[0].1.height + three[1].1.height, full.height);
+    assert_eq!(three[0].1.height + 1 + three[1].1.height, full.height);
     assert_eq!(windows(&mut rt, &mut app, 60, 8).len(), 1);
     assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
     key(&mut rt, &mut app, ",wz");

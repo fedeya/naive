@@ -638,7 +638,7 @@ split:lua('naive.sessions.set_draft(1, "keep this draft")')
 split:feed("<prefix>%")
 local chat = pane(split, "Transcript").bounds
 local shell = pane(split, "Terminal").bounds
-assert(shell[1] == chat[1] + chat[3] and shell[4] == 23)
+assert(shell[1] == chat[1] + chat[3] + 1 and shell[4] == 23)
 local draft = pane(split, "Prompt").bounds
 assert(draft[1] == chat[1] and draft[3] == chat[3])
 local card_text = {}
@@ -704,13 +704,32 @@ local right = pane(views, "Prompt")
 assert(right.bounds[1] == 30 and right.bounds[3] == 30)
 views:feed("<C-h>")
 local left = pane(views, "Prompt")
-assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 30)
+assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
+
+-- The divider is shared by both windows and joins splits on either side.
+views:feed("<leader>ws")
+assert(views:screen():find("─┤"), views:screen())
+views:feed("<C-l><leader>ws")
+assert(views:screen():find("─┼─"), views:screen())
+views:feed("<leader>wz")
+assert(not views:screen():find("┼"), views:screen())
+views:resize(24, 18)
+views:feed("<leader>wz")
+assert(not views:screen():find("│"), views:screen())
+views:resize(25, 18)
+assert(views:screen():find("─┼─"), views:screen())
 
 -- A replacement layout can put controls on terminals and leave chats untouched.
 local custom = naive.headless.new({ width = 60, height = 20 })
 custom:open("/work/tool")
 custom:lua([[
   local ui = naive.ui
+  ui.window_separators = function(rects)
+    assert(#rects == 1 and rects[1].width == 1)
+    local lines = {}
+    for i = 1, rects[1].height do lines[i] = "|" end
+    return { lines }
+  end
   require("naive.defaults").setup {
     transcript = function(ctx)
       return ui.windows {
@@ -726,7 +745,7 @@ custom:lua([[
   }
 ]])
 custom:feed("<prefix>%")
-assert(custom:screen():find("Active 30x19 / 2"), custom:screen())
+assert(custom:screen():find("|Active 30x19 / 2"), custom:screen())
 assert(not pane(custom, "Prompt") and pane(custom, "Terminal").bounds[2] == 1)
 custom:feed("<prefix>wz")
 assert(custom:screen():find("Active 60x19 / 1"), custom:screen())
@@ -1369,6 +1388,16 @@ review:lua([[
 ]])
 review:click(41, 4)
 eventually(review, function() return review:screen():find("Preview changes") end)
+-- One continuous separator covers the header, content and footer.
+do
+  local count = 0
+  for x, _, char in review:cells() do
+    if x == 57 and char == "│" then
+      count = count + 1
+    end
+  end
+  assert(count == 23, review:screen())
+end
 assert(review:screen():find("Comments 1") and review:screen():find("Checks ✓"), review:screen())
 assert(review:screen():find("Preview changes") and review:screen():find("Ready for review"), review:screen())
 assert(review:screen():find("☑ Build") and not review:screen():find("template"), review:screen())
@@ -1446,6 +1475,7 @@ review:lua([[
   end
 ]])
 review:resize(38, 24)
+assert(not review:screen():find("\n│"), review:screen())
 review:feed("gd")
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua", naive.ui.cursor().id)')
 review:feed("gc")

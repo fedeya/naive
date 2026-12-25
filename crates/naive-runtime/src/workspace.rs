@@ -274,9 +274,26 @@ impl Scene {
                     if reveal {
                         app.reveal_resource(&key, root).map_err(Error::runtime)?;
                     }
-                    let windows = app
-                        .mount_group(root, key, title, follow, bounds)
+                    let group = app
+                        .mount_group(root, key.clone(), title, follow, bounds)
                         .map_err(Error::runtime)?;
+                    if !group.separators.is_empty() {
+                        let lines = separator_lines(lua, &ui, &group.separators)?;
+                        for (i, area) in group.separators.into_iter().enumerate() {
+                            let key = format!("@separator:{key}:{i}");
+                            if !seen.insert(key.clone()) {
+                                return Err(Error::runtime("Repeated separator key"));
+                            }
+                            let leaf = Leaf::Text {
+                                key,
+                                title: String::new(),
+                                text: Value::Table(lines.raw_get(i + 1)?),
+                                scroll: false,
+                            };
+                            layout.push((leaf, area, None));
+                        }
+                    }
+                    let windows = group.windows;
                     let visible = lua.create_table()?;
                     for &(id, area) in &windows {
                         let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
@@ -1357,6 +1374,19 @@ enum Leaf {
         scroll: bool,
     },
     Input(Box<InputSpec>),
+}
+
+fn separator_lines(lua: &Lua, ui: &Table, areas: &[Bounds]) -> Result<Table> {
+    let rects = lua.create_table_with_capacity(areas.len(), 0)?;
+    for area in areas {
+        let rect = lua.create_table_with_capacity(0, 4)?;
+        rect.set("x", area.x)?;
+        rect.set("y", area.y)?;
+        rect.set("width", area.width)?;
+        rect.set("height", area.height)?;
+        rects.raw_push(rect)?;
+    }
+    ui.get::<Function>("window_separators")?.call(rects)
 }
 
 // Resolve a Lua layout in split-local coordinates while retaining the original view.

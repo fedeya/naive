@@ -48,6 +48,12 @@
 ---@field width? Naive.Extent
 ---@field height? Naive.Extent
 
+---@class Naive.WindowSeparator
+---@field x integer
+---@field y integer
+---@field width integer
+---@field height integer
+
 ---@class Naive.Rect
 ---@field x? integer Zero-based column. Centered by default.
 ---@field y? integer Zero-based row. Centered by default.
@@ -383,6 +389,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
+---@field window_separators fun(rects: Naive.WindowSeparator[]): Naive.Line[][]
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.

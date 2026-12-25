@@ -151,7 +151,7 @@ impl App {
         title: String,
         follow: Option<bool>,
         area: Bounds,
-    ) -> Result<Vec<(WindowId, Bounds)>, &'static str> {
+    ) -> Result<WindowLayout, &'static str> {
         self.validate_resource(resource)?;
         if !self.windows.tabs.contains_key(&key) {
             self.insert_tab(key.clone(), resource, false, follow);
@@ -517,11 +517,20 @@ mod tests {
             )
             .unwrap()
         };
-        let left = mount(&mut app)[0].0;
+        let left = mount(&mut app).windows[0].0;
         app.reconcile_focus([left].into_iter());
         let right = app.open_window(first, false, true, 0, None).unwrap();
         let layout = mount(&mut app);
-        app.reconcile_focus(layout.iter().map(|&(id, _)| id));
+        assert_eq!(
+            layout.separators,
+            [Bounds {
+                x: 69,
+                y: 0,
+                width: 1,
+                height: 30
+            }]
+        );
+        app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
         let widget = app.panels.register("Old content");
         app.panels.attach(widget, left);
         app.set_window_resource(left.get(), first).unwrap();
@@ -535,6 +544,6 @@ mod tests {
         assert_eq!(app.selected_resources().next().unwrap().1, first);
         app.close_window(right.get()).unwrap();
         assert!(app.set_window_resource(right.get(), first).is_err());
-        assert_eq!(mount(&mut app)[0].0, left);
+        assert_eq!(mount(&mut app).windows[0].0, left);
     }
 }

@@ -142,7 +142,8 @@ impl App {
         if let TerminalPlacement::NewSplit(mut split) = placement {
             let windows = self
                 .mount_group(resource, key, "Terminal".into(), None, area)
-                .unwrap();
+                .unwrap()
+                .windows;
             self.reconcile_focus(windows.into_iter().map(|(id, _)| id));
             split.target = self.panel();
             return TerminalPlacement::NewSplit(split);
