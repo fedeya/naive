@@ -126,10 +126,16 @@ impl Thumbnail {
     /// Samples for the same region that a terminal with graphics shows.
     pub fn view(&self, view: &Viewport, (x, y): (Section, Section)) -> Vec<PixelRow> {
         let (w, h) = self.image.dimensions();
-        let scale = |n: u32, size: u32| f64::from(n) / f64::from(size.max(1));
-        let (sx, sy) = (scale(w, view.size.0), scale(h, view.size.1));
-        let options =
-            ResizeOptions::new().crop(x.start * sx, y.start * sy, x.length * sx, y.length * sy);
+        // Rounding can push a crop just past the edge, which the resizer rejects.
+        let crop = |section: Section, size: u32, samples: u32| {
+            let samples = f64::from(samples);
+            let scale = samples / f64::from(size.max(1));
+            let start = (section.start * scale).min(samples);
+            (start, (section.length * scale).min(samples - start))
+        };
+        let (left, width) = crop(x, view.size.0, w);
+        let (top, height) = crop(y, view.size.1, h);
+        let options = ResizeOptions::new().crop(left, top, width, height);
         self.sample(x.cells.into(), u32::from(y.cells) * 2, options)
     }
 
@@ -224,6 +230,25 @@ mod tests {
         let rows = image.view(&right, sections(right));
         assert_eq!((rows.len(), rows[0].cells.len()), (30, 50));
         assert_eq!(rows[0].cells[49], [[0, 0, 255, 255]; 2]);
+    }
+
+    #[test]
+    fn a_whole_image_never_samples_past_its_thumbnail() {
+        let rgba = STANDARD.encode(vec![255; 128 * 61 * 4]);
+        let image = Thumbnail::new(rgba.as_bytes(), 128, 61, 128, 40).unwrap();
+        // The height of 990x468 scales to slightly more than 61 rows.
+        for size in (129..2000).map(|w| (w, w * 61 / 128)).chain([(990, 468)]) {
+            for (zoom, center) in [(0.1, 0.5), (3.0, 1.0)] {
+                let view = Viewport {
+                    size,
+                    zoom,
+                    center: (center, center),
+                    cell: (10, 20),
+                };
+                let rows = image.view(&view, view.sections((20, 10), view.cell));
+                assert!(!rows.is_empty(), "{size:?}");
+            }
+        }
     }
 
     #[test]
