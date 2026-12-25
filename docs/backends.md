@@ -88,7 +88,7 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 | `initialize(ready)` | Optional handshake. Call `ready()` on success. The host queues actions until then. |
 | `submit(run, text, cwd, native_id, options, integration)` | Required. Start a conversation when the ID is nil. Otherwise verify the ID before sending the prompt. `options` maps each [session option](#session-options) to its value. |
 | `options(publish)` | Optional. Call `publish(specs)` with the [session options](#session-options). Runs once when the connection is ready. |
-| `history(native_id, done, cursor, limit, cwd)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
+| `history(native_id, done, cursor, limit, cwd, follow)` | `cwd` is the session directory, or nil for a non-UTF-8 path. Complete with `done(turns, nil, older_cursor)` or `done(nil, reason)`. A linked session needs a successful history read before the next prompt after restart. |
 | `steer(run, text, done)` | Add input to this running turn. Call `done()` once on acceptance or `done(reason)` on rejection. Naive shows the pending message immediately and updates its status in place. |
 | `interrupt(run)` | Cancel exactly this submission. A request can arrive before the remote turn ID. |
 | `respond(run, request_id, action_id, text)` | Deliver the selected action and optional text to the original request and call `run:resolved(request_id)` when settled. |
@@ -96,6 +96,10 @@ Each provider gets a separate worker thread and Lua state on first use. Sessions
 On Unix the optional sixth argument to `submit` carries the [agent integration](agent-tools.md). When present, `integration.server` gives the MCP command, args and private environment for this session. `integration.instructions` holds additional prompt text. Both fields are optional. Pass them only to the conversation they belong to. Never log or persist the server credential. Existing backends can ignore the extra argument.
 
 The first request has a nil cursor. Return the newest `limit` turns in chronological order, plus an opaque string cursor for the preceding page. Omit the cursor at the beginning of the conversation. A zero limit requests all turns to restore an absolute reading position. Backends that return their entire conversation can ignore the extra arguments and call `done(turns)`.
+
+A plugin can attach a provider thread to a new child or request a fresh snapshot with `naive.sessions.focus(id, { follow = true })`. For a single eligible thread, the host sets `follow` when it holds the write lock. A backend can subscribe and return `done(completed_turns, nil, nil, join, active_prompt)`. The host calls `join(run)` once for the current turn. Publish its snapshots and subsequent events through that run. Do not submit the prompt again. Ordinary history reads and picker prefetches never subscribe. This also lets a plugin reconnect to a task started by an external worker.
+
+The bundled subagent picker reads `data.agent = { provider = "codex", id = thread, title = task, spawn = true }` on transcript items. Use your backend's registered name and a resumable native conversation ID. Omit the ID and provider for a summary. Later status updates can reference the same thread without `spawn`.
 
 History is an ordered list of `{ prompt, items, status, error }` records. Each entry in `items` is a [snapshot](#transcript-items). Message-only backends can still supply `messages` with `{ id, text }` entries in place of `items`. The [Codex reader](../runtime/lua/naive/backends/codex/history.lua) combines pages and treats incomplete historical turns as interrupted.
 

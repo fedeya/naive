@@ -20,6 +20,13 @@ local function tool(state, update)
     if state.turn then table.insert(state.turn.items, item) end
   end
   item.title = str(update.title) or item.title
+  local output = update.rawOutput
+  local metadata = type(output) == "table" and output.metadata
+  local child = type(metadata) == "table" and str(metadata.sessionId)
+  if child and child:match("^ses_[%w_%-]+$") then
+    item.data = item.data or {}
+    item.data.agent = { id = child, title = item.title, provider = "opencode", spawn = true }
+  end
   if update.kind == "execute" then item.kind = "command" end
   if item.kind == "command" then
     item.data = item.data or {}

@@ -1,10 +1,28 @@
 -- Named actions let shortcuts and commands share the same function.
 local M = {}
 
+---@param win? Naive.Window
+---@return string?
+function M.position(win)
+  if not win then return end
+  local cursor, start = win.cursor, win.selection_start
+  local label
+  if cursor and start then
+    label = ("turns %d–%d"):format(math.min(start, cursor), math.max(start, cursor))
+  elseif cursor then
+    label = "turn " .. cursor
+  elseif win.following == false then
+    label = "reading"
+  end
+  if win.zoomed then return label and label .. " · zoom" or "zoom" end
+  return label
+end
+
 ---@param direction Naive.Split
 local function split(direction)
   local win = naive.windows.current()
   if (win and win.resource.kind ~= "terminal") or not naive.tabs.is_terminal() then
+    if win and win.resource.kind == "conversation" and require("naive.subagents").enter(direction) then return end
     return naive.windows.split(direction)
   end
   naive.terminals.open({ split = direction, fresh = true })

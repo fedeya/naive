@@ -329,7 +329,8 @@ fn key_command(
             .enter
             .iter()
             .find(|(panel, _)| *panel == app.panel())
-            .map(|(_, cmd)| cmd.clone()),
+            .map(|(_, cmd)| cmd.clone())
+            .or_else(|| app.keymap.enter().and_then(binding)),
         (Mode::Normal, Up) => Some(hits.scroll(app.panel())?.up.clone()),
         (Mode::Normal, Down) => Some(hits.scroll(app.panel())?.down.clone()),
         (Mode::Normal, End) => binding(Binding::Follow),

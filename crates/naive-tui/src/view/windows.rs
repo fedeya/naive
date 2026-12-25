@@ -1153,7 +1153,6 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     let dialog = hits.dialog.as_ref().unwrap().area;
     assert!(dialog.x > 0 && dialog.y > 0 && dialog.right() < 190 && dialog.bottom() < 18);
     assert!(lines.last().unwrap().contains("/project"));
-    assert_eq!(lines[0].matches("Transcript · live").count(), 2);
     let text = lines.join("\n");
     assert!(text.contains("Visible stream"), "{text}");
     assert_eq!(text.matches("Item").count(), 3);
@@ -1186,8 +1185,9 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     assert!(screen.app.float().is_none());
     assert_eq!(screen.app.panel(), focused);
     assert_eq!(screen.app.saved_state(), saved);
-    let (after, _) = screen.render(190);
+    let (after, lines) = screen.render(190);
     assert_eq!(base.panels, after.panels);
+    assert_eq!(lines.join("\n").matches("Visible stream").count(), 2);
 }
 
 #[test]

@@ -122,7 +122,7 @@ naive window focus up
 ```
 
 - `focus` accepts `left`, `down`, `up` or `right`. It uses the same adjacent panel as keyboard navigation. A missing neighbor returns a nonzero exit code so the calling program can decide what to do.
-- `resize` moves the nearest divider on the requested axis by the given number of cells, defaulting to one. Moving a divider left grows its right side. The minimum width is 12 columns and the minimum height is four rows per leaf. Zoomed or collapsed groups reject resize requests.
+- `resize` moves the nearest divider on the requested axis by the given number of cells, defaulting to one. Moving a divider left grows its right side. Each leaf needs at least 12 columns and four rows, plus one column or row between siblings for the [separator](ui.md#conversation-windows). Zoomed or collapsed groups reject resize requests.
 - `zoom` toggles the current split inside its group. Zoom and resize keep the program in control of the keyboard.
 
 Each workspace creates a private Unix socket and passes `NAIVE_SOCKET`, `NAIVE_TERMINAL_ID` and `NAIVE_BIN` to its embedded programs. The terminal ID follows the process across window changes. The host checks the ID against the visible split receiving input. Hidden terminals, full-screen programs, pickers and terminals in Naive normal mode cannot move focus. The ID routes requests within the same user's workspace. It is not an authentication token. The socket is removed when the workspace shuts down normally.

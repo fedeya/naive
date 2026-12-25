@@ -1,4 +1,4 @@
-//! A Lua window key names a split tree within a session. Each leaf has its own
+//! A Lua window key names a split tree in the client. Each leaf has its own
 //! reading state. Hiding a leaf preserves its identity, closing retires it.
 use std::collections::{BTreeSet, HashMap};
 
@@ -28,6 +28,12 @@ pub enum WindowAction {
         cursor: usize,
         selection: Option<usize>,
     },
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WindowLayout {
+    pub windows: Vec<(WindowId, Bounds)>,
+    pub separators: Vec<Bounds>,
 }
 
 pub struct WindowLeaf<'a> {
@@ -106,17 +112,19 @@ impl ViewState {
 
 #[derive(Default)]
 pub(crate) struct Windows {
-    return_focus: HashMap<Option<SessionId>, (WindowId, Mode)>,
-    groups: HashMap<Option<SessionId>, HashMap<String, Group>>,
-    pub focused: HashMap<SessionId, WindowId>,
+    tabs: HashMap<String, Tabpage>,
+    next_tab: u64,
+    pub pending_prompt: bool,
+    // Persist the reading position of the last view of each conversation.
     pub last: HashMap<SessionId, WindowId>,
     pub visible: Vec<WindowId>,
 }
 
-struct Group {
+struct Tabpage {
     independent: bool,
     root: ResourceId,
-    capture: bool,
+    previous: Option<WindowId>,
+    resume: Option<(WindowId, Mode)>,
     tree: Tree,
     area: Bounds,
     selected: WindowId,
@@ -125,7 +133,33 @@ struct Group {
 
 mod groups;
 
-impl Group {
+impl Tabpage {
+    fn select(&mut self, id: WindowId) {
+        if self.selected != id {
+            self.previous = Some(self.selected);
+            self.selected = id;
+            self.resume = None;
+        }
+    }
+
+    fn removed(&mut self, id: WindowId, fallback: WindowId, panels: &Panels) {
+        if self.selected == id {
+            self.selected = self
+                .previous
+                .filter(|&w| self.tree.contains(w))
+                .unwrap_or(fallback);
+            self.resume = None;
+            self.zoom = false;
+        }
+        if self.previous == Some(id) || self.previous == Some(self.selected) {
+            self.previous = None;
+        }
+        if matches!(self.tree, Tree::Leaf(_)) {
+            self.zoom = false;
+        }
+        self.repair_root(panels);
+    }
+
     fn retire(self, panels: &mut Panels) {
         self.tree.visit(&mut |id| {
             panels.retire(id);
@@ -153,20 +187,20 @@ impl Group {
         min
     }
 
-    fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> Vec<(WindowId, Bounds)> {
+    fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> WindowLayout {
         self.area = area;
         let (width, height) = self.tree.minimum();
-        let mut out = Vec::new();
+        let mut out = WindowLayout::default();
         if self.zoom
             || area.width < self.collapse_below(panels)
             || area.width < width
             || area.height < height
         {
-            out.push((self.selected, area));
+            out.windows.push((self.selected, area));
         } else {
             self.tree.layout(area, &mut out);
         }
-        for (id, _) in &out {
+        for (id, _) in &out.windows {
             let label = if matches!(self.root, ResourceId::Conversation(_))
                 && matches!(
                     panels.window(*id).unwrap().resource,
@@ -201,9 +235,13 @@ impl Group {
             return Err("Not enough space to split this window");
         }
         self.zoom = false;
-        let mut layout = Vec::new();
+        let mut layout = WindowLayout::default();
         self.tree.layout(self.area, &mut layout);
-        Ok(layout.into_iter().find(|(id, _)| *id == next).unwrap())
+        Ok(layout
+            .windows
+            .into_iter()
+            .find(|(id, _)| *id == next)
+            .unwrap())
     }
 }
 
@@ -295,9 +333,9 @@ impl Tree {
                 let (w, h) = children[0].minimum();
                 let (x, y) = children[1].minimum();
                 if *side_by_side {
-                    (w + x, h.max(y))
+                    (w + 1 + x, h.max(y))
                 } else {
-                    (w.max(x), h + y)
+                    (w.max(x), h + 1 + y)
                 }
             }
         }
@@ -324,6 +362,7 @@ impl Tree {
         if *side_by_side != horizontal {
             return children[side].resize_cells(id, horizontal, length, delta);
         }
+        let length = length - 1;
         let (min, max) = Self::limits(children, horizontal, length);
         let cut = share.of(length).clamp(min, max);
         let child_length = if side == 0 { cut } else { length - cut };
@@ -346,9 +385,9 @@ impl Tree {
         )
     }
 
-    fn layout(&self, area: Bounds, out: &mut Vec<(WindowId, Bounds)>) {
+    fn layout(&self, area: Bounds, out: &mut WindowLayout) {
         match self {
-            Self::Leaf(id) => out.push((*id, area)),
+            Self::Leaf(id) => out.windows.push((*id, area)),
             Self::Split {
                 side_by_side,
                 share,
@@ -358,19 +397,24 @@ impl Tree {
                     area.width
                 } else {
                     area.height
-                };
+                } - 1;
                 let (min, max) = Self::limits(children, *side_by_side, length);
                 let cut = share.of(length).clamp(min, max);
-                let (mut a, mut b) = (area, area);
+                let (mut a, mut divider, mut b) = (area, area, area);
                 if *side_by_side {
                     a.width = cut;
-                    b.x += cut;
-                    b.width -= cut;
+                    divider.x += cut;
+                    divider.width = 1;
+                    b.x = divider.x + 1;
+                    b.width = length - cut;
                 } else {
                     a.height = cut;
-                    b.y += cut;
-                    b.height -= cut;
+                    divider.y += cut;
+                    divider.height = 1;
+                    b.y = divider.y + 1;
+                    b.height = length - cut;
                 }
+                out.separators.push(divider);
                 children[0].layout(a, out);
                 children[1].layout(b, out);
             }
@@ -383,8 +427,7 @@ impl App {
     fn terminal_leaf(&self, target: WindowId, resource: ResourceId) -> Option<WindowId> {
         let group = self
             .windows
-            .groups
-            .get(&self.active)?
+            .tabs
             .values()
             .find(|g| g.tree.contains(target))?;
         self.panels.iter().find_map(|(id, panel)| {
@@ -401,7 +444,7 @@ impl App {
     ) -> Result<Option<Bounds>, &'static str> {
         if let Some(id) = self.terminal_leaf(split.target, resource) {
             if !self.windows.visible.contains(&id)
-                && let Some(group) = self.windows.group_mut(self.active, id)
+                && let Some(group) = self.windows.tab_mut(id)
             {
                 group.zoom = false;
             }
@@ -410,7 +453,7 @@ impl App {
         }
         let group = self
             .windows
-            .group_mut(self.active, split.target)
+            .tab_mut(split.target)
             .ok_or("Focus a window first")?;
         let (id, bounds) =
             group.split(&mut self.panels, split.target, resource, split.side_by_side)?;
@@ -421,26 +464,15 @@ impl App {
     /// Programs in these windows keep running without a view.
     pub(crate) fn close_windows(&mut self, session: SessionId) {
         self.lifecycle(crate::Event::SessionClosed(session));
-        self.windows.return_focus.remove(&Some(session));
-        let mut closed = Vec::new();
-        for group in self
-            .windows
-            .groups
-            .remove(&Some(session))
-            .iter()
-            .flat_map(HashMap::values)
-        {
-            group.tree.visit(&mut |id| closed.push(id));
-        }
-        for id in closed {
-            self.windows.visible.retain(|visible| *visible != id);
-            self.panels.retire(id);
-        }
-        self.windows.focused.remove(&session);
         self.windows.last.remove(&session);
+        self.detach_matching(|resource| resource.session() == Some(session));
     }
 
-    pub(crate) fn detach_terminal(&mut self, resource: ResourceId) {
+    pub(crate) fn detach_resource(&mut self, resource: ResourceId) {
+        self.detach_matching(|id| id == resource);
+    }
+
+    fn detach_matching(&mut self, matches: impl Fn(ResourceId) -> bool) {
         let ids: Vec<_> = self
             .panels
             .iter()
@@ -448,39 +480,30 @@ impl App {
                 panel
                     .view
                     .as_ref()
-                    .filter(|view| view.resource == resource)
+                    .filter(|view| matches(view.resource))
                     .map(|_| id)
             })
             .collect();
         for id in ids {
             let mut fallback = None;
             let mut closed = None;
-            for (&session, groups) in &mut self.windows.groups {
-                groups.retain(|key, group| {
-                    if matches!(group.tree, Tree::Leaf(leaf) if leaf == id) {
-                        closed = Some((session, key.clone()));
-                        return false;
-                    }
-                    if let Some(other) = group.tree.remove(id) {
-                        if group.selected == id {
-                            group.selected = other;
-                            group.zoom = false;
-                        }
-                        if matches!(group.tree, Tree::Leaf(_)) {
-                            group.zoom = false;
-                        }
-                        group.repair_root(&self.panels);
-                        fallback = Some(other);
-                    }
-                    true
-                });
-            }
-            if let Some((session, key)) = closed {
-                self.lifecycle(crate::Event::WindowClosed(session, key));
+            self.windows.tabs.retain(|key, tab| {
+                if matches!(tab.tree, Tree::Leaf(leaf) if leaf == id) {
+                    closed = Some(key.clone());
+                    return false;
+                }
+                if let Some(other) = tab.tree.remove(id) {
+                    tab.removed(id, other, &self.panels);
+                    fallback = Some(tab.selected);
+                }
+                true
+            });
+            if let Some(key) = closed {
+                self.lifecycle(crate::Event::WindowClosed(key));
             }
             self.windows.visible.retain(|&visible| visible != id);
-            self.windows.focused.retain(|_, focused| *focused != id);
-            let focused = self.panel() == id;
+            self.windows.last.retain(|_, last| *last != id);
+            let focused = self.panels.owner(self.panel()) == id;
             self.panels.retire(id);
             if focused {
                 let capture = self.mode == Mode::Terminal;
@@ -496,53 +519,6 @@ impl App {
         }
     }
 
-    pub fn mount_conversation(
-        &mut self,
-        session: SessionId,
-        key: String,
-        title: String,
-        follow: Option<bool>,
-        area: Bounds,
-    ) -> Vec<(WindowId, Bounds)> {
-        let groups = self.windows.groups.entry(Some(session)).or_default();
-        let saved = groups
-            .values()
-            .all(|g| g.independent)
-            .then(|| self.anchors.get(&session).copied())
-            .flatten();
-        if groups
-            .get(&key)
-            .is_some_and(|g| g.root != ResourceId::Conversation(session))
-        {
-            groups.remove(&key).unwrap().retire(&mut self.panels);
-        }
-        let group = groups.entry(key).or_insert_with(|| {
-            let anchor = match follow {
-                Some(true) => None,
-                Some(false) => Some(Anchor {
-                    turn: 0,
-                    item: 0,
-                    offset: 0,
-                }),
-                None => saved,
-            };
-            let id = self.panels.add_window(
-                title.clone(),
-                ViewState::new(ResourceId::Conversation(session), anchor),
-            );
-            Group {
-                independent: false,
-                root: ResourceId::Conversation(session),
-                capture: false,
-                tree: Tree::Leaf(id),
-                area,
-                selected: id,
-                zoom: false,
-            }
-        });
-        group.mount(area, &mut self.panels, &title)
-    }
-
     pub fn view_anchor(&self, window: WindowId, session: SessionId) -> Option<Anchor> {
         match self.panels.window(window) {
             Some(view) => view.anchor,
@@ -551,18 +527,13 @@ impl App {
     }
 
     pub(crate) fn remember_window(&mut self, id: WindowId) {
-        let Some(group) = self.windows.group_mut(self.active, id) else {
+        let Some(group) = self.windows.tab_mut(id) else {
             return;
         };
-        group.selected = id;
-        if !group.independent
-            && let ResourceId::Conversation(session) = group.root
-        {
-            self.windows.focused.insert(session, id);
-            if self.panels.window(id).unwrap().resource == ResourceId::Conversation(session) {
-                self.windows.last.insert(session, id);
-                self.panels.set_transcript(Some(id));
-            }
+        group.select(id);
+        if let ResourceId::Conversation(session) = self.panels.window(id).unwrap().resource {
+            self.windows.last.insert(session, id);
+            self.panels.set_transcript(Some(id));
         }
     }
 
@@ -572,10 +543,7 @@ impl App {
         session: SessionId,
         anchor: Option<Anchor>,
     ) {
-        if self.active != Some(session) {
-            return;
-        }
-        if window == self.panels.native_transcript() {
+        if window == self.panels.native_transcript() && self.active == Some(session) {
             if let Some(position) = anchor {
                 self.anchors.insert(session, position);
             } else {
@@ -595,10 +563,7 @@ impl App {
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
         let id = self.panels.owner(self.panel());
-        let group = self
-            .windows
-            .group_mut(self.active, id)
-            .ok_or("Focus a window first")?;
+        let group = self.windows.tab_mut(id).ok_or("Focus a window first")?;
         let terminal = matches!(group.root, ResourceId::Terminal(_));
         let resource = self.panels.window(id).unwrap().resource;
         let mut target = id;
@@ -629,7 +594,7 @@ impl App {
                     .split(
                         &mut self.panels,
                         id,
-                        if matches!(resource, ResourceId::Plugin(_)) {
+                        if matches!(resource, ResourceId::Plugin(..)) {
                             resource
                         } else {
                             ResourceId::Conversation(session)
@@ -637,7 +602,7 @@ impl App {
                         action == SplitRight,
                     )?
                     .0;
-                if matches!(resource, ResourceId::Plugin(_)) {
+                if matches!(resource, ResourceId::Plugin(..)) {
                     let threshold = self.panels.window(id).unwrap().collapse_below;
                     self.panels.window_mut(target).unwrap().collapse_below = threshold;
                 }
@@ -648,6 +613,8 @@ impl App {
                     return Err("Only one window");
                 }
                 group.zoom = !group.zoom;
+                // Layout callbacks read the selected window before the next mount.
+                self.panels.window_mut(id).unwrap().zoomed = group.zoom;
             }
             ResizeCells(direction, cells) => {
                 let (width, height) = group.tree.minimum();
@@ -693,6 +660,7 @@ impl App {
                     _ => unreachable!(),
                 }
                 group.zoom = false;
+                self.panels.window_mut(id).unwrap().zoomed = false;
             }
         }
         self.terminal_fullscreen = false;

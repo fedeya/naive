@@ -391,19 +391,22 @@ mod tests {
             });
             app.dispatch(first);
             let session = app.current().unwrap().id;
-            let window = app.mount_conversation(
-                session,
-                "chat".into(),
-                "Chat".into(),
-                None,
-                Bounds {
-                    x: 0,
-                    y: 0,
-                    width: 80,
-                    height: 24,
-                },
-            )[0]
-            .0;
+            let window = app
+                .mount_group(
+                    crate::ResourceId::Conversation(session),
+                    "chat".into(),
+                    "Chat".into(),
+                    None,
+                    Bounds {
+                        x: 0,
+                        y: 0,
+                        width: 80,
+                        height: 24,
+                    },
+                )
+                .unwrap()
+                .windows[0]
+                .0;
             assert_eq!(app.view_anchor(window, session), Some(old));
             assert_eq!(
                 app.saved_state().sessions[0].anchor_item_id.as_deref(),

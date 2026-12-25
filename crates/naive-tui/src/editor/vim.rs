@@ -976,7 +976,7 @@ mod tests {
             app.open("/work".into());
             let session = app.current().unwrap().id;
             let id = app.panels.draft("test", "Prompt".into(), session);
-            app.panels.retain_views(|_| true);
+            app.panels.retain_views(Some(session), |_| true);
             app.dispatch(Command::EditField(id));
             let mut hits = Hits {
                 vim: Some(id),

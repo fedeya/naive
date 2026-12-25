@@ -42,6 +42,7 @@ local lent = ...
 ---@field connect? string
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
 ---@field focus? integer
+---@field follow? boolean
 ---@field list_cursor? {list: string, id: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
@@ -316,11 +317,15 @@ end
 -- Keep the synchronous layout policy separate from asynchronous observers.
 naive.windows.on_open = hook("open_group")
 naive.windows.on_close = hook("close_group")
+local opened = {}
 function hooks.open(session, key, startup)
+  opened[key] = opened[key] or session
   naive.emit("window.open", { session = session, key = key, startup = startup })
   if hooks.open_group then hooks.open_group(session, key, startup) end
 end
-function hooks.close(session, key)
+function hooks.close(key)
+  local session = opened[key] or 0
+  opened[key] = nil
   naive.emit("window.close", { session = session, key = key })
   if hooks.close_group then hooks.close_group(session, key) end
 end
@@ -476,8 +481,10 @@ function naive.sessions.set_option(id, value)
 end
 
 ---@param id Naive.SessionId
-function naive.sessions.focus(id)
+---@param opts? {follow?: boolean}
+function naive.sessions.focus(id, opts)
   request("focus", session_id(id))
+  if opts and opts.follow then pending.follow = true end
 end
 ---@param id Naive.SessionId
 ---@param name? string
@@ -543,10 +550,11 @@ function naive.sessions.create(opts)
     assert(parent and not (opts.project or opts.prepare), "expected a directory or a parent session")
     return request("open", {
       inherit = parent, backend = opts.backend, prompt = opts.prompt,
+      native_id = opts.native_id, title = opts.title, links = opts.links,
       consume = opts.consume, background = opts.background,
     })
   end
-  assert(not (opts.prompt or opts.consume or opts.background), "prompt, consume and background require an inherited directory")
+  assert(not (opts.prompt or opts.consume or opts.background or opts.native_id or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", {
     path = opts.cwd, create = true, parent = parent, project = opts.project,
     backend = opts.backend, prepare = opts.prepare, options = opts.options or {},

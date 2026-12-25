@@ -48,6 +48,12 @@
 ---@field width? Naive.Extent
 ---@field height? Naive.Extent
 
+---@class Naive.WindowSeparator
+---@field x integer
+---@field y integer
+---@field width integer
+---@field height integer
+
 ---@class Naive.Rect
 ---@field x? integer Zero-based column. Centered by default.
 ---@field y? integer Zero-based row. Centered by default.
@@ -99,6 +105,10 @@
 ---@field text string
 
 ---@class Naive.ResourceView
+---@field zoomed boolean
+---@field cursor? integer
+---@field following? boolean
+---@field selection_start? integer
 ---@field id integer
 ---@field resource Naive.WindowResource
 ---@field focused boolean
@@ -118,6 +128,7 @@
 ---@field title? string
 ---@field resource Naive.WindowResource
 ---@field follow? boolean
+---@field reveal? boolean Select the resource on entry, reusing the selected leaf if needed.
 ---@field render? Naive.WindowRenderer
 ---@field projection? Naive.TranscriptProjection
 
@@ -201,8 +212,12 @@
 ---@field following? boolean
 ---@field panels Naive.Node[]
 ---@field splits table<string, boolean> Keys of groups with splits, including zoomed groups.
+---@field zoomed table<string, Naive.WindowResource> Zoomed resource by group key.
+---@field conversation_window? Naive.Window Last focused conversation window in this session.
 ---@field last_conversation? integer Last focused conversation window in this session.
 ---@field windows table<string, Naive.WindowResource> Tab resources by group key.
+---@field selected table<string, Naive.WindowResource> Selected resource in each tree.
+---@field reveal_conversation? boolean The bundled tab switcher requested the original conversation.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 
@@ -220,10 +235,9 @@
 ---@field sidebar? Naive.Component|false
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field queued? Naive.Component|false
----@field agent_status? Naive.Component|false
 ---@field requests? Naive.Component|false
 ---@field composer? (fun(ctx: Naive.Context, status?: Naive.Node): Naive.Node?)|false
----@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"|"agent"): Naive.Node?)|false
+---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
 ---@field which_key? Naive.KeyPreview|false
 
@@ -264,14 +278,22 @@
 ---@field width integer
 ---@field height integer
 
+---@class Naive.SelectAction<T>
+---@field key string Binding in both picker modes.
+---@field desc string Short label shown in the footer.
+---@field run fun(item: T) Handles the selection instead of the default callback.
+
 ---@class Naive.SelectOptions<T>
 ---@field header? string
 ---@field prompt? string
 ---@field placeholder? string
 ---@field action? string What Enter does.
+---@field actions? Naive.SelectAction<T>[] Additional choices in footer order.
 ---@field empty? string
 ---@field format_item? fun(item: T): string, string?, (boolean|Naive.Span)? Label, detail and marker. A span replaces the bundled dot.
 ---@field search_detail? boolean Match the detail as well as the label.
+---@field max_width? integer Column limit for the standard layout, including borders.
+---@field max_height? integer Row limit for the standard layout, including borders.
 ---@field expanded? boolean Reserve preview space and put details below labels.
 ---@field on_move? fun(item: T) The cursor reached another item.
 ---@field on_empty? fun() Filtering removed the last match.
@@ -293,6 +315,8 @@
 ---@field total integer Rows before filtering.
 ---@field loading boolean
 ---@field preview boolean The picker can show a preview.
+---@field max_width? integer Column limit for the standard layout, including borders.
+---@field max_height? integer Row limit for the standard layout, including borders.
 ---@field expanded boolean The picker requests a larger layout with two lines per item.
 
 ---@class Naive.PickerLayout: Naive.Rect
@@ -365,6 +389,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
+---@field window_separators fun(rects: Naive.WindowSeparator[]): Naive.Line[][]
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.

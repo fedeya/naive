@@ -1370,3 +1370,120 @@ fn worker_stat_reports_file_and_directory_metadata() {
     .exec()
     .unwrap();
 }
+
+#[test]
+fn follow_an_existing_agent_without_sending_or_overwriting_a_draft() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let parent = ws.open("/work".into());
+    let (_, start) = submit(&mut ws, parent, &mut p);
+    let out = p.receive(json!({"id": start["id"], "result":{"thread":{"id":"root"}}}));
+    let [Output::Send(request)] = &out[..] else {
+        panic!()
+    };
+    apply(
+        &mut ws,
+        p.receive(json!({"id":request["id"],"result":{"turn":{"id":"p1"}}})),
+    );
+    apply(&mut ws, p.receive(json!({"method":"item/completed","params":{
+        "threadId":"root","turnId":"p1","item":{"id":"s","type":"collabAgentToolCall",
+        "tool":"spawnAgent","receiverThreadIds":["child"],"prompt":"Check tests","agentsStates":{}}
+    }})));
+    let agent = &ws.get(parent).unwrap().latest().unwrap().items[0];
+    assert_eq!(agent.info.data["agent"]["id"], "child");
+    let child = ws.restore(
+        "/work".into(),
+        Record {
+            parent: Some(parent),
+            conversation: Some(ConversationRef {
+                provider: "codex".into(),
+                native_id: "child".into(),
+            }),
+            draft: "Unsent".into(),
+            ..Default::default()
+        },
+    );
+    let mut action = ws.load_history(child).unwrap();
+    let Action::LoadHistory { follow, .. } = &mut action else {
+        panic!()
+    };
+    *follow = true;
+    let out = p.command(action);
+    let [Output::Send(request)] = &out[..] else {
+        panic!()
+    };
+    assert_eq!(request["method"], "thread/resume");
+    assert_eq!(request["params"]["threadId"], "child");
+    apply(
+        &mut ws,
+        p.receive(json!({"id":request["id"],"result":{"thread":{
+            "id":"child","turns":[{"id":"c1","status":"inProgress","items":[
+                {"id":"u","type":"userMessage","content":[{"text":"Check tests"}]},
+                {"id":"a","type":"agentMessage","text":"Reading"}
+            ]}]
+        }}})),
+    );
+    let session = ws.get(child).unwrap();
+    assert_eq!(session.draft, "Unsent");
+    let run = session.active_turn().unwrap().id;
+    apply(
+        &mut ws,
+        p.receive(json!({"method":"item/agentMessage/delta","params":{
+            "threadId":"child","turnId":"c1","itemId":"a","delta":" tests"
+        }})),
+    );
+    assert_eq!(
+        ws.get(child).unwrap().latest().unwrap().items[0].text,
+        "Reading tests"
+    );
+    let out = p.command(Action::Interrupt(run));
+    assert!(
+        matches!(&out[..], [Output::Send(req)] if req["params"]["threadId"]=="child" && req["params"]["turnId"]=="c1")
+    );
+    apply(
+        &mut ws,
+        p.receive(json!({"method":"turn/completed","params":{
+            "threadId":"child","turn":{"id":"c1","status":"completed"}
+        }})),
+    );
+    assert!(ws.get(parent).unwrap().busy());
+    let (_, next) = submit(&mut ws, child, &mut p);
+    assert_eq!(next["method"], "turn/start");
+    assert_eq!(next["params"]["threadId"], "child");
+}
+
+#[test]
+fn following_a_mismatched_thread_does_not_start_a_turn() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let id = ws.restore(
+        "/work".into(),
+        Record {
+            conversation: Some(ConversationRef {
+                provider: "codex".into(),
+                native_id: "expected".into(),
+            }),
+            draft: "Unsent".into(),
+            ..Default::default()
+        },
+    );
+    let mut action = ws.load_history(id).unwrap();
+    let Action::LoadHistory { follow, .. } = &mut action else {
+        panic!()
+    };
+    *follow = true;
+    let out = p.command(action);
+    let [Output::Send(request)] = &out[..] else {
+        panic!()
+    };
+    apply(
+        &mut ws,
+        p.receive(json!({"id":request["id"],"result":{"thread":{
+            "id":"other","turns":[{"id":"c1","status":"inProgress","items":[]}]
+        }}})),
+    );
+    let session = ws.get(id).unwrap();
+    assert!(matches!(session.history, naive_core::History::Failed(_)));
+    assert!(session.turns.is_empty());
+    assert_eq!(session.draft, "Unsent");
+}

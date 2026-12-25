@@ -142,7 +142,7 @@ Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners
 
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
-Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. In splits, each conversation shows its own position at the top. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
+Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. When you open another session in a split, each session keeps its own composer. The status line follows focus. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
 In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `Ctrl-n` / `Ctrl-p` or `↓` / `↑`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
 
@@ -151,7 +151,10 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](docs/ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
 | `/spawn <agent> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
-| `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
+| `<leader>as`, `:subagents` | Find [subagents](docs/projects.md#subagents), running tasks first. Use `Enter` in place, `Ctrl-v` on the right, `Ctrl-s` below or `Ctrl-t` in a new tab. |
+| `Enter` on an agent | Open its thread. Use `<leader>wv` or `<leader>ws` on the transcript row to keep the parent visible. |
+| `<leader>ab`, `:parent` | Go up one conversation without stopping the child. |
+| `:children`, `:promote` | Pick a child or make the current session independent. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+** in the Sessions heading. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |
 | `<leader>p` | Open a project and return to its session. Click the project path in the status line to open the same picker. |

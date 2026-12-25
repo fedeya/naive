@@ -19,31 +19,49 @@ end
 ---@return Naive.Node
 return function(ctx, components, window)
   local header = components.header and components.header(ctx)
-  local draft, split, status
+  local split, status
 
   -- The group calls this after the outer layout has reserved the status row.
   ---@type Naive.WindowRenderer
   local function render(win, visible)
-    if not ctx.session or win.resource ~= ctx.session.conversation then return win:view() end
-    draft = draft or draft_window(visible, win.resource, ctx.last_conversation)
-    if win ~= draft then return win:view() end
-
-    local area = setmetatable({ width = win.width, height = win.height }, { __index = ctx })
-    local pane = split and area or ctx
-    local controls
-    if split and win.height >= 8 and components.agent_status then controls = components.agent_status(pane) end
+    if win.resource.kind ~= "conversation" then return win:view() end
+    local session
+    for _, s in ipairs(ctx.sessions) do
+      if s.conversation == win.resource then session = s break end
+    end
+    if not session then return win:view() end
+    local draft = draft_window(visible, win.resource, ctx.last_conversation)
     local rows = { win:view() }
+    local heading = require("naive.subagents").header(ctx, win, session)
+    if not heading and (win ~= draft or not session.active or not status) and win.height >= 4 then
+      local position = require("naive.windows").position(win)
+      if position then
+        local line = { ui.span("  " .. position, win.focused and "normal" or "muted"), background = "panel" }
+        heading = ui.text({ line }, { height = 1 })
+      end
+    end
+    if heading then table.insert(rows, 1, heading) end
+    if win ~= draft then return heading and ui.column(rows) or rows[1] end
+
+    local area = setmetatable({
+      width = win.width, height = win.height, active = session.id,
+      session = session, draft = session.draft_resource,
+    }, { __index = ctx })
+    local pane = (split or session ~= ctx.session) and area or ctx
     if components.queued then rows[#rows + 1] = components.queued(pane) end
     if components.requests then rows[#rows + 1] = components.requests(area) end
-    if components.composer then rows[#rows + 1] = components.composer(pane, controls or status) end
-    rows[#rows + 1] = controls
+    if components.composer then rows[#rows + 1] = components.composer(pane, status) end
     return ui.column(rows)
   end
 
   if window and not window.render then window.render = render end
   local content = window or (components.transcript and components.transcript(ctx, render))
-  split = content and content.kind == "windows" and ctx.splits[content.key]
-  status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)
+  local key = content and content.kind == "windows" and content.key
+  split = key and ctx.splits[key]
+  local zoomed = key and ctx.zoomed[key]
+  local workspace = (zoomed and zoomed.kind ~= "conversation")
+    or (window and window.resource.kind ~= "conversation")
+  status = components.statusline and components.statusline(ctx, workspace and "workspace" or nil)
   local height = ctx.height
     - ui.cells(header and header.height or 0, ctx.height)
     - ui.cells(status and status.height or 0, ctx.height)

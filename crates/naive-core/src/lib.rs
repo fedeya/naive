@@ -22,7 +22,18 @@ pub enum ResourceId {
     /// A live PTY in this client. A new process always gets a fresh identity.
     Terminal(u64),
     /// A plugin owns the contents. Each window owns its widgets.
-    Plugin(u64),
+    Plugin(u64, Option<SessionId>),
+}
+
+impl ResourceId {
+    /// The session associated with this resource, independent of its placement.
+    pub fn session(self) -> Option<SessionId> {
+        match self {
+            Self::Conversation(id) | Self::Draft(id) => Some(id),
+            Self::Plugin(_, session) => session,
+            Self::Terminal(_) => None,
+        }
+    }
 }
 
 impl SessionId {
@@ -237,6 +248,7 @@ impl Session {
             }
         }
         Some(Action::LoadHistory {
+            follow: false,
             session: self.id,
             directory: self.directory.clone(),
             conversation: self.segment_ref(index)?.clone(),

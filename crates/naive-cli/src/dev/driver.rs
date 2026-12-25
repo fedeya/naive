@@ -225,20 +225,16 @@ impl Preview {
             .iter()
             .filter_map(|&(id, rect)| {
                 let panel = app.panels.get(id)?;
-                let resource = app
-                    .panels
-                    .window(app.panels.owner(id))
-                    .map(|v| v.resource)
-                    .or(match &panel.input {
-                        Some(InputBuffer::Draft(session)) => Some(ResourceId::Draft(*session)),
-                        _ => None,
-                    });
+                let resource = match &panel.input {
+                    Some(InputBuffer::Draft(session)) => Some(ResourceId::Draft(*session)),
+                    _ => app.panels.window(app.panels.owner(id)).map(|v| v.resource),
+                };
                 let resource = resource.map(|r| match r {
                     ResourceId::Conversation(s) => {
                         json!({"kind":"conversation", "session":s.index()+1})
                     }
                     ResourceId::Draft(s) => json!({"kind":"draft", "session":s.index()+1}),
-                    ResourceId::Plugin(id) => json!({"kind":"plugin", "id":id}),
+                    ResourceId::Plugin(id, _) => json!({"kind":"plugin", "id":id}),
                     ResourceId::Terminal(id) => json!({"kind":"terminal", "id":id}),
                 });
                 Some(json!({

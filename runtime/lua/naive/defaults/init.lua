@@ -19,11 +19,6 @@ function M.setup(opts)
       name .. " must be a function or false")
     components[name] = component
   end
-  if opts.agent_status == nil and opts.statusline == nil then
-    components.agent_status = function(ctx) return components.statusline(ctx, "agent") end
-  else
-    components.agent_status = opts.agent_status
-  end
   naive.transcript.footer = components.activity or nil
   if remove_hints then remove_hints() remove_hints = nil end
   local hints = components.which_key

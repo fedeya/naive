@@ -162,3 +162,64 @@ t.it("callbacks retain state and return original items with duplicate labels", f
   t.eq("2/cancel", app:notice())
   t.eq(nil, app:dialog())
 end)
+
+local choice, copied
+map("n", "Z", function()
+  choice = "waiting"
+  choice = naive.ui.select({ "first", "second" }, {
+    actions = {
+      { key = "<C-y>", desc = "copy", run = function(item) copied = item end },
+    },
+  })
+end)
+
+t.it("resumes a waiting plugin exactly once after an alternative action", function(app)
+  app:feed("Z")
+  app:filter("sec")
+  t.eq("waiting", choice)
+  app:feed("<C-y>")
+  t.eq("second", copied)
+  t.eq(nil, choice)
+  t.eq(nil, app:dialog())
+  app:feed("Z")
+  app:feed("<CR>")
+  t.eq("first", choice)
+  t.eq("second", copied)
+end)
+
+t.it("uses the selected value for actions and respects per-mode overrides", function(app)
+  local first, second = { title = "same" }, { title = "same" }
+  local selected
+  items = { first, second }
+  options = {
+    format_item = function(item) return item.title end,
+    actions = {
+      { key = "<C-n>", desc = "pin", run = function(item) selected = item end },
+    },
+    keys = { i = { ["<C-n>"] = "next" } },
+    keep_open = true,
+  }
+  app:feed("P")
+  app:feed("<C-n>")
+  t.eq(2, app:dialog().selected)
+  t.eq(nil, selected)
+  app:filter("missing", "n")
+  app:feed("<C-n>")
+  t.eq(nil, selected)
+  app:filter("", "n")
+  app:feed("j")
+  app:feed("<C-n>")
+  assert(selected == second)
+  t.eq(nil, app:notice())
+  assert(app:dialog())
+end)
+
+t.it("leaves split keys alone for ordinary selectors", function(app)
+  items = { "first" }
+  app:feed("P")
+  for _, key in ipairs({ "<C-v>", "<C-s>" }) do
+    local ok, err = pcall(app.feed, app, key)
+    assert(not ok and tostring(err):find("unbound dialog key", 1, true))
+  end
+  assert(app:dialog())
+end)

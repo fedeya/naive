@@ -1,12 +1,21 @@
 -- A process-free provider. The controller sends notifications to the same
 -- RPC dispatcher used by other adapters. Each client has its own runs.
 return {
-  capabilities = { interrupt = true, respond = true },
+  capabilities = { history = true, interrupt = true, respond = true },
   connect = function(rpc)
     local runs, requests = {}, 0
     local function current(params)
       return assert(runs[params.session], "No active simulated turn")
     end
+    local agents = {}
+    rpc:on("agent", function(params)
+      local id = "child-" .. params.session .. "-" .. params.text
+      agents[id] = params.text
+      current(params):item({
+        id = id, kind = "agent", title = "Agent   " .. params.text, status = "running",
+        data = { agent = { provider = "codex", id = id, title = params.text, spawn = true } },
+      })
+    end)
     rpc:on("image", function(params)
       current(params):item({
         id = "image", kind = "tool", title = "View    " .. params.name, status = "completed",
@@ -34,6 +43,15 @@ return {
       })
     end)
     return {
+      history = function(id, done, _, _, _, follow)
+        local prompt = agents[id]
+        if not prompt then return done(nil, "Unknown preview thread") end
+        if not follow then return done({}) end
+        done({}, nil, nil, function(run)
+          runs[run.session + 1] = run
+          run:final("intro", "I’ll check the implementation and the tests.")
+        end, prompt)
+      end,
       submit = function(run, _, _, native_id)
         local session = run.session + 1
         runs[session] = run

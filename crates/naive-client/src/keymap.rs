@@ -72,6 +72,7 @@ pub const DEFAULT_LEADER: char = ' ';
 
 #[derive(Clone, PartialEq)]
 enum Keys {
+    Enter,
     Text(String),
     Global(String),
     Ctrl(char),
@@ -164,6 +165,9 @@ impl Keymap {
     }
 
     fn keys(&self, keys: &str) -> Keys {
+        if keys == "<CR>" {
+            return Keys::Enter;
+        }
         if let Some(rest) = keys.strip_prefix("<prefix>") {
             // Keep the preview API's normalized first character in both maps.
             return Keys::Global(format!("{}{}", self.leader, self.expand(rest)));
@@ -175,6 +179,7 @@ impl Keymap {
         let label = keys.replace(' ', "<space>");
         let keys = self.keys(keys);
         let hint = match &keys {
+            Keys::Enter => "Enter".into(),
             Keys::Ctrl(ch) => format!("Ctrl-{ch}"),
             Keys::Global(sequence) => {
                 let Some(ch) = self.prefix else { return };
@@ -294,6 +299,13 @@ impl Keymap {
             });
             Some((rest, desc))
         })
+    }
+
+    pub fn enter(&self) -> Option<Binding> {
+        self.bindings
+            .iter()
+            .find(|m| m.keys == Keys::Enter)
+            .map(|m| m.action)
     }
 
     pub fn control(&self, ch: char) -> Option<Binding> {

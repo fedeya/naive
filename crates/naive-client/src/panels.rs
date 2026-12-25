@@ -248,6 +248,7 @@ impl Panels {
             title,
             |p| matches!(p.input, Some(InputBuffer::Draft(bound)) if bound == session),
         );
+        panel.owner = None;
         panel.input = Some(InputBuffer::Draft(session));
         id
     }
@@ -293,7 +294,18 @@ impl Panels {
         id
     }
 
-    pub fn retain_views(&mut self, keep: impl Fn(PanelId) -> bool) {
+    pub fn select_draft(&mut self, session: SessionId) {
+        let was_prompt = self.focused == self.prompt();
+        let draft = self.iter().find_map(|(id, p)| {
+            matches!(p.input, Some(InputBuffer::Draft(bound)) if session == bound).then_some(id)
+        });
+        self.draft_view = draft;
+        if was_prompt {
+            self.focused = self.prompt();
+        }
+    }
+
+    pub fn retain_views(&mut self, active: Option<SessionId>, keep: impl Fn(PanelId) -> bool) {
         let was_prompt = self.focused == self.prompt();
         // Preserve widgets in hidden windows. Retire removed children of a
         // visible window, just like transient views in the root layout.
@@ -305,17 +317,21 @@ impl Panels {
         let removed: Vec<_> = self
             .iter()
             .filter(|(id, p)| {
-                p.key.is_some() && !keep(*id) && p.owner.is_none_or(|id| mounted.contains(&id))
+                p.key.is_some()
+                    && !keep(*id)
+                    && (matches!(p.input, Some(InputBuffer::Draft(_)))
+                        || p.owner.is_none_or(|id| mounted.contains(&id)))
             })
             .map(|(id, _)| id)
             .collect();
         for id in removed {
             self.remove(id);
         }
-        let draft_view = self
-            .iter()
-            .find_map(|(id, p)| matches!(p.input, Some(InputBuffer::Draft(_))).then_some(id));
-        self.draft_view = draft_view;
+        if let Some(session) = active {
+            self.select_draft(session);
+        } else {
+            self.draft_view = None;
+        }
         // New sessions enter insert mode before Lua has mounted their draft view.
         if was_prompt {
             self.focused = self.prompt();
@@ -352,6 +368,16 @@ impl Panels {
         self.retire(id)
     }
 
+    pub(crate) fn retire_children(&mut self, id: WindowId) {
+        let children: Vec<_> = self
+            .iter()
+            .filter_map(|(child, p)| (p.owner == Some(id)).then_some(child))
+            .collect();
+        for child in children {
+            self.retire(child);
+        }
+    }
+
     pub(crate) fn retire(&mut self, id: PanelId) -> bool {
         if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
             return false;
@@ -360,13 +386,7 @@ impl Panels {
             return false;
         };
         if panel.view.is_some() {
-            let children: Vec<_> = self
-                .iter()
-                .filter_map(|(child, p)| (p.owner == Some(id)).then_some(child))
-                .collect();
-            for child in children {
-                self.retire(child);
-            }
+            self.retire_children(id);
         }
         if self.current_view == Some(id) {
             self.current_view = None;

@@ -154,7 +154,8 @@ function M.start(id, tool, input, live)
   end
   return {
     id = id, kind = "tool", status = "running", title = title(tool, input),
-    data = { tool = tool, input = input },
+    data = { tool = tool, input = input,
+      agent = (tool == "Agent" or tool == "Task") and { title = str(input.description) or tool } or nil },
   }
 end
 

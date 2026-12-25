@@ -29,7 +29,7 @@ impl Resource {
             ResourceId::Conversation(s) => format!("conversation:{}", s.index() + 1),
             ResourceId::Draft(s) => format!("draft:{}", s.index() + 1),
             ResourceId::Terminal(n) => format!("terminal:{n}"),
-            ResourceId::Plugin(n) => format!("resource:{n}"),
+            ResourceId::Plugin(n, _) => format!("resource:{n}"),
         };
         let cache: Table = lua.named_registry_value(CACHE)?;
         if let Some(handle) = cache.raw_get::<Option<AnyUserData>>(id.as_str())? {
@@ -52,7 +52,7 @@ impl Resource {
                 }
                 ResourceId::Draft(s) => format!("draft://{}", app.sessions()[s.index()].uuid),
                 ResourceId::Terminal(n) => format!("terminal://{n}"),
-                ResourceId::Plugin(_) => return Err(Error::runtime("Unknown window resource")),
+                ResourceId::Plugin(..) => return Err(Error::runtime("Unknown window resource")),
             })
         })
     }
@@ -64,8 +64,17 @@ impl Resource {
         Self::intern(lua, resource, || Ok(format!("terminal://{n}")))
     }
 
-    pub fn allocate(lua: &Lua, n: u64, uri: Option<String>) -> Result<AnyUserData> {
-        Self::intern(lua, ResourceId::Plugin(n), || {
+    pub fn allocate(
+        lua: &Lua,
+        n: u64,
+        uri: Option<String>,
+        scope: Option<AnyUserData>,
+    ) -> Result<AnyUserData> {
+        let session = scope
+            .map(|handle| handle.borrow::<Self>().map(|r| r.id.session()))
+            .transpose()?
+            .flatten();
+        Self::intern(lua, ResourceId::Plugin(n, session), || {
             Ok(uri.unwrap_or_else(|| format!("anonymous://{n}")))
         })
     }
@@ -76,7 +85,7 @@ impl Resource {
                 app.sessions().get(s.index()).is_some_and(|s| !s.deleted)
             }
             ResourceId::Terminal(_) => app.terminals().iter().any(|t| t.resource == self.id),
-            ResourceId::Plugin(_) => false,
+            ResourceId::Plugin(..) => false,
         }
     }
 }
@@ -84,6 +93,9 @@ impl Resource {
 impl UserData for Resource {
     fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("id", |_, this| Ok(this.key.clone()));
+        fields.add_field_method_get("session", |_, this| {
+            Ok(this.id.session().map(|s| s.index() + 1))
+        });
         fields.add_field_method_get("uri", |_, this| Ok(this.uri.clone()));
         fields.add_field_method_get("kind", |_, this| {
             Ok(this

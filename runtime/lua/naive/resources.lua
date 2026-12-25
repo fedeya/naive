@@ -69,7 +69,7 @@ return function(lent, request)
       end
     end
     assert(type(spec.render) == "function", "expected render(win)")
-    local resource = lent.new_resource(uri)
+    local resource = lent.new_resource(uri, session and lent.conversation)
     bind(resource, spec, provider, session, key)
     named[key] = resource
     return resource
@@ -123,7 +123,7 @@ return function(lent, request)
   function windows.find(filter)
     local best
     for _, win in ipairs(windows.list()) do
-      if (not filter.resource or filter.resource == win.resource)
+      if (not filter.group or filter.group == win.group) and (not filter.resource or filter.resource == win.resource)
           and (not filter.uri or filter.uri == win.uri)
           and (filter.visible == nil or filter.visible == win.visible) then
         if win.focused then return win end
@@ -172,7 +172,17 @@ return function(lent, request)
   function ui._check_window(resource, session)
     local entry = entry_for(resource)
     assert(not entry.disposed, "resource disposed")
-    assert(not entry.session or entry.session == session, "resource belongs to another session")
+    assert(not session or not entry.session or entry.session == session, "resource belongs to another session")
+  end
+
+  function windows.set_resource(id, resource)
+    local win = assert(windows.get(id), "window closed")
+    if resource == win.resource then return end
+    ui._check_window(resource, windows.session())
+    request {
+      action = "set_resource", id = id, resource = resource,
+      mounted = function() attach(id, resource) end,
+    }
   end
 
   function windows.open(resource, opts)
@@ -203,11 +213,11 @@ return function(lent, request)
 
   -- Reconcile once after composing the complete frame. Hidden leaves
   -- retain their state. The first and last visible views drive events.
-  function ui._finish_windows(live, retained, session, draft, fullscreen)
+  function ui._finish_windows(live, retained, session, drafts, fullscreen)
     if fullscreen then entry_for(fullscreen).drawn = true end
-    if draft and session then
-      live[draft] = session.draft_resource
-      attach(draft, session.draft_resource).drawn = true
+    for id, draft in pairs(drafts) do
+      live[id] = draft
+      attach(id, draft).drawn = true
     end
     for id, resource in pairs(live) do attach(id, resource) end
     for id, view in pairs(views) do

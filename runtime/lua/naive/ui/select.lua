@@ -10,11 +10,5 @@ return function(items, opts, on_choice)
     picker.open(items, opts, on_choice)
     return
   end
-  assert(not (opts and opts.keep_open), "keep_open needs a choice callback")
-  return require("naive.task").wait(function(done)
-    local spec = picker.open(items, opts, done).float
-    return function()
-      if naive.ui.is_open(spec) then naive.ui.close() end
-    end
-  end)
+  return picker.wait(items, opts)
 end

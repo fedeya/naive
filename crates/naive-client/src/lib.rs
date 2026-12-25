@@ -20,7 +20,7 @@ pub use terminals::{
     TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, ViewState, WindowAction, WindowLeaf};
+pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
@@ -33,6 +33,9 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
 #[derive(Default)]
 pub struct ChildOptions {
+    pub native_id: Option<String>,
+    pub title: Option<String>,
+    pub links: std::collections::BTreeMap<String, String>,
     pub backend: Option<String>,
     pub prompt: Option<String>,
     pub consume: Option<String>,
@@ -51,13 +54,13 @@ pub enum Event {
         key: String,
         startup: bool,
     },
-    WindowClosed(Option<SessionId>, String),
+    WindowClosed(String),
     TerminalToggle(Option<SessionId>),
     SessionClosed(SessionId),
 }
 
 pub type Startup = Box<dyn Fn(&Session) -> Result<SessionStart, String>>;
-pub type Listener = Box<dyn Fn(Event) -> Result<(), String>>;
+pub type Listener = Box<dyn Fn(Event) -> Result<Vec<String>, String>>;
 
 /// A position in an append-only turn. Item zero is the prompt. Offset zero
 /// marks the heading, followed by one-based byte offsets in the item's text.
@@ -370,7 +373,25 @@ impl App {
         if !self.panels.focus(panel) {
             return;
         }
+        self.sync_focus(panel);
+    }
+
+    fn sync_focus(&mut self, panel: PanelId) {
         let owner = self.panels.owner(panel);
+        let target = match self.panels.get(panel).and_then(|p| p.input.as_ref()) {
+            Some(InputBuffer::Draft(session)) => Some(*session),
+            _ => self.panels.window(owner).and_then(|v| v.resource.session()),
+        };
+        if let Some(id) = target
+            && self.active != Some(id)
+            && self.workspace.get(id).is_some()
+        {
+            self.active = Some(id);
+            self.panels.select_draft(id);
+            self.touch_history(id);
+            self.visit(id);
+            self.mark_current_read();
+        }
         if owner != panel
             && let Some(view) = self.panels.window_mut(owner)
         {
@@ -396,9 +417,8 @@ impl App {
             .filter(|id| self.windows.visible.contains(id))
             .or_else(|| {
                 self.windows.visible.iter().copied().find(|&id| {
-                    self.panels
-                        .window(id)
-                        .is_some_and(|v| matches!(v.resource, ResourceId::Conversation(_)))
+                    self.window_session(id)
+                        .is_some_and(|s| Some(s.id) == self.active)
                 })
             });
         self.panels.set_transcript(preferred);
@@ -632,7 +652,12 @@ impl App {
                 };
                 // A dialog can display any session.
                 let visible = self.float.is_some()
-                    || self.active == Some(session) && self.terminal().is_none();
+                    || self.active == Some(session) && self.terminal().is_none()
+                    || self
+                        .windows
+                        .visible
+                        .iter()
+                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
                 let initial = matches!(
                     &event,
                     AgentEvent::Turn {
@@ -829,6 +854,29 @@ impl App {
             .backend
             .as_deref()
             .unwrap_or_else(|| self.backend(parent));
+        let conversation = opts.native_id.map(|native_id| ConversationRef {
+            provider: backend.to_owned(),
+            native_id,
+        });
+        if let Some(reference) = &conversation {
+            if reference.native_id.trim().is_empty()
+                || opts.prompt.is_some()
+                || opts.consume.is_some()
+            {
+                self.notify("Open an existing conversation without a new prompt".into());
+                return Effect::None;
+            }
+            // A thread belongs to one session, even after a backend switch.
+            if self.live_sessions().any(|s| {
+                s.conversation.as_ref() == Some(reference)
+                    || s.previous_conversations
+                        .iter()
+                        .any(|old| &old.conversation == reference)
+            }) {
+                self.notify("Conversation already belongs to a session".into());
+                return Effect::None;
+            }
+        }
         let draft = opts.prompt.unwrap_or_default();
         let send = !draft.trim().is_empty();
         if send && let Some(reason) = self.offline.get(backend) {
@@ -836,7 +884,11 @@ impl App {
             return Effect::None;
         }
         let directory = source.directory.clone();
+        let existing_thread = conversation.is_some();
         let record = Record {
+            conversation,
+            title: opts.title,
+            links: opts.links,
             parent: Some(parent),
             project: source.project.clone(),
             backend: Some(backend.to_owned()),
@@ -859,6 +911,13 @@ impl App {
             self.workspace.set_draft(parent, String::new());
         }
         let child = self.workspace.restore(directory, record);
+        if existing_thread {
+            return if opts.background {
+                self.follow_history(child)
+            } else {
+                self.focus_live(child)
+            };
+        }
         if opts.background {
             return if send && self.claim(child) {
                 self.send(child)
@@ -869,6 +928,44 @@ impl App {
         let effect = self.focus_new(child);
         if send {
             return self.dispatch(Command::SubmitDraft(child));
+        }
+        effect
+    }
+
+    /// A live snapshot can replace only the history of a single writable thread.
+    pub fn focus_live(&mut self, id: SessionId) -> Effect {
+        self.resume_thread(id, self.active != Some(id))
+    }
+
+    pub fn follow_history(&mut self, id: SessionId) -> Effect {
+        self.resume_thread(id, false)
+    }
+
+    fn resume_thread(&mut self, id: SessionId, focus: bool) -> Effect {
+        let Some(s) = self.workspace.get(id) else {
+            return Effect::None;
+        };
+        if s.busy()
+            || s.queued()
+            || !s.previous_conversations.is_empty()
+            || s.conversation
+                .as_ref()
+                .is_none_or(|r| r.provider != self.backend(id))
+            || self.offline.contains_key(self.backend(id))
+            || !self.claim(id)
+        {
+            return if focus { self.focus(id) } else { Effect::None };
+        }
+        self.workspace.unload_history(id, false);
+        let mut effect = if focus {
+            self.focus(id)
+        } else {
+            self.workspace
+                .load_history(id)
+                .map_or(Effect::None, Effect::Agent)
+        };
+        if let Effect::Agent(Action::LoadHistory { follow, .. }) = &mut effect {
+            *follow = true;
         }
         effect
     }
@@ -1033,6 +1130,15 @@ impl App {
 
     pub fn current(&self) -> Option<&Session> {
         self.workspace.get(self.active?)
+    }
+
+    /// A second conversation can be mounted alongside the focused one.
+    pub fn window_session(&self, id: PanelId) -> Option<&Session> {
+        match self.panels.window(id).map(|view| view.resource) {
+            Some(ResourceId::Conversation(session)) => self.workspace.get(session),
+            Some(_) => None,
+            None => self.current(),
+        }
     }
 
     pub fn adjacent_session(&self, step: isize) -> Option<SessionId> {
@@ -1252,6 +1358,11 @@ impl App {
         while self.history_cache.len() > CAPACITY {
             let Some(i) = self.history_cache.iter().position(|&key| {
                 Some(key) != self.active
+                    && !self
+                        .windows
+                        .visible
+                        .iter()
+                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == key))
                     && self.workspace.get(key).is_none_or(|s| {
                         !s.busy() && !s.loading_older && s.history != History::Loading
                     })
@@ -1320,24 +1431,21 @@ impl App {
         self.last_focused.insert(session.project().to_owned(), id);
         self.remember_capture();
         self.close_float();
+        self.panels.select_draft(id);
         if self.active != Some(id) {
             // After a deletion, the earlier session is still the way back.
             let left = self.active.replace(id).or(self.previous);
             self.previous = left.filter(|left| *left != id);
-            self.windows.visible.clear();
         }
         self.visit(id);
         self.touch_history(id);
         self.mark_current_read();
-        self.panels
-            .set_transcript(self.windows.last.get(&id).copied());
-        self.focus_panel(
-            self.windows
-                .focused
-                .get(&id)
-                .copied()
-                .unwrap_or(self.panels.transcript()),
-        );
+        // Lua selects the layout on entry. Restore its selected leaf once
+        // the new tab has been measured, never a view from another tree.
+        self.windows.visible.clear();
+        self.windows.pending_prompt = false;
+        self.panels.set_transcript(None);
+        self.focus_panel(self.panels.native_transcript());
         self.mode = Mode::Normal;
         self.notice = self.read_only(id).then(|| state::IN_USE.into());
         let start = self
@@ -1363,10 +1471,15 @@ impl App {
 
     fn lifecycle(&mut self, event: Event) {
         self.terminal_revision += 1;
-        if let Some(listener) = &self.listener
-            && let Err(error) = listener(event)
-        {
-            self.notify(error);
+        if let Some(listener) = &self.listener {
+            match listener(event) {
+                Ok(released) => {
+                    for key in released {
+                        let _ = self.release_window(&key);
+                    }
+                }
+                Err(error) => self.notify(error),
+            }
         }
     }
 
@@ -1376,7 +1489,6 @@ impl App {
         };
         self.pending_terminal = None;
         self.terminal_fullscreen = false;
-        self.windows.clear_return_focus(self.active);
         self.focus_panel(self.panels.prompt());
         self.mode = Mode::Insert;
         self.connect_agent(id)
@@ -1403,7 +1515,7 @@ impl App {
         )
     }
 
-    fn connect_agent(&mut self, id: SessionId) -> Effect {
+    pub fn connect_agent(&mut self, id: SessionId) -> Effect {
         if let Some(error) = self.offline.get(self.backend(id)) {
             self.notice = Some(error.clone());
             return Effect::None;
@@ -1716,7 +1828,14 @@ impl App {
                 }
             }
             Command::Respond(response) => {
-                if self.active == Some(response.run.session)
+                let session = response.run.session;
+                let visible = self.active == Some(session)
+                    || self
+                        .windows
+                        .visible
+                        .iter()
+                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
+                if visible
                     && self
                         .capabilities(response.run.session)
                         .is_none_or(|caps| caps.respond)
@@ -1912,6 +2031,25 @@ mod async_tests {
     }
 
     #[test]
+    fn creating_a_duplicate_thread_neither_rebinds_it_nor_changes_focus() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let parent = app.current().unwrap().id;
+        let create = || ChildOptions {
+            native_id: Some("thread".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            app.create_child(parent, create()),
+            Effect::Agent(Action::LoadHistory { follow: true, .. })
+        ));
+        app.dispatch(Command::Focus(parent));
+        assert_eq!(app.create_child(parent, create()), Effect::None);
+        assert_eq!(app.current().unwrap().id, parent);
+        assert_eq!(app.sessions().len(), 2);
+    }
+
+    #[test]
     fn background_child_uses_its_own_backend_without_steering_or_focusing() {
         let mut app = App::default();
         app.open("/work".into());
@@ -1927,6 +2065,7 @@ mod async_tests {
                     backend: Some("other".into()),
                     consume: Some(expected.into()),
                     prompt: Some("child task".into()),
+                    ..Default::default()
                 },
             )
         };

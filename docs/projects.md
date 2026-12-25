@@ -40,6 +40,33 @@ An agent mention alone stays in the current chat. For example, `@claude Review t
 
 The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
 
+## Subagents
+
+Press `<leader>as` or run `:subagents` to search the loaded conversation for delegated work. The picker includes tasks started with `/spawn` and previously opened children. It refreshes as the backend reports changes, with active tasks first. Press `Enter` to show a resumable thread in the current window. Inside the picker, `Ctrl-v` opens the selected thread on the right, `Ctrl-s` opens it below and `Ctrl-t` opens a new tab. All three shortcuts work while filtering and in normal mode. In the composer, `Ctrl-v` still starts a block selection. You can also select its **Agent** row with `j` or `k` in the transcript. Use `za` there to read the tool result.
+
+The first time you open a native thread, Naive creates a child session in the same checkout. Each child has its own history and draft. The **Subagent** header shows the path back to the parent. The global status line follows the focused conversation. Click an ancestor or press `<leader>ab` to go up one level. Naive focuses an existing parent window, including in another tab, or shows the parent in place. While typing, use `<prefix>as` and `<prefix>ab`. Navigation leaves both conversations running.
+
+On a resumable agent row in the transcript, `<leader>wv` opens the child on the right and `<leader>ws` opens it below. Each visible session has its own composer. Click either draft or use the usual panel keys to change focus. Sending a message leaves the other drafts intact. Requesting another split for the same child focuses its existing window in that tab. You can open more children, resize and swap windows, or use `<leader>wc` to close a window while the agent keeps working. A narrow right split shows the selected window until there is room for both.
+
+Codex can rejoin a running turn and route follow-ups to the same thread. OpenCode needs a child session ID from the tool metadata for history and follow-ups. Claude Code tasks appear as summaries because the adapter has no resumable child session ID. An unavailable thread never redirects a message to the parent.
+
+In `init.lua`, use `naive.subagents` to change the picker shortcuts. Set any key to `nil` to remove the action and its footer hint. The transcript and composer keep their own bindings.
+
+```lua
+local keys = require("naive.subagents").keys
+keys.right = "<C-y>"
+keys.below = nil
+keys.tab = "<C-t>"
+```
+
+To change the navigation bindings, map the bundled Lua actions directly.
+
+```lua
+naive.keymap.del("n", "<leader>ab")
+naive.keymap.set("n", "<leader>ah", require("naive.side").parent)
+naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
+```
+
 ## Clean up the sidebar
 
 Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.

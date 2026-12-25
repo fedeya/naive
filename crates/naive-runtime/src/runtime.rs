@@ -339,10 +339,12 @@ impl Runtime {
         let mut next_resource = 0u64;
         lent.set(
             "new_resource",
-            lua.create_function_mut(move |lua, uri: Option<String>| {
-                next_resource += 1;
-                Resource::allocate(lua, next_resource, uri)
-            })?,
+            lua.create_function_mut(
+                move |lua, (uri, scope): (Option<String>, Option<mlua::AnyUserData>)| {
+                    next_resource += 1;
+                    Resource::allocate(lua, next_resource, uri, scope)
+                },
+            )?,
         )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
@@ -549,12 +551,16 @@ impl Runtime {
                     key,
                     startup,
                 } => hook("open").and_then(|f| f.call::<()>((id(session), key, startup))),
-                WindowClosed(session, key) => {
-                    hook("close").and_then(|f| f.call((id(session), key)))
-                }
+                WindowClosed(key) => hook("close").and_then(|f| f.call(key)),
                 TerminalToggle(session) => hook("toggle").and_then(|f| f.call(id(session))),
-                SessionClosed(session) => hook("delete").and_then(|f| f.call(id(Some(session)))),
+                SessionClosed(session) => {
+                    return hook("delete")
+                        .and_then(|f| f.call::<Option<Vec<String>>>(id(Some(session))))
+                        .map(Option::unwrap_or_default)
+                        .map_err(|err| format!("Lua · {err}"));
+                }
             }
+            .map(|()| Vec::new())
             .map_err(|err| format!("Lua · {err}"))
         }));
     }
@@ -1276,24 +1282,31 @@ impl Runtime {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
             }
             let action = spec.get::<String>("action")?;
-            if action == "open_resource" {
+            if action == "open_resource" || action == "set_resource" {
                 let resource = spec
                     .get::<mlua::AnyUserData>("resource")?
                     .borrow::<Resource>()?
                     .id;
-                let id = app
-                    .open_window(
+                let id = if action == "set_resource" {
+                    app.set_window_resource(spec.get("id")?, resource)
+                } else {
+                    app.open_window(
                         resource,
                         spec.get("tab")?,
                         spec.get("right")?,
                         spec.get("collapse_below")?,
                         spec.get("replace")?,
                     )
-                    .map_err(mlua::Error::runtime)?;
+                }
+                .map_err(mlua::Error::runtime)?;
                 if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
                     mounted.call::<()>(id.get())?;
                 }
-                Effect::None
+                if let naive_client::ResourceId::Conversation(session) = resource {
+                    app.connect_agent(session)
+                } else {
+                    Effect::None
+                }
             } else if action == "focus_window" {
                 app.focus_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;
@@ -1375,7 +1388,11 @@ impl Runtime {
                     "Cannot focus a session and open another view together",
                 ));
             }
-            app.dispatch(Command::Focus(id))
+            if pending.get::<bool>("follow")? {
+                app.focus_live(id)
+            } else {
+                app.dispatch(Command::Focus(id))
+            }
         } else if let Some(id) = pending.get::<Option<usize>>("prepare")? {
             let id = session_id(app, id)?;
             if app.begin_setup(id) {
@@ -1419,6 +1436,9 @@ impl Runtime {
                     session_id(app, parent)?,
                     naive_client::ChildOptions {
                         backend: open.get("backend")?,
+                        native_id: open.get("native_id")?,
+                        title: open.get("title")?,
+                        links: open.get::<Option<_>>("links")?.unwrap_or_default(),
                         prompt: open.get("prompt")?,
                         consume: open.get("consume")?,
                         background: open.get("background")?,

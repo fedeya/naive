@@ -518,7 +518,7 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     let (right, bounds) = views[1];
     assert_eq!(app.panel(), right);
     assert_eq!(views[0].0, left);
-    assert_eq!(views[0].1.width + bounds.width, full.width);
+    assert_eq!(views[0].1.width + 1 + bounds.width, full.width);
     assert_eq!(app.view_anchor(left, b), Some(anchor));
     assert_eq!(app.view_anchor(right, b), None);
     key(&mut rt, &mut app, ",w+");
@@ -532,7 +532,7 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     assert_eq!(three.len(), 3);
     let bottom = app.panel();
     assert_eq!(three[1].0, bottom);
-    assert_eq!(three[0].1.height + three[1].1.height, full.height);
+    assert_eq!(three[0].1.height + 1 + three[1].1.height, full.height);
     assert_eq!(windows(&mut rt, &mut app, 60, 8).len(), 1);
     assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
     key(&mut rt, &mut app, ",wz");
@@ -861,7 +861,10 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
         local visible = true
         naive.keymap.set("n", "Q", function() visible = not visible end)
         ui.root(function(ctx)
-          if not visible then return ui.text("Hidden") end
+          if not visible then
+            assert(ctx.zoomed.tool and ctx.zoomed.tool == ctx.windows.tool)
+            return ui.text("Hidden")
+          end
           local resource = ctx.windows.tool or ctx.terminals[1].resource
           return ui.windows { key = "tool", resource = resource }
         end)
@@ -891,6 +894,7 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
     let toggle = || window_key(&config.keymap, "Q");
     run(&mut rt, &mut app, toggle());
     assert_ne!(rt.compose(&mut app, 100, 24)[0].id, right);
+    assert_eq!(app.notice(), None);
     run(&mut rt, &mut app, toggle());
     let panes = rt.compose(&mut app, 100, 24);
     assert_eq!(panes.len(), 1);
@@ -1197,7 +1201,8 @@ fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     assert!(!app.terminal_visible(first));
     app.open("/beta".into());
     rt.compose(&mut app, 100, 24);
-    assert_eq!(app.terminal_windows().count(), 0);
+    assert_eq!(app.terminal_windows().count(), 2);
+    assert!(!app.terminal_visible(right) && !app.terminal_visible(next));
     run(&mut rt, &mut app, Command::Alternate);
     rt.compose(&mut app, 100, 24);
     assert_eq!(app.panel(), right_id);
@@ -1461,7 +1466,7 @@ fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
     let first = app.panel();
     let owner = app.panels.owner(first);
     let resource = app.panels.window(owner).unwrap().resource;
-    assert!(matches!(resource, naive_client::ResourceId::Plugin(_)));
+    assert!(matches!(resource, naive_client::ResourceId::Plugin(..)));
     let selected = ItemId::Text("Restore the last tab".into());
     app.panels.select(first, Some(selected.clone()));
     run(
@@ -1742,4 +1747,66 @@ fn resources_follow_visibility_and_owner_lifetime_across_fullscreen_and_exit() {
             "terminal.visible"
         ]
     );
+}
+
+#[test]
+fn cross_session_windows_keep_the_tree_and_reject_stale_draft_submissions() {
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "<leader>T", function()
+          local other = naive.sessions.list()[1]
+          naive.windows.open(other.conversation, { split = "right" })
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/first".into());
+    let first = app.current().unwrap().id;
+    app.open("/second".into());
+    let second = app.current().unwrap().id;
+    rt.compose(&mut app, 140, 30);
+    let home = app.panels.transcript();
+    let parent_input = app.panels.prompt();
+    run(&mut rt, &mut app, Command::Normal);
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
+    rt.compose(&mut app, 140, 30);
+    let other_input = app.panels.prompt();
+    assert_ne!(other_input, parent_input);
+    assert!(
+        app.window_leaves()
+            .iter()
+            .any(|leaf| leaf.id == home && leaf.visible)
+    );
+    assert_eq!(app.current().unwrap().id, first);
+    for (session, text) in [(first, "one"), (second, "two")] {
+        run(
+            &mut rt,
+            &mut app,
+            Command::SetDraft {
+                session,
+                text: text.into(),
+            },
+        );
+    }
+    run(&mut rt, &mut app, Command::FocusPanel(home));
+    rt.compose(&mut app, 140, 30);
+    assert_eq!(app.current().unwrap().id, second);
+    assert_eq!(app.panels.prompt(), parent_input);
+    assert_eq!(
+        run(
+            &mut rt,
+            &mut app,
+            Command::Input(other_input, naive_client::InputAction::Submit)
+        ),
+        Effect::None
+    );
+    assert_eq!(app.sessions()[first.index()].draft, "one");
+    assert_eq!(app.sessions()[second.index()].draft, "two");
+    assert!(app.delete(first));
+    rt.compose(&mut app, 141, 30);
+    assert_eq!(app.window_leaves().len(), 1);
+    assert!(app.panels.get(other_input).is_none());
+    assert_eq!(app.panels.prompt(), parent_input);
 }

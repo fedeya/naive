@@ -25,7 +25,14 @@ fn sync<'a>(input: &'a mut Input, text: &str) -> &'a mut Input {
 
 impl Editors {
     pub fn vim(&mut self, app: &App) -> Option<&mut Vim> {
-        let session = app.current()?;
+        self.vim_for(app, app.panels.prompt())
+    }
+
+    pub fn vim_for(&mut self, app: &App, id: PanelId) -> Option<&mut Vim> {
+        let session = match app.panels.get(id)?.input.as_ref() {
+            Some(InputBuffer::Draft(bound)) => app.sessions().get(bound.index())?,
+            _ => app.current()?,
+        };
         let editor = self.modal.entry(session.id).or_default();
         let edits = app.take_draft_edits(session);
         if let Some((initial, rest)) = edits.split_first() {
@@ -75,8 +82,10 @@ impl Editors {
     pub fn input(&mut self, app: &App, id: PanelId) -> Option<&mut Input> {
         match app.panels.get(id)?.input.as_ref()? {
             InputBuffer::Local(value) => Some(self.field(id, value)),
-            InputBuffer::Draft(bound) if app.current()?.id == *bound => self.draft(app),
-            InputBuffer::Draft(_) => None,
+            InputBuffer::Draft(bound) => Some(sync(
+                self.drafts.entry(*bound).or_default(),
+                &app.sessions().get(bound.index())?.draft,
+            )),
         }
     }
 

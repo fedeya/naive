@@ -141,8 +141,9 @@ impl App {
         self.terminal_fullscreen = false;
         if let TerminalPlacement::NewSplit(mut split) = placement {
             let windows = self
-                .mount_group(resource, key, "Terminal".into(), area)
-                .unwrap();
+                .mount_group(resource, key, "Terminal".into(), None, area)
+                .unwrap()
+                .windows;
             self.reconcile_focus(windows.into_iter().map(|(id, _)| id));
             split.target = self.panel();
             return TerminalPlacement::NewSplit(split);
@@ -215,6 +216,6 @@ impl App {
         }
         let terminal = self.terminals.remove(index);
         self.terminal_revision += 1;
-        self.detach_terminal(terminal.resource);
+        self.detach_resource(terminal.resource);
     }
 }

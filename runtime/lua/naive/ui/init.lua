@@ -60,6 +60,7 @@ function ui.input(spec)
 end
 
 ui.windows = constructor("windows")
+ui.window_separators = require("naive.ui.separators")
 ui.frame = constructor("frame")
 ui.field = constructor("field")
 ui.image = constructor("image")

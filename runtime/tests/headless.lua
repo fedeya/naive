@@ -93,7 +93,9 @@ ui:feed("<Esc>:lua naive.g.hide_sidebar = true<CR>")
 assert(not ui:screen():find("Sessions"))
 ui:feed(":lua print('split'); naive.windows.split('right')<CR>")
 eventually(ui, function() return ui:screen():find("• split", 1, true) end)
-assert(select(2, ui:screen():gsub("Transcript · live", "")) == 2)
+assert(not ui:screen():find("Transcript ·", 1, true), ui:screen())
+ui:feed("<leader>wz")
+assert(ui:screen():find("zoom") and not ui:screen():find("live"), ui:screen())
 
 -- A reply below the viewport stays flagged until the reader returns to live output.
 local history = naive.headless.new({ width = 132, height = 16 })
@@ -105,6 +107,7 @@ history:lua("naive.windows.split('right')")
 local focused = history:inspect().focused
 history:scroll(45, 5, "up")
 history:scroll(45, 5, "up")
+assert(history:screen():find("reading"), history:screen())
 assert(not history:screen():find("New messages"))
 history:notify("reply", { session = 1, text = "All tests passed" })
 assert(select(2, history:screen():gsub("New messages", "")) == 1)
@@ -121,6 +124,7 @@ for x, y, symbol, fg, bg in history:cells() do
   outside, padding, previous = padding, previous, bg
 end
 assert(history:inspect().focused == focused)
+assert(not history:screen():find("reading"), history:screen())
 assert(select(2, history:screen():gsub("All tests passed", "")) == 2)
 assert(not history:screen():find("New messages"))
 history:scroll(45, 5, "up")
@@ -634,7 +638,7 @@ split:lua('naive.sessions.set_draft(1, "keep this draft")')
 split:feed("<prefix>%")
 local chat = pane(split, "Transcript").bounds
 local shell = pane(split, "Terminal").bounds
-assert(shell[1] == chat[1] + chat[3] and shell[4] == 23)
+assert(shell[1] == chat[1] + chat[3] + 1 and shell[4] == 23)
 local draft = pane(split, "Prompt").bounds
 assert(draft[1] == chat[1] and draft[3] == chat[3])
 local card_text = {}
@@ -700,13 +704,32 @@ local right = pane(views, "Prompt")
 assert(right.bounds[1] == 30 and right.bounds[3] == 30)
 views:feed("<C-h>")
 local left = pane(views, "Prompt")
-assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 30)
+assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
+
+-- The divider is shared by both windows and joins splits on either side.
+views:feed("<leader>ws")
+assert(views:screen():find("─┤"), views:screen())
+views:feed("<C-l><leader>ws")
+assert(views:screen():find("─┼─"), views:screen())
+views:feed("<leader>wz")
+assert(not views:screen():find("┼"), views:screen())
+views:resize(24, 18)
+views:feed("<leader>wz")
+assert(not views:screen():find("│"), views:screen())
+views:resize(25, 18)
+assert(views:screen():find("─┼─"), views:screen())
 
 -- A replacement layout can put controls on terminals and leave chats untouched.
 local custom = naive.headless.new({ width = 60, height = 20 })
 custom:open("/work/tool")
 custom:lua([[
   local ui = naive.ui
+  ui.window_separators = function(rects)
+    assert(#rects == 1 and rects[1].width == 1)
+    local lines = {}
+    for i = 1, rects[1].height do lines[i] = "|" end
+    return { lines }
+  end
   require("naive.defaults").setup {
     transcript = function(ctx)
       return ui.windows {
@@ -722,7 +745,7 @@ custom:lua([[
   }
 ]])
 custom:feed("<prefix>%")
-assert(custom:screen():find("Active 30x19 / 2"), custom:screen())
+assert(custom:screen():find("|Active 30x19 / 2"), custom:screen())
 assert(not pane(custom, "Prompt") and pane(custom, "Terminal").bounds[2] == 1)
 custom:feed("<prefix>wz")
 assert(custom:screen():find("Active 60x19 / 1"), custom:screen())
@@ -764,6 +787,24 @@ floats:feed("<Esc><Esc>")
 assert(floats:screen():find("Build finished"), floats:screen())
 floats:wait(150)
 assert(not floats:screen():find("Build finished"))
+
+-- Only active actions appear in the footer. A key pressed during loading
+-- still applies to the selected match when the items arrive.
+floats:lua([[
+  naive.ui.select(function(done) load_items = done end, {
+    actions = {
+      { key = "<C-y>", desc = "copy", run = function(item) copied = item end },
+    },
+    keys = { i = { ["<C-y>"] = false } },
+  }, function() error("unexpected default choice") end)
+]])
+assert(not floats:screen():find("Ctrl-y copy", 1, true))
+floats:feed("sec<Esc>")
+assert(floats:screen():find("Ctrl-y copy", 1, true), floats:screen())
+floats:feed("<C-y>")
+assert(floats:inspect().dialog == "sec")
+floats:lua('load_items({ "first", "second" })')
+assert(floats:lua("=copied") == '"second"')
 
 -- Independent plugins can pin hints without displacing the bundled key preview.
 floats:lua([[
@@ -898,6 +939,325 @@ tasks:lua([[
   assert(child.parent == parent.id and naive.sessions.turns(child.id)[1].prompt == "Check tests")
 ]])
 
+-- Split shortcuts are local to the subagent plugin.
+tasks:lua([[
+  local keys = require("naive.subagents").keys
+  keys.right, keys.below = "<C-y>", nil
+]])
+tasks:feed("<leader>as")
+local hints = tasks:screen()
+assert(hints:find("Ctrl-y right", 1, true), hints)
+assert(not hints:find("Ctrl-v", 1, true) and not hints:find("Ctrl-s", 1, true), hints)
+tasks:feed("Check tests<C-y>")
+assert(tasks:inspect().session == 3 and tasks:screen():find("Subagent"), tasks:screen())
+
+local function agent_picker(width, height)
+  local app = naive.headless.new({ width = width, height = height })
+  app:open("/work/alpha")
+  app:submit("Review token rotation")
+  app:notify("agent", { session = 1, text = "Trace expiry" })
+  app:notify("agent", { session = 1, text = "Check tests" })
+  app:feed("<Esc><leader>as")
+  return app
+end
+
+-- Reopening a running conversation preserves the draft and the live turn.
+do
+  local app = agent_picker(120, 24)
+  assert(app:screen():find("Trace expiry") and app:screen():find("Check tests"))
+  app:feed("expiry<CR>")
+  eventually(app, function() return app:inspect().session == 2 end)
+  assert(app:screen():find("Subagent") and app:inspect().session == 2, app:screen())
+  assert(not app:screen():find("Subagent ·", 1, true), app:screen())
+  app:feed("i")
+  app:type("Keep my draft")
+  app:feed("<prefix>ab")
+  assert(app:inspect().session == 1)
+  app:feed("<C-k>ggj<leader>wv")
+  assert(app:screen():find("Keep my draft") and app:screen():find("Review token rotation"), app:screen())
+  assert(app:inspect().sessions == 2)
+  app:feed("<C-h>")
+  assert(app:inspect().session == 1)
+  app:feed("<C-l>")
+  assert(app:inspect().session == 2)
+  app:feed("<leader>wc")
+  assert(app:inspect().session == 1)
+  app:feed("ggj<CR>")
+  assert(app:inspect().session == 2)
+  app:resize(46, 14)
+  assert(app:screen():find("Subagent") and app:screen():find("Keep my draft"), app:screen())
+  app:notify("reply", { session = 2, text = "Child finished" })
+  app:feed("i<CR>")
+  assert(app:screen():find("Child finished") and app:screen():find("Keep my draft"), app:screen())
+  app:feed("<prefix>ab")
+  assert(not app:screen():find("Child finished") and not app:screen():find("Keep my draft"))
+end
+
+-- Ordinary focus keeps the local history. Explicitly reopening the child
+-- can join a turn that the simulated provider now reports as running.
+do
+  local app = agent_picker(120, 24)
+  app:feed("expiry<CR>")
+  eventually(app, function() return app:inspect().session == 2 end)
+  app:notify("reply", { session = 2, text = "Saved reply" })
+  app:feed("<leader>ab")
+  app:lua("naive.sessions.focus(2)")
+  assert(app:screen():find("Saved reply") and app:lua("=naive.sessions.list()[2].busy") == "false")
+  app:feed("<leader>ab<leader>asexpiry<CR>")
+  assert(app:inspect().sessions == 2 and app:inspect().session == 2, app:screen())
+  eventually(app, function() return app:lua("=naive.sessions.list()[2].busy") == "true" end)
+  app:notify("reply", { session = 2, text = "Resumed reply" })
+  assert(app:screen():find("Resumed reply"), app:screen())
+end
+
+-- Filter or move in either picker mode. The split and composer follow the selection.
+for _, step in ipairs({
+  { "check tests<C-v>", 1 }, { "<Esc>j<C-s>", 2 },
+  { "<C-n><C-s>", 2 }, { "tests<Esc><C-v>", 1 },
+}) do
+  local app = agent_picker(130, 30)
+  app:feed(step[1])
+  eventually(app, function() return app:inspect().session == 2 end)
+  local state, axis = app:inspect(), step[2]
+  assert(state.session == 2 and state.dialog == naive.json.null and app:screen():find("› Check tests"), app:screen())
+  local parent, child, composer, main
+  for _, win in ipairs(state.windows) do
+    if win.resource ~= naive.json.null and win.resource.kind == "draft" then
+      if win.resource.session == 1 then main = win else composer = win end
+    end
+    if win.resource ~= naive.json.null and win.resource.kind == "conversation" then
+      if win.resource.session == 1 then parent = win end
+      if win.resource.session == 2 then child = win end
+    end
+  end
+  assert(not app:screen():find(" · live", 1, true), app:screen())
+  assert(child.bounds[axis] >= parent.bounds[axis] + parent.bounds[axis + 2], app:screen())
+  assert(child.id == state.focused and composer.resource.session == 2)
+  assert(main.bounds[1] == parent.bounds[1] and main.bounds[2] == parent.bounds[2] + parent.bounds[4])
+  assert(composer.bounds[2] + composer.bounds[4] == state.size[2] - 1, app:screen())
+  assert(not app:screen():find("Subagent ·", 1, true), app:screen())
+end
+
+-- The global status line follows focus even when the two runs differ.
+do
+  local app = agent_picker(130, 25)
+  local function status()
+    return app:screen():match("([^\n]+)\n?$")
+  end
+  app:feed("tests<C-v>")
+  eventually(app, function() return app:inspect().session == 2 end)
+  app:notify("reply", { session = 2, text = "Tests passed" })
+  assert(status():find("Done") and status():find("1 running"), app:screen())
+  app:feed("<C-h>")
+  assert(status():find("Working") and not status():find("1 running"), app:screen())
+  app:feed("<C-l>")
+  assert(status():find("Done") and status():find("Codex"), app:screen())
+end
+
+-- Enter changes only the resource. A new tab keeps an independent selection.
+do
+  local app = agent_picker(150, 26)
+  app:lua("w = naive.windows; original = w.current()")
+  app:feed("tests<CR>")
+  eventually(app, function() return app:inspect().session == 2 end)
+  app:lua([[
+    local win = w.current()
+    assert(win.id == original.id and win.group == original.group)
+    assert(win.resource.session == 2 and #w.list() == 1)
+  ]])
+  app:feed("<leader>ab")
+  app:lua("assert(w.current().id == original.id and w.current().resource == original.resource)")
+  app:feed("<leader>astests<C-t>")
+  eventually(app, function() return app:inspect().session == 2 end)
+  assert(app:screen():find("2: Check tests", 1, true), app:screen())
+  app:lua([[
+    child = w.current()
+    assert(child.group ~= original.group and not w.get(original.id).visible)
+    assert(naive.tabs.count() == 2)
+  ]])
+  app:feed("<leader>ab")
+  app:lua("assert(w.current().id == original.id and w.session() == 1); naive.tabs.next()")
+  app:lua("assert(w.current().id == child.id and w.session() == 2); w.close()")
+  app:lua("assert(w.current().id == original.id and not w.get(child.id))")
+end
+
+-- Explicit session navigation must not restore another conversation's focus.
+for _, key in ipairs({ "<CR>", "<C-v>", "<C-t>" }) do
+  local app = agent_picker(150, 26)
+  app:lua("w = naive.windows; original = w.current()")
+  app:feed("tests" .. key)
+  eventually(app, function() return app:inspect().session == 2 end)
+  app:lua("naive.sessions.focus(1)")
+  app:lua("assert(w.session() == 1 and w.current().id == original.id and w.current().resource == original.resource)")
+end
+
+-- The PR panel, terminal and approval each route through their own target.
+do
+  local app = agent_picker(210, 32)
+  app:feed("tests<C-v>")
+  eventually(app, function() return app:inspect().session == 2 end)
+  app:notify("approval", { session = 1, text = "Parent request" })
+  app:notify("approval", { session = 2, text = "Child request" })
+  local y = 0
+  for line in app:screen():gmatch("([^\n]*)\n") do
+    local x = line:find("Decline", 1, true)
+    if x then app:click(x, y) break end
+    y = y + 1
+  end
+  eventually(app, function() return not app:screen():find("Parent request") end)
+  assert(app:screen():find("Child request") and app:inspect().session == 2)
+  app:lua("naive.terminals.open({ tab = true, fresh = true })")
+  assert(app:lua("=naive.tabs.is_terminal()") == "true")
+  app:input({ Key = { code = { F = 12 }, modifiers = "", kind = "Press", state = "" } })
+  assert(app:lua("=naive.tabs.current()") == "1" and app:inspect().session == 2)
+  app:feed("<C-h>")
+  app:lua([[
+    reads = 0
+    require("naive.review.api").read = function(_, done)
+      reads = reads + 1
+      done(nil, "Simulated error")
+    end
+    require("naive.review").open("https://github.com/example/repo/pull/12")
+  ]])
+  eventually(app, function() return app:lua("=reads") == "1" end)
+  app:lua("pr = naive.windows.current(); assert(pr.resource.session == 1)")
+  app:feed("<C-l>")
+  app:lua([[
+    assert(naive.windows.session() == 2)
+    local other = naive.resources.get_or_create { uri = pr.uri }
+    assert(other.session == 2 and other ~= pr.resource)
+  ]])
+  app:feed("<C-h>R")
+  app:lua("assert(naive.windows.current().id == pr.id and reads == 2 and naive.windows.session() == 1)")
+  app:feed("q")
+  app:lua("assert(not naive.windows.get(pr.id))")
+end
+
+-- A plugin can rebind a background window without moving the cursor.
+do
+  local app = naive.headless.new({ width = 165, height = 24 })
+  app:open("/work/first")
+  app:open("/work/second")
+  app:feed("<Esc>")
+  app:lua([[
+    w = naive.windows
+    local a, b = table.unpack(naive.sessions.list())
+    left, first = w.current(), a.conversation
+    w.open(first, { split = "right" })
+  ]])
+  app:lua("right = w.current(); w.set_resource(left.id, first)")
+  app:lua([[
+    assert(w.current().id == right.id and w.get(left.id).resource == first)
+    assert(w.get(left.id).group == right.group and w.session() == 1)
+    w.set_resource(left.id, left.resource)
+  ]])
+  app:lua("assert(w.current().id == right.id and w.get(left.id).resource == left.resource)")
+end
+
+-- A child owns a second composer. Switching panes must not move either draft.
+do
+  local app = agent_picker(144, 28)
+  app:feed("tests<C-v>")
+  eventually(app, function() return app:inspect().session == 2 end)
+  app:feed("i")
+  app:type("Child follow-up")
+  app:feed("<Esc><C-h>i")
+  app:type("Parent follow-up")
+  app:feed("<Esc>")
+  assert(app:inspect().session == 1 and app:screen():find("Child follow-up", 1, true), app:screen())
+  app:lua([[
+    local a, b = table.unpack(naive.sessions.list())
+    assert(naive.resources.visible(a.draft_resource) and naive.resources.visible(b.draft_resource))
+    assert(naive.sessions.draft(a.id) == "Parent follow-up" and naive.sessions.draft(b.id) == "Child follow-up")
+    local left, right = table.unpack(naive.windows.list())
+    assert(left.group == right.group and #naive.windows.list() == 2)
+  ]])
+  app:notify("reply", { session = 2, text = "Child finished" })
+  app:notify("reply", { session = 1, text = "Parent finished" })
+  app:feed("<C-l>a<CR>")
+  app:lua([[
+    assert(naive.windows.session() == 2 and naive.windows.current().resource == naive.sessions.list()[2].conversation)
+    assert(naive.sessions.turns(2)[2].prompt == "Child follow-up")
+    assert(naive.sessions.draft(1) == "Parent follow-up" and naive.sessions.draft(2) == "")
+  ]])
+  app:feed("<Esc><C-h>a<CR>")
+  app:lua('assert(naive.sessions.turns(1)[2].prompt == "Parent follow-up")')
+  app:feed("<Esc><leader>astests<C-v>")
+  assert(app:inspect().session == 2 and app:lua("=#naive.windows.list()") == "2", app:screen())
+  app:resize(46, 14)
+  assert(app:screen():find("Subagent") and not app:screen():find("Parent finished"), app:screen())
+  app:feed("<leader>ab")
+  assert(app:inspect().session == 1 and not app:screen():find("Subagent"), app:screen())
+  app:resize(144, 28)
+  app:feed("<C-l><leader>wc")
+  assert(app:inspect().session == 1 and app:lua("=#naive.windows.list()") == "1", app:screen())
+  app:notify("reply", { session = 2, text = "Child completed in background" })
+  app:lua('assert(not naive.sessions.list()[2].busy)')
+end
+
+-- Returning from another conversation's tab restores the original draft binding.
+do
+  local app = naive.headless.new({ width = 126, height = 24 })
+  app:open("/work/other")
+  app:open("/work/home")
+  app:feed("<Esc>")
+  app:lua('naive.windows.open(naive.sessions.list()[1].conversation, { tab = true })')
+  local function check(id)
+    local state = app:inspect()
+    assert(state.session == id, app:screen())
+    local count = 0
+    for _, win in ipairs(state.windows) do
+      if win.resource ~= naive.json.null and win.resource.kind == "draft" then
+        assert(win.resource.session == id, app:screen())
+        count = count + 1
+      end
+    end
+    assert(count == 1 and app:lua("=naive.windows.session()") == tostring(id), app:screen())
+  end
+  check(1)
+  app:lua("naive.tabs.previous()")
+  check(2)
+  app:lua("naive.tabs.next()")
+  check(1)
+  app:lua("naive.windows.close()")
+  check(2)
+end
+
+-- An ordinary session can share a window tree with two unrelated conversations.
+do
+  local app = naive.headless.new({ width = 192, height = 34 })
+  for _, name in ipairs({ "first", "second", "host" }) do
+    app:open("/work/" .. name)
+    app:feed("<Esc>i")
+    app:type("Draft for " .. name)
+  end
+  app:feed("<Esc>")
+  app:lua([[
+    local first, second = table.unpack(naive.sessions.list())
+    a, b, second_draft = first.conversation, second.conversation, second.draft_resource
+    naive.windows.open(a, { split = "right" })
+  ]])
+  app:lua('naive.windows.open(b, { split = "down" })')
+  app:lua([[
+    local visible = 0
+    for _, win in ipairs(naive.windows.list()) do if win.visible then visible = visible + 1 end end
+    assert(visible == 3 and naive.windows.session() == 2)
+    naive.windows.open(a, { reuse = true })
+  ]])
+  assert(app:inspect().session == 1 and app:lua("=naive.resources.visible(second_draft)") == "true", app:screen())
+  app:feed("<leader>wz")
+  assert(app:lua("=naive.resources.visible(second_draft)") == "false", app:screen())
+  app:feed("<leader>wz")
+  assert(app:lua("=naive.resources.visible(second_draft)") == "true", app:screen())
+  app:lua('naive.windows.close(naive.windows.find { resource = b }.id)')
+  app:lua('assert(not naive.windows.find { resource = b, visible = true } and naive.sessions.draft(2) == "Draft for second")')
+end
+
+do
+  local app = agent_picker(130, 30)
+  app:feed("zzz<C-v>")
+  assert(app:inspect().dialog == "zzz" and app:inspect().sessions == 1)
+end
 -- Open an agent link, navigate a real review panel and exercise the merge
 -- dialog without starting gh or waiting for a wall-clock polling interval.
 local review = naive.headless.new({ width = 116, height = 24 })
@@ -1028,6 +1388,16 @@ review:lua([[
 ]])
 review:click(41, 4)
 eventually(review, function() return review:screen():find("Preview changes") end)
+-- One continuous separator covers the header, content and footer.
+do
+  local count = 0
+  for x, _, char in review:cells() do
+    if x == 57 and char == "│" then
+      count = count + 1
+    end
+  end
+  assert(count == 23, review:screen())
+end
 assert(review:screen():find("Comments 1") and review:screen():find("Checks ✓"), review:screen())
 assert(review:screen():find("Preview changes") and review:screen():find("Ready for review"), review:screen())
 assert(review:screen():find("☑ Build") and not review:screen():find("template"), review:screen())
@@ -1105,6 +1475,7 @@ review:lua([[
   end
 ]])
 review:resize(38, 24)
+assert(not review:screen():find("\n│"), review:screen())
 review:feed("gd")
 review:lua('assert(naive.ui.cursor().id == "patch:3:hunk:1:src/main.lua", naive.ui.cursor().id)')
 review:feed("gc")
@@ -1377,8 +1748,7 @@ browser:lua("w.open(report(), { replace = main.id })")
 browser:lua("assert(#w.list() == 1 and w.current().uri == 'tests://package'); w.close()")
 browser:lua("assert(#w.list() == 1 and w.current().resource == conversation and not w.get(main.id))")
 
--- Client-scoped resources share data across sessions. A stale window ID
--- must never select a leaf belonging to a different session.
+-- Client-wide window IDs can reveal a hidden tab and its shared resource.
 browser:lua([[
   function shared()
     return r.get_or_create {
@@ -1397,11 +1767,11 @@ browser:lua([[
 browser:lua("left = w.current()")
 browser:open("/work/another")
 browser:lua([[
-  assert(w.get(left.id) == nil and not pcall(w.focus, left.id))
+  assert(w.get(left.id) and not w.get(left.id).visible)
   assert(shared() == common and report() ~= private and not pcall(w.open, private))
   w.open(common, { reuse = true })
 ]])
-browser:lua("assert(w.current().id ~= left.id and w.current().resource == common)")
+browser:lua("assert(w.current().id == left.id and w.current().resource == common)")
 
 -- A single renderer decorates every resource and addresses its local keys.
 local decorated = naive.headless.new({ width = 148, height = 30 })
@@ -1427,8 +1797,9 @@ decorated:lua([[
   watch(chat)
   watch(draft)
   ui.root(function(ctx)
+    local key, resource = naive.tabs.workspace(ctx)
     return ui.windows {
-      key = "transcript", resource = ctx.session.conversation,
+      key = key, resource = resource,
       render = function(win)
         win.state.draws = (win.state.draws or 0) + 1
         local title = win.resource.kind .. " / " .. R.title(win.resource)

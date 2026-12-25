@@ -28,7 +28,7 @@ local function current()
 end
 
 local function active(view)
-  return view.session == windows.session() and windows.visible(view.id)
+  return windows.visible(view.id) and resources.states(view.resource)[view.id] == view
 end
 
 local function invalidate(model)
@@ -67,7 +67,7 @@ local function details(pr)
 end
 
 local function refresh(pr)
-  if pr.closed or pr.session ~= naive.windows.session() or pr.loading or pr.writing then return end
+  if pr.closed or pr.loading or pr.writing then return end
   if not resources.visible(pr.resource) then return end
   pr.loading, pr.expired = true, false
   api.read(pr, function(data, err)
@@ -469,16 +469,11 @@ function M.view(pr, width, height)
   if not pr.rows or pr.width ~= width then pr.rows, pr.width = rows(pr, width), width end
   local buffer = pr.rows
   for key, action in pairs(shortcuts(pr, buffer)) do buffer:map(key, action) end
-  local gutter = ui.text(function(_, height)
-    local lines = {}
-    for i = 1, height do lines[i] = { ui.span("│", "line") } end
-    return lines
-  end, { width = 1 })
   local panel = {
     width = width,
     header(pr, width),
     tab_bar(pr, width),
-    ui.row { gutter, buffer:view {
+    buffer:view {
       key = "review", title = "Pull request",
       render = function(item)
         if item.line.images then pr.gallery.load(item) end
@@ -490,7 +485,7 @@ function M.view(pr, width, height)
         if item.fold then toggle(pr, buffer, item.fold) end
         return item.id
       end,
-    } },
+    },
   }
   local threads = pr.tab == "Diff" or pr.tab == "Comments"
   local message = pr.error or (threads and pr.errors.threads) or pr.message

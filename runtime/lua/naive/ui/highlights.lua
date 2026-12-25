@@ -29,6 +29,7 @@ return function(c, light)
   for name, target in pairs({
     line = "border", removed = "error", selected = "selection", float = "panel",
     normal = "info", insert = "accent", visual = "special", terminal = "warning",
+    ["window.separator"] = "border",
     ["sidebar.active"] = "accent", ["sidebar.detail"] = "muted",
     ["tabs.active"] = "accent", ["tabs.inactive"] = "muted",
     ["picker.match"] = "accent", ["picker.selected"] = "selected", ["picker.title"] = "info",
