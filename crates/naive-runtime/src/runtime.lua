@@ -578,9 +578,18 @@ function naive.sessions.create(opts, done)
       prepare = opts.prepare, detached = opts.detached,
     })
   end
+  if opts.native_id then
+    assert(type(opts.native_id) == "string" and opts.backend, "expected a conversation ID and its backend")
+    assert(not (parent or opts.prompt or opts.consume or opts.options or opts.prepare or opts.detached),
+      "an existing conversation only takes a title, links, project and background")
+    return request("open", {
+      path = opts.cwd, native_id = opts.native_id, backend = opts.backend, project = opts.project,
+      title = opts.title, links = opts.links, background = opts.background, done = done,
+    })
+  end
   assert(not done, "a creation callback requires an inherited directory")
   assert(not opts.detached, "a detached session requires an inherited directory")
-  assert(not (opts.prompt or opts.consume or opts.background or opts.native_id or opts.links or opts.title), "prompt, consume and background require an inherited directory")
+  assert(not (opts.prompt or opts.consume or opts.background or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", {
     path = opts.cwd, create = true, parent = parent, project = opts.project,
     backend = opts.backend, prepare = opts.prepare, options = opts.options or {},

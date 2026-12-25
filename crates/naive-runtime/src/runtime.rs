@@ -85,6 +85,8 @@ pub struct Runtime {
     /// Pixels per cell of the terminal in use.
     pub(crate) cell: Option<(u16, u16)>,
     discovery: Option<Function>,
+    /// Creation callbacks for conversations waiting for their directory.
+    attaching: HashMap<u64, Function>,
     processes: HashMap<u64, ProcessCallbacks>,
     requested: Vec<ProcessRequest>,
     clipboard: Option<String>,
@@ -399,6 +401,7 @@ impl Runtime {
             float: None,
             cell: None,
             discovery: None,
+            attaching: HashMap::new(),
             processes: HashMap::new(),
             requested: vec![],
             clipboard: None,
@@ -719,6 +722,13 @@ impl Runtime {
                     Err(error) => app.fail_setup(id, error.to_string()),
                 }
             }
+            for (token, result) in app.take_attached() {
+                match self.finish_attach(app, token, result) {
+                    Ok(Effect::None) => {}
+                    Ok(effect) => self.deferred.push_back(effect),
+                    Err(error) => app.notify(format!("Lua · {error}")),
+                }
+            }
             // Work in the background has no claim on the dialog in use.
             let (result, background) = match update.effect {
                 Effect::Ui(event) => {
@@ -773,6 +783,30 @@ impl Runtime {
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
         update
+    }
+
+    /// Without a callback, only a failure needs reporting.
+    fn finish_attach(
+        &mut self,
+        app: &mut App,
+        token: u64,
+        result: Result<SessionId, String>,
+    ) -> mlua::Result<Effect> {
+        let Some(done) = self.attaching.remove(&token) else {
+            if let Err(reason) = result {
+                app.notify(reason);
+            }
+            return Ok(Effect::None);
+        };
+        match result {
+            Ok(id) => {
+                let session = &app.sessions()[id.index()];
+                let item =
+                    crate::workspace::session_item(&self.lua, app, session, &app.label(session))?;
+                self.call(app, done, item)
+            }
+            Err(reason) => self.call(app, done, (mlua::Value::Nil, reason)),
+        }
     }
 
     fn checkout_hook(
@@ -1566,6 +1600,33 @@ impl Runtime {
                             app.notify(reason);
                         }
                         effect
+                    }
+                }
+            } else if let Some(native_id) = open.get::<Option<String>>("native_id")? {
+                let attach = naive_client::Attach {
+                    conversation: naive_client::ConversationRef {
+                        provider: open.get("backend")?,
+                        native_id,
+                    },
+                    title: open.get("title")?,
+                    links: open.get::<Option<_>>("links")?.unwrap_or_default(),
+                    project: project_path(&open)?,
+                    background: open.get::<Option<bool>>("background")?.unwrap_or_default(),
+                };
+                let done = open.get::<Option<Function>>("done")?;
+                match (app.attach(open.get("path")?, attach), done) {
+                    (Ok((token, effect)), done) => {
+                        if let Some(done) = done {
+                            self.attaching.insert(token, done);
+                        }
+                        effect
+                    }
+                    (Err(reason), Some(done)) => {
+                        self.call(app, done, (mlua::Value::Nil, reason))?
+                    }
+                    (Err(reason), None) => {
+                        app.notify(reason);
+                        Effect::None
                     }
                 }
             } else {

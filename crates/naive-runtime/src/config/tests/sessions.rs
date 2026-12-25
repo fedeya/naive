@@ -862,6 +862,68 @@ fn switching_agents_preserves_the_session_and_quotes_chat_once() {
     };
     assert_eq!(follow.conversation, Some(next));
     assert_eq!(follow.text, "more");
+
+    let source = r#"require("naive.import").sources = { { name = "Test", list = function(done)
+        previous = naive.sessions.list()[1].previous_conversations[1].native_id
+        done({})
+    end } }"#;
+    rt.lua.load(source).exec().unwrap();
+    command_line(&mut rt, &mut app, "import");
+    let previous: String = rt.lua.globals().get("previous").unwrap();
+    assert_eq!(previous, "1");
+}
+
+#[test]
+fn attaching_by_directory_reports_each_result_and_chains_from_its_callback() {
+    let config = parse(
+        r#"
+        results = {}
+        local function attach(id, background, done)
+          naive.sessions.create({
+            cwd = "/work/tree", project = "/work/repo", backend = "claude", native_id = id,
+            title = "Imported " .. id, background = background,
+          }, function(session, reason)
+            results[#results + 1] = session and session.title .. " " .. session.root or reason
+            if done then done() end
+          end)
+        end
+        naive.keymap.set("n", "<leader>1", function()
+          attach("a", true, function() attach("a", true, function() attach("b") end) end)
+        end)
+        "#,
+    )
+    .unwrap();
+    let key = leader_callback(&config.keymap, '1');
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    let Effect::Open(token, path) = run(&mut rt, &mut app, key) else {
+        panic!()
+    };
+    // The duplicate is refused at once, so its callback asks for the next one.
+    let update = rt.update(&mut app, Msg::Resolved(token, Ok(path)));
+    assert!(update.persist);
+    assert_eq!(
+        app.current().unwrap().directory,
+        std::path::PathBuf::from("/work")
+    );
+    let Effect::Open(token, path) = update.effect else {
+        panic!()
+    };
+    let update = rt.update(&mut app, Msg::Resolved(token, Ok(path)));
+    assert_eq!(loading(update.effect), 3);
+    let current = app.current().unwrap();
+    assert_eq!(current.title.as_deref(), Some("Imported b"));
+    assert_eq!(app.backend(current.id), "claude");
+    let results: Vec<String> = rt.lua.globals().get("results").unwrap();
+    assert_eq!(
+        results,
+        [
+            "Imported a /work/repo",
+            "Conversation already belongs to a session",
+            "Imported b /work/repo",
+        ]
+    );
 }
 
 #[test]

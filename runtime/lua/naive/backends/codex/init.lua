@@ -171,8 +171,8 @@ end
 ---@param rpc Naive.Rpc
 ---@return Naive.Handlers
 local function connect(rpc)
-  ---@type table<integer, string>, table<string, integer>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
-  local threads, owners, pending, active = {}, {}, {}, {}
+  ---@type table<integer, string>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
+  local threads, pending, active = {}, {}, {}
   ---@type Naive.CodexConfig
   local config = {}
   local api = {}
@@ -218,7 +218,7 @@ local function connect(rpc)
         if not snapshot then return done(nil, "Missing turn messages") end
         if live then
           return done(turns, nil, nil, function(run)
-            threads[run.session], owners[thread] = thread, run.session
+            threads[run.session] = thread
             active[thread] = { run = run, cwd = cwd, turn = turn.id, requests = {}, edits = {}, thoughts = {}, agents = live }
             for _, item in ipairs(snapshot.items) do run:item(item) end
           end, snapshot.prompt)
@@ -476,10 +476,10 @@ local function connect(rpc)
         return run:finish("failed", error_message(err, "Codex did not return a thread ID"))
       end
       if id == "" or thread.ephemeral == true or (native_id and id ~= native_id)
-          or (owners[id] and owners[id] ~= session) then
+          or (active[id] and active[id].run.session ~= session) then
         return run:finish("failed", "Codex did not confirm the requested thread")
       end
-      threads[session], owners[id] = id, session
+      threads[session] = id
       if opening.cancelled then return run:finish("interrupted") end
       start_turn(run, id, text, chosen, cwd)
     end)

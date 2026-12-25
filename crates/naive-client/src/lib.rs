@@ -48,6 +48,16 @@ pub struct ChildOptions {
     pub detached: bool,
 }
 
+/// A conversation that an agent already has, to continue in a session of its own.
+pub struct Attach {
+    pub conversation: ConversationRef,
+    pub title: Option<String>,
+    pub links: std::collections::BTreeMap<String, String>,
+    /// What the session belongs to, when it runs somewhere else.
+    pub project: Option<PathBuf>,
+    pub background: bool,
+}
+
 pub enum SessionStart {
     Connect,
     Terminal(Vec<String>),
@@ -332,6 +342,9 @@ pub struct App {
     setup_events: Vec<SetupEvent>,
     /// Finished setups whose directory the host is resolving.
     placing: HashMap<u64, (SessionId, Option<PathBuf>)>,
+    /// Conversations waiting for their directory. Input does not cancel them.
+    attaching: HashMap<u64, Attach>,
+    attached: Vec<(u64, Result<SessionId, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
     terminal_fullscreen: bool,
@@ -562,6 +575,19 @@ impl App {
                         Effect::None
                     }
                 }
+            }
+            Msg::Resolved(id, result) if self.attaching.contains_key(&id) => {
+                let attach = self.attaching.remove(&id).unwrap();
+                let background = attach.background;
+                let result = result
+                    .map_err(|reason| format!("Could not open directory · {reason}"))
+                    .and_then(|directory| self.attach_at(directory, attach));
+                let effect = match &result {
+                    Ok(session) if !background => self.focus(*session),
+                    _ => Effect::None,
+                };
+                self.attached.push((id, result));
+                effect
             }
             Msg::Resolved(id, result)
                 if self
@@ -854,6 +880,54 @@ impl App {
         effect
     }
 
+    /// A thread belongs to one session, even after a backend switch.
+    fn unowned(&self, reference: &ConversationRef) -> Result<(), String> {
+        let id = &reference.native_id;
+        if id.trim().is_empty() || id.contains(char::is_control) {
+            return Err("Expected a conversation ID".into());
+        }
+        let owned = self.live_sessions().any(|s| {
+            s.conversation.as_ref() == Some(reference)
+                || s.previous_conversations
+                    .iter()
+                    .any(|old| &old.conversation == reference)
+        });
+        if owned {
+            return Err("Conversation already belongs to a session".into());
+        }
+        Ok(())
+    }
+
+    /// Continue a conversation in its own directory. The result arrives through
+    /// `take_attached` under the returned token.
+    pub fn attach(&mut self, path: PathBuf, attach: Attach) -> Result<(u64, Effect), String> {
+        self.unowned(&attach.conversation)?;
+        self.serial += 1;
+        self.attaching.insert(self.serial, attach);
+        Ok((self.serial, Effect::Open(self.serial, path)))
+    }
+
+    pub fn take_attached(&mut self) -> Vec<(u64, Result<SessionId, String>)> {
+        std::mem::take(&mut self.attached)
+    }
+
+    fn attach_at(&mut self, directory: PathBuf, attach: Attach) -> Result<SessionId, String> {
+        // Another session can take the conversation while the path resolves.
+        self.unowned(&attach.conversation)?;
+        let project = attach.project.filter(|project| *project != directory);
+        Ok(self.workspace.restore(
+            directory,
+            Record {
+                backend: Some(attach.conversation.provider.clone()),
+                conversation: Some(attach.conversation),
+                title: attach.title,
+                links: attach.links,
+                project,
+                ..Record::new()
+            },
+        ))
+    }
+
     /// Reuse a resolved checkout. Only consume the exact draft that invoked
     /// the action, and only once creation is certain to succeed.
     pub fn create_child(
@@ -874,22 +948,10 @@ impl App {
             native_id,
         });
         if let Some(reference) = &conversation {
-            if reference.native_id.trim().is_empty()
-                || opts.prompt.is_some()
-                || opts.consume.is_some()
-                || opts.prepare
-            {
+            if opts.prompt.is_some() || opts.consume.is_some() || opts.prepare {
                 return Err("Open an existing conversation without a new prompt".into());
             }
-            // A thread belongs to one session, even after a backend switch.
-            if self.live_sessions().any(|s| {
-                s.conversation.as_ref() == Some(reference)
-                    || s.previous_conversations
-                        .iter()
-                        .any(|old| &old.conversation == reference)
-            }) {
-                return Err("Conversation already belongs to a session".into());
-            }
+            self.unowned(reference)?;
         }
         let draft = opts.prompt.unwrap_or_default();
         let send = !draft.trim().is_empty();
@@ -2109,6 +2171,49 @@ mod async_tests {
         app.dispatch(Command::Focus(parent));
         assert!(app.create_child(parent, create()).is_err());
         assert_eq!(app.current().unwrap().id, parent);
+        assert_eq!(app.sessions().len(), 2);
+    }
+
+    #[test]
+    fn attaching_survives_input_and_never_shares_a_thread() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let current = app.current().unwrap().id;
+        let attach = |background| Attach {
+            conversation: ConversationRef {
+                provider: "other".into(),
+                native_id: "thread".into(),
+            },
+            title: Some("Imported".into()),
+            links: Default::default(),
+            project: Some("/repo".into()),
+            background,
+        };
+        let (first, effect) = app.attach("/tree".into(), attach(true)).unwrap();
+        assert_eq!(effect, Effect::Open(first, "/tree".into()));
+        let (second, _) = app.attach("/tree".into(), attach(false)).unwrap();
+        let (missing, _) = app.attach("/gone".into(), attach(false)).unwrap();
+        app.dispatch(Command::Insert);
+        app.update(Msg::Resolved(missing, Err("missing".into())));
+        assert!(app.take_attached()[0].1.is_err());
+
+        assert!(app.update(Msg::Resolved(first, Ok("/tree".into()))).persist);
+        let (token, result) = app.take_attached().pop().unwrap();
+        let session = &app.sessions()[result.unwrap().index()];
+        assert_eq!(token, first);
+        assert_eq!(session.directory, PathBuf::from("/tree"));
+        assert_eq!(session.project(), PathBuf::from("/repo"));
+        assert_eq!(app.backend(session.id), "other");
+        assert_eq!(app.current().unwrap().id, current);
+
+        app.update(Msg::Resolved(second, Ok("/tree".into())));
+        assert!(app.take_attached()[0].1.is_err());
+        assert!(app.attach("/tree".into(), attach(false)).is_err());
+        for id in [" ", "\0thread"] {
+            let mut invalid = attach(false);
+            invalid.conversation.native_id = id.into();
+            assert!(app.attach("/tree".into(), invalid).is_err());
+        }
         assert_eq!(app.sessions().len(), 2);
     }
 

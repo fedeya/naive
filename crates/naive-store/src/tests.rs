@@ -306,7 +306,7 @@ async fn sessions_in_one_directory_reopen_with_separate_threads_and_drafts() {
 }
 
 #[tokio::test]
-async fn switching_references_keeps_old_links_and_rolls_back_cross_session_bindings() {
+async fn switching_references_keeps_old_links_and_never_moves_a_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).await.unwrap();
     let first = two_projects();
@@ -329,8 +329,11 @@ async fn switching_references_keeps_old_links_and_rolls_back_cross_session_bindi
     let mut collision = db.load().await.unwrap();
     collision.sessions[0].draft.clear();
     collision.sessions[1].conversation = Some(reference("codex", "a"));
-    assert!(db.save(&switched, &collision).await.is_err());
-    assert_eq!(db.load().await.unwrap(), switched);
+    db.save(&switched, &collision).await.unwrap();
+    // The owner keeps its link, and the rest of the change is saved.
+    collision.sessions[1].conversation = None;
+    assert_eq!(db.load().await.unwrap(), collision);
+    let switched = collision;
     let mut detached = db.load().await.unwrap();
     detached.sessions[0].previous_conversations.clear();
     detached.sessions[0].conversation = None;
@@ -466,6 +469,33 @@ async fn clients_creating_sessions_together_keep_both_and_see_each_other() {
     a.save().await;
     c.sync().await;
     assert_eq!(c.drafts(), ["a again", "b again"]);
+}
+
+#[tokio::test]
+async fn clients_importing_one_conversation_together_can_both_keep_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Client::open(dir.path()).await;
+    let mut b = Client::open(dir.path()).await;
+    for client in [&mut a, &mut b] {
+        let attach = naive_client::Attach {
+            conversation: reference("codex", "shared"),
+            title: None,
+            links: Default::default(),
+            project: None,
+            background: false,
+        };
+        let (token, _) = client.app.attach("/work".into(), attach).unwrap();
+        client.app.update(Msg::Resolved(token, Ok("/work".into())));
+        assert!(client.app.take_attached()[0].1.is_ok());
+    }
+    a.save().await;
+    b.save().await;
+    b.edit(0, "still saved");
+    b.save().await;
+    let saved = Client::open(dir.path()).await.saved.sessions;
+    assert_eq!(saved[0].conversation, Some(reference("codex", "shared")));
+    assert_eq!(saved[1].conversation, None);
+    assert_eq!(saved[1].draft, "still saved");
 }
 
 #[tokio::test]
