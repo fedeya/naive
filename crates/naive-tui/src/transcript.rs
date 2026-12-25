@@ -42,6 +42,11 @@ struct Transcript {
     indexed: usize,
 }
 
+// A queued turn has no active provider run yet, but its rows can still change.
+fn finished(turn: &naive_client::Turn) -> bool {
+    matches!(turn.status, naive_client::Status::Finished(_))
+}
+
 #[derive(Default)]
 struct Layout {
     // Custom projections track visual slots across all loaded turns.
@@ -191,7 +196,7 @@ impl Layout {
             }
             start += self.active[index].1;
         }
-        if !turn.active() {
+        if finished(turn) {
             self.finished = true;
             self.prompt = None;
             self.active.clear();
@@ -562,7 +567,7 @@ impl Transcript {
                     });
                 }
             }
-            if !value.active() {
+            if finished(value) {
                 self.indexed += 1;
             }
         }

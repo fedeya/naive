@@ -1375,6 +1375,42 @@ fn add_call(screen: &mut Screen, run: naive_client::RunId, id: &str) {
 }
 
 #[test]
+fn tools_appear_and_remain_navigable_after_a_queued_prompt() {
+    for config in [
+        "",
+        "naive.transcript.render = naive.transcript.views.compact",
+    ] {
+        let mut screen = projected_screen(config);
+        let mut saved = screen.app.saved_state();
+        saved.sessions[0].pending = true;
+        saved.sessions[0].draft = "Inspect".into();
+        let (mut app, focus) = App::restore(saved);
+        app.dispatch(focus);
+        let session = app.current().unwrap().id;
+        app.dispatch(Command::SubmitDraft(session));
+        screen.app = app;
+        assert!(screen.app.current().unwrap().queued());
+        assert!(screen.render(120).1.join("").contains("› Inspect"));
+
+        let Effect::Open(id, path) = screen.app.place(session, "/tree".into(), None) else {
+            panic!("expected checkout resolution")
+        };
+        let Effect::Agent(Action::Submit(submit)) =
+            screen.app.update(Msg::Resolved(id, Ok(path))).effect
+        else {
+            panic!("expected queued submission")
+        };
+        screen.confirm(submit.run);
+        add_call(&mut screen, submit.run, "alpha");
+        assert!(screen.render(120).1.join("").contains("Read alpha"));
+        screen.keys("gg");
+        screen.keys("]i");
+        screen.keys("za");
+        assert!(screen.render(120).1.join("").contains("body-alpha"));
+    }
+}
+
+#[test]
 fn example_cycles_projections_while_streaming_and_keeps_source_folds() {
     let mut screen = projected_screen(include_str!("../../../../examples/transcript.lua"));
     let run = screen.start("Inspect");
