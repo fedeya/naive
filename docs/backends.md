@@ -255,7 +255,7 @@ end
 
 ### File metadata
 
-Backend plugins can call `naive.fs.stat(path)` to inspect a file or directory. It follows symlinks and returns `nil` if the metadata lookup fails. The result contains `type` (`"file"`, `"directory"` or `"other"`), `size` in bytes and `mtime` in nanoseconds since the Unix epoch. The timestamp is absent when unavailable or outside the range of a Lua integer.
+Backend plugins have the same [`naive.fs` functions](ui.md#files-and-directories) as UI plugins, except for `index`. `naive.fs.stat(path)` follows symlinks and returns `nil`, a message and a code if the lookup fails. The result contains `type` (`"file"`, `"directory"` or `"other"`), `size` in bytes, octal `mode` and `mtime` in nanoseconds since the Unix epoch. The timestamp is absent when unavailable or outside the range of a Lua integer.
 
 A file picker can use `type` to distinguish directories from files. The video plugin compares `size` and `mtime` for the same path before reusing a frame. It skips caching when the timestamp is unavailable.
 

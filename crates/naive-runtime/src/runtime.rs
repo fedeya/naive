@@ -178,6 +178,7 @@ impl Runtime {
         )?;
         api.set("str", strings)?;
         api.set("json", naive_backend::json_api(&lua)?)?;
+        api.set("fs", naive_backend::fs_api(&lua)?)?;
         api.set(
             "traceback",
             lua.create_function(|lua, message: String| lua.traceback(Some(&message), 1))?,
