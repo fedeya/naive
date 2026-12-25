@@ -62,9 +62,13 @@
 ---@field feed fun(self: Naive.ModalView, key: string): boolean
 ---@field keys fun(self: Naive.ModalView, close?: function): table<string, function>
 
+---@class Naive.TextModal
+---@field [string] table
+---@field copied? fun(value: Naive.Object, name?: string) Runs after a yank in a draft.
+
 ---@class Naive.Modal
 ---@field workspace Naive.ModalView
----@field text table<string, table>
+---@field text Naive.TextModal
 ---@field new fun(spec: Naive.ModalSpec): Naive.ModalView
 ---@field get fun(name?: string): Naive.Object?
 ---@field yank fun(value: Naive.Object, name?: string)
@@ -423,6 +427,9 @@
 ---@field title string Empty when the program sent only a body.
 ---@field body string
 
+---@class Naive.SelectionEvent
+---@field text string Wrapped rows are joined and line numbers are left out.
+
 ---@class Naive.SessionEvent
 ---@field session Naive.Session
 
@@ -464,6 +471,7 @@
 ---| (fun(name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
@@ -499,6 +507,7 @@
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field str Naive.Strings
+---@field clipboard {write: fun(text: string)} Copy to the clipboard of the terminal in use when the action succeeds.
 ---@field fs {index: fun(path: string): fun(query: string, limit: integer): string[]} Search relative paths from a suspendable action.
 ---@field json Naive.Json
 ---@field colorscheme (fun(): string)|(fun(name: string, opts?: {overrides?: table<string, Naive.Highlight>}))

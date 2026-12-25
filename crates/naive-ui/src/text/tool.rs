@@ -183,9 +183,13 @@ fn write(
             glyphs[range.start].source
         };
         let prefix = if first { gutter } else { &indent };
+        let join = super::joined(&glyphs, range.start);
+        let tabs = super::tabs(&glyphs[range.clone()], gutter.len());
         let parts = glyphs[range].iter().map(|g| (g.text, g.style));
         let prefix = (!prefix.is_empty()).then_some((prefix, MUTED));
         out.push(at, prefix.into_iter().chain(parts), Some("code"));
+        let row = out.rows.last_mut().unwrap();
+        (row.inset, row.join, row.tabs) = (gutter.len(), join, tabs);
     }
 }
 

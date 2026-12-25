@@ -100,6 +100,12 @@ impl Console {
     }
 }
 
+/// Ask a terminal to replace its clipboard (OSC 52). It cannot report whether it did.
+pub fn copy(text: &str) -> Vec<u8> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    format!("\x1b]52;c;{}\x07", STANDARD.encode(text)).into_bytes()
+}
+
 impl Drop for Console {
     fn drop(&mut self) {
         let _ = self.terminal_keys(false);

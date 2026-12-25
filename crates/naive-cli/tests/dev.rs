@@ -155,7 +155,11 @@ fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
 fn scripts_drive_independent_clients_without_saving() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in ["runtime/tests/headless.lua", "examples/headless.lua"] {
+    for file in [
+        "runtime/tests/headless.lua",
+        "runtime/tests/headless/selection.lua",
+        "examples/headless.lua",
+    ] {
         dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);
     }
     assert!(!dir.path().join("data/previews").exists());

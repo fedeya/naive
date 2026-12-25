@@ -10,8 +10,8 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    DiffLine, Graphic, HtmlRows, PixelRow, TextAction, TextFormat, TextRow, TextStyle, Thumbnail,
-    ToolBody, highlight_rows, html_rows, parse_diff,
+    DiffLine, Graphic, HtmlRows, PixelRow, TAB, TextAction, TextFormat, TextRow, TextStyle,
+    Thumbnail, ToolBody, highlight_rows, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 

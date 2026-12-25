@@ -358,6 +358,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 |---|---|
 | `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption, option recall and resume labels. |
 | `sounds` | Input and completion sounds, and the bell of terminals in the background. Use `:sounds` to mute them temporarily instead. |
+| `clipboard` | Copying [text selected with the mouse](#copy-text). |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
@@ -371,6 +372,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `terminal.open_requested` | `session_id` | A Lua action requests a terminal or resumes one, including in a split. The ID is zero on Home. This precedes process startup. |
 | `terminal.bell` | `terminal` | A program rings the bell, at most four times per second. `terminal` has the fields of `naive.terminals.list()` plus `visible` and `focused`. |
 | `terminal.notification` | `terminal`, `title`, `body` | A program requests a desktop notification with OSC 9 or OSC 777. Treat both strings as untrusted text. The title can be empty. |
+| `selection.finish` | `text` | The mouse button is released after [dragging over text](#copy-text). |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |
@@ -399,6 +401,33 @@ end, { once = true, desc = "Show the next review" })
 
 naive.emit("review.ready", { branch = "feature" })
 ```
+
+#### Copy text
+
+Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
+
+A [bundled listener](../runtime/lua/naive/clipboard.lua) decides what to do with the text. Replace it to change the message or to use the text for something else, such as quoting it in the draft.
+
+```lua
+naive.group("clipboard", { clear = true }):on("selection.finish", function(event)
+  local id = naive.windows.session()
+  if id == 0 then return naive.clipboard.write(event.text) end
+  local quote = "> " .. event.text:gsub("\n", "\n> ") .. "\n\n"
+  naive.sessions.set_draft(id, naive.sessions.draft(id) .. quote, { undo = true })
+end)
+```
+
+From the keyboard, `y` in a [conversation](#conversation-objects) or a [draft](#draft-inputs) copies to the clipboard as well as to the unnamed register. Use `yia` for an answer longer than the screen. A named register, as in `"ayia`, leaves the clipboard alone, and so does deleting text. To keep yanks inside Naive, remove the hooks that run after them.
+
+```lua
+local modal = require("naive.modal")
+modal.workspace.spec.copied = nil
+modal.text.copied = nil
+```
+
+`naive.clipboard.write(text)` works from any action and accepts up to 1 MiB.
+
+Naive asks the terminal you are using to set its clipboard with OSC 52, which also works over SSH. The terminal never confirms it. Some terminals need permission first, tmux needs `set -g set-clipboard on`, and Terminal.app on macOS does not support it. Where it is unavailable, pass the text to a program such as `pbcopy` with [`naive.system`](#run-programs). The color of the selection is the style `text.selected`.
 
 #### Ordered events
 

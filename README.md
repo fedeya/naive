@@ -164,6 +164,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
 | `Ctrl-b` / `Ctrl-f` | Move up or down a full page in the transcript or session list. |
 | `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
+| Drag with the mouse | [Copy text](docs/ui.md#copy-text) from any pane or dialog to the clipboard. |
 | `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `V` for lines or `Ctrl-v` for blocks. [Draft mappings](docs/ui.md#draft-inputs) also include `r`, `R` and `.`. Use `u` to undo and `Ctrl-r` to redo. |
 | `[i` / `]i` | Select the previous or next tool or thinking block in the focused conversation. |
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
@@ -203,7 +204,7 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>wc` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
 | `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
-| `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](docs/ui.md#conversation-objects). |
+| `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](docs/ui.md#conversation-objects) and the [clipboard](docs/ui.md#copy-text). |
 | `p` / `P` | Append or prepend the copy to the draft without sending. Try `"ayia`, switch sessions, then `"ap`. |
 | `G` / `End` | Resume live output in this window. |
 

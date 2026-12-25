@@ -14,7 +14,7 @@ use ratatui::{
     buffer::{Buffer, Cell},
     layout::{Position, Rect, Size},
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::decoration::{self, Decorated, Decorations};
 
@@ -31,6 +31,8 @@ pub struct View {
     /// Where the user ran `naive`. Relative paths start here.
     pub directory: PathBuf,
     pub notice: Option<String>,
+    /// Text for the clipboard of this terminal.
+    pub clipboard: mpsc::Sender<String>,
     /// Ends the connection with a farewell. Dropping it means the workspace stopped.
     pub close: oneshot::Sender<Farewell>,
 }
@@ -340,6 +342,7 @@ mod tests {
             size: Size::new(width, height),
             directory: "/".into(),
             notice: None,
+            clipboard: mpsc::channel(1).0,
             close: oneshot::channel().0,
         }
     }
