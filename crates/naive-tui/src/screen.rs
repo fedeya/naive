@@ -3,7 +3,7 @@
 use std::{convert::Infallible, io, path::PathBuf, sync::Arc};
 
 use crossterm::{
-    cursor::{Hide, MoveTo, Show},
+    cursor::{Hide, MoveTo, SetCursorStyle, Show},
     event::{Event, MouseEventKind},
     queue,
     terminal::{BeginSynchronizedUpdate, Clear, ClearType as Erase, EndSynchronizedUpdate},
@@ -45,6 +45,8 @@ pub struct Picture {
     graphics: Vec<crate::graphics::Strip>,
     buffer: Buffer,
     cursor: Option<Position>,
+    /// None leaves the shape to the user's terminal.
+    cursor_shape: Option<SetCursorStyle>,
     /// An embedded program has the keyboard, so escape codes must be unambiguous.
     pub terminal_keys: bool,
 }
@@ -214,15 +216,19 @@ impl Screen {
         changed
     }
 
-    pub fn draw(&mut self, render: impl FnOnce(&mut Frame) -> (bool, Vec<crate::graphics::Strip>)) {
-        let mut result = (false, Vec::new());
+    pub fn draw(
+        &mut self,
+        render: impl FnOnce(&mut Frame) -> (bool, Option<SetCursorStyle>, Vec<crate::graphics::Strip>),
+    ) {
+        let mut result = (false, None, Vec::new());
         let Ok(frame) = self.terminal.draw(|frame| result = render(frame));
-        let (keys, graphics) = result;
+        let (keys, cursor_shape, graphics) = result;
         let buffer = frame.buffer.clone();
         let canvas = self.terminal.backend();
         self.pictures.send_replace(Arc::new(Picture {
             buffer,
             cursor: canvas.visible.then_some(canvas.cursor),
+            cursor_shape,
             terminal_keys: keys,
             graphics,
         }));
@@ -235,6 +241,7 @@ pub struct Painter {
     graphics: crate::graphics::Graphics,
     shown: Buffer,
     cursor: Option<Position>,
+    cursor_shape: Option<SetCursorStyle>,
 }
 
 impl Painter {
@@ -273,6 +280,12 @@ impl Painter {
                 Some(at) => queue!(out, MoveTo(at.x, at.y), Show)?,
                 None => queue!(out, Hide)?,
             }
+        }
+        // The shape of a hidden cursor can wait until it is shown again.
+        if cursor.is_some() && self.cursor_shape != picture.cursor_shape {
+            self.cursor_shape = picture.cursor_shape;
+            let shape = self.cursor_shape;
+            queue!(out, shape.unwrap_or(SetCursorStyle::DefaultUserShape))?;
         }
         self.shown = next;
         self.cursor = cursor;
@@ -384,6 +397,32 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_shape_changes_alone_and_returns_to_the_users_default() {
+        let mut screen = Screen::new();
+        let pictures = screen.pictures();
+        let size = Size::new(12, 3);
+        screen.attach(1, view(12, 3));
+        let mut painter = Painter::default();
+        let mut paint = |visible: bool, shape| {
+            screen.draw(|frame| {
+                if visible {
+                    frame.set_cursor_position((0, 0));
+                }
+                (visible, shape, Vec::new())
+            });
+            let picture = pictures.borrow().clone();
+            String::from_utf8(painter.paint(&picture, size).unwrap()).unwrap()
+        };
+        use SetCursorStyle::{SteadyBar, SteadyBlock};
+        assert!(!paint(true, None).contains(" q"));
+        assert!(paint(true, Some(SteadyBar)).contains("\x1b[6 q"));
+        assert!(paint(true, Some(SteadyBar)).is_empty());
+        assert!(paint(true, Some(SteadyBlock)).contains("\x1b[2 q"));
+        assert!(!paint(false, None).contains(" q"));
+        assert!(paint(true, None).contains("\x1b[0 q"));
+    }
+
+    #[test]
     fn each_terminal_catches_up_from_whatever_it_shows() {
         let mut screen = Screen::new();
         let pictures = screen.pictures();
@@ -394,7 +433,7 @@ mod tests {
                 if let Some(cursor) = cursor {
                     frame.set_cursor_position(cursor);
                 }
-                (false, Vec::new())
+                (false, None, Vec::new())
             });
             pictures.borrow().clone()
         };

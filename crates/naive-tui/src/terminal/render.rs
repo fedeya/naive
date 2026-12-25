@@ -1,8 +1,9 @@
 use crate::palette::Palette;
+use crossterm::cursor::SetCursorStyle;
 use ghostty_vt::{
     RenderState, Terminal,
     error::Result,
-    render::{CellIterator, RowIterator},
+    render::{CellIterator, CursorVisualStyle, RowIterator, Snapshot},
     screen::{CellContentTag, CellWide},
     style::{StyleColor, Underline},
 };
@@ -22,6 +23,22 @@ fn color(value: StyleColor) -> Color {
     }
 }
 
+/// Return None until the program chooses a shape.
+fn cursor_shape(snapshot: &Snapshot) -> Result<Option<SetCursorStyle>> {
+    use SetCursorStyle::*;
+    let blinking = snapshot.cursor_blinking()?;
+    Ok(Some(match (snapshot.cursor_visual_style()?, blinking) {
+        (CursorVisualStyle::Block, true) => BlinkingBlock,
+        (CursorVisualStyle::Block, false) => SteadyBlock,
+        (CursorVisualStyle::Underline, true) => BlinkingUnderScore,
+        (CursorVisualStyle::Underline, false) => SteadyUnderScore,
+        (CursorVisualStyle::Bar, true) => BlinkingBar,
+        (CursorVisualStyle::Bar, false) => SteadyBar,
+        // The default set by `emulator` in the parent module.
+        _ => return Ok(None),
+    }))
+}
+
 pub(super) struct Renderer {
     state: RenderState,
     rows: RowIterator,
@@ -39,16 +56,17 @@ impl Renderer {
         })
     }
 
+    /// Return the shape the program chose for the cursor placed here, if any.
     pub fn draw(
         &mut self,
         frame: &mut Frame,
         area: Rect,
         term: &Terminal,
         cursor: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<SetCursorStyle>> {
         let height = area.height.min(term.rows()?);
         if height == 0 || area.width == 0 {
-            return Ok(());
+            return Ok(None);
         }
         // Ratatui starts with an empty back buffer even when Ghostty has no
         // dirty rows (for example, when returning to a hidden editor).
@@ -104,6 +122,7 @@ impl Renderer {
                 }
             }
         }
+        let mut shape = None;
         if cursor
             && term.is_viewport_active()?
             && snapshot.cursor_visible()?
@@ -112,8 +131,10 @@ impl Renderer {
             && cursor.x < area.width
         {
             frame.set_cursor_position((area.x + cursor.x, area.y + cursor.y));
+            shape = cursor_shape(&snapshot)?;
         }
-        snapshot.clean()
+        snapshot.clean()?;
+        Ok(shape)
     }
 }
 
@@ -186,8 +207,10 @@ mod tests {
         }
         term.vt_write(b"\x1b[0;42m\x1b[K");
         for _ in 0..2 {
-            tui.draw(|frame| renderer.draw(frame, frame.area(), &term, true).unwrap())
-                .unwrap();
+            tui.draw(|frame| {
+                renderer.draw(frame, frame.area(), &term, true).unwrap();
+            })
+            .unwrap();
             let buf = tui.backend().buffer();
             assert_eq!(buf[(0, 0)].symbol(), "界");
             let c = &buf[(2, 0)];
@@ -212,8 +235,10 @@ mod tests {
         term.resize(12, 3, 0, 0).unwrap();
         for (sequence, expected) in [("\x1b[?1049h\x1b[Heditor", "e"), ("\x1b[?1049l", "s")] {
             term.vt_write(sequence.as_bytes());
-            tui.draw(|frame| renderer.draw(frame, frame.area(), &term, true).unwrap())
-                .unwrap();
+            tui.draw(|frame| {
+                renderer.draw(frame, frame.area(), &term, true).unwrap();
+            })
+            .unwrap();
             let buf = tui.backend().buffer();
             assert_eq!(buf[(0, 0)].symbol(), expected);
             assert_eq!(buf[(0, 3)].symbol(), " ");

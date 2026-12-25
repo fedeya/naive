@@ -3,7 +3,7 @@
 use std::io::{self, Write, stdout};
 
 use crossterm::{
-    cursor::Show,
+    cursor::{SetCursorStyle, Show},
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         Event, EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
@@ -98,7 +98,13 @@ impl Console {
 impl Drop for Console {
     fn drop(&mut self) {
         let _ = self.terminal_keys(false);
-        let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture, Show);
+        let _ = execute!(
+            stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            SetCursorStyle::DefaultUserShape,
+            Show
+        );
         ratatui::restore();
     }
 }

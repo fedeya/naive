@@ -11,6 +11,8 @@ use naive_client::{
 #[derive(Default)]
 pub struct Hits {
     pub(crate) graphics: Vec<crate::graphics::Strip>,
+    /// The shape chosen by the program that placed the cursor.
+    pub cursor_shape: Option<crossterm::cursor::SetCursorStyle>,
     pub fill_history: Option<Command>,
     pub redraw_at: Option<tokio::time::Instant>,
     pub prefix_visible: bool,
