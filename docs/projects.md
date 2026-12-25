@@ -109,6 +109,18 @@ naive.keymap.set("n", "<leader>ah", require("naive.side").parent)
 naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 ```
 
+## Coordinate a larger goal
+
+Some work takes days and many agents, such as a migration. The [goal plugin](../examples/goal.lua) is an example that keeps it together. To use it, copy the file to `lua/goal.lua` next to your `init.lua`, add `require("goal")` and restart the workspace.
+
+Open a session in the project and type `:goal Move login to the new API`. This starts a separate coordinator session with the same agent and options. It plans, [delegates the tasks](agent-tools.md#delegate-tasks) and reviews the results. Its instructions ask it to leave the edits to its tasks, but its permissions do not enforce that. Each task uses your provider's quota.
+
+Type `:goal` in the coordinator or in any of its tasks to see their state, their pull requests and the notes. Press `Enter` on a task to open it, `e` to edit the notes in [your editor](transcript.md#open-a-link) and `q` to close the view. In other sessions, `:goal` lists your goals.
+
+The notes are a Markdown file with a plan, decisions and open questions. They live in `goals/` in the [data directory](persistence.md#where-the-data-lives), outside your repository. Agents use `read_goal` and `update_goal`, and every new task starts with a copy. Deleting the coordinator leaves the file on disk.
+
+A goal covers one project. Change `coordinator`, `task` and `sections` in the plugin to try another way of working.
+
 ## Clean up the sidebar
 
 Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.

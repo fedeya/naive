@@ -166,6 +166,24 @@ fn scripts_drive_independent_clients_without_saving() {
 }
 
 #[test]
+fn goal_example_follows_its_tasks_and_shares_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // The preview cannot run mkdir.
+    fs::create_dir_all(dir.path().join("data/goals")).unwrap();
+    let path = |file| root.join(file).to_str().unwrap().to_owned();
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            &path("examples/goal.lua"),
+            "run",
+            &path("runtime/tests/headless/goal.lua"),
+        ],
+    );
+}
+
+#[test]
 fn plugins_can_replace_the_provider_and_extend_replay_without_rebuilding() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

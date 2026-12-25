@@ -301,8 +301,12 @@ Use [`naive.ui.root`](docs/ui.md#lua-workspace) to replace the entire workspace.
 ```sh
 cargo run --locked -- --config examples/browser.lua
 cargo run --locked -- --config examples/board.lua
+cargo run --locked -- --config examples/goal.lua
 cargo run --locked -- --config examples/run.lua
+cargo run --locked -- --config examples/goal.lua
 ```
+
+The [goal plugin](examples/goal.lua) starts a session that [coordinates a larger goal](docs/projects.md#coordinate-a-larger-goal). It delegates the work and keeps shared notes. Open a session and type `:goal` and what you want done.
 
 ### Panel focus
 
