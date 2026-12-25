@@ -96,15 +96,15 @@ impl Runtime {
         // Unlike a keyboard callback a tool must never act on whichever
         // session or dialog the user happens to have focused.
         for key in pending.clone().pairs::<String, mlua::Value>() {
-            if !matches!(key?.0.as_str(), "links" | "value") {
+            if !matches!(key?.0.as_str(), "links" | "titles" | "value") {
                 return Err(Error::runtime(
-                    "Tools may only update links or create a child in their own session",
+                    "Tools may only update links, rename or create a child in their own session",
                 ));
             }
         }
         if let Some(path) = path {
-            if pending.contains_key("links")? {
-                return Err(Error::runtime("Program tools cannot change links"));
+            if pending.contains_key("links")? || pending.contains_key("titles")? {
+                return Err(Error::runtime("Program tools cannot change sessions"));
             }
             let mut argv = vec![path];
             argv.extend(pending.get::<Vec<String>>("value")?);
@@ -123,10 +123,22 @@ impl Runtime {
         let links = pending
             .get::<Option<Vec<Table>>>("links")?
             .unwrap_or_default();
-        for spec in &links {
+        let titles = pending
+            .get::<Option<Vec<Table>>>("titles")?
+            .unwrap_or_default();
+        for spec in links.iter().chain(&titles) {
             if session_id(app, spec.get("id")?)? != id {
                 return Err(Error::runtime("Cannot change another session"));
             }
+        }
+        for spec in &titles {
+            let title = naive_client::valid_title(&spec.get::<String>("title")?);
+            if !title.is_some_and(|title| app.set_title(id, title)) {
+                return Err(Error::runtime("Session is read only"));
+            }
+        }
+        if !titles.is_empty() {
+            self.scene.refresh();
         }
         if !links.is_empty() {
             for spec in links {

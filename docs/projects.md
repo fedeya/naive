@@ -186,7 +186,9 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `gs` / `gb` | Switch to Checks or Overview. |
 | `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
 | `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
-| `[c` / `]c` | In Diff, jump to the previous or next hunk, expanding folded files and wrapping at the ends. |
+| `gk` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order), or cancel while it works. Afterwards, switch between it and the patch order. |
+| `[k` / `]k` | In a reading order, jump to the previous or next step, wrapping at the ends. |
+| `[c` / `]c` | In Diff, jump to the previous or next hunk on screen, expanding folded files and wrapping at the ends. |
 | `c` | Write a single-line PR comment. Enter posts it to the conversation. Esc cancels. |
 | `r` | Reply from any row in a review thread. You can also click **r reply**. Enter posts the single-line reply and Esc cancels. |
 | `a` | Review the PR number and commit, then press Enter to submit an approval. |
@@ -196,6 +198,23 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 For a squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
 **Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. Use GitHub for merge queues.
+
+### Read a diff in order
+
+GitHub lists files alphabetically. Press `gk` in **Diff** to ask an agent for the order that explains the change. The files appear under numbered steps with a short title each. Use `]k` and `[k` to move between steps and `Tab` on a title to fold a step you have read. Hunk motions follow the same order. Press `gk` again to switch this window back to the patch order.
+
+Every file stays in the list. Those the agent left out appear under **Other files**.
+
+Nothing is sent until you press `gk`. The [plugin](../runtime/lua/naive/review/order.lua) then sends the title, description, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the agent saw only part of the diff. The order lasts until the head or base commit changes.
+
+While the agent works, a line below the list shows the elapsed time and you can keep reading. The cursor stays on the same row when the steps arrive. Press `gk` to cancel. Closing the review or a new commit cancels too. After a failure, the reason stays on that line and `gk` tries again.
+
+The author of a pull request can write text that influences the titles and the order, so treat them as a guide. To change how it groups files, edit the prompt.
+
+```lua
+local order = require("naive.review.order")
+order.prompt = order.prompt .. " Always start with database migrations."
+```
 
 ## Project sources
 

@@ -21,7 +21,7 @@ t.it("places each discussion after its whole source line on the correct side of 
       patch = "@@ -12,2 +45,2 @@\n-" .. string.rep("x", 60) .. "\n+local result = 42\n return result" } },
     threads = { old, new, context, stale }, tab = "Diff", level = 4, expanded = { Changes = true },
   }
-  pr.changes = diff.index(pr.files)
+  diff.index(pr.files)
   local items = rows(pr, 40)
   local ids = {}
   for index, item in ipairs(items) do
@@ -325,4 +325,206 @@ t.it("places previews after wrapped captions and browses images in document orde
     end
   end
   t.eq(2, count)
+end)
+
+local order = require("naive.review.order")
+
+t.it("limits the diff in a question without splitting characters", function()
+  local pr = { data = { title = "Test", body = "Why", changedFiles = 3 }, files = {
+    { filename = "a.lua", patch = string.rep("ñ", order.patch_bytes) .. "\n+x" },
+    { filename = "b.png" }, { filename = "c.lua", patch = "+one" },
+  } }
+  local input, partial = order.input(pr)
+  local patch = input.files[1].patch
+  assert(partial and #patch <= order.patch_bytes and #patch > order.patch_bytes - 4 and utf8.len(patch))
+  assert(input.files[2].path == "b.png" and not input.files[2].patch)
+  assert(input.files[3].patch == "+one" and input.files[3].id == 3 and input.description == "Why")
+  pr.files[1].patch, pr.data.body = "+short", naive.json.null
+  input, partial = order.input(pr)
+  assert(not partial and not input.description)
+  pr.data.changedFiles = 4
+  t.eq(true, select(2, order.input(pr)))
+end)
+
+t.it("shows every file exactly once whatever the agent answers", function()
+  local pr = { files = { {}, {}, {}, {} } }
+  local steps = order.parse(pr, { steps = {
+    { title = "First\n\27[31m step", files = { 3, 3, 99, "junk", 1.5 } }, "junk", { title = " ", files = { 1 } },
+    { title = "Second", files = { 3, 2.0 } }, { title = "Empty", files = { 3 } },
+  } })
+  t.eq(3, #steps)
+  t.eq("First [31m step", steps[1].title)
+  t.eq("3", table.concat(steps[1].files, ","))
+  t.eq("2", table.concat(steps[2].files, ","))
+  t.eq(order.other, steps[3].title)
+  t.eq("1,4", table.concat(steps[3].files, ","))
+  t.eq(nil, order.parse(pr, { steps = {} }))
+  t.eq(nil, order.parse(pr, {}))
+end)
+
+t.it("moves by step and by hunk in the order on screen", function()
+  local pr = { level = 2, expanded = {}, files = {} }
+  for i, name in ipairs({ "a", "b", "c" }) do
+    pr.files[i] = { filename = name, patch = "@@ -1,0 +1 @@\n+x\n@@ -9,0 +9 @@\n+y" }
+  end
+  diff.index(pr.files)
+  pr.guide = { steps = { { title = "One", files = { 3, 1 } }, { title = "Two", files = { 2 } } } }
+  local function hunk(file, n) return pr.files[file].hunks[n] end
+  local function at(file, n) return { file = file, hunk = n and hunk(file, n).key } end
+  t.eq(hunk(3, 1).key, diff.jump(pr, nil, 1))
+  t.eq(hunk(1, 1).key, diff.jump(pr, at(3, 2), 1))
+  t.eq(hunk(3, 2).key, diff.jump(pr, at(1, 1), -1))
+  t.eq(hunk(1, 2).key, diff.jump(pr, at(2), -1))
+  t.eq(hunk(3, 1).key, diff.jump(pr, at(2, 2), 1))
+  pr.expanded["step:2"] = false
+  t.eq(hunk(2, 1).key, diff.jump(pr, at(1, 2), 1))
+  t.eq(true, pr.expanded["step:2"])
+  t.eq("step:1", order.jump(pr, nil, 1))
+  t.eq("step:2", order.jump(pr, nil, -1))
+  t.eq("step:1", order.jump(pr, at(1, 1), -1))
+  t.eq("step:2", order.jump(pr, at(1, 1), 1))
+  t.eq("step:2", order.jump(pr, { step = 1, file = 3 }, -1))
+  t.eq("step:1", order.jump(pr, { step = 2, file = 2 }, 1))
+  pr.patch_order = true
+  t.eq(hunk(2, 1).key, diff.jump(pr, at(1, 2), 1))
+end)
+
+-- Keymaps belong to the startup configuration. Each case supplies the actions.
+local act = {}
+for key, name in pairs({ P = "open", T = "answer", Q = "refresh", Z = "find", L = "later" }) do
+  naive.keymap.set("n", key, function() act[name]() end)
+end
+
+t.it("asks for a reading order once, switches back to the patch and drops it with the revision", function(app)
+  local head, answers, asked = "a", {}, 0
+  local files = {}
+  for i, name in ipairs({ "one.lua", "two.lua", "three.lua" }) do
+    files[i] = { filename = name, additions = 1, deletions = 0, patch = "@@ -1,0 +1 @@\n+local x = " .. i }
+  end
+  local function connection(nodes) return { pageInfo = { hasNextPage = false }, nodes = nodes } end
+  naive.agent.defaults.agent = "test"
+  local stopped = 0
+  local function waiting()
+    asked = asked + 1
+    return naive.task.wait(function(done)
+      answers[#answers + 1] = done
+      return function() stopped = stopped + 1 end
+    end)
+  end
+  naive.agent.providers.test = waiting
+  naive.system = function(argv, opts, done)
+    local reply = { files }
+    if argv[3] == "graphql" then
+      local threads = naive.json.decode(opts.stdin).query:find("reviewThreads", 1, true)
+      local empty = naive.json.decode("[]")
+      reply = { data = { repository = { pullRequest = threads
+        and { headRefOid = head, reviewThreads = connection(empty) }
+        or { title = "Test", state = "OPEN", isDraft = false, headRefOid = head, baseRefOid = "b",
+          headRefName = "test", baseRefName = "main", additions = 3, deletions = 0, changedFiles = 3,
+          comments = connection(empty), reviews = connection(empty), commits = { nodes = empty } } } } }
+    end
+    if done then done({ code = 0, stdout = naive.json.encode(reply), stderr = "" }) end
+  end
+  app:open("/work/demo")
+  local review = require("naive.review")
+  local answer, model
+  act.open = function() review.open("https://github.com/demo/app/pull/1") end
+  act.answer = function() table.remove(answers)(answer) end
+  act.refresh = function() model.refresh() end
+  app:feed("P")
+  app:panes(120, 40)
+  local view
+  act.find = function()
+    for _, win in ipairs(naive.windows.list()) do
+      if win.state and win.state.model then view, model = win.state, win.state.model end
+    end
+  end
+  app:feed("Z")
+  local function content()
+    app:panes(120, 40)
+    local lines = {}
+    for i, row in ipairs(view.rows) do
+      lines[i] = ""
+      for _, part in ipairs(row.line) do lines[i] = lines[i] .. part.text end
+    end
+    return table.concat(lines, "\n")
+  end
+  app:feed("Q")
+  app:panes(120, 40)
+  app:feed("gd")
+  assert(content():find("two.lua", 1, true), content())
+  -- The line pinned below the list, outside its rows.
+  local function status()
+    for _, pane in ipairs(app:panes(120, 40)) do
+      local text = ""
+      for _, part in ipairs(pane.spans or {}) do text = text .. part.text end
+      if text:find("Asking", 1, true) or text:find("Reading order ·", 1, true) then return text end
+    end
+  end
+  local function expect(...)
+    local text, from = content(), 1
+    for _, value in ipairs({ ... }) do
+      local _, last = text:find(value, from, true)
+      from = assert(last, value .. "\n" .. text)
+    end
+  end
+  app:feed("]k")
+  t.eq(0, asked)
+  app:feed("gk")
+  assert(status():find("Asking test for a reading order… 0s · gk cancels", 1, true), status())
+  expect("one.lua", "two.lua", "three.lua")
+  -- Pressing it again stops the question and its program.
+  app:feed("gk")
+  assert(stopped == 1 and not status() and not model.guide)
+  app:feed("gk")
+  t.eq(2, asked)
+  answer = { steps = { { title = "Hold the lock", files = { 2 } }, { title = "Use it", files = { 3 } } } }
+  app:feed("T")
+  assert(not status())
+  expect("▾ 1  Hold the lock", "two.lua", "▾ 2  Use it", "three.lua", "▾ 3  Other files", "one.lua")
+  app:feed("]k")
+  app:feed("\t")
+  expect("▸ 1  Hold the lock", "▾ 2  Use it")
+  assert(not content():find("two.lua", 1, true), content())
+  app:feed("gk")
+  expect("one.lua", "two.lua", "three.lua")
+  assert(not content():find("Hold the lock", 1, true), content())
+  app:feed("gk")
+  expect("▸ 1  Hold the lock")
+  t.eq(2, asked)
+  head = "c"
+  app:feed("Q")
+  expect("one.lua", "two.lua", "three.lua")
+  assert(not content():find("Hold the lock", 1, true), content())
+  -- A new revision stops a question about the previous one.
+  app:feed("gk")
+  t.eq(3, asked)
+  head = "d"
+  app:feed("Q")
+  assert(stopped == 2 and not status() and not model.guide)
+  -- A failure stays visible and can be retried.
+  naive.agent.providers.test = function() return nil, "Not signed in" end
+  app:feed("gk")
+  assert(status():find("Reading order · Not signed in", 1, true), status())
+  assert(app:notice():find("Not signed in", 1, true))
+  naive.agent.providers.test = function() return { steps = {} } end
+  app:feed("gk")
+  assert(status():find("test gave no usable order", 1, true), status())
+  naive.agent.providers.test = function() return answer end
+  app:feed("gk")
+  assert(not status())
+  expect("▾ 1  Hold the lock", "two.lua")
+  -- Closing the review stops a question too.
+  head = "e"
+  app:feed("Q")
+  naive.agent.providers.test = waiting
+  local defer = naive.defer
+  local later = {}
+  naive.defer = function(ms, run, ...) if ms == 0 then later[#later + 1] = run else defer(ms, run, ...) end end
+  act.later = function() for _, run in ipairs(later) do run() end end
+  app:feed("gk")
+  app:feed("q")
+  app:panes(120, 40)
+  app:feed("L")
+  t.eq(3, stopped)
 end)

@@ -1,4 +1,5 @@
 local diff = require("naive.review.diff")
+local order = require("naive.review.order")
 local ui = require("naive.ui")
 local compact = require("naive.review.bots")
 local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
@@ -213,8 +214,20 @@ local function patch_rows(file, hunk, add, cells, anchors, buffer)
   end
 end
 
+-- Agent text is literal. Markdown could turn it into links.
+local function wrap(value, cells)
+  local lines = {}
+  for word in value:gmatch("%S+") do
+    local joined = lines[1] and lines[#lines] .. " " .. word
+    if joined and width(joined) <= cells then lines[#lines] = joined
+    else lines[#lines + 1] = truncate(word, cells) end
+  end
+  return lines
+end
+
 local function files(pr, add, cells, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
+  if order.shown(pr) and pr.guide.partial then add("   The agent saw only part of this diff", "muted", nil, "order") end
   local anchors = {}
   for _, thread in ipairs(pr.threads or {}) do
     if not thread.isOutdated then
@@ -225,7 +238,8 @@ local function files(pr, add, cells, buffer)
       table.insert(anchors[path][key], thread)
     end
   end
-  for position, file in ipairs(pr.files) do
+  local function file_rows(position)
+    local file = pr.files[position]
     local path = file.filename
     local expanded = buffer:open(file.key)
     local changes = stats(file)
@@ -243,6 +257,29 @@ local function files(pr, add, cells, buffer)
     end)
     header.file = position
     attach(buffer, header, anchors[path] and anchors[path].file)
+  end
+  local steps = order.shown(pr)
+  for index, step in ipairs(steps or {}) do
+    local key = order.key(index)
+    local prefix = (buffer:open(key) and " ▾ " or " ▸ ") .. index .. "  "
+    local lines = wrap(step.title, math.max(1, cells - width(prefix)))
+    -- The file lets hunk motions start from the title.
+    local function title(row) row.step, row.file = index, step.files[1] end
+    local function rest()
+      for i = 2, #lines do
+        local row = add({ span(string.rep(" ", width(prefix))), span(lines[i], "info", true) }, nil, nil, key .. ":" .. i)
+        title(row)
+        row.parent = key
+      end
+    end
+    title(buffer:fold(key, { span(prefix, "accent"), span(lines[1], "info", true) }, function()
+      rest()
+      for _, position in ipairs(step.files) do file_rows(position) end
+    end))
+    if not buffer:open(key) then rest() end
+  end
+  if not steps then
+    for position in ipairs(pr.files) do file_rows(position) end
   end
   if #pr.files < pr.data.changedFiles then add("    More files on GitHub", "warning") end
 end

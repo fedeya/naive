@@ -23,7 +23,7 @@
 ---@field default_tab "agent"|"shell"
 ---@field prefix? string Global Ctrl chord for <prefix>, or nil to disable.
 ---@field backend string
----@field title_model? string
+---@field titles? boolean Let an agent replace the title taken from the first prompt.
 ---@field inactive_dim? number
 ---@field hide_sidebar? boolean
 ---@field insert_timeout integer Milliseconds to wait for the next key in an insert mapping.
@@ -207,6 +207,7 @@
 ---@field focus fun(id: Naive.SessionId, opts?: {follow?: boolean}) Request a live snapshot of an idle provider thread with follow.
 ---@field set_link fun(id: Naive.SessionId, key: string, state?: string) Omit the state to remove the link.
 ---@field set_stage fun(id: Naive.SessionId, name?: string) Record a stage, or clear it without a name.
+---@field set_title fun(id: Naive.SessionId, title: string): string Rename with a single line of up to 80 characters. Returns the title as stored.
 ---@field delete fun(id: Naive.SessionId) Forget a session. The agent keeps its own history, and files stay in place.
 ---@field follow_up fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Send without changing focus or draft. Requires a loaded, idle conversation.
 ---@field steer fun(id: Naive.SessionId, text: string, opts?: {origin?: Naive.Origin}) Add to the running turn without changing focus or draft. Requires steerable.
@@ -495,6 +496,14 @@
 ---@field width fun(text: string): integer Terminal cells.
 ---@field truncate fun(text: string, width: integer, from?: "start"|"end"): string Cut the end by default.
 
+---@class Naive.AskOptions
+---@field prompt string
+---@field input? unknown JSON-compatible data, kept apart from the instructions.
+---@field schema? table|string JSON Schema of an object, or its JSON text to keep the order of its properties. Without one, the answer is text.
+---@field agent? string Defaults to `naive.agent.default()`.
+---@field model? string Needs `agent`.
+---@field timeout? integer Milliseconds.
+
 ---@class Naive.AgentContext
 ---@field session Naive.SessionId
 ---@field cwd string
@@ -551,6 +560,10 @@
 ---@field session Naive.Session Snapshot when the request arrived.
 ---@field request_id string
 
+---@class Naive.StartEvent
+---@field session Naive.Session Snapshot when the agent accepted the prompt.
+---@field untitled boolean The session had no title, and Naive took one from this prompt.
+
 ---@class Naive.FinishEvent
 ---@field session Naive.Session Snapshot when the turn ended.
 ---@field outcome Naive.Outcome
@@ -595,6 +608,7 @@
 ---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.start", callback: fun(event: Naive.StartEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
@@ -632,6 +646,7 @@
 ---@field tabs Naive.Tabs
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
+---@field agent {ask: (fun(opts: Naive.AskOptions): unknown, string?), default: (fun(): string), defaults: {agent?: string, models: table<string, string>, timeout: integer}, providers: table<string, fun(question: Naive.Question): unknown, string?>} Ask an installed agent one question from a suspendable action.
 ---@field str Naive.Strings
 ---@field clipboard {write: fun(text: string)} Copy to the clipboard of the terminal in use when the action succeeds.
 ---@field fs {index: fun(path: string): fun(query: string, limit: integer): string[]} Search relative paths from a suspendable action.
