@@ -3,7 +3,7 @@ return {
   trigger = "/",
   scope = "start",
   complete = function(ctx)
-    local commands = naive.commands.complete(ctx.query, ctx.session and ctx.session.options or {}, true)
+    local commands = naive.commands.complete(ctx.query, ctx.session and ctx.session.options or {}, true, ctx.session and ctx.session.id)
     local naming = not ctx.query:find("%s")
     local items, side_index = {}, nil
     for i, command in ipairs(commands) do

@@ -385,7 +385,16 @@
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: string, callback: function, opts?: Naive.ListenerOptions): fun())
 
+---@class Naive.DraftOptions
+---@field conceallevel 0|1
+---@field concealcursor ""|"n"|"i"|"ni"
+
+---@class Naive.BufferOptions: Naive.DraftOptions
+---@field [integer] Naive.DraftOptions
+
 ---@class Naive.Host
+---@field o Naive.DraftOptions Global defaults for modal drafts.
+---@field bo Naive.BufferOptions Effective values by session ID or current draft in an action. Assign nil to inherit.
 ---@field traceback fun(message: string): string
 ---@field task Naive.Tasks
 ---@field sleep fun(ms: integer) Suspend this action for a delay.
@@ -405,6 +414,7 @@
 ---@field requests Naive.Requests
 ---@field backends Naive.Backends
 ---@field str Naive.Strings
+---@field fs {index: fun(path: string): fun(query: string, limit: integer): string[]} Search relative paths from a suspendable action.
 ---@field json Naive.Json
 ---@field ui Naive.UI
 ---@field transcript Naive.Transcript

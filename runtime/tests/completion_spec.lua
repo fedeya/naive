@@ -107,3 +107,79 @@ t.describe("Completion without an input", function()
     error("missing composer")
   end)
 end)
+
+t.describe("File mentions", function()
+  t.it("shares searches, preserves FFF order and inserts only the relative path", function()
+    local engine = completion.new({ sources = { (require("naive.sources.files")) } })
+    local start, expire, result
+    local opened = 0
+    naive.defer = function(ms, fn)
+      if ms == 0 then assert(not start) start = fn elseif ms == 60000 then expire = fn end
+    end
+    naive.fs.index = function(cwd)
+      t.eq("/checkout", cwd)
+      opened = opened + 1
+      return function(query, limit)
+        t.eq(50, limit)
+        if query == "codex" then return { "@codex" } end
+        t.eq("mf", query)
+        return { "src/Main file.rs", "docs/MF.md", "bad\nfile" }
+      end
+    end
+    local suggest = engine:provider({ cwd = "/checkout" })
+    t.eq({}, suggest("a@b"))
+    assert(not start)
+    local text = "Read @mf later"
+    local ctx = { text = text, cursor = #"Read @mf", cwd = "/checkout" }
+    t.eq(true, engine:complete(ctx, function(r) result = r end).pending)
+    t.eq({}, suggest("Read @./mf"))
+    engine:complete(ctx, function(r) result = r end)
+    start()
+    t.eq(false, result.pending)
+    t.eq(2, #result.items)
+    t.eq("Main file.rs", result.items[1].label)
+    t.eq("src/", result.items[1].detail)
+    t.eq("Read src/Main file.rs later", (completion.apply(text, result.range, result.items[1])))
+    t.eq("Read src/Main file.rs ", suggest("Read @./mf")[1].text)
+    start = nil
+    t.eq({}, suggest("@codex"))
+    start()
+    t.eq("./@codex ", suggest("@codex")[1].text)
+    t.eq(1, opened)
+    expire()
+    start = nil
+    t.eq({}, suggest("@mf"))
+    start()
+    t.eq(2, opened)
+  end)
+
+  t.it("reports an indexing failure without hiding agent suggestions", function()
+    local engine = require("naive.defaults.completion")
+    local start
+    naive.defer = function(ms, fn) if ms == 0 then start = fn end end
+    naive.fs.index = function() error("missing checkout") end
+    local ctx = { text = "@co", session = { root = "/missing" } }
+    t.eq(true, engine:complete(ctx).pending)
+    start()
+    local result = engine:complete(ctx)
+    t.eq(false, result.pending)
+    t.eq("@codex ", result.items[1].insert)
+    assert(result.hint:find("missing checkout"))
+  end)
+end)
+
+t.describe("Session reference text", function()
+  t.it("maps UTF-8 labels to the chosen UUID even for duplicate titles", function()
+    local source = require("naive.sources.sessions")
+    local first = "@[Diseño del menú](session:019a-abcd)"
+    local second = "@[Diseño del menú](session:019b-ef01)"
+    local before = "Compará 🍊 "
+    local middle = before .. first .. " con "
+    local draft = middle .. second
+    t.eq({
+      { start = #before, finish = #before + #first, text = "@Diseño del menú" },
+      { start = #middle, finish = #draft, text = "@Diseño del menú" },
+    }, source.conceal(draft))
+    t.eq({}, source.conceal(first:sub(1, -2)))
+  end)
+end)

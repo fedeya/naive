@@ -131,14 +131,9 @@ pub fn draw(
             FloatNode::Field { placeholder } => {
                 let Some(float) = float else { continue };
                 dialog.field = true;
-                editors.float(float).draw(
-                    frame,
-                    area,
-                    placeholder,
-                    true,
-                    float.mode == Mode::Insert,
-                    palette,
-                );
+                editors
+                    .float(float)
+                    .draw(frame, area, placeholder, Some(float.mode), &[], palette);
             }
         }
     }

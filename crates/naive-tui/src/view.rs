@@ -314,7 +314,15 @@ fn workspace(
 ) {
     let palette = &Palette(layout.theme());
     let body = frame.area();
-    let panes = layout.compose_with_titles(app, body.width, body.height, &mut |id| {
+    let cursor = if app.panel() == app.panels.prompt() && app.float().is_none() {
+        editors
+            .vim(app)
+            .map(|editor| editor.draft_cursor(Some(app.mode())))
+            .unwrap_or_default()
+    } else {
+        naive_ui::DraftCursor::Inactive
+    };
+    let panes = layout.compose_with_titles(app, body.width, body.height, cursor, &mut |id| {
         children.get_mut(&id).map(|term| term.title().to_owned())
     });
     editors.prune(app);
@@ -396,8 +404,8 @@ fn workspace(
                             frame,
                             inner,
                             &view.placeholder,
-                            app.panel() == id && app.float().is_none(),
-                            app.mode() == Mode::Insert,
+                            (app.panel() == id && app.float().is_none()).then_some(app.mode()),
+                            &view.conceal,
                             palette,
                         );
                     }

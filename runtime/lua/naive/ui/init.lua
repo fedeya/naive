@@ -29,6 +29,17 @@ ui.list = constructor("list")
 local input = constructor("input")
 function ui.input(spec)
   if type(spec) == "string" then return require("naive.ui.prompt")(spec) end
+  if spec.conceal then
+    local render = spec.conceal
+    local node = {}
+    for key, value in pairs(spec) do node[key] = value end
+    node.conceal = function(text, id, mode)
+      local options = naive.bo[id]
+      if options.conceallevel == 0 then return nil end
+      return render(text), options.concealcursor:find(mode, 1, true) ~= nil
+    end
+    return input(node)
+  end
   return input(spec)
 end
 

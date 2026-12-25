@@ -1,5 +1,6 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
+---@field file_index fun(path: string): fun(query: string, limit: integer): fun(): string[]?
 ---@field pending fun(): Naive.Pending?
 ---@field hints table<Naive.Mapping, string>
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
@@ -73,6 +74,20 @@ function naive.sleep(ms)
   end)
 end
 
+naive.fs = {}
+function naive.fs.index(path)
+  local search = lent.file_index(path)
+  return function(query, limit)
+    local poll = search(query, limit)
+    local paths = poll()
+    while not paths do
+      naive.sleep(10)
+      paths = poll()
+    end
+    return paths
+  end
+end
+
 ---@param opts? {force?: boolean, data?: string}
 function naive.restart(opts)
   opts = opts or {}
@@ -83,6 +98,8 @@ end
 
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
+local options = require("naive.options")
+naive.o, naive.bo = options.global, options.buffer
 naive.commands = require("naive.commands")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")

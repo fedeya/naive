@@ -2,10 +2,12 @@
 use naive_client::{App, ItemId, PanelId};
 
 mod activity;
+mod conceal;
 mod layout;
 mod text;
 mod theme;
 pub use activity::Activity;
+pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
     Graphic, PixelRow, TextAction, TextFormat, TextRow, TextStyle, Thumbnail, ToolBody,
@@ -47,7 +49,7 @@ pub trait Workspace {
     fn theme(&self) -> std::rc::Rc<Theme>;
 
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
-        self.compose_with_titles(app, width, height, &mut |_| None)
+        self.compose_with_titles(app, width, height, DraftCursor::Inactive, &mut |_| None)
     }
 
     fn compose_with_titles(
@@ -55,6 +57,7 @@ pub trait Workspace {
         app: &mut App,
         width: u16,
         height: u16,
+        cursor: DraftCursor,
         title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
     ) -> &[Pane];
 
@@ -178,6 +181,7 @@ pub struct InputView {
     pub controls: Vec<char>,
     pub completions: std::rc::Rc<[Completion]>,
     pub completion_hint: Vec<Span>,
+    pub conceal: std::rc::Rc<[Conceal]>,
 }
 
 pub struct Completion {
