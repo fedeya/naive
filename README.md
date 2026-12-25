@@ -85,7 +85,7 @@ The [Lua shortcuts](runtime/lua/naive/defaults/keymaps.lua) use your configured 
 
 To navigate through internal Neovim splits before moving to the agent, configure the optional [smart-splits.nvim integration](docs/terminal.md#navigate-between-neovim-and-naive). With the editor on the right, `Ctrl-h` moves through Neovim splits first and then into Naive. `Ctrl-l` moves back and transfers the keyboard to the editor.
 
-Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
+Programs in a terminal can [show images](docs/terminal.md#show-images-in-a-terminal) on Kitty, Ghostty and WezTerm. Switching views preserves unsaved edits and running processes. Quitting Naive detaches and leaves them running. **`naive stop --force` ends them**, so save your work first. See [terminal shortcuts and limitations](docs/terminal.md) to configure a favorite directory.
 
 ## First walkthrough
 
