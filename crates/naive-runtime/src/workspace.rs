@@ -126,6 +126,7 @@ impl Scene {
                 ..
             })
             | Msg::Command(Command::ScrollPanel { .. } | Command::SetField(..))
+            | Msg::Terminal(_)
             | Msg::StorageFailed => {}
             Msg::Command(Command::SelectItem(..) | Command::FocusPanel(_)) => {
                 self.rows_dirty = true
@@ -752,16 +753,20 @@ impl Workspace for Runtime {
 pub(super) fn terminal_list(lua: &Lua, live: &[LiveTerminal]) -> Result<Table> {
     let items = lua.create_table()?;
     for terminal in live {
-        let item = lua.create_table()?;
-        item.set("cwd", terminal.spec.cwd.as_path())?;
-        item.set("command", terminal.spec.argv.clone())?;
-        item.set("resource", Resource(terminal.resource))?;
-        if let ResourceId::Terminal(id) = terminal.resource {
-            item.set("id", id)?;
-        }
-        items.raw_push(item)?;
+        items.raw_push(terminal_item(lua, terminal)?)?;
     }
     Ok(items)
+}
+
+pub(super) fn terminal_item(lua: &Lua, terminal: &LiveTerminal) -> Result<Table> {
+    let item = lua.create_table()?;
+    item.set("cwd", terminal.spec.cwd.as_path())?;
+    item.set("command", terminal.spec.argv.clone())?;
+    item.set("resource", Resource(terminal.resource))?;
+    if let ResourceId::Terminal(id) = terminal.resource {
+        item.set("id", id)?;
+    }
+    Ok(item)
 }
 
 /// The options that apply to a session, each with its current value.

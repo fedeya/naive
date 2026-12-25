@@ -114,3 +114,17 @@ t.it("commits multiple messages together and drops failed action output", functi
   app:feed("<CR>")
   t.eq("second", render()[1].view[2].text)
 end)
+
+t.it("shows what a background program reports and skips the focused one", function()
+  naive.defer = function(ms, callback) if ms == 0 then callback() end end
+  local function notify(focused, title, body)
+    naive.emit("terminal.notification", {
+      terminal = { id = 1, visible = true, focused = focused }, title = title, body = body,
+    })
+  end
+  notify(true, "", "Seen already")
+  notify(false, "", "")
+  t.eq(nil, render())
+  notify(false, "cargo", "Build finished")
+  t.eq("cargo · Build finished", render()[1].view[2].text)
+end)

@@ -3,11 +3,11 @@
 use std::io::{self, Write, stdout};
 
 use crossterm::{
-    cursor::Show,
+    cursor::{SetCursorStyle, Show},
     event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+        EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
 };
@@ -65,7 +65,12 @@ impl Console {
             enhanced_keys: false,
         };
         ratatui::try_init()?;
-        execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)?;
+        execute!(
+            stdout(),
+            EnableMouseCapture,
+            EnableBracketedPaste,
+            EnableFocusChange
+        )?;
         Ok((console, Events(EventStream::new())))
     }
 
@@ -98,7 +103,14 @@ impl Console {
 impl Drop for Console {
     fn drop(&mut self) {
         let _ = self.terminal_keys(false);
-        let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture, Show);
+        let _ = execute!(
+            stdout(),
+            DisableFocusChange,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            SetCursorStyle::DefaultUserShape,
+            Show
+        );
         ratatui::restore();
     }
 }

@@ -70,6 +70,20 @@ t.describe("Agent sounds", function()
     assert(not table.concat(commands[1], " "):find("/dev/null", 1, true))
   end)
 
+  t.it("rings for programs in the background only", function()
+    local commands = record()
+    paths.data = function() return "/dev/null" end
+    for _, focused in ipairs({ true, false }) do
+      naive.emit("terminal.bell", { terminal = { id = 1, visible = true, focused = focused } })
+      while #queue > 0 do table.remove(queue, 1)() end
+      t.eq(focused and 0 or 1, #commands)
+    end
+    sounds.bell = false
+    naive.emit("terminal.bell", { terminal = { id = 1, visible = false, focused = false } })
+    while #queue > 0 do table.remove(queue, 1)() end
+    t.eq(1, #commands)
+  end)
+
   t.it("chooses and plays a tone from the command line", function(app)
     local commands, notices = record()
     paths.data = function() return "/dev/null" end

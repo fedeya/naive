@@ -467,3 +467,100 @@ async fn pending_insert_text_flushes_on_timeout_and_before_an_edit() {
         assert_eq!(app.mode(), Mode::Insert);
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let (mut app, mut runtime, mut tui, tx) = setup();
+    let (output, mut rx) = mpsc::channel(8);
+    let modes = r"stty raw -echo; printf '\033[?1004h\033[?1002h\033[?1006h'; exec cat";
+    let spec = TerminalSpec {
+        cwd: std::env::temp_dir(),
+        argv: ["/bin/sh", "-c", modes].map(Into::into).into(),
+    };
+    let split = TerminalSplit {
+        target: app.panel(),
+        side_by_side: true,
+    };
+    let placement = TerminalPlacement::Split(split);
+    tui.open_terminal(&mut app, spec, placement, None, output);
+    tui.draw(&mut app, &mut runtime);
+    let ready = rx.recv().await.unwrap();
+    let id = ready.id;
+    tui.terminal_output(&mut app, ready);
+
+    let panel = app.panel();
+    let area = tui.hits.panels.iter().find(|(p, _)| *p == panel).unwrap().1;
+    let mouse = |kind, column, row| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let left = MouseButton::Left;
+    for (event, expected) in [
+        (Event::FocusLost, "\x1b[O"),
+        (Event::FocusGained, "\x1b[I"),
+        (
+            mouse(MouseEventKind::Down(left), area.x + 2, area.y + 1),
+            "\x1b[<0;3;2M",
+        ),
+        // The release lands on the conversation.
+        (
+            mouse(MouseEventKind::Up(left), 0, area.y + 1),
+            "\x1b[<0;1;2m",
+        ),
+    ] {
+        tx.try_send(Input::Event(1, event)).ok().unwrap();
+        let echo = tokio::select! {
+            echo = rx.recv() => echo.unwrap(),
+            command = tui.next_command(&mut app) => panic!("unexpected {command:?}"),
+        };
+        assert_eq!(String::from_utf8(echo.bytes).unwrap(), expected);
+    }
+    // Typing means that some window has the focus, even if it never said so.
+    tx.try_send(Input::Event(1, Event::FocusLost)).ok().unwrap();
+    key(&tx, KeyCode::Char('x'));
+    let mut echo = Vec::new();
+    while !echo.ends_with(b"x") {
+        tokio::select! {
+            chunk = rx.recv() => echo.extend(chunk.unwrap().bytes),
+            command = tui.next_command(&mut app) => panic!("unexpected {command:?}"),
+        }
+    }
+    assert_eq!(echo, b"\x1b[O\x1b[Ix");
+
+    press(&tx, KeyCode::Char('\\'), KeyModifiers::CONTROL);
+    press(&tx, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    let leave = next(&mut tui, &mut app).await.unwrap();
+    runtime.update(&mut app, Msg::Command(leave));
+    let lines: String = (1..100).map(|n| format!("line {n}\r\n")).collect();
+    let bytes = lines.into_bytes();
+    tui.terminal_output(&mut app, TerminalOutput { id, bytes });
+    tui.draw(&mut app, &mut runtime);
+    assert_eq!(rx.recv().await.unwrap().bytes, b"\x1b[O");
+    let first = |tui: &Tui| -> String {
+        let pictures = tui.pictures();
+        let picture = pictures.borrow();
+        (area.x..area.x + 8)
+            .map(|x| picture.buffer()[(x, area.y)].symbol().to_owned())
+            .collect()
+    };
+    let live = first(&tui);
+    for (keys, expected) in [("gg", "line 1  "), ("j", "line 2  "), ("G", &live)] {
+        for ch in keys.chars() {
+            let modifiers = if ch == 'G' {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
+            press(&tx, KeyCode::Char(ch), modifiers);
+        }
+        assert_eq!(next(&mut tui, &mut app).await, None);
+        tui.draw(&mut app, &mut runtime);
+        assert_eq!(first(&tui), expected);
+    }
+}

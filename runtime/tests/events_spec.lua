@@ -73,7 +73,12 @@ t.describe("Event listeners", function()
     app:filter("events")
     app:feed("<CR>")
     local rows = table.concat(app:dialog(120, 32).rows, "\n")
-    for _, label in ipairs({ "sounds", "github", "auto_settle", "review.ready", "once", "Show review" }) do
+    for _, label in ipairs({ "sounds", "github", "auto_settle" }) do
+      assert(rows:find(label, 1, true), rows)
+    end
+    app:filter("review.ready")
+    rows = table.concat(app:dialog(120, 32).rows, "\n")
+    for _, label in ipairs({ "review.ready", "once", "Show review" }) do
       assert(rows:find(label, 1, true), rows)
     end
   end)

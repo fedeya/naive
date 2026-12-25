@@ -13,7 +13,10 @@ pub use modal::{Modal, ModalAction, TextSelection};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};
-pub use terminals::{LiveTerminal, TerminalPlacement, TerminalSpec, TerminalSplit};
+pub use terminals::{
+    LiveTerminal, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalScroll, TerminalSpec,
+    TerminalSplit,
+};
 use windows::Windows;
 pub use windows::{Bounds, ViewState, WindowAction};
 
@@ -108,6 +111,8 @@ pub enum Command {
     ModalError(String),
     ToggleTerminal,
     EnterTerminal(WindowId),
+    /// Handled by the frontend that owns the terminal.
+    ScrollTerminal(WindowId, TerminalScroll),
     Quit,
     Normal,
     Pick,
@@ -250,6 +255,8 @@ pub enum Msg {
     /// From a process that Lua started.
     Process(u64, ProcessEvent),
     Timer,
+    /// Programs asked for attention.
+    Terminal(Vec<TerminalEvent>),
     Resolved(u64, Result<PathBuf, String>),
     TitleGenerated(TitleTarget, Option<String>),
     Agent(AgentEvent),
@@ -472,7 +479,7 @@ impl App {
                 self.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
-            Msg::Wake => Effect::None,
+            Msg::Wake | Msg::Terminal(_) => Effect::None,
             Msg::Timer => Effect::Ui(UiEvent::Timer),
             Msg::Process(id, event) => Effect::Ui(UiEvent::Process(id, event)),
             Msg::Resolved(id, result) if self.placing.contains_key(&id) => {
@@ -1376,6 +1383,7 @@ impl App {
         }
         match command {
             Command::EnterTerminal(id) => self.enter_terminal(id),
+            Command::ScrollTerminal(..) => {}
             Command::ToggleTerminal => {
                 if self.terminals.is_empty() {
                     self.notify("No running terminal".into());
