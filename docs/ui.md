@@ -59,7 +59,7 @@ Press `:` in normal mode to open the floating command line. Type a command and p
 
 `Tab` fills in the highlighted suggestion without running it. `Enter` or a click runs it, or fills in the next part if the command needs another argument. `Esc` cancels. An unknown command or value stays in the field for editing.
 
-Use `:set verbosity=compact` to group successful tool calls immediately. This setting works before opening a session. If a backend also supplies a `verbosity` option, use `:set agent.verbosity=` for that option.
+Use `:set verbosity=compact` to group the tool calls between messages. This setting works before opening a session. If a backend also supplies a `verbosity` option, use `:set agent.verbosity=` for that option.
 
 Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. `:quit` behaves like `q` in normal mode.
 

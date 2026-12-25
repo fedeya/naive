@@ -101,6 +101,7 @@ local function permission(state, params, id)
     id = request, kind = "approval", title = type(tool.title) == "string" and tool.title:find("%S") and tool.title or "OpenCode permission",
     description = type(tool.rawInput) == "table" and worker.json.encode(tool.rawInput) or nil,
     actions = actions,
+    data = type(tool.toolCallId) == "string" and { item = "tool-" .. tool.toolCallId } or nil,
   })
 end
 

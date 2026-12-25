@@ -419,6 +419,7 @@ local function connect()
       }
     end }, {
       id = id, kind = "approval", title = "Approval", description = description, actions = actions,
+      data = turn.items[request.tool_use_id] and { item = item.id } or nil,
     })
   end
 
