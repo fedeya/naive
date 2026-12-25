@@ -328,6 +328,16 @@ Use `F12` to toggle the [full-screen terminal](terminal.md) while keeping the cu
 
 Panel shortcuts work while editing. Moving away from the prompt returns to normal mode and preserves the draft and cursor. A direction with no visible neighbor leaves focus and mode unchanged. If the sidebar disappears on resize, its focus returns to the transcript. The project picker keeps focus until dismissed or confirmed. Inside it, `Ctrl-j` and `Ctrl-k` also move the selection.
 
+From an action, `naive.panels.focus("left")` moves in a direction and gives the keyboard to a terminal on that side. It accepts `"left"`, `"down"`, `"up"` and `"right"`, and returns false without a panel there. The move happens before the other changes of the same action, so this shortcut maximizes the panel that it reaches.
+
+```lua
+naive.keymap.set("n", "<leader>wL", function()
+  if naive.panels.focus("right") then naive.windows.zoom() end
+end, { desc = "Maximize the right side" })
+```
+
+Use `naive.panels.neighbor("left")` to look without moving. Both use the panels of the last frame, which include the sidebar and the prompt. A full-screen terminal has no neighbors. To select a specific window instead, use [`naive.windows.focus(id)`](ui.md#opening-and-finding-windows). As a mapping, the command name `"panels.left"` also returns the key to a program when there is nothing on that side. In an [expression](terminal.md#choose-an-action-when-a-key-is-pressed), check `neighbor` to do the same with a function.
+
 ### Lua configuration
 
 The [startup loader](../crates/naive-runtime/src/config.rs) reads the user's `init.lua` once. It supports printable character sequences and standalone Ctrl chords in normal mode (`"n"`). Write a Ctrl chord as `<C-h>`. Ctrl chords bound to panel navigation also work in the prompt editor. [Terminal mappings](terminal.md#terminal-keybindings) use a separate mode (`"t"`). `Ctrl-i` (Tab) and `Ctrl-m` (Enter) are reserved. The normal mapping for `Ctrl-c` interrupts the active turn. Editing, selections and partial key sequences handle cancellation before that mapping runs. Set `naive.g.mapleader` to a single printable character. The final value applies to the defaults and all mappings in the file.

@@ -2,6 +2,7 @@
 mod float;
 mod keymap;
 pub mod modal;
+mod navigation;
 mod panels;
 mod process;
 mod state;
@@ -361,6 +362,8 @@ pub struct App {
     /// Absent when no other client can reach these sessions.
     pub locks: Option<Box<dyn SessionLocks>>,
     windows: Windows,
+    /// Focus targets in the last frame.
+    displayed: Vec<(PanelId, Bounds)>,
     // Last durable reading position, also used by the legacy transcript surface.
     anchors: HashMap<SessionId, Anchor>,
     pending_anchor_ids: HashMap<SessionId, String>,

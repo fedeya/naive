@@ -10,7 +10,7 @@ use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
-    App, Binding, Command, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
+    App, Binding, Command, Direction, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec,
     Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement,
     TerminalSplit, UiEvent, Update, WindowAction, project_name,
@@ -349,6 +349,18 @@ impl Runtime {
             })?,
         )?;
         api.set("terminals", terminals)?;
+        let panels = lua.create_table()?;
+        panels.set(
+            "neighbor",
+            lua.create_function(|lua, name: String| {
+                let index = direction(&name)? as usize;
+                let neighbors = lua
+                    .app_data_ref::<Neighbors>()
+                    .ok_or_else(|| mlua::Error::runtime("call from an action callback"))?;
+                Ok(neighbors.0[index])
+            })?,
+        )?;
+        api.set("panels", panels)?;
         // The host and runtime.lua populate the same namespaces before init.lua runs.
         for namespace in ["projects", "windows", "requests", "sessions"] {
             api.set(namespace, lua.create_table()?)?;
@@ -1359,6 +1371,12 @@ impl Runtime {
         if let Some(key) = pending.get::<Option<String>>("release")? {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
         }
+        // First, so that a split, a zoom or a new terminal uses the new focus.
+        if let Some(name) = pending.get::<Option<String>>("panel")?
+            && let Some(command) = app.navigate(direction(&name)?)
+        {
+            app.dispatch(command);
+        }
         let effect = if pending.get::<bool>("edit")? {
             app.edit_session()
         } else if let Some(spec) = backend {
@@ -1759,6 +1777,30 @@ impl Terminals {
     }
 }
 
+/// Whether there is a panel on each side, indexed by direction.
+struct Neighbors([bool; 4]);
+
+impl Neighbors {
+    fn new(app: &App) -> Self {
+        use Direction::*;
+        let mut sides = [false; 4];
+        for side in [Left, Down, Up, Right] {
+            sides[side as usize] = app.neighbor(side).is_some();
+        }
+        Self(sides)
+    }
+}
+
+fn direction(name: &str) -> mlua::Result<Direction> {
+    Ok(match name {
+        "left" => Direction::Left,
+        "down" => Direction::Down,
+        "up" => Direction::Up,
+        "right" => Direction::Right,
+        _ => return Err(mlua::Error::runtime("expected left, down, up or right")),
+    })
+}
+
 /// Let Lua read the client until the call returns.
 pub(crate) fn with_client<R>(
     lua: &Lua,
@@ -1770,10 +1812,12 @@ pub(crate) fn with_client<R>(
         lua.set_app_data(current.directory.clone());
     }
     lua.set_app_data(Terminals::new(app));
+    lua.set_app_data(Neighbors::new(app));
     lua.set_app_data(std::mem::take(&mut app.panels));
     let result = lend(lua, lent, app, call);
     lua.remove_app_data::<PathBuf>();
     lua.remove_app_data::<Terminals>();
+    lua.remove_app_data::<Neighbors>();
     app.panels = lua.remove_app_data::<Panels>().unwrap();
     result
 }
