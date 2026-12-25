@@ -36,9 +36,8 @@ objects.object("ia", messages("message"), { desc = "Answer" })
 objects.object("ip", messages("prompt"), { desc = "Prompt" })
 objects.object("id", messages("edit"), { output = true, desc = "Diff" })
 spec.read = spec.objects.it
-function spec.copied(value, name)
-  naive.notify(("Yanked %d bytes%s"):format(#value.text, name and (" into " .. name) or ""))
-end
+spec.copied = require("naive.clipboard").yanked
+modal.text.copied = spec.copied
 
 function spec.put(value, before, count)
   local id = windows.session()

@@ -224,6 +224,7 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
     )?;
     api.set("modal", module)?;
     let window = workspace.clone();
+    let draft = text.clone();
     let dispatch = lua.create_function(move |lua, invocation: AnyUserData| {
         let Invocation(cmd, selection) = invocation.take::<Invocation>()?;
         let Some(value) = selection else {
@@ -241,6 +242,11 @@ pub(crate) fn install(lua: &Lua, api: &Table) -> Result<Rc<Grammar>> {
                 "session",
                 windows.get::<Function>("session")?.call::<usize>(())?,
             )?;
+            if cmd.action == Op::Yank {
+                let copied = draft.get::<Option<Function>>("copied")?;
+                let name = cmd.register.map(|ch| ch.to_string());
+                return Ok((true, copied.map(|run| run.bind((v, name))).transpose()?));
+            }
             window.bindings.operator(&cmd, v)?
         };
         Ok((true, Some(run)))

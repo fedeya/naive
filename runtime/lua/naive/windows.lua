@@ -20,8 +20,9 @@ end
 
 ---@param direction Naive.Split
 local function split(direction)
-  if not naive.tabs.is_terminal() then
-    if require("naive.subagents").enter(direction) then return end
+  local win = naive.windows.current()
+  if (win and win.resource.kind ~= "terminal") or not naive.tabs.is_terminal() then
+    if win and win.resource.kind == "conversation" and require("naive.subagents").enter(direction) then return end
     return naive.windows.split(direction)
   end
   naive.terminals.open({ split = direction, fresh = true })

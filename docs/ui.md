@@ -260,7 +260,7 @@ end)
 - `naive.sessions.prepare(id)` starts the configured checkout source for a session waiting for its directory. Calls during setup or after placement do nothing. The default `checkouts.on_submit` calls it when a nonempty draft is queued, including on retry. While a prompt waits for its directory, `session.queued` is true and the turn has status `"queued"`. During setup, `session.setup_seconds` gives elapsed seconds and `session.setup_step` holds the latest report, if any. Use these fields in a custom transcript or sidebar to show progress.
 - `naive.sessions.create({ parent = id })` opens a child in its parent's prepared directory with the same agent and options. Set `backend` to choose a different registered agent with its own defaults. Set `background = true` to leave focus in place. Add `prompt` to send a first message immediately. Add `consume` to require and clear that exact draft in the active parent on creation. With an explicit `cwd`, `parent` only links the sessions and the usual directory and agent options apply.
 - `naive.sessions.promote(id)` detaches a child from its parent.
-- `naive.sessions.create({ parent = id, backend = name, native_id = thread })` attaches an unowned provider conversation to a new child without submitting anything. Creation fails without changing focus if the thread already belongs to a session, including its earlier history. Omit `prompt`, `consume` and `background`. For inherited sessions you can supply an initial `title` and a string map of `links`.
+- `naive.sessions.create({ parent = id, backend = name, native_id = thread })` attaches an unowned provider conversation to a new child without submitting anything. Creation fails without changing focus if the thread already belongs to a session, including its earlier history. Omit `prompt` and `consume`. Set `background = true` to attach the thread while keeping the current session focused. For inherited sessions you can supply an initial `title` and a string map of `links`.
 - `naive.sessions.focus(id)` switches to a session using its cached history when available. To reconnect to an external task or a subagent, use `naive.sessions.focus(id, { follow = true })`. This asks the provider for a fresh snapshot and can join a running turn without resending the prompt. Sessions with active or queued work, multiple conversation segments, a different selected backend, or another writer keep ordinary focus behavior. Use `conversation_provider` and `native_id` from `naive.sessions.list()` to find the owner before deciding whether to create or focus.
 - `naive.sessions.list()` returns every session in creation order, except deleted ones. Each entry has a stable `uuid`, a local numeric `id` and an optional local `parent` ID. The optional `native_id` belongs to `conversation_provider`. The sidebar groups children under parents within each section and sorts siblings by `updated_at` (Unix microseconds, zero when unknown). A higher `visited` means the session was focused more recently.
 - `naive.sessions.turns(id, { last = 3 })` returns the latest turns of any session, each with its `prompt`, `status`, `items` and pending `requests`. Tools leave out their `text` unless you set `output = true`. Use `through = 5` to end the range at loaded turn 5. Add `items = 100` to keep only the latest items across those turns. For a conversation that is not here yet it returns `nil` and `"loading"`, an error, or nothing if nobody has asked for it.
@@ -269,7 +269,8 @@ end)
 - `naive.sessions.load_older(id, limit)` waits for one earlier page of a loaded conversation and returns `loaded, has_older`. A history search or handoff can check `session.has_older` before the first request. Stop when either return value is false.
 - `naive.sessions.load(id, done)` reads the recent turns of a saved conversation without focusing it, then calls `done`, even if that failed.
 - `naive.sessions.set_stage(id, name)` records [where a session is in your workflow](#session-stages). `naive.sessions.delete(id)` forgets a session without asking. One callback can change several sessions. If one is in use by another Naive window or, for a deletion, still working, the callback stops there and the status line says why.
-- `naive.ui.cursor()` returns the `list` key and item `id` under the cursor while a list has focus, so a shortcut can act on a row without opening it.
+- `naive.ui.cursor()` returns the focused list’s key in `list` and its current item in `id`. Pass a list key to read its cursor even when another pane has focus. An absent list returns nil.
+- From an action callback, `naive.ui.set_cursor("results", id)` focuses a mounted list and selects an item by ID on the next draw. A missing list is ignored. Use this to restore the previous item when switching review tabs or changing pages of search results.
 - [`naive.notify(content, opts)`](#notifications) sends text or a view to the installed notification provider.
 
 ### Notifications
@@ -377,6 +378,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 |---|---|
 | `handoff` | [Agent handoffs](backends.md#switching-agents), including context, thread resumption, option recall and resume labels. |
 | `sounds` | Input and completion sounds, and the bell of terminals in the background. Use `:sounds` to mute them temporarily instead. |
+| `clipboard` | Copying [text selected with the mouse](#copy-text). |
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
@@ -390,6 +392,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `terminal.open_requested` | `session_id` | A Lua action requests a terminal or resumes one, including in a split. The ID is zero on Home. This precedes process startup. |
 | `terminal.bell` | `terminal` | A program rings the bell, at most four times per second. `terminal` has the fields of `naive.terminals.list()` plus `visible` and `focused`. |
 | `terminal.notification` | `terminal`, `title`, `body` | A program requests a desktop notification with OSC 9 or OSC 777. Treat both strings as untrusted text. The title can be empty. |
+| `selection.finish` | `text` | The mouse button is released after [dragging over text](#copy-text). |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |
@@ -418,6 +421,33 @@ end, { once = true, desc = "Show the next review" })
 
 naive.emit("review.ready", { branch = "feature" })
 ```
+
+#### Copy text
+
+Drag over a conversation, a terminal, a list or a dialog to copy what you see. Naive shows **Copied** when you release the button. Lines that only wrap on screen are copied whole. Code keeps its tabs and leaves out its margin and line numbers. In terminals and dialogs, tabs are copied as spaces. Lists, including the pull request panel, are copied row by row as drawn. The selection stays inside the pane where it started, which stands still until you release the button. It cannot reach text outside the visible part. `Esc` cancels it. Clicks on links, folds and sessions act when you release the button.
+
+A [bundled listener](../runtime/lua/naive/clipboard.lua) decides what to do with the text. Replace it to change the message or to use the text for something else, such as quoting it in the draft.
+
+```lua
+naive.group("clipboard", { clear = true }):on("selection.finish", function(event)
+  local id = naive.windows.session()
+  if id == 0 then return naive.clipboard.write(event.text) end
+  local quote = "> " .. event.text:gsub("\n", "\n> ") .. "\n\n"
+  naive.sessions.set_draft(id, naive.sessions.draft(id) .. quote, { undo = true })
+end)
+```
+
+From the keyboard, `y` in a [conversation](#conversation-objects) or a [draft](#draft-inputs) copies to the clipboard as well as to the unnamed register. Use `yia` for an answer longer than the screen. A named register, as in `"ayia`, leaves the clipboard alone, and so does deleting text. To keep yanks inside Naive, remove the hooks that run after them.
+
+```lua
+local modal = require("naive.modal")
+modal.workspace.spec.copied = nil
+modal.text.copied = nil
+```
+
+`naive.clipboard.write(text)` works from any action and accepts up to 1 MiB.
+
+Naive asks the terminal you are using to set its clipboard with OSC 52, which also works over SSH. The terminal never confirms it. Some terminals need permission first, tmux needs `set -g set-clipboard on`, and Terminal.app on macOS does not support it. Where it is unavailable, pass the text to a program such as `pbcopy` with [`naive.system`](#run-programs). The color of the selection is the style `text.selected`.
 
 #### Ordered events
 
@@ -466,7 +496,12 @@ end
 
 - `ui.frame { child, title = ..., status = ..., footer = ..., style = ... }` draws a border around one child.
 - `ui.text(lines, opts)` takes text or lines of spans. Set `background` on a line to a group such as `"selected"`, `"code"`, `"diff.added"` or `"diff.removed"` to color it. `wrap` and `offset` help with long text. With `wrap`, `from_end = true` starts at the last row and counts the offset from there. `on_click(row)` and `on_scroll(step)` receive the mouse.
-- `ui.markdown(text, width)` and `ui.diff(text, width)` return styled lines for `ui.text`, already wrapped to that width.
+- `ui.markdown(text, width, opts)` wraps Markdown for `ui.text`. Set `bold = true` or map highlight groups with `styles = { ["markdown.code"] = "info" }`. For custom presentation, `naive.markdown.layout(text, width)` returns the same underlying layout used by messages and previews.
+- `naive.syntax.highlight(text, language, width?)` returns styled lines without padding or backgrounds. Omit the width for an inline command, or pass a width to wrap code by grapheme after highlighting. Unknown languages produce plain text.
+- `naive.diff.parse(patch)` returns one record per source line, including its original `text` with the sign, `kind`, and the file `path` when known. Additions carry `new_line`, deletions carry `old_line`, and context lines carry both when a hunk supplies coordinates. A staging view or a review plugin can match a location before drawing anything. The transcript shares the parser.
+- [`ui.diff(patch, width, opts)`](../runtime/lua/naive/ui/diff.lua) accepts text or those parsed records. Pass `path` for bare hunks, `language` to override detection or `numbers = false` to hide the gutter. Each styled row keeps its `kind`, coordinates, one-based `source` index and wrap `part`. Use `part == 1` for a cursor target and `last` to append a discussion after a wrapped line.
+- `ui.html(fragment, width)` returns the same kind of styled lines for rendered HTML, such as a GitHub review or a documentation preview. It uses [html2text](https://docs.rs/html2text/) to lay out tables, lists and preformatted blocks locally. Links show their labels and images show their alt text. A line containing image labels includes their source URLs in `line.images`. Treat these URLs as untrusted input. It does not run scripts, load remote resources or reproduce browser layouts. Use `pcall(ui.html, fragment, width)` to fall back to the original Markdown if layout fails.
+- `ui.image_rows(thumbnail, columns, rows)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or `ui.list`. Keep the opaque `line.pixels` field when copying a line. Any text spans on the line appear before the pixels, so subtract the prefix width first. A file browser or a PR review can put one line in each list item and open the full image in `on_activate`.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
 - `ui.field { placeholder = ... }` places the text field. A dialog can have one.
 - `ui.rule()` draws a line that joins the frame around it.
@@ -535,6 +570,8 @@ local branch, status = naive.task.all({
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
 - With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues UTF-8 text exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
+- `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. It excludes `opts.on_stdout`. Stderr stays text. Use binary capture for Git blobs or screenshots.
+- From a suspendable action or exit callback, `naive.image.decode(bytes)` returns a thumbnail for `ui.image` or `ui.image_rows`. Decoding runs on a worker with the transcript’s [image limits and cache](transcript.md#image-previews). It returns nil for unsupported or oversized data or a full queue. The bytes can come from any source.
 - The result contains `code` or `signal`, `stdout`, `stderr`, and `error` if the program could not start, timed out or wrote more than 16 MiB. Check `result.error` and `result.code` in either form.
 - The callback form returns a process with a `kill()` method. It stops the program and its descendants, and `on_exit` still runs.
 
@@ -624,7 +661,7 @@ require("naive.defaults").setup {
 }
 ```
 
-- `resource` accepts any live session’s `conversation` handle, including before the first prompt. A second session can show its loaded transcript alongside the active one. Focusing that transcript activates its session. Only the active session owns the mounted draft. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
+- `resource` accepts a plugin resource, a live terminal or any live session’s conversation, including before the first prompt. Draft resources use [inputs](#draft-inputs). The legacy `ui.surface(ctx.surfaces.transcript)` remains a single native view.
 - Each `key` names a group within a session. Use a stable key. The client retains hidden groups, their splits and their reading positions until exit. Do not generate fresh keys on every render.
 - `render(win, visible)` builds each split. Omit it to show just the resource.
 - `projection` overrides [the transcript projection](transcript.md#choosing-which-blocks-to-show) for this group. Omit it to use `naive.transcript.render`.
@@ -632,43 +669,160 @@ require("naive.defaults").setup {
 - Lua controls the outer placement of each group. The client controls its internal splits. Each split needs at least 12 columns and four rows per leaf. When a resize leaves too little room, the group shows its selected leaf until it fits again.
 - `title` names the window in the status line. The host leaves headings to the Lua renderer. The default layout only shows a position label when reading earlier output, selecting turns or zooming. The title can repeat. By default one prompt follows the most recently focused view of the conversation. Focusing a terminal leaves the prompt in that view. Zooming the terminal hides the prompt and preserves the draft.
 
-Use `ui.windows` for a group where Lua composes each visible split. This example adds a toolbar to each terminal in a conversation group.
+Use `ui.windows` for a group where Lua composes each visible split. This example puts the same heading above conversations, terminals and plugin views.
 
 ```lua
 local ui = require("naive.ui")
 ui.root(function(ctx)
   if not ctx.session then return ui.text("Open a session") end
-  local conversation = ctx.session.conversation
   return ui.windows {
-    key = "review", resource = conversation,
+    key = "workspace", resource = ctx.session.conversation,
     render = function(win)
-      if win.resource == conversation then return win:view() end
-      local title = win.focused and "Active shell" or "Shell"
-      return ui.column { win:view(), ui.text({ title }, { height = 1 }) }
+      local title = naive.resources.title(win.resource)
+      local label = title .. " / " .. win.resource.kind
+      return ui.column {
+        ui.text({ label }, { key = "heading", height = 1 }),
+        win:view(),
+      }
     end,
   }
 end)
 ```
 
-`render(win, visible)` runs once per visible window in tree order. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The renderer also receives `win.zoomed` and, for conversations, `win.following` and the optional one-based turn numbers `win.cursor` and `win.selection_start`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
+`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
 
-Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Keys must be unique across the workspace. Use `projection` for a custom transcript projection.
+Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
 Use these functions from action callbacks. The [bundled mappings](../runtime/lua/naive/defaults/keymaps.lua) demonstrate the [normal-mode shortcuts](../README.md#conversation-splits).
 
 | Function | Result |
 |---|---|
-| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item within that turn, zero for the initial prompt and absent for a synthetic block. Map `<CR>` in normal mode to activate a selected item. Built-in panel actions such as list confirmation take precedence. |
-| `naive.windows.split("right")` or `split("down")` | Focus a new live view of the group’s conversation. |
+| `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). `anchor_item` is the one-based item index, zero for the prompt and absent for synthetic blocks. |
+| `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin view or open a new view of the group’s conversation. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
 | `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
-| `naive.windows.close()` | Retire the selected split's ID and expand its sibling. Lua owns the last window of a group. |
+| `naive.windows.close(id?)` | Retire the named or focused split's ID and expand its sibling. Closing the last window of an independent tab releases its group. |
 | `naive.windows.set_turn(cursor, selection_start)` | Move to a loaded turn and optionally anchor a selection. Omit the second argument to clear the selection. |
 | `naive.windows.previous_turn()`, `next_turn()`, `select_turn()` | Move the window's turn cursor or toggle its selection origin. Scrolling clears the highlight. |
 
 Request one window operation per callback. A failed callback discards the staged operation. Opening another session, editing a draft and changing window layout are separate actions.
+
+### Opening and finding windows
+
+From an action, `naive.windows.open(resource, opts)` accepts a conversation from any live session, a running terminal or a plugin resource. Use `ui.input` for a draft. Use the same resource handle to inspect identity, look up windows and subscribe to events.
+
+- `resource.id` is an opaque client-local string. Repeated reads of a live resource return the same Lua table key. Use `resource.uri` for lookup and `resource.kind` for its scheme.
+- `naive.resources.get_or_create { uri = resource.uri }` asks the registered provider for that resource in the active session. Pass the original scope for a client-scoped plugin. The [native providers](../runtime/lua/naive/native_resources.lua) resolve `conversation://<session UUID>`, `draft://<session UUID>` and `terminal://<terminal ID>` without creating sessions or starting processes. Terminal IDs are local to the running client. Each session exposes `conversation` and `draft_resource`. Use the latter as the buffer of a single bound input.
+- `naive.resources.visible(resource)`, `states(resource)`, `title(resource)` and `resource:on(event, callback)` work with every provider. A draft’s state is keyed by its mounted input ID. A full-screen terminal is visible even when it has no split.
+- During pre-release, replace `resource.plugin` with `resource.id` for identity. Named resources report their URI scheme (for example `github`) as their kind. Handles from `create` use the `anonymous` scheme.
+
+```lua
+local windows = naive.windows
+naive.keymap.set("n", "<leader>V", function()
+  local win = windows.current()
+  if win then windows.open(win.resource, { tab = true }) end
+end)
+
+naive.keymap.set("n", "<leader>H", function()
+  local shell = naive.terminals.list()[1]
+  if shell then windows.open(shell.resource, { split = "down", reuse = true }) end
+end)
+```
+
+The session that owns a window tree stays the same when a conversation in that tree takes focus. `naive.windows.host()` returns the owner ID and `naive.windows.session()` returns the focused session ID. The latter controls the destination for edits, submissions and interrupts. Both return zero on Home. For example, a plugin can compare two unrelated sessions from an action callback.
+
+```lua
+for _, other in ipairs(naive.sessions.list()) do
+  if not other.active then
+    naive.windows.open(other.conversation, { split = "right", reuse = true })
+    break
+  end
+end
+```
+
+Choose a right split (default), `split = "down"`, `tab = true` or `replace = id` for a visible window. Without a split target a new tab opens. `reuse = true` first focuses an existing view, including a hidden tab. A conversation can have multiple independent views. A PTY can have only one visible size, so a split targeting a terminal already in the tree selects that leaf. Opening a terminal handle reuses its process. Closing the window leaves the process running.
+
+| Function | Result |
+|---|---|
+| `windows.list()` | Snapshots of all leaves in the host session, including hidden groups. Each has an ID, resource, group key, independent group flag, visibility and focus. |
+| `windows.get(id)` | Snapshot or nil for a retired window or another session. |
+| `windows.find { resource = handle }` | First matching window, preferring focus and then visibility. Filters also include `uri` and `visible`. |
+| `windows.focus(id)` | Select a window and reveal its group in the default layout. |
+| `windows.visible(id)` | Whether this window was visible on the last draw. |
+| `windows.resource(key)` | Root resource of the host session’s group. |
+
+Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
+
+### Plugin windows
+
+Use `naive.resources.create` to share data across views. Use `ui.buffer` to build the rows for one view. The [test report](../examples/results.lua) and the [PR viewer](../runtime/lua/naive/review/init.lua) both use the same split tree as conversations and terminals.
+
+```lua
+local ui = require("naive.ui")
+local cases = { "Parser", "History", "Search" }
+local report = naive.resources.create {
+  title = "Test results",
+  render = function(win)
+    local buf = ui.buffer()
+    buf:append(cases)
+    buf:map("q", function() naive.windows.close() end)
+    return buf:view { key = "cases", title = "Test results" }
+  end,
+}
+
+naive.keymap.set("n", "<leader>T", function()
+  naive.windows.open(report, { split = "right" })
+end)
+```
+
+Keep an anonymous handle from `create` to reopen it later. For a named document, use `get_or_create { uri = "tests://suite", render = render }`. The first call supplies the spec. The default scope is the active session. Choose `scope = "client"` to share a model across sessions. A mounted view pins the resource. After the last view of a Lua document closes, the next lookup creates a fresh named resource. Registered schemes own their URIs. Omit the inline renderer when using a registered scheme.
+
+The renderer receives the window’s `id`, `resource`, `width`, `height`, `focused` flag and a private `state` table. Store shared data in a closure and per-window fields such as folds in `win.state`. Return rows or columns of text, lists and local inputs. Include a focusable widget such as a list. Widget keys are local to a window. Capture `win:key("cases")` to address that list from actions using `ui.cursor` or `ui.set_cursor`.
+
+Hiding a window preserves its ID, widgets and state. Closing, replacing or deleting the session retires the affected windows. An optional `on_close(id, state)` runs once per retired window. `naive.resources.states(resource)` maps window IDs to their live state tables, including hidden ones. `naive.resources.visible(resource)` reports whether any copy is visible.
+
+Subscribe once in the spec’s `setup(resource)` callback. Each subscription returns a function that removes the listener. Events run as independent deferred actions. Two visible copies share one visibility transition.
+
+```lua
+local function setup(resource)
+  resource:on("visible", start_polling)
+  resource:on("hidden", stop_polling)
+  resource:on("dispose", release_cache)
+end
+```
+
+`visible` fires on the first visible view, `hidden` when the last visible view disappears and `dispose` when the owner releases the resource. Closing the last split of a running terminal hides it. Exiting the process disposes it. Session deletion disposes the conversation and draft. A Lua document releases its model when its last view closes. An anonymous resource retained by a plugin can start another cycle. Observe group changes with `naive.on("window.open", callback)` and `naive.on("window.close", callback)`. The event has `session` and `key`, plus `startup` on open. The synchronous layout hooks below remain replaceable.
+
+### Restoring named resources
+
+Register a scheme once and omit `render` from the lookup. The provider’s `open(uri)` returns a spec for a new document, an existing handle with that URI, or nil if unavailable. Registration returns an unregister function. Both `save` and `restore` are optional. Supplying both opts session-scoped views into the restart handoff.
+
+```lua
+naive.resources.register("tests", {
+  open = function(uri)
+    return { title = "Tests", render = function(win)
+      local buf = naive.ui.buffer()
+      buf:line(uri .. " · " .. (win.state.filter or "all"))
+      return buf:view { key = "tests" }
+    end }
+  end,
+  save = function(state) return state.filter or "all" end,
+  restore = function(uri, filter)
+    return { split = "down", state = { filter = filter } }
+  end,
+})
+
+naive.keymap.set("n", "<leader>T", function()
+  local report = naive.resources.get_or_create { uri = "tests://suite" }
+  naive.windows.open(report, { reuse = true, split = "down" })
+end)
+```
+
+During `naive.restart`, including updates, `save(state)` returns a small JSON value per window. Return nil to skip a view. **The URI and saved value travel in process arguments. Keep secrets out of both.** If the combined payload exceeds 64 KiB, Naive preserves the caller’s restart data and skips the views. When the same session UUID is next displayed, `restore(uri, saved)` returns placement options and optional initial state, or nil to skip. The provider rebuilds the content. Ordinary quit, exact split geometry and running processes are outside this handoff.
+
+To open a resource from a link, use `local remove = require("naive.links").register(function(url) ... end)`. Handlers run newest first. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
 
 ### Terminal windows
 
@@ -704,16 +858,17 @@ ui.root(function(ctx)
 end)
 ```
 
-For labels that depend on available space, pass `ui.text(function(width, height) ... end, opts)`. The function receives the measured size in cells and returns an array of lines. During that call `naive.terminals.title(resource)` looks up a foreground title and requests periodic redraws for quiet programs. See the [bundled tab labels](../runtime/lua/naive/components/tabs.lua). Scrolling workspace text still requires a string.
+For labels that depend on available space, pass `ui.text(function(width, height) ... end, opts)`. The function receives the measured size in cells and returns an array of lines. During that call `naive.terminals.title(resource)` looks up a foreground title and requests periodic redraws for quiet programs. Outside text rendering this function returns `nil`. See the [bundled tab labels](../runtime/lua/naive/components/tabs.lua). Scrolling workspace text still requires a string.
 
 ### Choosing windows in Lua
 
-The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes a keyed `ui.windows` to `ui.terminal_tab(ctx, window)` for a terminal. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
+The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes all independent groups to `ui.window_tab(ctx, window)`. Move custom `ui.terminal_tab` overrides to `ui.window_tab` and check `window.resource.kind` if the behavior is terminal-specific. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
 
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 
 - `naive.terminals.open { window = true }` starts a new process in its own window. The existing `tab = true` option is an alias.
-- `naive.windows.on_open(function(id, key, startup) ... end)` receives a newly opened or resumed terminal window. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
+- `naive.windows.on_open(function(id, key, startup) ... end)` receives a new independent group or a resumed terminal window. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
+- `naive.windows.on_reveal(function(win) ... end)` lets a layout show the group of a hidden window when an action focuses it. The bundled tab switcher selects the matching entry after the action succeeds.
 - `naive.terminals.on_toggle(function(id) ... end)` handles F12 from a terminal layout. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session.
 - `naive.sessions.on_enter(function(session) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Return true or nil to connect the agent, false to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
 - Each of these registration functions returns the previous callback. Wrap it to retain the default behavior. The session ID is zero for Home.
@@ -1029,7 +1184,7 @@ require("naive.defaults").setup {
 - Set `vim = true` on a draft input to enable modal editing. In a column, `max_rows` grows the input to fit wrapped text up to that many content rows. The host adds the space for decorations. Without `max_rows`, a fixed height includes all decorations. Plain inputs use single-line editing.
 - Use `background` to name a theme background. Set `padding` in columns on each side, and `top` and `bottom` in rows. Set `margin_top` to leave blank rows above the background. The margin stays inside the pane for keyboard navigation.
 - A `footer(width)` function reserves one row below the draft. It receives the available width in cells after borders and padding. Return a table with optional `left` and `right` fields, each a string or array of spans. The left side takes priority when the two overlap. The bundled composer shows options on the right and skips agent details already visible in the status line. When space is tight, it drops fields from the left to keep permissions visible.
-- `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
+- `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one editor per session, including the legacy prompt surface. Use `session.draft_resource` to bind a second session’s draft. Each editor preserves its session’s undo history and cursor. The default composer receives a context for the session displayed in its window.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text, opts?)` replaces the active session's draft and schedules persistence. Pass `{ undo = true }` for a single undoable edit in a modal input, such as a structured put or a command completion. By default, replacing the text resets undo history. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
 - A modal input can supply a read-only `complete(text)` callback. Return a list of suggestions with replacement `text`, an optional `label` and optional `detail`. Suggestions appear in insert mode at the end of the draft. Accepting one replaces the entire draft in a single undo step. Return `nil` or an empty list to hide the menu. With an empty list, you can return a second value with plain text or an array of spans, for example `return {}, { ui.span("No matches", "muted") }`. This hint uses the first row of `margin_top` while editing at the end of the draft. It takes no input and stays hidden when there is no margin.
@@ -1202,7 +1357,8 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 | `terminals` | Live terminals in most recently used order. Each entry has `id`, `resource`, `cwd` and `command`. |
 | `surfaces` | Native handles for `header`, `statusline`, `transcript`, and, with an active session, `prompt` |
 | `panels` | Registered text panel nodes in creation order, with `title` and `id` |
-| `active` | Active session ID or `nil` |
+| `host` | Session that owns the current tab and split trees, or `nil` on Home |
+| `active` | Focused session ID or `nil` |
 | `session` | Active session snapshot with a `conversation` resource handle and a `requests` array, or `nil` without a session |
 | `draft` | Active session draft handle or `nil` |
 | `following` | Whether the last focused conversation window follows new output, or `nil` without a session |
@@ -1210,13 +1366,38 @@ When updating an older config, move sidebar overrides into `require("naive.defau
 
 Each snapshot has a stable, one-based `id`, `active`, `project` (short name), `root` (project path), `cwd` (where the agent runs), `provider`, `status`, `saved` (has a conversation reference), optional `title`, and an optional first-line `preview` of the current prompt or draft. `ready` is false while a session waits for its directory. `finished` indicates that the session has a known result and no work in progress. `unread` marks a completion or failure awaiting review. Status values are `preparing`, `new`, `saved`, `loading`, `sending`, `working`, `needs_input`, `done`, `interrupted`, and `error`. Pass the ID to `naive.sessions.focus(id)` from an action callback. Opening a session persists navigation and requests history if needed.
 
+### Build a read-only buffer
+
+[`ui.buffer`](../runtime/lua/naive/ui/buffer.lua) builds a list in Lua. Keep the expansion table in the plugin and rebuild the buffer when the content, width or folds change. This example lets a test report jump to its first visible failure.
+
+```lua
+local ui = require("naive.ui")
+local expanded = { failures = true }
+
+local function report()
+  local buf = ui.buffer { expanded = expanded }
+  buf:append({ "Unit tests", "3 passed, 1 failed" })
+  buf:fold("failures", "Failures", function()
+    local item = buf:line("Expected 42", { id = "case-17" })
+    buf:mark("first error", item)
+  end)
+  buf:map("]e", function() return buf:resolve("first error") end)
+  return buf:view { key = "tests" }
+end
+```
+
+`buf:line(line, item?)` appends text or a styled line and returns the item. Supply unique IDs for rows that should keep selection across refreshes. The default ID is the row number. `buf:append(lines)` adds several lines. Marks resolve to item IDs and survive inserted rows within the buffer.
+
+`buf:fold(id, header, build)` runs `build(buf)` only while open. Each child inherits its parent fold ID. Use `buf:open(id)` to style the header and `buf:toggle(id)` to change expansion from a mapping. Folds start closed unless `expanded[id]` or the optional `default_open(id)` says otherwise. `buf:view` accepts list options and supplies the items, mapped keys, a line renderer and a default activation handler that toggles folds. A plugin can override rendering and activation.
+
 ### List contract
 
 - Each `ui.list` needs a unique string `key`, an array of `items`, a `render(item, state)` function, and an `on_activate(item)` function. Item IDs must be unique integers or nonempty strings within the list. Different lists can contain the same items. Removing a list retires its panel ID.
 - Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. The button shares the heading row, aligned to the right. Only its text and any spaces you include are clickable.
 - Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
-- The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
-- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. Global `[s` and `]s` cycle through open sessions in sidebar order.
+- The renderer receives `state.width`, `state.focused`, `state.selected`, and `state.active`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. A line’s `background` shades that line when no row background, cursor or active highlight takes precedence. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
+- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. Return an item ID synchronously from `on_activate` to focus the list and select that row. Global `[s` and `]s` cycle through open sessions in sidebar order.
+- Optional `keys` map printable normal-mode sequences and `<Tab>` to callbacks while this list has focus. A local match takes precedence over a workspace binding. The callback receives the selected item, or nil for an empty list. Return an item ID synchronously to move the cursor on the next draw, including to a row you just expanded. Return nil to keep the cursor. For example, `keys = { ["]g"] = function(item) return item and item.next_group_id end }` can jump between groups in a session list. The [PR review](../runtime/lua/naive/review/init.lua) uses the same mechanism to jump between hunks.
 - Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.
 
 ## What plain lines leave out

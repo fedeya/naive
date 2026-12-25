@@ -2,7 +2,6 @@ local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local M = {}
 M.keys = { right = "<C-v>", below = "<C-s>" }
-local pair
 local link = "naive:subagent"
 
 local labels = {
@@ -69,31 +68,52 @@ function M.list(parent)
   return result
 end
 
+function M.focus(session)
+  local win = naive.windows.find { resource = session.conversation }
+  if win then return naive.windows.focus(win.id) end
+  naive.sessions.focus(session.id)
+end
+
+local function show(child, direction, follow)
+  if not direction then return naive.sessions.focus(child.id, { follow = follow }) end
+  naive.windows.open(child.conversation, {
+    split = direction, reuse = true, collapse_below = direction == "right" and 72 or 0,
+  })
+  if follow then
+    naive.defer(0, function()
+      if naive.windows.session() == child.id then naive.sessions.focus(child.id, { follow = true }) end
+    end)
+  end
+end
+
 local function open(parent, entry, direction)
   if naive.windows.session() ~= parent then return end
   if not entry.id and not entry.session then
     return naive.notify("This agent did not provide a resumable conversation")
   end
-  local split = direction and { parent = parent, key = entry.key, direction = direction }
-  if not entry.id then
-    pair = split
-    return naive.sessions.focus(entry.session)
-  end
-  -- A row can outlive a picker refresh. Resolve the provider thread at open time.
+  -- A picker row can outlive a refresh. Resolve the thread again at open time.
   for _, child in ipairs(naive.sessions.list()) do
-    if child.conversation_provider == entry.provider and child.native_id == entry.id then
+    if not entry.id and child.id == entry.session then return show(child, direction) end
+    if entry.id and child.conversation_provider == entry.provider and child.native_id == entry.id then
       if child.parent ~= parent or child.provider ~= entry.provider then
         return naive.notify("Conversation already belongs to a different session or agent")
       end
-      pair = split
-      return naive.sessions.focus(child.id, { follow = not child.busy and not child.queued })
+      return show(child, direction, not child.busy and not child.queued)
     end
   end
-  pair = split
+  if not entry.id then return naive.notify("Conversation no longer exists") end
   naive.sessions.create({
-    parent = parent, backend = entry.provider, native_id = entry.id,
+    parent = parent, backend = entry.provider, native_id = entry.id, background = direction ~= nil,
     title = naive.str.truncate(entry.title or entry.id, 64), links = { [link] = entry.key },
   })
+  if direction then
+    naive.defer(0, function()
+      if naive.windows.session() ~= parent then return end
+      for _, child in ipairs(naive.sessions.list()) do
+        if child.parent == parent and agent_key(child) == entry.key then return show(child, direction) end
+      end
+    end)
+  end
 end
 
 function M.enter(direction)
@@ -191,7 +211,7 @@ function M.header(ctx, win, child)
       local count = math.min(i, left // 6)
       local label = naive.str.truncate(clean(conversation.title(target)), left // count - 3)
       local span = ui.span(label, "muted")
-      span.on_click = function() naive.sessions.focus(target.id) end
+      span.on_click = function() M.focus(target) end
       table.insert(line, 1, ui.span(" › ", "muted"))
       table.insert(line, 1, span)
       left = left - naive.str.width(label) - 3
@@ -201,44 +221,6 @@ function M.header(ctx, win, child)
     line[#line + 1] = ui.span(string.rep(" ", left + 2) .. badge, "info", true)
     return { line }
   end, { key = "ancestry-" .. win.id, height = 1 })
-end
-
--- Only the focused side owns the composer. Both sides keep their own
--- transcript positions and background runs when focus moves.
-local function sides(sessions, active)
-  if not pair then return end
-  local parent, child
-  for _, s in ipairs(sessions) do
-    if s.id == pair.parent then parent = s end
-    if s.parent == pair.parent and agent_key(s) == pair.key then child = s end
-  end
-  if child and parent and (active == parent.id or active == child.id) then return parent, child end
-end
-
-function M.layout(ctx, content)
-  local parent, child = sides(ctx.sessions, ctx.active)
-  if not parent then return content end
-  local right = pair.direction == "right"
-  if (right and ctx.width < 72) or (not right and ctx.height < 16) then return content end
-  local other = parent.active and child or parent
-  local preview = ui.windows {
-    key = "companion", title = conversation.title(other), resource = other.conversation,
-    render = function(win)
-      local header = M.header(ctx, win, other)
-      return header and ui.column { header, win:view() } or win:view()
-    end,
-  }
-  local first, second = content, preview
-  if child.active then first, second = preview, content end
-  if right then first.width = 0.5 else first.height = 0.5 end
-  return right and ui.row { first, second } or ui.column { first, second }
-end
-
-function M.close()
-  local parent, child = sides(naive.sessions.list(), naive.windows.session())
-  if not parent then return naive.windows.close() end
-  pair = nil
-  naive.sessions.focus(parent.active and child.id or parent.id)
 end
 
 return M

@@ -29,6 +29,9 @@ pub struct Hits {
     pub vim: Option<PanelId>,
     pub completion: Option<crate::completion::Menu>,
     pub interrupt: Option<Command>,
+    pub lines: Vec<crate::selection::TextLine>,
+    /// The program that covers the whole screen, without its bar.
+    pub fullscreen: Option<Rect>,
 }
 
 impl Hits {
@@ -40,6 +43,7 @@ impl Hits {
     pub(crate) fn absorb(&mut self, drawn: crate::terminal::Drawn) {
         self.cursor_shape = self.cursor_shape.or(drawn.cursor_shape);
         self.decorations.extend(drawn.decorations);
+        self.lines.extend(drawn.lines);
         if let Some(delay) = drawn.redraw {
             self.redraw_after(delay);
         }
@@ -127,7 +131,17 @@ impl Hits {
         Some(id)
     }
 
-    fn panel_at(&self, point: Position) -> Option<PanelId> {
+    /// Text that a selection starting here can cover. A dialog hides the rest.
+    pub fn text_region(&self, point: Position) -> Option<Rect> {
+        let contains = |area: &Rect| area.contains(point);
+        if let Some(dialog) = &self.dialog {
+            return dialog.texts.iter().copied().find(contains);
+        }
+        let panel = self.panels.iter().map(|(_, area)| *area).find(contains);
+        panel.or(self.fullscreen.filter(contains))
+    }
+
+    pub fn panel_at(&self, point: Position) -> Option<PanelId> {
         self.panels
             .iter()
             .find(|(_, area)| area.contains(point))
@@ -173,10 +187,6 @@ impl Hits {
         let id = self.neighbor(app, direction)?;
         Some(if app.window_terminal(id).is_some() {
             Command::EnterTerminal(id)
-        } else if let Some(other) = app.window_session(id)
-            && app.current().is_none_or(|s| s.id != other.id)
-        {
-            Command::Focus(other.id)
         } else {
             Command::FocusPanel(id)
         })
@@ -292,6 +302,10 @@ fn key_command(
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
     {
         return pending.push_for(app, ch, binding);
+    }
+    if app.mode() == Mode::Normal && key.code == Tab && key.modifiers.is_empty() {
+        pending.clear();
+        return pending.push_for(app, '\t', binding);
     }
     if key.code == Esc && !pending.prefix().is_empty() {
         pending.clear();

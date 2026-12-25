@@ -48,7 +48,7 @@ return function(ctx, status)
   local top = ctx.height >= 12 and 1 or 0
   local margin = ctx.height >= 9 and #session.requests == 0 and 1 or 0
   return ui.input {
-    key = "composer",
+    key = ctx.host and ctx.host.id ~= id and ("composer-" .. id) or "composer",
     buffer = ctx.draft,
     title = "Prompt",
     placeholder = "Write a message…",

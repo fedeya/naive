@@ -22,6 +22,7 @@ pub struct Dialog {
     field: bool,
     clicks: Vec<(Rect, usize)>,
     scrolls: Vec<(Rect, usize)>,
+    pub(crate) texts: Vec<Rect>,
 }
 
 pub fn draw(
@@ -48,6 +49,7 @@ pub fn draw(
         field: false,
         clicks: Vec::new(),
         scrolls: Vec::new(),
+        texts: Vec::new(),
     };
     frame.render_widget(Clear, area);
     frame.render_widget(Block::new().bg(palette.bg("float")), area);
@@ -106,6 +108,7 @@ pub fn draw(
                     None => palette.line(&line.spans),
                 });
                 let text: Vec<_> = text.collect();
+                dialog.texts.push(area);
                 let text = Paragraph::new(text);
                 if *wrap {
                     let text = text.wrap(Wrap { trim: false });
@@ -330,6 +333,7 @@ mod tests {
         };
         let node = FloatNode::Text {
             lines: vec![Line {
+                pixels: None,
                 spans: vec![span],
                 background: None,
             }],

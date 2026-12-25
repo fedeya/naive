@@ -528,6 +528,7 @@ async fn scrolling_tui(height: u16) -> (App, Runtime, Tui, impl Fn(Event)) {
         size: ratatui::layout::Size::new(80, height),
         directory: "/".into(),
         notice: None,
+        clipboard: tokio::sync::mpsc::channel(1).0,
         close,
     };
     inputs.try_send(Input::Attach(1, view)).ok().unwrap();

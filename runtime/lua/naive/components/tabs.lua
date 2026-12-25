@@ -3,7 +3,7 @@ local ui = require("naive.ui")
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)
-  local id = ctx.active or 0
+  local id = ctx.host and ctx.host.id or 0
   if ctx.height < 8 or not naive.tabs.visible(id) then return end
   local items = naive.tabs.list(id)
   local active = 1
@@ -21,7 +21,7 @@ return function(ctx)
       if name == "" then
         if item.key then
           local resource = ctx.windows[item.key]
-          name = resource and naive.terminals.title(resource) or ""
+          name = resource and naive.resources.title(resource) or ""
           if name == "" then name = "shell" end
         else
           name = ctx.active and "Agent" or "Home"
@@ -31,7 +31,7 @@ return function(ctx)
       local label = prefix .. naive.str.truncate(name:gsub("%c", " "), math.max(0, size - #prefix - 1)) .. " "
       local span = ui.span(label, item.active and "tabs.active" or "tabs.inactive")
       span.on_click = function()
-        if naive.windows.session() ~= id then return end
+        if naive.windows.host() ~= id then return end
         -- A background shell can exit between display and click.
         for index, live in ipairs(naive.tabs.list(id)) do
           if live.key == item.key then return naive.tabs.select(index) end

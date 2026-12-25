@@ -65,7 +65,7 @@ return function(ctx, scope)
 
   if position then add("activity", { ui.span(position, "normal") }) end
   local label = labels[s.status]
-  if scope ~= "workspace" and label and not (naive.tabs.key(s.id) and s.busy) then
+  if scope ~= "workspace" and label and not (naive.tabs.key(ctx.host and ctx.host.id or s.id) and s.busy) then
     local icon = conversation.icons[s.status]
     local action = s.status == "needs_input" and pickers.requests or pickers.sessions
     add("activity", { link(icon.text .. " " .. label, icon.style, action) })
@@ -100,8 +100,9 @@ return function(ctx, scope)
       if not add("git", spans) then add("git", { spans[1] }) end
     end
   end
-  local pr = github.label(s)
-  if pr ~= "" then add("git", { ui.span(pr, "special") }) end
+  for _, entry in ipairs(github.pull_requests(s)) do
+    add("git", { link(entry.label, "special", function() require("naive.links").open(entry.url) end) })
+  end
   if not next(sections) then return native end
 
   -- The two edges face the center and sit on the panel background.

@@ -4,7 +4,9 @@ use std::ops::Range;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use super::{Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, wrap};
+use super::{
+    Glyph, MUTED, Run, TextAction, TextRow, TextStyle, Writer, glyphs, joined, tabs, wrap,
+};
 
 const MARKER: TextStyle = TextStyle::tone("accent");
 const CODE: TextStyle = TextStyle::tone("markdown.code");
@@ -354,6 +356,7 @@ impl<'a> Renderer<'a> {
             let quotes = quotes.filter(|c| matches!(c, Container::Quote)).count();
             let bars = "▎ ".repeat(quotes);
             self.writer.push(0, [(bars.trim_end(), MUTED)], None);
+            self.writer.rows.last_mut().unwrap().inset = 2 * quotes;
         }
     }
 
@@ -392,6 +395,7 @@ impl<'a> Renderer<'a> {
                     _ => None,
                 };
             }
+            let join = joined(&glyphs, range.start);
             let line = &glyphs[range];
             let prefix = if index == 0 { &first } else { &rest };
             let padding = [(" ", TextStyle::default())].into_iter().take(margin);
@@ -401,11 +405,16 @@ impl<'a> Renderer<'a> {
                 padding.chain(line.iter().map(|g| (g.text, g.style))),
                 code.map(|_| diff.unwrap_or("code")),
             );
-            self.writer.rows.last_mut().unwrap().map_actions(
-                self.actions,
-                line,
-                cells(prefix) + margin,
-            );
+            let row = self.writer.rows.last_mut().unwrap();
+            row.tabs = tabs(line, cells(prefix) + margin);
+            // Copied prose keeps its list markers. Code has to run as it is.
+            row.inset = if join.is_some() || code.is_some() {
+                cells(prefix) + margin
+            } else {
+                2 * prefix.iter().take_while(|(text, _)| text == "▎ ").count()
+            };
+            row.join = join;
+            row.map_actions(self.actions, line, cells(prefix) + margin);
         }
     }
 

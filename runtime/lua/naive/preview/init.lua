@@ -20,7 +20,7 @@ function M.register(name, fields, description, run)
 end
 
 function M.field_type(key)
-  if key == "x" or key == "y" or key == "ms" then return "integer" end
+  if key == "x" or key == "y" or key == "to_x" or key == "to_y" or key == "ms" then return "integer" end
   return "string"
 end
 
@@ -47,6 +47,8 @@ M.register("resize", { "size" }, "Resize to WIDTHxHEIGHT.",
   function(app, a) app:resize(dimensions(a.size)) end)
 M.register("click", { "x", "y" }, "Click a zero-based preview cell.",
   function(app, a) app:click(a.x, a.y) end)
+M.register("drag", { "x", "y", "to_x", "to_y" }, "Drag between two preview cells to select text.",
+  function(app, a) app:drag(a.x, a.y, a.to_x, a.to_y) end)
 M.register("scroll", { "x", "y", "direction" }, "Scroll up or down at a preview cell.",
   function(app, a) app:scroll(a.x, a.y, a.direction) end)
 M.register("wait", { "ms" }, "Wait up to 5000 ms for a delayed action.",

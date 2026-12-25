@@ -6,10 +6,14 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 mod diff;
+mod html;
 mod markdown;
 mod syntax;
 mod thumbnail;
 mod tool;
+pub use diff::{DiffLine, parse_diff};
+pub use html::{HtmlRows, html_rows};
+pub use syntax::highlight_rows;
 pub use thumbnail::{Graphic, PixelRow, Thumbnail};
 pub use tool::ToolBody;
 
@@ -60,6 +64,13 @@ pub struct TextRow {
     /// Upper and lower RGBA samples per cell for raster rows.
     pub pixels: Option<Box<PixelRow>>,
     pub background: Option<&'static str>,
+    /// Leading columns added by the layout, such as line numbers.
+    pub inset: usize,
+    /// Columns where a tab of the source became `TAB`.
+    pub tabs: Vec<usize>,
+    /// Blanks where wrapping broke the line before this row. None starts a line
+    /// of the source.
+    pub join: Option<String>,
 }
 
 impl TextRow {
@@ -163,8 +174,11 @@ impl TextFormat {
             .into_iter()
             .map(|range| {
                 let start = glyphs.get(range.start).map_or(text.len(), |g| g.source);
+                let join = joined(&glyphs, range.start);
                 let line = &glyphs[range];
                 let mut row = TextRow::plain(start + 1, line.iter().map(|g| g.text).collect());
+                row.join = join;
+                row.tabs = tabs(line, 0);
                 row.map_actions(actions, line, 0);
                 row
             })
@@ -186,10 +200,13 @@ impl TextFormat {
     }
 }
 
+/// How a tab looks on screen. No grapheme of the source has several spaces.
+pub const TAB: &str = "    ";
+
 /// Keep terminal control sequences out of the buffer.
 fn visible(glyph: &str) -> &str {
     match glyph {
-        "\t" => "    ",
+        "\t" => TAB,
         s if s.chars().any(char::is_control) => "�",
         s => s,
     }
@@ -200,24 +217,49 @@ fn plain(text: &str, width: usize) -> Vec<TextRow> {
     let mut rows = Vec::new();
     let mut line = String::new();
     let (mut cells, mut offset) = (0, 1);
+    let mut join = None;
+    let mut tabs = Vec::new();
+    // The source since the last glyph that was not blank.
+    let mut blanks = String::new();
+    let mut push = |offset, line: &mut String, tabs: &mut Vec<usize>, next| {
+        let mut row = TextRow::plain(offset, std::mem::take(line));
+        row.tabs = std::mem::take(tabs);
+        row.join = std::mem::replace(&mut join, next);
+        rows.push(row);
+    };
     for (byte, glyph) in text.grapheme_indices(true) {
         if matches!(glyph, "\n" | "\r\n") {
-            rows.push(TextRow::plain(offset, std::mem::take(&mut line)));
+            push(offset, &mut line, &mut tabs, None);
             offset = byte + glyph.len() + 1;
             cells = 0;
+            blanks.clear();
             continue;
         }
+        let source = glyph;
         let glyph = visible(glyph);
         let size = glyph.width();
         if cells + size > width && cells != 0 {
-            rows.push(TextRow::plain(offset, std::mem::take(&mut line)));
+            push(
+                offset,
+                &mut line,
+                &mut tabs,
+                Some(std::mem::take(&mut blanks)),
+            );
             offset = byte + 1;
             cells = 0;
+        }
+        match source {
+            "\t" => {
+                tabs.push(cells);
+                blanks.push('\t');
+            }
+            " " => blanks.push(' '),
+            _ => blanks.clear(),
         }
         cells += size;
         line.push_str(glyph);
     }
-    rows.push(TextRow::plain(offset, line));
+    push(offset, &mut line, &mut tabs, None);
     rows
 }
 
@@ -288,6 +330,31 @@ fn wrap(glyphs: &[Glyph], width: usize, words: bool) -> Vec<Range<usize>> {
     lines
 }
 
+/// How a row that starts at this glyph continues the previous one. Spaces at a
+/// break are invisible on screen, so the row has to remember them.
+fn joined(glyphs: &[Glyph], start: usize) -> Option<String> {
+    let before = &glyphs[..start];
+    if before.last()?.text == "\n" {
+        return None;
+    }
+    let blank = |glyph: &&Glyph| matches!(glyph.text, " " | TAB);
+    let first = start - before.iter().rev().take_while(blank).count();
+    let source = |glyph: &Glyph| if glyph.text == TAB { '\t' } else { ' ' };
+    Some(before[first..].iter().map(source).collect())
+}
+
+/// Find the tabs of a row whose text starts at this column.
+fn tabs(line: &[Glyph], mut column: usize) -> Vec<usize> {
+    let mut tabs = Vec::new();
+    for glyph in line {
+        if glyph.text == TAB {
+            tabs.push(column);
+        }
+        column += glyph.cells;
+    }
+    tabs
+}
+
 #[derive(Default)]
 struct Writer {
     rows: Vec<TextRow>,
@@ -340,6 +407,46 @@ mod tests {
         assert_eq!(texts(&rows), ["try *this* ", "word.", "", "🍊"]);
         assert_eq!(rows[1].offset, text.find("word").unwrap() + 1);
         assert_eq!(rows[3].offset, text.find('🍊').unwrap() + 1);
+    }
+
+    #[test]
+    fn rows_know_which_line_breaks_come_from_wrapping() {
+        let joins = |rows: Vec<TextRow>| -> Vec<_> {
+            let row = |row: TextRow| (row.inset, row.join);
+            rows.into_iter().map(row).collect()
+        };
+        let join = |blanks: &str| Some(blanks.to_owned());
+        let text = "one two\nabcdefghi";
+        let expected = [(0, None), (0, join(" ")), (0, None), (0, join(""))];
+        assert_eq!(joins(TextFormat::Plain.message_rows(text, 5)), expected);
+        assert_eq!(joins(TextFormat::Markdown.rows(text, 5)), expected);
+        assert_eq!(
+            joins(TextFormat::Plain.rows("abc def\ng", 4))[1..],
+            [(0, join(" ")), (0, None)]
+        );
+        // Only wrapped rows hide the indent of a list. Code never shows its margin.
+        let list = joins(TextFormat::Markdown.rows("- one two", 12));
+        assert_eq!(list, [(0, None)]);
+        let list = joins(TextFormat::Markdown.rows("- one two three", 12));
+        assert_eq!(list, [(0, None), (2, join(" "))]);
+        let code = joins(TextFormat::Markdown.rows("```\na\nb\n```", 12));
+        assert_eq!(code, [(1, None), (1, None)]);
+        let code = joins(TextFormat::Markdown.rows("```\nabc  def\n```", 7));
+        assert_eq!(code, [(1, None), (1, join("  "))]);
+        let quote = joins(TextFormat::Markdown.rows("> a\n>\n> - b", 12));
+        assert_eq!(quote, [(2, None), (2, None), (2, None)]);
+        // The space moves to the next row unless words stay together.
+        let text = "\ta\tb\t c";
+        for (rows, blanks, rest) in [
+            (TextFormat::Plain.rows(text, 14), "\t", " c"),
+            (TextFormat::Plain.message_rows(text, 14), "\t ", "c"),
+        ] {
+            assert_eq!(rows[0].tabs, [0, 5, 10]);
+            assert_eq!(rows[1].join, join(blanks));
+            assert_eq!(rows[1].text, rest);
+        }
+        let code = TextFormat::Markdown.rows("```\n\ta\n```", 12);
+        assert_eq!(code[0].tabs, [1]);
     }
 
     #[test]

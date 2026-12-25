@@ -30,15 +30,20 @@ fn text(node: &Table, key: &str, default: &str) -> Result<String> {
         .replace(char::is_control, " "))
 }
 
-fn conceal(node: &Table, app: &naive_client::App, vim: bool) -> Result<std::rc::Rc<[Conceal]>> {
+fn conceal(
+    node: &Table,
+    app: &naive_client::App,
+    vim: bool,
+    draft: Option<naive_client::SessionId>,
+) -> Result<std::rc::Rc<[Conceal]>> {
     let Some(callback) = node.get::<Option<Function>>("conceal")? else {
         return Ok(Default::default());
     };
     if !vim {
         return Err(Error::runtime("Conceal requires a modal draft"));
     }
-    let session = app
-        .current()
+    let session = draft
+        .and_then(|id| app.sessions().get(id.index()))
         .ok_or_else(|| Error::runtime("Missing draft"))?;
     let source = &session.draft;
     let mode = if app.mode() == naive_client::Mode::Insert {
@@ -85,7 +90,7 @@ impl InputSpec {
     ) -> Result<Self> {
         let draft = node
             .get::<Option<AnyUserData>>("buffer")?
-            .map(|handle| match handle.borrow::<Resource>()?.0 {
+            .map(|handle| match handle.borrow::<Resource>()?.id {
                 ResourceId::Draft(id) => Ok(id),
                 _ => Err(Error::runtime("ui.input requires a draft resource")),
             })
@@ -98,9 +103,9 @@ impl InputSpec {
             return Err(Error::runtime("Vim editing needs a draft buffer"));
         }
         if let Some(id) = draft
-            && app.current().is_none_or(|s| s.id != id)
+            && app.sessions().get(id.index()).is_none_or(|s| s.deleted)
         {
-            return Err(Error::runtime("Draft belongs to another session"));
+            return Err(Error::runtime("Draft session no longer exists"));
         }
         let badge = if let Some(span) = node.get::<Option<Table>>("badge")? {
             Some(Span {
@@ -133,7 +138,7 @@ impl InputSpec {
         Ok(Self {
             view: InputView {
                 vim,
-                conceal: conceal(node, app, vim)?,
+                conceal: conceal(node, app, vim, draft)?,
                 completions: Default::default(),
                 completion_hint: Vec::new(),
                 controls: controls.keys().copied().collect(),

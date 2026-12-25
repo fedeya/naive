@@ -4,6 +4,7 @@ local M = {}
 local remove_hints
 require("naive.handoff")
 require("naive.notifications")
+require("naive.clipboard")
 
 ---@param opts? Naive.Components
 function M.setup(opts)
@@ -30,7 +31,7 @@ function M.setup(opts)
     }
   end
   ui.root(function(ctx) return layout(ctx, components) end)
-  ui.terminal_tab = function(ctx, window) return layout(ctx, components, window) end
+  ui.window_tab = function(ctx, window) return layout(ctx, components, window) end
 end
 
 return M

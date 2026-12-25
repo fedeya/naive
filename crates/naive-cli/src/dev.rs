@@ -188,7 +188,7 @@ async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
                     None => return Ok(()),
                     Some(Event::Key(k)) if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') => return Ok(()),
                     Some(Event::Key(k)) if k.kind == KeyEventKind::Release => (),
-                    Some(Event::Mouse(m)) if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Up(_)) => (),
+                    Some(Event::Mouse(m)) if m.kind == MouseEventKind::Moved => (),
                     Some(Event::FocusGained | Event::FocusLost) => (),
                     Some(Event::Resize(..)) => break ("screen",None),
                     Some(event) => break ("input",Some(event)),

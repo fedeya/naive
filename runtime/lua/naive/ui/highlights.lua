@@ -18,6 +18,7 @@ return function(c, light)
   groups["question.choice"] = { fg = "text", bg = blend(c.accent, c.base, light and 0.2 or 0.24), bold = true }
   groups["question.shortcut"] = { fg = "muted", bg = groups["question.choice"].bg }
   groups["question.hint"] = { fg = "muted" }
+  groups["text.selected"] = { bg = blend(c.text, c.base, light and 0.22 or 0.31) }
   groups.code = { bg = blend(c.surface, c.base, 0.7) }
   groups["diff.added"] = { fg = "success", bg = blend(c.success, c.base, 0.12) }
   groups["diff.removed"] = { fg = "error", bg = blend(c.error, c.base, 0.12) }

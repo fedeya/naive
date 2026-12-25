@@ -142,7 +142,7 @@ Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners
 
 Pickers float over the live workspace. Type to filter and move with `Ctrl-n` and `Ctrl-p`. `Esc` switches to normal mode, where `j`, `k` and [Vim edits](docs/ui.md#move-and-edit-in-the-picker) work. Press `Esc` again or click outside the dialog to dismiss it and return to the same panel.
 
-Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. In splits, each conversation shows its own position at the top. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
+Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line shows the mode and project path. When you navigate turns in a single conversation, the turn number or selection appears on the right. When you open another session in a split, each session keeps its own composer. The status line follows focus. In **Sessions**, browse with `j` and `k`, then press `Enter` to open a session or `Ctrl-l` to return to the current transcript. From the transcript, `Ctrl-j` moves down toward the prompt. A pending request adds a list of actions along the way. Press `Enter` to activate a selected action or `i` to edit the prompt. Moving up with `Ctrl-k` preserves the draft and cursor position.
 
 In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `Ctrl-n` / `Ctrl-p` or `↓` / `↑`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
 
@@ -167,6 +167,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 | `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
 | `Ctrl-b` / `Ctrl-f` | Move up or down a full page in the transcript or session list. |
 | `↑` / `↓` | Scroll the transcript one row at a time. The mouse wheel works over the transcript while editing too. |
+| Drag with the mouse | [Copy text](docs/ui.md#copy-text) from any pane or dialog to the clipboard. |
 | `ciw` / `dd` / `v` | In the prompt, change a word, delete a line or select text. Use `V` for lines or `Ctrl-v` for blocks. [Draft mappings](docs/ui.md#draft-inputs) also include `r`, `R` and `.`. Use `u` to undo and `Ctrl-r` to redo. |
 | `[i` / `]i` | Select the previous or next tool or thinking block in the focused conversation. |
 | `za` | Toggle the highlighted tool output or thinking block. Clicking its header does the same. Each split keeps its own folds. |
@@ -206,7 +207,7 @@ To edit next to the agent, focus the transcript and press `Space w e`. Neovim re
 | `<leader>wc` | Close the focused split. The last window stays open. |
 | `[t` / `]t` | Move the turn cursor backward or forward. |
 | `v` / `V` | Select turns. Extend with `j`, `k`, `gg` or `G`, swap ends with `o`, copy with `y` or cancel with `Esc`. |
-| `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](docs/ui.md#conversation-objects). |
+| `yy` / `yit`, `yia`, `yip`, `yid`, `yis` | Copy the turn, answer, prompt, diff or loaded session to a [register](docs/ui.md#conversation-objects) and the [clipboard](docs/ui.md#copy-text). |
 | `p` / `P` | Append or prepend the copy to the draft without sending. Try `"ayia`, switch sessions, then `"ap`. |
 | `G` / `End` | Resume live output in this window. |
 

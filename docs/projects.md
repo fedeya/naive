@@ -46,7 +46,7 @@ Press `<leader>as` or run `:subagents` to search the loaded conversation for del
 
 The first time you open a native thread, Naive creates a child session in the same checkout. Each child has its own history and draft. The **Subagent** header shows the path back to the parent. The global status line follows the focused conversation. Click an ancestor or press `<leader>ab` to go up one level. While typing, use `<prefix>as` and `<prefix>ab`. Navigation leaves both conversations running.
 
-On a resumable agent row in the transcript, `<leader>wv` opens the child on the right and `<leader>ws` opens it below. Focus a side by clicking its transcript or using the usual panel keys. The composer follows focus. Use `<leader>wc` to close the focused side. A narrow terminal shows only the active conversation until there is room for both.
+On a resumable agent row in the transcript, `<leader>wv` opens the child on the right and `<leader>ws` opens it below. Each visible session has its own composer. Click either draft or use the usual panel keys to change focus. Sending a message leaves the other drafts intact. Opening the same child from the picker again focuses its existing window. You can open more children, resize and swap windows, or use `<leader>wc` to close a window while the agent keeps working. A narrow right split shows the selected window until there is room for both.
 
 Codex can rejoin a running turn and route follow-ups to the same thread. OpenCode needs a child session ID from the tool metadata for history and follow-ups. Claude Code tasks appear as summaries because the adapter has no resumable child session ID. An unavailable thread never redirects a message to the parent.
 
@@ -90,12 +90,57 @@ A session moves to **Settled** when a linked PR changes from open to merged and 
 
 An open link keeps the [shared workspace](server.md) checking even after you detach. After three consecutive lookup failures, that session stops keeping the server up. Checks resume when you open Naive. Run `naive stop` to stop a detached workspace between checks.
 
-Use either setting in `init.lua` to change the defaults.
+Use these settings in `init.lua` to change the defaults.
 
 ```lua
 naive.g.auto_settle = false -- Show PR status and leave the stage alone.
 naive.g.github = false      -- Check only when you run :pr.
+naive.g.github_review = false -- Open PR links in the browser and keep tracking.
 ```
+
+### Review a pull request
+
+Click a GitHub PR URL in an agent reply or a PR number in the status line. You can also choose a reply link with `:links` or open a tracked PR with `:review`. The [review panel](../runtime/lua/naive/review/init.lua) opens on the right, using the full workspace below 76 columns. Opening a URL alone leaves session tracking unchanged. Links to specific discussions or files still open in the browser.
+
+Reviews belong to their session. Switch sessions and return to the same thread, cursor and folds. With a review focused, use `<leader>ws` to see the same PR below or `<leader>wv` to see it alongside. Each window has independent navigation and shares the GitHub snapshot. Use `<leader>wz` to zoom, `<leader>wx` to swap and `q` to close one view.
+
+Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Use `:review` again for the action menu.
+
+During an update or `naive.restart`, Naive passes the PR reference and selected tab for each view to the next client. Each restored view fetches fresh data when its session becomes visible. Cursor positions, folds and split sizes reset on restart.
+
+- **Overview** shows the title, author, branches, head commit, change totals, review decision and description.
+- **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
+- **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
+- **Checks** lists individual CI results. On wider panels, the tab bar shows the CI status and the number of open threads.
+
+The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. Tables wrap to the panel width, details appear expanded, and checklists retain their state. If HTML is unavailable or layout fails, the panel uses the original Markdown. Open GitHub for complex layouts.
+
+The [image loader](../runtime/lua/naive/review/images.lua) uses `curl` to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to enlarge it. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
+
+In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
+
+Click the repository name to open GitHub for missing patches. The panel refreshes about every 20 seconds while visible and retries failed lookups after a minute. **Refresh** checks immediately. The file list stays cached until the head or base commit changes. Click **×** or select **Close** from the action menu to dismiss the panel.
+
+The following shortcuts apply while the review list has focus. Press `?` for a reminder.
+
+| Key | Action |
+| --- | --- |
+| `h` / `l` | Previous or next review tab, wrapping at the ends. |
+| `gd` | Switch to Diff. From a thread, reveal its line or file. Outdated threads stay in Comments. |
+| `gc` | Switch to Comments. From a commented line or inline reply, open the corresponding thread. When several threads share a line, return to the one used for `gd`. |
+| `gs` / `gb` | Switch to Checks or Overview. |
+| `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
+| `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
+| `[c` / `]c` | In Diff, jump to the previous or next hunk, expanding folded files and wrapping at the ends. |
+| `c` | Write a single-line PR comment. Enter posts it to the conversation. Esc cancels. |
+| `r` | Reply from any row in a review thread. You can also click **r reply**. Enter posts the single-line reply and Esc cancels. |
+| `a` | Review the PR number and commit, then press Enter to submit an approval. |
+| `m` | Open merge options. |
+| `R` / `q` | Refresh or close the panel. |
+
+For a squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
+
+**Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. Use GitHub for merge queues.
 
 ## Project sources
 

@@ -21,7 +21,7 @@ Run the applicable review and preview checks on the integrated result. Inspect `
 
 ## Publish once
 
-- Confirm that the active request covers publication. Respect local-only or commit-only instructions. Push the task branch normally. Reuse its open PR or create one against the intended base with a concise description, verification and remaining limitations. Keep subsequent changes on the same open PR.
+- Confirm that the active request covers publication. Respect local-only or commit-only instructions. Push the task branch normally. Reuse its open PR or create one against the intended base. Write the description with [visual-pr](../visual-pr/SKILL.md). Keep subsequent changes on the same open PR.
 - In Naive, immediately call `link_pull_request` with the full GitHub URL after creating a PR or pushing to an existing PR. Report a missing tool or linking failure. Never create a second PR to fix a link.
 - Verify the remote head and PR state. Check mergeability and available checks, and distinguish pending checks from passed ones. If an operation times out, inspect remote state before retrying. Report the PR link and any unresolved issue.
 - Merge only on explicit request. Verify the intended PR and head again before merging and confirm the result afterward.

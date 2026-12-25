@@ -70,7 +70,9 @@ function M.parent()
   local session = current()
   if not session then return end
   if not session.parent then return naive.notify("No parent session") end
-  naive.sessions.focus(session.parent)
+  for _, parent in ipairs(naive.sessions.list()) do
+    if parent.id == session.parent then return require("naive.subagents").focus(parent) end
+  end
 end
 
 function M.children()

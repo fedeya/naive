@@ -24,6 +24,8 @@ pub(super) struct Preview {
     input: mpsc::Sender<Input>,
     projects: Vec<PathBuf>,
     backend: InMemory,
+    clipboard: mpsc::Receiver<String>,
+    copied: Option<String>,
 }
 
 fn size(width: u16, height: u16) -> Result<Size> {
@@ -40,6 +42,7 @@ impl Preview {
         let size = size(opts.get("width")?, opts.get("height")?)?;
         let config = source.load()?;
         let (input, rx) = mpsc::channel(1);
+        let (copy, clipboard) = mpsc::channel(8);
         let mut tui = Tui::new(rx);
         tui.appearance = config.appearance;
         let mut app = App::default();
@@ -55,6 +58,8 @@ impl Preview {
             input,
             projects: opts.get("projects")?,
             backend,
+            clipboard,
+            copied: None,
         };
         p.input
             .try_send(Input::Attach(
@@ -63,6 +68,7 @@ impl Preview {
                     size,
                     directory: opts.get("cwd")?,
                     notice: None,
+                    clipboard: copy,
                     close: oneshot::channel().0,
                 },
             ))
@@ -91,6 +97,11 @@ impl Preview {
     fn drive(&mut self, mut effect: Effect) -> Result<()> {
         let mut queue = VecDeque::new();
         for _ in 0..256 {
+            // Report the text instead of touching the clipboard of the host.
+            if let Some(text) = self.runtime.take_clipboard() {
+                self.tui.copy(text).map_err(Error::runtime)?;
+                self.copied = self.clipboard.try_recv().ok();
+            }
             for request in self.runtime.process_requests() {
                 if let ProcessRequest::Start(id, _) = request {
                     queue.push_back(Msg::Process(
@@ -213,19 +224,16 @@ impl Preview {
             .iter()
             .filter_map(|&(id, rect)| {
                 let panel = app.panels.get(id)?;
-                let resource = panel
-                    .view
-                    .as_ref()
-                    .map(|v| v.resource)
-                    .or(match &panel.input {
-                        Some(InputBuffer::Draft(session)) => Some(ResourceId::Draft(*session)),
-                        _ => None,
-                    });
+                let resource = match &panel.input {
+                    Some(InputBuffer::Draft(session)) => Some(ResourceId::Draft(*session)),
+                    _ => app.panels.window(app.panels.owner(id)).map(|v| v.resource),
+                };
                 let resource = resource.map(|r| match r {
                     ResourceId::Conversation(s) => {
                         json!({"kind":"conversation", "session":s.index()+1})
                     }
                     ResourceId::Draft(s) => json!({"kind":"draft", "session":s.index()+1}),
+                    ResourceId::Plugin(id) => json!({"kind":"plugin", "id":id}),
                     ResourceId::Terminal(id) => json!({"kind":"terminal", "id":id}),
                 });
                 Some(json!({
@@ -237,7 +245,7 @@ impl Preview {
         json!({"size":[area.width,area.height], "cursor":pic.cursor().map(|p|[p.x,p.y]),
             "session":app.current().map(|s|s.id.index()+1), "sessions":app.live_sessions().count(),
             "focused":app.panel().get(), "mode":format!("{:?}",app.float().map_or(app.mode(), |f|f.mode)),
-            "dialog":app.float().map(|f|&f.text), "windows":windows,"notice":app.notice()})
+            "clipboard":self.copied, "dialog":app.float().map(|f|&f.text), "windows":windows,"notice":app.notice()})
     }
 }
 
@@ -309,9 +317,20 @@ impl UserData for Preview {
             p.event(Event::Resize(w, h)).await
         });
         m.add_async_method_mut("click", |_, mut p, (x, y): (u16, u16)| async move {
-            p.pointer(x, y, MouseEventKind::Down(MouseButton::Left))
-                .await
+            for kind in [MouseEventKind::Down, MouseEventKind::Up] {
+                p.pointer(x, y, kind(MouseButton::Left)).await?;
+            }
+            Ok(())
         });
+        m.add_async_method_mut(
+            "drag",
+            |_, mut p, (x, y, to_x, to_y): (u16, u16, u16, u16)| async move {
+                let left = MouseButton::Left;
+                p.pointer(x, y, MouseEventKind::Down(left)).await?;
+                p.pointer(to_x, to_y, MouseEventKind::Drag(left)).await?;
+                p.pointer(to_x, to_y, MouseEventKind::Up(left)).await
+            },
+        );
         m.add_async_method_mut(
             "scroll",
             |_, mut p, (x, y, direction): (u16, u16, String)| async move {

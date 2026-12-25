@@ -63,7 +63,7 @@ local function tool(item, view)
   local line = { ui.span(view.expanded and "▾ " or "▸ ", color) }
   if label ~= "" then line[#line + 1] = ui.span(label, "tool.name", true) end
   if command and title ~= "" then
-    for _, span in ipairs(ui.code(title, "sh", width(title))[1]) do line[#line + 1] = span end
+    for _, span in ipairs(naive.syntax.highlight(title, "sh")[1]) do line[#line + 1] = span end
   else
     line[#line + 1] = ui.span(title, view.expanded and "text" or "muted")
   end

@@ -10,9 +10,10 @@ mod insert;
 mod list;
 mod palette;
 mod screen;
+mod selection;
 mod terminal;
 mod transcript;
-pub use console::{Console, Events};
+pub use console::{Console, Events, copy};
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
 pub use terminal::TerminalOutput;
 mod view;
@@ -29,11 +30,12 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use naive_client::{
     App, Binding, Command, Direction, Mode, PendingKeys, ResourceId, SessionId, TerminalEvent,
     TerminalPlacement, TerminalSpec, WindowId,
 };
+use ratatui::layout::Position;
 
 use editor::{Edit, Editors};
 use input::Hits;
@@ -60,6 +62,8 @@ pub struct Tui {
     children: HashMap<ResourceId, terminal::Terminal>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
+    /// A click or a selection in progress.
+    press: Option<selection::Press>,
     /// Whether the window of whoever uses this workspace is active.
     focused: bool,
     pending: PendingKeys,
@@ -83,6 +87,7 @@ impl Tui {
             hits: Hits::default(),
             children: HashMap::new(),
             dragging: None,
+            press: None,
             focused: true,
             pending: PendingKeys::default(),
             float_keys: float::Pending::default(),
@@ -118,6 +123,13 @@ impl Tui {
         if let Some(view) = self.screen.detach_latest() {
             let _ = view.close.send(Farewell::Bye(farewell));
         }
+    }
+
+    /// Reach the terminal of whoever sent the latest input, also over SSH.
+    pub fn copy(&self, text: String) -> Result<(), &'static str> {
+        let view = self.screen.latest().ok_or("no terminal is attached")?;
+        let sent = view.clipboard.try_send(text);
+        sent.map_err(|_| "the terminal is busy")
     }
 
     pub fn restart(&mut self, executable: &Path, data: Option<String>) {
@@ -305,6 +317,7 @@ impl Tui {
         if self.screen.is_empty() {
             // A half-typed sequence belongs to whoever left.
             self.cancel_prefix();
+            self.press = None;
             self.hits.prefix_visible = false;
             self.focus_terminals(app);
             return;
@@ -325,6 +338,13 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
+            // A layout change leaves the selection without its place on screen.
+            self.press.take_if(|press| {
+                self.hits.text_region(press.region.as_position()) != Some(press.region)
+            });
+            if let Some(press) = &self.press {
+                press.draw(frame.buffer_mut(), &palette::Palette(workspace.theme()));
+            }
             let prefix = (self.preview_at.is_none() && !self.pending.prefix().is_empty())
                 .then(|| (self.pending.prefix(), self.pending.is_global()));
             if self.hits.completion.is_none() || prefix.is_some() {
@@ -400,6 +420,48 @@ impl Tui {
             }
         }
         commands.get(steps - 1).cloned()
+    }
+
+    /// Start following the left button. Return whether the click has to wait.
+    fn press(&mut self, app: &App, event: &Event) -> bool {
+        let Event::Mouse(mouse) = event else {
+            return false;
+        };
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left)
+            || (self.hits.completion.as_ref()).is_some_and(|menu| menu.contains(event))
+        {
+            return false;
+        }
+        let point = Position::new(mouse.column, mouse.row);
+        let Some(region) = self.hits.text_region(point) else {
+            return false;
+        };
+        let dialog = self.hits.dialog.is_some();
+        // The program that has the keyboard also decides about the mouse.
+        let captured = Self::captured(app)
+            .filter(|_| app.terminal().is_some() || self.hits.panel_at(point) == Some(app.panel()));
+        if let Some(child) = captured.and_then(|resource| self.children.get(&resource))
+            && child.tracks_mouse()
+        {
+            return false;
+        }
+        // Dialogs keep answering at once, because most clicks there choose a row.
+        let click = if dialog || captured.is_some() {
+            None
+        } else {
+            if self.hits.vim == Some(app.panel())
+                && let Some(editor) = self.editors.vim(app)
+            {
+                editor.handle(app, &self.hits, event);
+            }
+            input::command(app, &self.hits, &mut self.pending, event)
+        };
+        let pictures = self.screen.pictures();
+        let picture = pictures.borrow();
+        let lines = if dialog { &[][..] } else { &self.hits.lines };
+        let press = selection::Press::new(point, region, click, picture.buffer(), lines);
+        self.press = Some(press);
+        !dialog
     }
 
     /// None requests a redraw for a local change (another size or cursor movement).
@@ -487,6 +549,7 @@ impl Tui {
                 match input {
                     Input::Attach(id, mut view) => {
                         self.cancel_prefix();
+                        self.press = None;
                         if let Some(notice) = view.notice.take() {
                             app.notify(notice);
                         }
@@ -497,6 +560,7 @@ impl Tui {
                     Input::Detach(id) => {
                         if self.screen.is_latest(id) {
                             self.cancel_prefix();
+                            self.press = None;
                         }
                         self.screen.detach(id);
                         return None;
@@ -506,6 +570,7 @@ impl Tui {
                         let accepted = self.screen.accept(id, event);
                         if switched && self.screen.is_latest(id) {
                             self.cancel_prefix();
+                            self.press = None;
                         }
                         match accepted {
                             (event, true) => {
@@ -518,6 +583,23 @@ impl Tui {
                     }
                 }
             };
+            if let Some(mut press) = self.press.take() {
+                use selection::Follow;
+                match press.follow(&event) {
+                    Follow::Forward => self.press = Some(press),
+                    // Remove the highlight even if the event changes nothing else.
+                    Follow::Cancel => self.hits.redraw_after(Duration::ZERO),
+                    Follow::Consumed => {
+                        self.press = Some(press);
+                        continue;
+                    }
+                    Follow::Redraw => {
+                        self.press = Some(press);
+                        return None;
+                    }
+                    Follow::Run(command) => return Some(command),
+                }
+            }
             match event {
                 Event::FocusGained | Event::FocusLost => {
                     self.focused = event == Event::FocusGained;
@@ -571,6 +653,9 @@ impl Tui {
                 PrefixInput::Run(binding) => {
                     return input::binding_command(app, &self.hits, binding);
                 }
+            }
+            if self.press(app, &event) {
+                continue;
             }
             if let Some(float) = app.float() {
                 let dialog = self.hits.dialog.as_ref();
@@ -681,7 +766,9 @@ mod prefetch_tests {
             });
         }
         let (mut app, _) = App::restore(state);
-        let panel = app.panels.list("sessions", "Sessions".into(), None, false);
+        let panel = app
+            .panels
+            .list("sessions", "Sessions".into(), None, false, vec![]);
         app.dispatch(Command::FocusPanel(panel));
         let (tx, rx) = mpsc::channel(1);
         let mut tui = Tui::new(rx);
@@ -692,6 +779,7 @@ mod prefetch_tests {
                 size: ratatui::layout::Size::new(100, 30),
                 directory: "/".into(),
                 notice: None,
+                clipboard: mpsc::channel(1).0,
                 close,
             },
         ))

@@ -13,13 +13,24 @@ local function repository(remote)
 end
 
 ---@param session Naive.Session
-function M.label(session)
-  local labels = {}
+function M.pull_requests(session)
+  local entries = {}
   for url, state in pairs(session.links) do
     local _, number = url:match(pr)
-    if number and state ~= "unlinked" then labels[#labels + 1] = "#" .. number .. " " .. state end
+    if number and state ~= "unlinked" then
+      entries[#entries + 1] = { url = url, label = "#" .. number .. " " .. state }
+    end
   end
-  table.sort(labels)
+  table.sort(entries, function(a, b)
+    if a.label == b.label then return a.url < b.url end
+    return a.label < b.label
+  end)
+  return entries
+end
+
+function M.label(session)
+  local labels = {}
+  for i, entry in ipairs(M.pull_requests(session)) do labels[i] = entry.label end
   return table.concat(labels, " · ")
 end
 
@@ -234,6 +245,16 @@ function M.unlink(ctx, args)
 end
 
 function M.refresh() refresh(nil) end
+
+-- Viewing a link alone never associates that pull request with the session.
+function M.refresh_link(id, url)
+  if naive.g.github == false then return end
+  for _, session in ipairs(naive.sessions.list()) do
+    if session.id == id and (session.links[url] == "open" or session.links[url] == "linked") then
+      return refresh(id)
+    end
+  end
+end
 
 group:on("github.link", function(event)
   if naive.g.github ~= false then refresh(event.session_id) end

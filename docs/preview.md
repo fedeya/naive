@@ -19,7 +19,7 @@ scripts/preview save > /tmp/approval.json
 Each action prints the resulting screen. The filter should select beta. After resizing, the name stays visible and the path disappears. Pressing Enter creates a synthetic session. The next Enter submits to a simulated provider. Use `reply 'All tests passed'` or `error 'Build failed'` on an active turn. The [example fixture](../examples/preview.json) seeds three sessions, including an outstanding approval. Use `replay examples/preview.json` or pass the JSON directly to `fixture`.
 
 - `keys '<Esc><leader>s'` uses the configured leader. `keys '<prefix>s'` uses the global prefix from any mode. Use `type -- '--literal'` for literal text starting with a dash.
-- `click 6 4` and `scroll 6 4 down` use zero-based columns and rows. `inspect` reports the cursor, mode, session and input targets with bounds in x, y, width, height order. A modal dialog takes over input.
+- `click 6 4`, `drag 6 4 20 4` and `scroll 6 4 down` use zero-based columns and rows. `inspect` reports the cursor, mode, session, last copied text and input targets with bounds in x, y, width, height order. A modal dialog takes over input.
 - `wait 400` lets timers run for 400 ms. Delays are recorded and repeated during replay. Keep scenarios short.
 - `screen` prints text. `screen --svg` exports the cell grid with RGB colors, bold, italic and cursor. Font metrics and glyphs can vary by viewer.
 - `save` prints the scenario including typed text. Use synthetic data. Keep a useful case with your tests and assert the expected behavior in [Lua](../README.md#lua-tests) or [Rust](../crates/naive-cli/tests/dev.rs).
@@ -61,7 +61,7 @@ print(app:screen())
 The controller has access to `naive.headless` and `naive.json`. Each client has a separate UI and backend Lua state. Use `--config FILE` to configure the UI inside the client. The host provides the input router and the rendered grid so Lua can drive a regression test or control the shared interactive preview.
 
 - `new` accepts `width` and `height` (default 100×30, maximum 500×200), `cwd` (default `/work`), a list of `projects` and a `backend` module name. Use `app:picker()` to start project selection or `app:open(path)` to create a session directly.
-- Use `app:feed(keys)`, `app:type(text)`, `app:click(x, y)`, `app:scroll(x, y, direction)`, `app:resize(width, height)` and `app:wait(ms)` as in the CLI. Scroll directions are `"up"` and `"down"`. Waits are limited to 5000 ms. The viewer passes serialized terminal events to `app:input(event)`.
+- Use `app:feed(keys)`, `app:type(text)`, `app:click(x, y)`, `app:drag(x, y, to_x, to_y)`, `app:scroll(x, y, direction)`, `app:resize(width, height)` and `app:wait(ms)` as in the CLI. Scroll directions are `"up"` and `"down"`. Waits are limited to 5000 ms. The viewer passes serialized terminal events to `app:input(event)`.
 - `app:submit(text)` submits a draft. `app:notify(method, params)` dispatches an RPC notification to the backend. The [default backend](../runtime/lua/naive/preview/backend.lua) accepts `reply`, `error` and `approval` with a one-based session number and text. Use `request` with `session` and a [request spec](backends.md#interactive-requests) in `request` to exercise custom choices. Use the `image` notification with `session`, `name` and `base64` to simulate an image result.
 - `app:lua(code)` runs trusted code inside this client's UI state and returns its prints and formatted results as a string. Use `app:lua("=naive.windows.current()")` for inspection. Changes remain available to later calls on this client, including `app:feed` and `app:screen`. Each client has its own globals. A standalone `run` script can also drive `:lua` with real input.
 - `app:screen()` returns plain text. `app:inspect()` returns the same fields as the CLI. Use `for x, y, symbol, fg, bg, bold, italic in app:cells() do ... end` to check styles or export a frame. Colors are RGB hex strings or nil. Wide glyphs use an empty symbol for continuation cells. The iterator keeps its captured frame across redraws.
@@ -90,7 +90,7 @@ require("naive.dev").setup("/absolute/path/to/trusted/worktree")
 
 Only sessions running in that exact directory get the [plugin](../runtime/lua/naive/dev.lua). It executes the worktree's build scripts with your permissions. A session in a different worktree needs its own configuration. Use `:tools` to check the list. Start or resume the agent after loading the plugin.
 
-The tools are `dev_start`, `dev_fixture`, `dev_keys`, `dev_type`, `dev_click`, `dev_scroll`, `dev_wait`, `dev_resize`, `dev_reply`, `dev_error`, `dev_approval`, `dev_screen`, `dev_save`, `dev_inspect` and `dev_reload`. They use the [fixed program API](agent-tools.md#register-a-fixed-program). The agent has no controls for the outer workspace.
+The tools are `dev_start`, `dev_fixture`, `dev_keys`, `dev_type`, `dev_click`, `dev_drag`, `dev_scroll`, `dev_wait`, `dev_resize`, `dev_reply`, `dev_error`, `dev_approval`, `dev_screen`, `dev_save`, `dev_inspect` and `dev_reload`. They use the [fixed program API](agent-tools.md#register-a-fixed-program). The agent has no controls for the outer workspace.
 
 ### Allow Lua from an agent
 

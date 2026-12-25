@@ -86,11 +86,24 @@ pub(super) struct Shot {
     buffer: Buffer,
     decorations: Vec<Decorated>,
     cursor: Option<(Position, Option<SetCursorStyle>)>,
+    /// Rows that continue the previous one, and the spaces between them.
+    joins: Vec<(u16, usize)>,
 }
 
 impl Shot {
     pub fn fits(&self, columns: u16, rows: u16) -> bool {
         self.buffer.area.as_size() == Size::new(columns, rows)
+    }
+
+    pub fn lines(&self, area: Rect) -> Vec<crate::selection::TextLine> {
+        let joins = self.joins.iter().filter(|(y, _)| *y < area.height);
+        joins
+            .map(|&(y, join)| crate::selection::TextLine {
+                area: Rect::new(area.x, area.y + y, area.width, 1),
+                join: Some(" ".repeat(join)),
+                tabs: Vec::new(),
+            })
+            .collect()
     }
 
     /// Return the shape the program chose for the cursor placed here, if any.
@@ -147,6 +160,9 @@ impl Renderer {
         blank.set_fg(colors.fg).set_bg(colors.bg);
         let mut buffer = Buffer::filled(area, blank);
         let mut decorations = Vec::new();
+        let mut joins = Vec::new();
+        // A wide character that did not fit leaves a cell that is not a space.
+        let mut spacer = false;
         let mut last_link: Option<Arc<str>> = None;
         // Ratatui starts with an empty back buffer even when Ghostty has no
         // dirty rows (for example, when returning to a hidden editor).
@@ -154,10 +170,19 @@ impl Renderer {
         let mut rows = self.rows.update(&snapshot)?;
         for y in 0..area.height {
             let Some(row) = rows.next() else { break };
+            if y > 0 && row.raw_row()?.is_wrap_continuation()? {
+                let end = area.width - u16::from(spacer);
+                let blank = |x: &u16| {
+                    let wide = *x > 0 && buffer[(*x - 1, y - 1)].symbol().width() > 1;
+                    buffer[(*x, y - 1)].symbol() == " " && !wide
+                };
+                joins.push((y, (0..end).rev().take_while(blank).count()));
+            }
             let mut cells = self.cells.update(row)?;
             for x in 0..area.width {
                 let Some(cell) = cells.next() else { break };
                 let raw = cell.raw_cell()?;
+                spacer = raw.wide()? == CellWide::SpacerHead;
                 let target = &mut buffer[(x, y)];
                 // An erased cell can carry a background without a style.
                 match raw.content_tag()? {
@@ -233,6 +258,7 @@ impl Renderer {
             buffer,
             decorations,
             cursor,
+            joins,
         })
     }
 }

@@ -18,7 +18,7 @@ pub use terminals::{
     TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, ViewState, WindowAction};
+pub use windows::{Bounds, ViewState, WindowAction, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ConversationRef, HistoricalTurn, History, Item,
@@ -123,6 +123,8 @@ pub enum Command {
     Float(FloatId, FloatAction),
     Callback(usize),
     TranscriptAction(SessionId, std::sync::Arc<str>),
+    /// Text selected on screen. Empty when the selection was abandoned.
+    SelectText(String),
     Modal(ModalAction, Option<TextSelection>),
     Focus(SessionId),
     Prefetch(SessionId),
@@ -146,6 +148,7 @@ pub enum Command {
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
     Activate(PanelId, Option<ItemId>),
+    ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -191,8 +194,10 @@ pub struct TitleTarget {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    Selected(String),
     TranscriptAction(std::sync::Arc<str>),
     Activate(PanelId, Option<ItemId>),
+    ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Projects,
     NewSession,
@@ -354,11 +359,42 @@ impl App {
         self.panels.focused()
     }
 
+    pub fn panel_available(&self, id: PanelId) -> bool {
+        let owner = self.panels.owner(id);
+        self.panels.get(id).is_some()
+            && (self.panels.window(owner).is_none() || self.windows.visible.contains(&owner))
+    }
+
     fn focus_panel(&mut self, panel: PanelId) {
         if !self.panels.focus(panel) {
             return;
         }
-        self.remember_window(panel);
+        let owner = self.panels.owner(panel);
+        let target = match self.panels.get(panel).and_then(|p| p.input.as_ref()) {
+            Some(InputBuffer::Draft(session)) => Some(*session),
+            _ => self.panels.window(owner).and_then(|v| match v.resource {
+                ResourceId::Conversation(session) => Some(session),
+                _ => None,
+            }),
+        };
+        if let Some(id) = target
+            && self.active != Some(id)
+            && self.workspace.get(id).is_some()
+        {
+            let host = self.window_host();
+            self.windows.host = host.filter(|&s| s != id);
+            self.active = Some(id);
+            self.panels.select_draft(id);
+            self.touch_history(id);
+            self.visit(id);
+            self.mark_current_read();
+        }
+        if owner != panel
+            && let Some(view) = self.panels.window_mut(owner)
+        {
+            view.child = Some(panel);
+        }
+        self.remember_window(owner);
         self.mode = Mode::Normal;
     }
 
@@ -369,8 +405,10 @@ impl App {
         self.windows.visible = visible
             .iter()
             .copied()
+            .map(|id| self.panels.owner(id))
             .filter(|&id| self.panels.window(id).is_some())
             .collect();
+        self.windows.visible.dedup();
         let preferred = self
             .last_conversation_window()
             .filter(|id| self.windows.visible.contains(id))
@@ -385,6 +423,24 @@ impl App {
             self.windows.last.insert(session, id);
         }
         self.restore_focus(&visible);
+        let owner = self.panels.owner(self.panel());
+        if !visible.contains(&self.panel()) && self.windows.visible.contains(&owner) {
+            let saved = self.panels.window(owner).and_then(|view| view.child);
+            if let Some(id) = visible
+                .iter()
+                .copied()
+                .filter(|&id| self.panels.owner(id) == owner && self.panels.focusable(id))
+                .min_by_key(|&id| {
+                    let panel = self.panels.get(id).unwrap();
+                    (
+                        Some(id) != saved,
+                        panel.input.is_none() && panel.list.is_none() && !panel.scrollable,
+                    )
+                })
+            {
+                self.focus_panel(id);
+            }
+        }
         if !visible.contains(&self.panel())
             && let Some(id) = visible
                 .into_iter()
@@ -437,9 +493,7 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Update {
         let ignore = match &msg {
             Msg::Command(Command::FocusPanel(to)) => {
-                *to == self.panel()
-                    || self.panels.get(*to).is_none()
-                    || (self.panels.window(*to).is_some() && !self.windows.visible.contains(to))
+                *to == self.panel() || !self.panel_available(*to)
             }
             Msg::Command(Command::ScrollPanel { panel, .. }) => self.panels.get(*panel).is_none(),
             _ => false,
@@ -791,7 +845,6 @@ impl App {
             if reference.native_id.trim().is_empty()
                 || opts.prompt.is_some()
                 || opts.consume.is_some()
-                || opts.background
             {
                 self.notify("Open an existing conversation without a new prompt".into());
                 return Effect::None;
@@ -842,7 +895,11 @@ impl App {
         }
         let child = self.workspace.restore(directory, record);
         if existing_thread {
-            return self.focus_live(child);
+            return if opts.background {
+                self.follow_history(child)
+            } else {
+                self.focus_live(child)
+            };
         }
         if opts.background {
             return if send && self.claim(child) {
@@ -860,6 +917,14 @@ impl App {
 
     /// A live snapshot can replace only the history of a single writable thread.
     pub fn focus_live(&mut self, id: SessionId) -> Effect {
+        self.resume_thread(id, self.active != Some(id) || self.windows.host.is_none())
+    }
+
+    pub fn follow_history(&mut self, id: SessionId) -> Effect {
+        self.resume_thread(id, false)
+    }
+
+    fn resume_thread(&mut self, id: SessionId, focus: bool) -> Effect {
         let Some(s) = self.workspace.get(id) else {
             return Effect::None;
         };
@@ -872,10 +937,16 @@ impl App {
             || self.offline.contains_key(self.backend(id))
             || !self.claim(id)
         {
-            return self.focus(id);
+            return if focus { self.focus(id) } else { Effect::None };
         }
         self.workspace.unload_history(id, false);
-        let mut effect = self.focus(id);
+        let mut effect = if focus {
+            self.focus(id)
+        } else {
+            self.workspace
+                .load_history(id)
+                .map_or(Effect::None, Effect::Agent)
+        };
         if let Effect::Agent(Action::LoadHistory { follow, .. }) = &mut effect {
             *follow = true;
         }
@@ -1243,6 +1314,11 @@ impl App {
         while self.history_cache.len() > CAPACITY {
             let Some(i) = self.history_cache.iter().position(|&key| {
                 Some(key) != self.active
+                    && !self
+                        .windows
+                        .visible
+                        .iter()
+                        .any(|&id| self.window_session(id).is_some_and(|s| s.id == key))
                     && self.workspace.get(key).is_none_or(|s| {
                         !s.busy() && !s.loading_older && s.history != History::Loading
                     })
@@ -1311,6 +1387,8 @@ impl App {
         self.last_focused.insert(session.project().to_owned(), id);
         self.remember_capture();
         self.close_float();
+        self.windows.host = None;
+        self.panels.select_draft(id);
         if self.active != Some(id) {
             // After a deletion, the earlier session is still the way back.
             let left = self.active.replace(id).or(self.previous);
@@ -1394,7 +1472,7 @@ impl App {
         )
     }
 
-    fn connect_agent(&mut self, id: SessionId) -> Effect {
+    pub fn connect_agent(&mut self, id: SessionId) -> Effect {
         if let Some(error) = self.offline.get(self.backend(id)) {
             self.notice = Some(error.clone());
             return Effect::None;
@@ -1503,6 +1581,13 @@ impl App {
             Command::TranscriptAction(session, value) => {
                 if self.current().is_some_and(|s| s.id == session) {
                     return Effect::Ui(UiEvent::TranscriptAction(value));
+                }
+            }
+            Command::SelectText(text) if text.trim().is_empty() => {}
+            Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
+            Command::ListKey(panel, keys) => {
+                if self.panel() == panel {
+                    return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
             Command::Activate(panel, key) => return Effect::Ui(UiEvent::Activate(panel, key)),

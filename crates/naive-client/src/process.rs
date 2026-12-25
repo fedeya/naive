@@ -48,7 +48,7 @@ pub enum ProcessEvent {
 pub struct ProcessResult {
     pub code: Option<i32>,
     pub signal: Option<i32>,
-    pub stdout: String,
+    pub stdout: Vec<u8>,
     pub stderr: String,
     /// Why Naive could not start the process or had to stop it.
     pub error: Option<String>,

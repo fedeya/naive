@@ -45,7 +45,10 @@ pub fn render(
             crate::terminal::Presentation::Fullscreen,
             palette,
         );
+        layout.cover(app, Some(live.resource));
         hits.absorb(drawn);
+        let height = area.height.saturating_sub(1);
+        hits.fullscreen = Some(Rect { height, ..area });
         hits.dialog = draw_dialog(frame, app, layout, editors, palette, appearance);
         return hits;
     }
@@ -54,6 +57,7 @@ pub fn render(
         area,
     );
     if area.width < 24 || area.height < 7 {
+        layout.cover(app, None);
         frame.render_widget("naive · Ctrl-C", area);
         return hits;
     }
@@ -303,6 +307,13 @@ fn styled_text(
             }
             x += width;
         }
+        if let Some(pixels) = &line.pixels
+            && x < row.right()
+        {
+            let image = Rect::new(x, row.y, row.right() - x, 1);
+            crate::graphics::record(&mut hits.graphics, image, pixels);
+            frame.render_widget(crate::graphics::line(pixels, palette), image);
+        }
     }
 }
 
@@ -393,8 +404,10 @@ fn workspace(
                 }
                 let inner = input_area(palette, frame, app, id, area, view, visual);
                 if view.vim {
-                    hits.vim = Some(id);
-                    if let Some(editor) = editors.vim(app) {
+                    if app.panels.prompt() == id {
+                        hits.vim = Some(id);
+                    }
+                    if let Some(editor) = editors.vim_for(app, id) {
                         if editing(app, id)
                             && let Some(index) = editor.completion_index()
                         {
@@ -469,7 +482,7 @@ fn transcript(
     if app.current().is_none_or(|s| s.id != current.id) {
         // First focus the other conversation. Never route its tools or footer
         // actions through the active conversation's composer.
-        hits.targets.push((content, Command::Focus(current.id)));
+        hits.targets.push((content, Command::FocusPanel(id)));
         if current.latest().is_some() {
             transcripts.draw(frame, content, app, id, hits, layout);
         } else {

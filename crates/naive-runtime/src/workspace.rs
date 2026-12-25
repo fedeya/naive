@@ -23,9 +23,10 @@ mod list;
 mod transcript;
 use input::{InputActions, InputSpec};
 use list::ListSpec;
-pub(crate) use list::{line, lines};
+pub(crate) use list::{item_key, line, lines};
 
-pub(super) struct Resource(pub ResourceId);
+mod resource;
+pub(super) use resource::Resource;
 
 /// Keep the reply destination independent of mutable Lua presentation fields.
 pub(super) struct RequestTarget {
@@ -35,14 +36,15 @@ pub(super) struct RequestTarget {
 
 impl UserData for RequestTarget {}
 
-pub(super) fn window_snapshot(
+fn window_snapshot(
     lua: &Lua,
+    app: &App,
     id: PanelId,
     view: &naive_client::ViewState,
 ) -> Result<Table> {
     let snapshot = lua.create_table()?;
     snapshot.set("id", id.get())?;
-    snapshot.set("resource", Resource(view.resource))?;
+    snapshot.set("resource", Resource::get(lua, app, view.resource)?)?;
     if matches!(view.resource, ResourceId::Conversation(_)) {
         snapshot.set("following", view.anchor.is_none())?;
     }
@@ -89,19 +91,12 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
     Ok(items)
 }
 
-impl UserData for Resource {
-    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(mlua::MetaMethod::Eq, |_, this, other: AnyUserData| {
-            Ok(other.borrow::<Resource>().is_ok_and(|v| v.0 == this.0))
-        });
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Scene {
     size: Option<(u16, u16)>,
     cursor: DraftCursor,
     terminal_revision: u64,
+    covered: Option<(Option<ResourceId>, u64)>,
     setup_seconds: Option<u64>,
     pub(super) requests: Option<Table>,
     sources: Vec<Source>,
@@ -139,7 +134,10 @@ impl Scene {
                     .window(*window)
                     .and_then(|view| view.cursor)
                     .is_none() => {}
-            Msg::Command(Command::FocusPanel(id)) if app.panels.window(*id).is_some() => {
+            Msg::Command(Command::FocusPanel(id))
+                if app.panels.window(app.panels.owner(*id)).is_some()
+                    || app.panels.window(app.panels.owner(app.panel())).is_some() =>
+            {
                 self.size = None
             }
             Msg::Agent(AgentEvent::Turn {
@@ -174,6 +172,18 @@ impl Scene {
             InputAction::Submit => Some(handlers.submit.clone()),
             InputAction::Control(ch) => handlers.controls.get(&ch).cloned(),
         }
+    }
+
+    pub fn list_key(
+        &self,
+        app: &App,
+        panel: PanelId,
+        keys: &str,
+    ) -> Option<(Function, Option<Table>)> {
+        let list = self.sources.iter().find(|s| s.id == panel)?.list.as_ref()?;
+        let cursor = app.panels.get(panel)?.list.as_ref()?.cursor.as_ref();
+        let item = cursor.and_then(|id| list.items.get(id)).cloned();
+        Some((list.shortcuts.get(keys)?.clone(), item))
     }
 
     pub fn action(
@@ -214,10 +224,13 @@ impl Scene {
             .map(|session| session.get("requests"))
             .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
-        let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
+        let root: Table = ui.get::<Function>("compose")?.call(&ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(app, root, &mut seen, 0)?;
-        let mut layout = layout_nodes(app, tree, width, height, self.cursor)?;
+        let mut layout: Vec<_> = layout_nodes(app, tree, width, height, self.cursor)?
+            .into_iter()
+            .map(|(node, bounds)| (node, bounds, None))
+            .collect();
         // Process in display order, expanding groups before their next sibling.
         layout.reverse();
         let mut surfaces: HashMap<_, _> = app
@@ -231,8 +244,9 @@ impl Scene {
             .map(|(id, _)| (id.get(), id))
             .collect();
         let mut sources = Vec::new();
+        let mut drafts = HashSet::new();
         let mut terminals = HashSet::new();
-        while let Some((leaf, bounds)) = layout.pop() {
+        while let Some((leaf, bounds, owner)) = layout.pop() {
             if bounds.width == 0
                 || bounds.height == 0
                 || bounds.x.saturating_add(bounds.width) > width
@@ -251,36 +265,35 @@ impl Scene {
                     render,
                     projection,
                 } => {
-                    let windows = match resource {
+                    // Keep the root handle alive through its first mount.
+                    ui.get::<Function>("_check_window")?
+                        .call::<()>((&resource, app.window_host().map(|s| s.index() + 1)))?;
+                    let root = resource.borrow::<Resource>()?.id;
+                    let windows = match root {
                         ResourceId::Conversation(session) => {
                             if !app.live_sessions().any(|s| s.id == session) {
                                 return Err(Error::runtime("Conversation no longer exists"));
                             }
                             app.mount_conversation(session, key, title, follow, bounds)
                         }
-                        ResourceId::Terminal(_) => app
-                            .mount_terminal(resource, key, title, bounds)
+                        ResourceId::Terminal(_) | ResourceId::Plugin(_) => app
+                            .mount_group(root, key, title, bounds)
                             .map_err(Error::runtime)?,
                         ResourceId::Draft(_) => {
                             return Err(Error::runtime("Use ui.input for a draft"));
                         }
                     };
-                    let views = if let Some(callback) = render {
-                        let visible = lua.create_table()?;
-                        for &(id, area) in &windows {
-                            let win = window_snapshot(lua, id, app.panels.window(id).unwrap())?;
-                            win.set("focused", app.panel() == id)?;
-                            win.set("width", area.width)?;
-                            win.set("height", area.height)?;
-                            visible.raw_push(win)?;
-                        }
-                        Some(
-                            ui.get::<Function>("_render_windows")?
-                                .call::<Table>((callback, visible))?,
-                        )
-                    } else {
-                        None
-                    };
+                    let visible = lua.create_table()?;
+                    for &(id, area) in &windows {
+                        let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
+                        win.set("focused", app.panels.owner(app.panel()) == id)?;
+                        win.set("width", area.width)?;
+                        win.set("height", area.height)?;
+                        visible.raw_push(win)?;
+                    }
+                    let views = ui
+                        .get::<Function>("_render_windows")?
+                        .call::<Table>((render, visible))?;
                     for (index, (id, area)) in windows.into_iter().enumerate().rev() {
                         let actual = app.panels.window(id).unwrap().resource;
                         if let ResourceId::Terminal(key) = actual
@@ -288,10 +301,6 @@ impl Scene {
                         {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
-                        let Some(ref views) = views else {
-                            layout.push((Leaf::Mounted(id, projection.clone()), area));
-                            continue;
-                        };
                         let node = views.raw_get(index + 1)?;
                         let children = layout_window(
                             app,
@@ -302,7 +311,12 @@ impl Scene {
                             &projection,
                             self.cursor,
                         )?;
-                        layout.extend(children.into_iter().rev());
+                        layout.extend(
+                            children
+                                .into_iter()
+                                .rev()
+                                .map(|(leaf, rect)| (leaf, rect, Some(id))),
+                        );
                     }
                     continue;
                 }
@@ -335,6 +349,7 @@ impl Scene {
                         spec.title.clone(),
                         spec.active.clone(),
                         spec.follow_active,
+                        spec.shortcuts.keys().cloned().collect(),
                     );
                     (id, Some(*spec), None)
                 }
@@ -363,15 +378,18 @@ impl Scene {
                     )
                 }
                 Leaf::Input(mut spec) => {
-                    if spec.draft.is_some()
-                        && let Some(current) = app.current()
+                    if let Some(current) = app.current()
+                        && spec.draft == Some(current.id)
                     {
                         spec.complete(&current.draft)?;
                     }
                     spec.layout(bounds)?;
                     let id = if let Some(session) = spec.draft {
                         // Both the legacy surface and a bound input display the same resource.
-                        if surfaces.remove(&app.panels.native_prompt().get()).is_none() {
+                        if !drafts.insert(session)
+                            || (app.current().is_some_and(|s| s.id == session)
+                                && surfaces.remove(&app.panels.native_prompt().get()).is_none())
+                        {
                             return Err(Error::runtime("Only one draft view can be mounted"));
                         }
                         app.panels.draft(&spec.key, spec.title, session)
@@ -382,6 +400,9 @@ impl Scene {
                     (id, None, Some(spec.actions))
                 }
             };
+            if let Some(window) = owner {
+                app.panels.attach(id, window);
+            }
             sources.push(Source {
                 text: styled,
                 render: None,
@@ -395,9 +416,48 @@ impl Scene {
         if !sources.iter().any(|s| app.panels.focusable(s.id)) {
             return Err(Error::runtime("ui.root needs at least one focusable view"));
         }
+        let visible: HashSet<_> = sources.iter().map(|s| s.id).collect();
         app.panels
-            .retain_views(|id| sources.iter().any(|s| s.id == id));
+            .retain_views(app.current().map(|s| s.id), |id| visible.contains(&id));
+        Self::sync_resources(lua, app, &ui, ctx.get("session")?, Some(&visible), None)?;
         self.sources = sources;
+        Ok(())
+    }
+
+    fn sync_resources(
+        lua: &Lua,
+        app: &App,
+        ui: &Table,
+        session: Option<Table>,
+        visible: Option<&HashSet<PanelId>>,
+        fullscreen: Option<AnyUserData>,
+    ) -> Result<()> {
+        // Include hidden trees in all sessions. A closed view and an exited
+        // process are different lifetime events.
+        let live = lua.create_table()?;
+        let drafts = lua.create_table()?;
+        for (id, panel) in app.panels.iter() {
+            if visible.is_some_and(|v| v.contains(&id)) {
+                let bound = match panel.input {
+                    Some(naive_client::InputBuffer::Draft(s)) => Some(s),
+                    _ if id == app.panels.native_prompt() => app.current().map(|s| s.id),
+                    _ => None,
+                };
+                if let Some(s) = bound {
+                    drafts.raw_set(id.get(), Resource::get(lua, app, ResourceId::Draft(s))?)?;
+                }
+            }
+            if let Some(view) = &panel.view {
+                live.raw_set(id.get(), Resource::get(lua, app, view.resource)?)?;
+            }
+        }
+        lua.scope(|scope| {
+            let retained = scope.create_function(|_, handle: AnyUserData| {
+                Ok(handle.borrow::<Resource>()?.retained(app))
+            })?;
+            ui.get::<Function>("_finish_windows")?
+                .call::<()>((live, retained, session, drafts, fullscreen))
+        })?;
         Ok(())
     }
 
@@ -443,6 +503,29 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
 }
 
 impl Workspace for Runtime {
+    fn cover(&mut self, app: &mut App, fullscreen: Option<ResourceId>) {
+        let frame = (fullscreen, app.terminal_revision());
+        if self.scene.covered == Some(frame) {
+            return;
+        }
+        self.scene.covered = Some(frame);
+        self.scene.refresh();
+        let update = || {
+            let ui = self
+                .lua
+                .globals()
+                .get::<Table>("naive")?
+                .get::<Table>("ui")?;
+            let resource = fullscreen
+                .map(|id| Resource::get(&self.lua, app, id))
+                .transpose()?;
+            Scene::sync_resources(&self.lua, app, &ui, None, None, resource)
+        };
+        if let Err(error) = update() {
+            app.notify(format!("Lua · {error}"));
+        }
+    }
+
     fn theme(&self) -> std::rc::Rc<naive_ui::Theme> {
         self.theme.borrow().clone()
     }
@@ -466,6 +549,7 @@ impl Workspace for Runtime {
         self.footer(app, window, width, height)
             .unwrap_or_else(|error| naive_ui::StyledText {
                 lines: vec![naive_ui::Line {
+                    pixels: None,
                     spans: vec![Span {
                         text: format!("Lua · {error}").replace(char::is_control, " "),
                         style: "warning".into(),
@@ -657,6 +741,7 @@ impl Workspace for Runtime {
         self.bind_hooks(app);
         let size = Some((width, height));
         let scene = &mut self.scene;
+        scene.covered = None;
         scene.span_actions.clear();
         // Moving across a concealed boundary can change the measured height.
         if scene.cursor != cursor {
@@ -690,18 +775,27 @@ impl Workspace for Runtime {
             scene.size = None;
         }
         if scene.size != size || (scene.rows_dirty && !scene.sources.is_empty()) {
+            let before = app.current().map(|s| s.id);
             let result = if scene.size != size {
                 scene.rebuild(&self.lua, app, width, height)
             } else {
                 Ok(())
             }
-            .and_then(|()| scene.render(&self.lua, app));
+            .and_then(|()| scene.render(&self.lua, app))
+            .and_then(|()| {
+                // Revealing a hidden tab can restore focus to a different conversation.
+                if before != app.current().map(|s| s.id) {
+                    scene.rebuild(&self.lua, app, width, height)?;
+                    scene.render(&self.lua, app)?;
+                }
+                Ok(())
+            });
             scene.rows_dirty = false;
             scene.size = size;
             if let Err(error) = result {
                 // A broken plugin must leave a usable composer and a way to quit.
                 app.notify(format!("Lua · {error}"));
-                app.panels.retain_views(|_| false);
+                app.panels.retain_views(None, |_| false);
                 scene.sources.clear();
                 scene.requests = None;
                 let pane = |id, y, height| Pane {
@@ -762,7 +856,7 @@ pub(super) fn terminal_item(lua: &Lua, terminal: &LiveTerminal) -> Result<Table>
     let item = lua.create_table()?;
     item.set("cwd", terminal.spec.cwd.as_path())?;
     item.set("command", terminal.spec.argv.clone())?;
-    item.set("resource", Resource(terminal.resource))?;
+    item.set("resource", Resource::terminal(lua, terminal.resource)?)?;
     if let ResourceId::Terminal(id) = terminal.resource {
         item.set("id", id)?;
     }
@@ -830,17 +924,20 @@ pub(super) fn styled_rows(lua: &Lua, rows: Vec<naive_ui::TextRow>, width: usize)
 }
 
 fn thumbnail(entry: &Table, bounds: &Table) -> Result<naive_ui::Thumbnail> {
-    let mut image = parse_thumbnail(entry, bounds.get("columns")?, bounds.get("rows")?)?;
+    let mut image = parse_thumbnail(
+        &entry.get("thumbnail")?,
+        bounds.get("columns")?,
+        bounds.get("rows")?,
+    )?;
     image.action = entry.get::<Option<String>>("value")?.map(Into::into);
     Ok(image)
 }
 
 pub(crate) fn parse_thumbnail(
-    entry: &Table,
+    source: &Table,
     columns: u32,
     rows: u32,
 ) -> Result<naive_ui::Thumbnail> {
-    let source: Table = entry.get("thumbnail")?;
     let rgba: mlua::LuaString = source.get("rgba")?;
     let mut image = naive_ui::Thumbnail::new(
         &rgba.as_bytes(),
@@ -922,9 +1019,55 @@ pub(super) fn lend<R>(
         })?;
         lent.set("sessions", sessions)?;
         lent.set(
+            "windows",
+            scope.create_function(|lua, current_only: bool| {
+                let items = lua.create_table()?;
+                let Some(panels) = lua.app_data_ref::<naive_client::Panels>() else {
+                    return Ok(items);
+                };
+                let focused = panels.owner(panels.focused());
+                for leaf in app.window_leaves() {
+                    let id = leaf.id;
+                    if current_only && id != focused {
+                        continue;
+                    }
+                    let Some(view) = panels.window(id) else {
+                        continue;
+                    };
+                    let snapshot = window_snapshot(lua, app, id, view)?;
+                    snapshot.set(
+                        "anchor_turn",
+                        view.block.or(view.anchor).map(|a| a.turn + 1),
+                    )?;
+                    snapshot.set(
+                        "anchor_item",
+                        view.block
+                            .or(view.anchor)
+                            .filter(|a| !a.is_display())
+                            .map(|a| a.item),
+                    )?;
+                    snapshot.set("group", leaf.group)?;
+                    snapshot.set("independent", leaf.independent)?;
+                    snapshot.set("visible", leaf.visible)?;
+                    snapshot.set("focused", focused == id)?;
+                    items.raw_push(snapshot)?;
+                }
+                Ok(items)
+            })?,
+        )?;
+        lent.set(
+            "window_resource",
+            scope.create_function(|lua, key: String| {
+                app.window_root(&key)
+                    .map(|id| Resource::get(lua, app, id))
+                    .transpose()
+            })?,
+        )?;
+        lent.set(
             "draft",
             scope.create_function(|lua, id: usize| lua.create_string(&session(id)?.draft))?,
         )?;
+        lent.set("host", app.window_host().map_or(0, |s| s.index() + 1))?;
         lent.set("session", app.current().map_or(0, |s| s.id.index() + 1))?;
         lent.set(
             "interrupt_index",
@@ -945,7 +1088,10 @@ pub(super) fn lend<R>(
         let result = call();
         lent.set("sessions", Value::Nil)?;
         lent.set("draft", Value::Nil)?;
+        lent.set("host", Value::Nil)?;
         lent.set("session", Value::Nil)?;
+        lent.set("window_resource", Value::Nil)?;
+        lent.set("windows", Value::Nil)?;
         lent.set("interrupt_index", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
@@ -1015,13 +1161,18 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
     item.set("active", active)?;
     item.set("visited", app.visited(s.id))?;
     item.set("updated_at", s.updated_at)?;
-    item.set("conversation", Resource(ResourceId::Conversation(s.id)))?;
-    if active {
-        item.set("requests", request_list(lua, s)?)?;
-        let options = app.options(s.id);
-        let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
-        item.set("options", option_list(lua, options)?)?;
-    }
+    item.set(
+        "conversation",
+        Resource::get(lua, app, ResourceId::Conversation(s.id))?,
+    )?;
+    item.set(
+        "draft_resource",
+        Resource::get(lua, app, ResourceId::Draft(s.id))?,
+    )?;
+    item.set("requests", request_list(lua, s)?)?;
+    let options = app.options(s.id);
+    let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
+    item.set("options", option_list(lua, options)?)?;
     item.set("title", s.title.as_deref())?;
     item.set("project", project)?;
     item.set("root", s.project())?;
@@ -1078,25 +1229,28 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("width", width)?;
     ctx.set("terminals", terminal_list(lua, app.terminals())?)?;
     let windows = lua.create_table()?;
-    for (key, resource) in app.terminal_windows() {
-        windows.set(key, Resource(resource))?;
+    for (key, resource) in app.terminal_windows().chain(app.resource_tabs()) {
+        windows.set(key, Resource::get(lua, app, resource)?)?;
     }
     ctx.set("windows", windows)?;
     let splits = lua.create_table()?;
+    let collapse = lua.create_table()?;
     let zoomed = lua.create_table()?;
     for (key, resource) in app.split_groups() {
         splits.set(key, true)?;
+        collapse.set(key, app.collapse_below(key))?;
         if let Some(resource) = resource {
-            zoomed.set(key, Resource(resource))?;
+            zoomed.set(key, Resource::get(lua, app, resource)?)?;
         }
     }
+    ctx.set("collapse_below", collapse)?;
     ctx.set("splits", splits)?;
     ctx.set("zoomed", zoomed)?;
     if let Some(id) = app.last_conversation_window()
         && let Some(view) = app.panels.window(id)
     {
         ctx.set("last_conversation", id.get())?;
-        ctx.set("conversation_window", window_snapshot(lua, id, view)?)?;
+        ctx.set("conversation_window", window_snapshot(lua, app, id, view)?)?;
     }
     ctx.set("height", height)?;
     let active = app.current().map(|s| s.id);
@@ -1105,6 +1259,9 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let slots = app.sessions().iter().zip(projects);
     for (s, project) in slots.filter(|(s, _)| !s.deleted) {
         let item = session_item(lua, app, s, project)?;
+        if Some(s.id) == app.window_host() {
+            ctx.set("host", item.clone())?;
+        }
         if Some(s.id) == active {
             ctx.set("session", item.clone())?;
         }
@@ -1116,7 +1273,10 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     surfaces.set("statusline", app.panels.statusline().get())?;
     surfaces.set("transcript", app.panels.native_transcript().get())?;
     if let Some(session) = active {
-        ctx.set("draft", Resource(ResourceId::Draft(session)))?;
+        ctx.set(
+            "draft",
+            Resource::get(lua, app, ResourceId::Draft(session))?,
+        )?;
         ctx.set("following", app.anchor(session).is_none())?;
         surfaces.set("prompt", app.panels.native_prompt().get())?;
     }
@@ -1141,7 +1301,7 @@ enum Leaf {
     Mounted(PanelId, Option<Function>),
     Surface(u64),
     Windows {
-        resource: ResourceId,
+        resource: AnyUserData,
         key: String,
         title: String,
         follow: Option<bool>,
@@ -1168,26 +1328,45 @@ fn layout_window(
     render: &Option<Function>,
     cursor: DraftCursor,
 ) -> Result<Vec<(Leaf, Bounds)>> {
-    let tree = parse_node(app, node, seen, 0)?;
+    let native = !matches!(
+        app.panels.window(id).unwrap().resource,
+        ResourceId::Plugin(_)
+    );
+    let tree = parse_node(app, node, &mut HashSet::new(), 0)?;
     let mut children = layout_nodes(app, tree, area.width, area.height, cursor)?;
     let mut mounted = false;
     for (child, rect) in &mut children {
-        match child {
-            Leaf::Surface(handle) if *handle == id.get() && !mounted => {
+        let local = match child {
+            Leaf::Surface(handle) if native && *handle == id.get() && !mounted => {
                 *child = Leaf::Mounted(id, render.clone());
                 mounted = true;
+                None
             }
-            Leaf::Windows { .. } | Leaf::Surface(_) => {
+            Leaf::List(spec) => Some(&mut spec.key),
+            Leaf::Text { key, .. } => Some(key),
+            Leaf::Input(input) if input.draft.is_none() => Some(&mut input.key),
+            Leaf::Input(input) => {
+                if !seen.insert(input.key.clone()) {
+                    return Err(Error::runtime("Duplicate draft key"));
+                }
+                None
+            }
+            _ => {
                 return Err(Error::runtime(
                     "A split cannot mount another window or surface",
                 ));
             }
-            _ => {}
+        };
+        if let Some(key) = local {
+            *key = format!("@window:{}:{key}", id.get());
+            if !seen.insert(key.clone()) {
+                return Err(Error::runtime("Duplicate window widget key"));
+            }
         }
         rect.x += area.x;
         rect.y += area.y;
     }
-    if !mounted {
+    if native && !mounted {
         return Err(Error::runtime("A split layout must include win:view()"));
     }
     Ok(children)
@@ -1207,7 +1386,13 @@ fn layout_nodes(
         }
         let limit = spec.max_rows?.max(1);
         let inner = columns.saturating_sub(2 * spec.view.inset());
-        let (text, _) = cursor.display(&app.current()?.draft, &spec.view.conceal);
+        let session = app.sessions().get(spec.draft?.index())?;
+        let caret = if app.current().is_some_and(|s| s.id == session.id) {
+            cursor
+        } else {
+            DraftCursor::Inactive
+        };
+        let (text, _) = caret.display(&session.draft, &spec.view.conceal);
         let rows = naive_ui::draft_rows(&text, inner)
             .take(limit.into())
             .count();
@@ -1273,12 +1458,12 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
             View::Leaf(match kind.as_str() {
                 "windows" => {
                     let resource = node.get::<AnyUserData>("resource")?;
-                    let resource = resource.borrow::<Resource>()?.0;
+                    let root = resource.borrow::<Resource>()?.id;
                     Leaf::Windows {
                         resource,
                         key,
                         title: if title.is_empty() {
-                            if matches!(resource, ResourceId::Terminal(_)) {
+                            if matches!(root, ResourceId::Terminal(_)) {
                                 "Terminal".into()
                             } else {
                                 "Transcript".into()
