@@ -1,4 +1,6 @@
-//! Run the sockets that plugins request. The UI never waits for them.
+//! Run the sockets and HTTP requests of plugins. The UI never waits for them.
+mod http;
+
 use std::{
     collections::HashMap,
     future::pending,
@@ -11,7 +13,7 @@ use std::{
     },
 };
 
-use naive_client::{NetAddress, NetEvent, NetRequest};
+use naive_client::{HttpResult, NetAddress, NetEvent, NetRequest};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream, UnixListener, UnixStream},
@@ -84,6 +86,7 @@ fn wire(keep_alive: bool) -> (Handle, Wires) {
 pub struct Net {
     live: HashMap<u64, Handle>,
     accepted: u64,
+    http: http::Clients,
     reports: Reports,
     received: mpsc::Receiver<(u64, Report)>,
 }
@@ -94,6 +97,7 @@ impl Net {
         Self {
             live: HashMap::new(),
             accepted: ACCEPTED,
+            http: http::Clients::default(),
             reports,
             received,
         }
@@ -148,6 +152,23 @@ impl Net {
                     finish(id, reason, &reports).await;
                 });
             }
+            NetRequest::Http(id, spec) => {
+                let (handle, wires) = wire(spec.keep_alive);
+                self.live.insert(id, handle);
+                let client = self.http.get(spec.redirect);
+                let reports = self.reports.clone();
+                tokio::spawn(async move {
+                    let result = tokio::select! {
+                        result = http::run(id, client, spec, &reports) => result,
+                        _ = wires.stopped => HttpResult {
+                            error: Some("Cancelled".into()),
+                            ..Default::default()
+                        },
+                    };
+                    let done = Report::Event(NetEvent::Done(result));
+                    let _ = reports.send((id, done)).await;
+                });
+            }
             NetRequest::Read(id) => {
                 if let Some(read) = self.live.get_mut(&id).and_then(|h| h.read.take()) {
                     let _ = read.send(());
@@ -194,7 +215,7 @@ impl Net {
             }
             Report::Event(event) => event,
         };
-        if matches!(event, NetEvent::Closed(_)) {
+        if matches!(event, NetEvent::Closed(_) | NetEvent::Done(_)) {
             self.live.remove(&id);
         }
         (id, event)

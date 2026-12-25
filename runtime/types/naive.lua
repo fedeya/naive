@@ -433,9 +433,31 @@
 ---@field write fun(self: Naive.Socket, data: string) Queue bytes, even before it opens.
 ---@field close fun(self: Naive.Socket) Send what is queued, then close.
 
+---@class Naive.RequestOptions
+---@field method? string Defaults to POST with a body and to GET without one.
+---@field headers? table<string, string|number>
+---@field body? string Bytes to send as they are.
+---@field timeout? integer Milliseconds for the whole request, or until the response starts with `on_data`. Defaults to 30000.
+---@field max_bytes? integer Fail on a larger body. Defaults to 16 MiB. Not used with `on_data`.
+---@field redirect? boolean Follow up to 10 redirects. Defaults to true.
+---@field on_data? fun(data: string, response: Naive.Response) Receive the body as it arrives, split anywhere.
+---@field keep_alive? boolean Keep a detached workspace running until it ends. Defaults to true, or to false with `on_data`.
+
+---@class Naive.Response
+---@field status? integer Nil if no response arrived. A status such as 404 is not an error.
+---@field url? string Final address, after redirects.
+---@field headers table<string, string> Names in lowercase. Repeated headers are joined with ", ".
+---@field body? string Empty with `on_data` or after an error. Nil inside `on_data`.
+---@field error? string Why the request failed, without its address.
+
+---@class Naive.HttpRequest
+---@field id integer
+---@field cancel fun(self: Naive.HttpRequest) Stop it. `done` still runs, with an error.
+
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
 ---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
+---@field request fun(url: string, opts?: Naive.RequestOptions, done?: fun(response: Naive.Response)): Naive.Response|Naive.HttpRequest Wait for the response, or return at once with `done`.
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string

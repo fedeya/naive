@@ -32,7 +32,7 @@ The [build helper](../scripts/build-dev) uses the common Git directory's `naive-
 
 Each command recreates the client, Lua runtime and TUI, feeds input through the same event handler as an attached terminal and reads the finished Ratatui frame. A file lock and atomic replacement protect the saved scenario. Each successful step replays all earlier steps with the current code. A changed mapping may therefore produce a different result. The script uses one scenario per worktree, shared by all callers. Direct `naive dev` commands use a separate scenario per current directory under the selected Naive data directory.
 
-The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The preview host starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
+The preview skips personal configuration by default. Pass `--config /path/to/init.lua` on each invocation to try a trusted plugin. The preview host starts no SQLite workspace, external provider, shell or plugin process. Paths are synthetic, terminal layouts have no running child and process and network callbacks receive an error. Lua code is trusted and can still access the filesystem. To check the outer terminal protocol separately, run `scripts/preview smoke` with tmux installed.
 
 ## Run Lua in the preview
 

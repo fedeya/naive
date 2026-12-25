@@ -13,7 +13,7 @@ pub use float::{
 };
 pub use keymap::{Binding, DEFAULT_LEADER, InsertAction, Keymap, PendingKeys};
 pub use modal::{Modal, ModalAction, TextSelection};
-pub use net::{NetAddress, NetEvent, NetRequest, NetSpec};
+pub use net::{HttpHead, HttpResult, HttpSpec, NetAddress, NetEvent, NetRequest, NetSpec};
 pub use panels::{InputBuffer, ItemId, ListState, Panel, PanelId, Panels, WindowId};
 pub use process::{ProcessEvent, ProcessInput, ProcessRequest, ProcessResult, ProcessSpec, Stream};
 pub use state::{SavedSession, SavedState, SessionLocks};

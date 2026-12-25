@@ -1433,18 +1433,18 @@ review:lua([[
   pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
   downloads, lookups = 0, 0
   reads, files, merges, approvals, posts, replies = 0, 0, 0, 0, 0, 0
-  naive.system = function(argv, opts, done)
-    if argv[1] == "curl" then
-      assert(not table.concat(argv):find("jwt") and argv[2] == "--disable")
-      if not opts.binary then
-        assert(opts.stdin:find(asset, 1, true))
-        lookups = lookups + 1
-        return done({ code = 0, stdout = signed })
-      end
-      assert(opts.stdin:find(signed, 1, true))
-      downloads = downloads + 1
-      return done({ code = 0, stdout = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  naive.net.request = function(url, opts, done)
+    assert(opts.redirect == false)
+    if opts.method == "HEAD" then
+      assert(url == asset)
+      lookups = lookups + 1
+      return done({ status = 302, headers = { location = signed }, body = "" })
     end
+    assert(url == signed)
+    downloads = downloads + 1
+    return done({ status = 200, headers = {}, body = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  end
+  naive.system = function(argv, opts, done)
     assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
     local reply
     if argv[3]:match("/files%?") then

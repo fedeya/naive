@@ -306,6 +306,63 @@ function naive.net.listen(address, handlers)
   return open_socket("listen", address, handlers)
 end
 
+local HttpRequest = {}
+HttpRequest.__index = HttpRequest
+---@param self Naive.HttpRequest
+function HttpRequest.cancel(self)
+  if not self.finished then net({ id = self.id, action = "close", cancelled = true }) end
+end
+
+---@param url string
+---@param opts Naive.RequestOptions
+---@param done fun(response: Naive.Response)
+local function send(url, opts, done)
+  assert(type(url) == "string" and url:find("^[Hh][Tt][Tt][Pp][Ss]?://[^/]"), "expected an HTTP or HTTPS address")
+  assert(opts.body == nil or type(opts.body) == "string", "expected the body as text")
+  assert(opts.on_data == nil or type(opts.on_data) == "function", "expected a function for on_data")
+  local headers = {}
+  for name, value in pairs(opts.headers or {}) do
+    assert(type(name) == "string" and (type(value) == "string" or type(value) == "number"), "expected header names and values")
+    headers[name] = tostring(value)
+  end
+  opened_sockets = opened_sockets + 1
+  local handle = setmetatable({ id = opened_sockets }, HttpRequest)
+  net({
+    id = handle.id, action = "http", url = url, headers = headers, body = opts.body,
+    method = (opts.method or (opts.body and "POST" or "GET")):upper(),
+    timeout = opts.timeout or 30000, max_bytes = opts.max_bytes or 16 * 1024 * 1024,
+    redirect = opts.redirect ~= false, stream = opts.on_data ~= nil,
+    -- A reply that someone waits for should not get lost by detaching.
+    keep_alive = opts.keep_alive == nil and not opts.on_data or opts.keep_alive == true,
+  })
+  naive.after_action(function() sockets[handle.id] = { request = handle, on_data = opts.on_data, done = done } end)
+  return handle
+end
+
+---@param url string
+---@param opts? Naive.RequestOptions
+---@param done? fun(response: Naive.Response)
+---@return Naive.Response|Naive.HttpRequest
+function naive.net.request(url, opts, done)
+  opts = opts or {}
+  if done then return send(url, opts, done) end
+  return tasks.wait(function(resume)
+    local handle = send(url, opts, resume)
+    return function() handle:cancel() end
+  end)
+end
+
+local function respond(id, entry, kind, value)
+  if kind == "head" then
+    entry.response = value
+  elseif kind == "data" then
+    return entry.on_data(value, entry.response)
+  elseif kind == "done" then
+    sockets[id], entry.request.finished = nil, true
+    return entry.done(value)
+  end
+end
+
 local function accept(listener, id)
   local socket = setmetatable({ id = id }, Socket)
   local ok, handlers = pcall(function()
@@ -413,6 +470,7 @@ function hooks.net(id, kind, value)
   local entry = sockets[id]
   if kind == "close" then sockets[id] = nil end
   if not entry then return end
+  if entry.request then return respond(id, entry, kind, value) end
   local socket, handlers = entry.socket, entry.handlers
   if kind == "accept" then return accept(entry, value) end
   if kind == "close" then
@@ -798,10 +856,13 @@ local function invoke(callback, requests, float, tool, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then
-    -- Discard staged work, but a failed group may have cancelled programs
-    -- that are already running from an earlier action.
+    -- Discard staged work, but a failed group may have cancelled programs or
+    -- requests that are already running from an earlier action.
     for _, spec in ipairs(result.processes or {}) do
       if spec.cancelled then naive.defer(0, function() process(spec) end, true) end
+    end
+    for _, spec in ipairs(result.net or {}) do
+      if spec.cancelled then naive.defer(0, function() net(spec) end, true) end
     end
     error(value, 0)
   end

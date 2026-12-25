@@ -10,11 +10,11 @@ use crate::float::FloatSpec;
 use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
-    App, Binding, Command, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
-    LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec, OpenIntent, Panels, ProcessEvent,
-    ProcessInput, ProcessRequest, ProcessSpec, Response, SessionId, SetupEvent, Stream,
-    TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction,
-    project_name,
+    App, Binding, Command, Effect, History, HttpHead, HttpSpec, InputBuffer, InsertAction, ItemId,
+    Keymap, LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec, OpenIntent, Panels,
+    ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec, Response, SessionId, SetupEvent,
+    Stream, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UiEvent, Update,
+    WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -1155,10 +1155,31 @@ impl Runtime {
             NetEvent::Accepted(child) => ("accept", child.into_lua(&self.lua)?),
             NetEvent::Data(data) => ("data", Value::String(self.lua.create_string(data)?)),
             NetEvent::Ended => ("end", Value::Nil),
+            NetEvent::Head(head) => ("head", Value::Table(self.response(Some(head))?)),
+            NetEvent::Done(result) => {
+                let table = self.response(result.head)?;
+                table.set("body", self.lua.create_string(result.body)?)?;
+                table.set("error", result.error)?;
+                ("done", Value::Table(table))
+            }
             NetEvent::Closed(reason) => ("close", reason.into_lua(&self.lua)?),
         };
         let hook = self.hooks.get::<Function>("net")?;
         self.call(app, hook, (id, kind, value))
+    }
+
+    fn response(&self, head: Option<HttpHead>) -> mlua::Result<Table> {
+        let table = self.lua.create_table()?;
+        let headers = self.lua.create_table()?;
+        if let Some(head) = head {
+            table.set("status", head.status)?;
+            table.set("url", head.url)?;
+            for (name, value) in head.headers {
+                headers.set(name, self.lua.create_string(value)?)?;
+            }
+        }
+        table.set("headers", headers)?;
+        Ok(table)
     }
 
     fn process(&mut self, app: &mut App, id: u64, event: ProcessEvent) -> mlua::Result<Effect> {
@@ -1871,6 +1892,24 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
     Ok(match action.as_str() {
         "read" => NetRequest::Read(id),
         "close" => NetRequest::Close(id),
+        "http" => {
+            let bytes = |text: mlua::LuaString| text.as_bytes().to_vec();
+            let headers = spec.get::<BTreeMap<String, mlua::LuaString>>("headers")?;
+            NetRequest::Http(
+                id,
+                HttpSpec {
+                    method: spec.get("method")?,
+                    url: spec.get("url")?,
+                    headers: headers.into_iter().map(|(k, v)| (k, bytes(v))).collect(),
+                    body: spec.get::<Option<mlua::LuaString>>("body")?.map(bytes),
+                    timeout: Duration::from_millis(spec.get("timeout")?),
+                    redirect: spec.get("redirect")?,
+                    stream: spec.get("stream")?,
+                    max_bytes: spec.get("max_bytes")?,
+                    keep_alive: spec.get("keep_alive")?,
+                },
+            )
+        }
         "write" => {
             let data = spec.get::<mlua::LuaString>("data")?;
             NetRequest::Write(id, data.as_bytes().to_vec())
