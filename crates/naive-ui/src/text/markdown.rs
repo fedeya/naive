@@ -15,6 +15,8 @@ const CODE: TextStyle = TextStyle::tone("markdown.code");
 const LINK: TextStyle = TextStyle::tone("markdown.link");
 
 const BAR: &str = "▎ ";
+/// A table column can break words longer than this.
+const WORD: usize = 12;
 
 enum Container {
     /// The style of its bar.
@@ -393,11 +395,21 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
-        // Deep nesting in a narrow window must leave room for the text.
-        if cells(&rest) + 8 > self.width {
+        if !rest.is_empty() && self.indent() == 0 {
             return (vec![], vec![]);
         }
         (first, rest)
+    }
+
+    /// The columns that the open containers take before the text.
+    fn indent(&self) -> usize {
+        let width = |container: &Container| match container {
+            Container::Quote(_) => 2,
+            Container::Item { width, .. } => *width,
+        };
+        let indent = self.containers.iter().map(width).sum::<usize>();
+        // Deep nesting in a narrow window must leave room for the text.
+        if indent + 8 > self.width { 0 } else { indent }
     }
 
     fn push<'b>(
@@ -499,7 +511,6 @@ impl<'a> Renderer<'a> {
     }
 
     fn draw_table(&mut self, table: Table, source: usize) {
-        let (_, rest) = self.prefixes();
         let mut rows: Vec<Vec<Vec<Glyph>>> = Vec::new();
         for row in &table.rows {
             rows.push(row.iter().map(|cell| glyphs(cell)).collect());
@@ -511,62 +522,83 @@ impl<'a> Renderer<'a> {
         if columns == 0 {
             return;
         }
-        let mut widths = vec![1; columns];
+        let size = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.cells).sum::<usize>();
+        // What each column takes on one line, and its longest word.
+        let (mut widths, mut words) = (vec![1; columns], vec![1; columns]);
         for row in &rows {
-            for (width, cell) in widths.iter_mut().zip(row) {
+            for (column, cell) in row.iter().enumerate() {
                 for line in cell.split(|g| g.text == "\n") {
-                    *width = (*width).max(line.iter().map(|g| g.cells).sum());
-                }
-            }
-        }
-        // Shrink the widest columns first, down to something readable.
-        let room = self.width.saturating_sub(cells(&rest) + 3 * (columns - 1));
-        let mut cap = room;
-        while cap > 5 && widths.iter().map(|w| (*w).min(cap)).sum::<usize>() > room {
-            cap -= 1;
-        }
-        for width in &mut widths {
-            *width = (*width).min(cap.max(1));
-        }
-        if widths.iter().sum::<usize>() > room {
-            // Too many columns to align. Keep each row together instead.
-            for row in &table.rows {
-                let mut runs: Vec<Run> = Vec::new();
-                for cell in row {
-                    if !runs.is_empty() {
-                        let at = runs.last().map_or(source, |r| r.source.start);
-                        runs.push(Run {
-                            text: " │ ".into(),
-                            source: at..at,
-                            style: MUTED,
-                        });
+                    widths[column] = widths[column].max(size(line));
+                    for word in line.split(|g| g.text == " ") {
+                        words[column] = words[column].max(size(word).min(WORD));
                     }
-                    runs.extend(cell.iter().cloned());
                 }
-                self.block(&runs, source, None);
             }
-            return;
         }
-        for (index, row) in rows.iter().enumerate() {
-            let cells: Vec<_> = row
-                .iter()
-                .zip(&widths)
-                .map(|(cell, width)| wrap(cell, *width, true))
-                .collect();
-            let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+        // Every cell has a border and a space on each side.
+        let room = self.width.saturating_sub(self.indent() + 3 * columns + 1);
+        if words.iter().sum::<usize>() > room {
+            return self.records(&table, source);
+        }
+        let (first, rest) = self.prefixes();
+        // Find the shortest table that fits. A column that wraps into that many
+        // lines needs this much room, and never less than its longest word.
+        let floors = |height: usize| {
+            let column = |(width, word): (&usize, &usize)| width.div_ceil(height).max(*word);
+            widths.iter().zip(&words).map(column).collect::<Vec<_>>()
+        };
+        let (mut low, mut high) = (1, widths.iter().copied().max().unwrap_or(1));
+        while low < high {
+            let middle = (low + high) / 2;
+            if floors(middle).iter().sum::<usize>() > room {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let floors = floors(low);
+        // The room left over goes first to the columns closest to one line.
+        let mut spare = room - floors.iter().sum::<usize>();
+        let mut order: Vec<_> = (0..columns).collect();
+        order.sort_by_key(|column| widths[*column] - floors[*column]);
+        for column in order {
+            let extra = spare.min(widths[column] - floors[column]);
+            widths[column] = floors[column] + extra;
+            spare -= extra;
+        }
+        let lines: Vec<Vec<_>> = rows
+            .iter()
+            .map(|row| {
+                let cells = row.iter().zip(&widths);
+                cells
+                    .map(|(cell, width)| wrap(cell, *width, true))
+                    .collect()
+            })
+            .collect();
+        // Rows of several lines need a rule to stay apart.
+        let tall = lines.iter().flatten().any(|cell| cell.len() > 1);
+        let rule = |left: &str, middle: &str, right: &str| {
+            let line: Vec<_> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
+            format!("{left}{}{right}", line.join(middle))
+        };
+        self.push(
+            source,
+            &first,
+            [(rule("┌", "┬", "┐").as_str(), MUTED)],
+            None,
+        );
+        for (index, (row, wrapped)) in rows.iter().zip(&lines).enumerate() {
+            let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
             for line in 0..height {
-                let mut parts: Vec<(String, TextStyle)> = Vec::new();
+                let mut parts: Vec<(String, TextStyle)> = vec![("│ ".into(), MUTED)];
                 let mut at = None;
-                let mut offset = self::cells(&rest);
+                let mut offset = self::cells(&rest) + 2;
                 let mut targets = Vec::new();
                 for (column, width) in widths.iter().enumerate() {
-                    if column > 0 {
-                        parts.push((" │ ".into(), MUTED));
-                    }
-                    let range = cells.get(column).and_then(|c| c.get(line)).cloned();
+                    let range = wrapped.get(column).and_then(|c| c.get(line)).cloned();
                     let text = range.map_or(&[][..], |range| &row[column][range]);
                     at = at.or(text.first().map(|g| g.source));
-                    let space = width.saturating_sub(text.iter().map(|g| g.cells).sum());
+                    let space = width.saturating_sub(size(text));
                     let left = match table.alignments.get(column) {
                         Some(Alignment::Right) => space,
                         Some(Alignment::Center) => space / 2,
@@ -578,9 +610,13 @@ impl<'a> Renderer<'a> {
                     }
                     parts.push((" ".repeat(left), TextStyle::default()));
                     parts.extend(text.iter().map(|g| (g.text.to_owned(), g.style)));
-                    if column + 1 < columns {
-                        parts.push((" ".repeat(space - left), TextStyle::default()));
-                    }
+                    parts.push((" ".repeat(space - left), TextStyle::default()));
+                    let border = if column + 1 < columns {
+                        " │ "
+                    } else {
+                        " │"
+                    };
+                    parts.push((border.into(), MUTED));
                 }
                 let parts = parts.iter().map(|(text, style)| (text.as_str(), *style));
                 self.push(at.unwrap_or(source), &rest, parts, None);
@@ -589,9 +625,51 @@ impl<'a> Renderer<'a> {
                     row.map_actions(self.actions, text, offset);
                 }
             }
-            if index == 0 && table.header {
-                let line: Vec<_> = widths.iter().map(|w| "─".repeat(*w)).collect();
-                self.push(source, &rest, [(line.join("─┼─").as_str(), MUTED)], None);
+            if index + 1 < rows.len() && (tall || (index == 0 && table.header)) {
+                self.push(source, &rest, [(rule("├", "┼", "┤").as_str(), MUTED)], None);
+            }
+        }
+        self.push(source, &rest, [(rule("└", "┴", "┘").as_str(), MUTED)], None);
+    }
+
+    /// A table too narrow for its columns lists the cells of each row under the
+    /// name of their column.
+    fn records(&mut self, table: &Table, source: usize) {
+        let (labels, body) = match table.rows.split_first() {
+            Some((labels, body)) if table.header && !body.is_empty() => (&labels[..], body),
+            _ => (&[][..], &table.rows[..]),
+        };
+        let mut at = source;
+        for (index, row) in body.iter().enumerate() {
+            if index > 0 {
+                let (_, rest) = self.prefixes();
+                let line = "─".repeat(self.width.saturating_sub(cells(&rest)));
+                self.push(at, &rest, [(line.as_str(), MUTED)], None);
+            }
+            for (column, cell) in row.iter().enumerate() {
+                at = cell.first().map_or(at, |run| run.source.start);
+                // The name has no place of its own in the source of this row.
+                let label = labels.get(column).into_iter().flatten().map(|run| Run {
+                    text: run.text.replace('\n', " ").into(),
+                    source: at..at,
+                    style: TextStyle {
+                        bold: true,
+                        ..run.style
+                    },
+                });
+                let mut runs: Vec<Run> = label.collect();
+                if !runs.is_empty() {
+                    let text = if cell.is_empty() { ":" } else { ": " };
+                    runs.push(Run {
+                        text: text.into(),
+                        source: at..at,
+                        style: MUTED,
+                    });
+                }
+                runs.extend(cell.iter().cloned());
+                if !runs.is_empty() {
+                    self.block(&runs, at, None);
+                }
             }
         }
     }
@@ -747,10 +825,14 @@ mod tests {
             value: "pick".into(),
             underline: false,
         };
-        let table = super::rows(text, 40, &[action]);
-        let row = table.last().unwrap();
+        let table = super::rows(text, 40, std::slice::from_ref(&action));
+        let row = &table[table.len() - 2];
         assert_eq!(row.actions.len(), 1);
-        assert_eq!(row.actions[0].range, 5..11);
+        assert_eq!(row.actions[0].range, 7..13);
+        // A table without room for its columns keeps its targets too.
+        let table = super::rows(text, 8, &[action]);
+        assert_eq!(texts(&table), ["a: x", "heading:", "target"]);
+        assert_eq!(table[2].actions[0].range, 0..6);
     }
 
     #[test]
@@ -784,29 +866,118 @@ mod tests {
     }
 
     #[test]
-    fn tables_align_shrink_and_give_up_gracefully() {
+    fn tables_have_a_box_and_wrap_their_cells() {
         let text = "| Name | Count |\n|---|--:|\n| a long name | 1 |\n| b | 22 |";
         assert_eq!(
             texts(&render(text, 40)),
             [
-                "Name        │ Count",
-                "────────────┼──────",
-                "a long name │     1",
-                "b           │    22",
+                "┌─────────────┬───────┐",
+                "│ Name        │ Count │",
+                "├─────────────┼───────┤",
+                "│ a long name │     1 │",
+                "│ b           │    22 │",
+                "└─────────────┴───────┘",
             ]
         );
+        let rows = render(text, 20);
         assert_eq!(
-            texts(&render(text, 14)),
+            texts(&rows),
             [
-                "Name   │ Count",
-                "───────┼──────",
-                "a long │     1",
-                "name   │      ",
-                "b      │    22",
+                "┌──────────┬───────┐",
+                "│ Name     │ Count │",
+                "├──────────┼───────┤",
+                "│ a long   │     1 │",
+                "│ name     │       │",
+                "├──────────┼───────┤",
+                "│ b        │    22 │",
+                "└──────────┴───────┘",
             ]
         );
-        let narrow = render(text, 9);
-        assert!(narrow.iter().any(|r| r.text.contains("name")));
+        let tone = |row: usize| rows[row].spans().next().unwrap().1.tone;
+        assert_eq!((tone(0), tone(3)), ("muted", "muted"));
+        assert!(
+            rows[1]
+                .spans()
+                .any(|(text, style)| text == "Name" && style.bold)
+        );
+        assert!(
+            rows[3]
+                .spans()
+                .any(|(text, style)| text.starts_with("a long") && !style.bold)
+        );
+        // A header alone, as it arrives, and a list marker before the box.
+        assert_eq!(
+            texts(&render("- | a | b |\n  |:-:|---|", 20)),
+            ["• ┌───┬───┐", "  │ a │ b │", "  └───┴───┘"]
+        );
+    }
+
+    #[test]
+    fn columns_share_the_width_to_keep_the_table_short() {
+        let text = "| Task | Why | Status |\n|---|---|---|\n| Draw the box | Borders make the grid easy to scan and separate it from the prose | in progress |";
+        assert_eq!(
+            texts(&render(text, 50)),
+            [
+                "┌─────────┬────────────────────────┬─────────────┐",
+                "│ Task    │ Why                    │ Status      │",
+                "├─────────┼────────────────────────┼─────────────┤",
+                "│ Draw    │ Borders make the grid  │ in progress │",
+                "│ the box │ easy to scan and       │             │",
+                "│         │ separate it from the   │             │",
+                "│         │ prose                  │             │",
+                "└─────────┴────────────────────────┴─────────────┘",
+            ]
+        );
+        // Only a word longer than a column should have breaks.
+        let text = "| File | Note |\n|---|---|\n| crates/naive-ui/src/text/markdown.rs | short words here |";
+        assert_eq!(
+            texts(&render(text, 34)),
+            [
+                "┌────────────────────┬───────────┐",
+                "│ File               │ Note      │",
+                "├────────────────────┼───────────┤",
+                "│ crates/naive-ui/sr │ short     │",
+                "│ c/text/markdown.rs │ words     │",
+                "│                    │ here      │",
+                "└────────────────────┴───────────┘",
+            ]
+        );
+    }
+
+    #[test]
+    fn narrow_tables_list_each_row_under_its_column_names() {
+        let text = "| Name | Count |\n|---|--:|\n| a long name | 1 |\n| b | |";
+        let rows = render(text, 14);
+        assert_eq!(
+            texts(&rows),
+            [
+                "Name: a long ",
+                "name",
+                "Count: 1",
+                "──────────────",
+                "Name: b",
+                "Count:",
+            ]
+        );
+        assert!(rows[0].spans().eq([
+            (
+                "Name",
+                TextStyle {
+                    bold: true,
+                    ..Default::default()
+                }
+            ),
+            (": ", MUTED),
+            ("a long ", TextStyle::default()),
+        ]));
+        assert_eq!(rows[0].offset, text.find("a long").unwrap() + 1);
+        // Without names or rows to put under them, the cells stand alone.
+        assert_eq!(
+            texts(&render("| Name | Count |\n|---|---|", 9)),
+            ["Name", "Count"]
+        );
+        let nested = render("> - | Name | Count |\n>   |---|---|\n>   | a | 1 |", 14);
+        assert_eq!(texts(&nested), ["▎ • Name: a", "▎   Count: 1"]);
     }
 
     #[test]
