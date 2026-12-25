@@ -347,11 +347,14 @@ end
 
 ---@param id Naive.SessionId
 ---@param limit integer
+---@param done? fun(changed: boolean, more: boolean)
 ---@return boolean changed
 ---@return boolean has_older
-function naive.sessions.load_older(id, limit)
+function naive.sessions.load_older(id, limit, done)
   assert(math.type(limit) == "integer" and limit > 0, "expected a positive page size")
-  return tasks.wait(function(done) request("load", { id = session_id(id), older = limit, done = done }) end)
+  local function load(resume) request("load", { id = session_id(id), older = limit, done = resume }) end
+  if done then return load(done) end
+  return tasks.wait(load)
 end
 
 ---@param id Naive.SessionId?
@@ -517,13 +520,14 @@ end
 ---@param callback function
 ---@param requests Naive.Request[]?
 ---@param float Naive.Float?
+---@param tool boolean
 ---@param ... unknown
 ---@return Naive.Pending
-local function invoke(callback, requests, float, ...)
+local function invoke(callback, requests, float, tool, ...)
   pending, displayed, shown = {}, requests, float
-  -- Tools must produce their reply synchronously for the calling session.
+  -- Tools use explicit history callbacks. Never suspend a tool on arbitrary tasks.
   local ok, value
-  if callback == naive.tools.call then
+  if tool then
     ok, value = pcall(callback, ...)
   else
     ok, value = pcall(tasks._invoke, callback, ...)

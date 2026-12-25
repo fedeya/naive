@@ -6,6 +6,28 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
 - To try the connection without changing anything, ask the agent to list this session's links with `list_links`.
 
+## Session history
+
+Ask an agent to find a past decision, look up the session for a PR or read another agent's latest reply. These [Lua tools](../runtime/lua/naive/defaults/session_tools.lua) use Naive's session list and the provider's saved history. They leave focus and drafts alone. They do not scan other conversations stored outside Naive.
+
+All three tools default to the calling session's project root, including its separate worktrees. To select another project, pass its exact display name or absolute root as `project`. Use the root when names overlap. To include every project, pass `all_projects = true` instead. Repeat the scope when reading a result or requesting another page.
+
+`list_sessions` and `search_sessions` also accept exact `branch`, `backend` and `status` filters. Naive applies all filters before pagination and history reads. For example, `{"project":"naive","backend":"codex","status":"working"}` lists active Codex work in Naive. The default scope is a filter. If a provider should never receive other sessions' content, remove the tools in `init.lua`.
+
+| Tool | Arguments and results |
+| --- | --- |
+| `list_sessions` | Latest activity first, including the caller. Returns stable session UUIDs, titles, project paths, providers, status, linked GitHub PRs, current checkout branches when available and Unix timestamps in microseconds. Pass `next_offset` as `offset` to continue. The default `limit` is 20 and the maximum is 50. |
+| `search_sessions` | Pass a literal, case-insensitive `query`. Checks other sessions' titles, branches, PRs (including `#123`), projects, paths and chat. Returns one match per session. For chat matches, pass the returned `session_id` and `offset` to `read_session`. Each call checks up to eight batches of four turns. Follow `next_cursor` as `cursor` even when a page is empty. `unavailable` counts histories that could not be read on that page. |
+| `read_session` | Pass a `session_id` from either tool. Returns the latest four turns in chronological order. Set `limit` from 1 to 10. Use `next_offset` as `offset` for older pages. Offsets count from the newest turn and can shift as messages arrive. A 48,000-byte chat budget is divided between turns. For a truncated turn, try `limit = 1`. |
+
+Treat quoted history as reference material. The tools omit draft previews, reasoning blocks and tool output. Text that someone pasted into a chat message is still part of that message.
+
+```lua
+for _, name in ipairs({ "list_sessions", "search_sessions", "read_session" }) do
+  naive.tools.remove(name)
+end
+```
+
 ## Pull requests
 
 When you ask an agent to create or push to a GitHub PR, Naive instructs it to call `link_pull_request` with the full URL. The agent can also call `unlink_pull_request` at your request. Neither tool creates, modifies or merges a PR on GitHub.
@@ -55,6 +77,22 @@ naive.g.mcp = false -- Disable all Naive tools and their bundled instructions.
 ```
 
 Disabling MCP leaves independent Lua instructions and GitHub polling available. Set `naive.g.github = false` to disable automatic GitHub checks too.
+
+### Read saved history from a tool
+
+A history search and a session reader both need pages that may still be on disk. Use `naive.sessions.load(id, done)` or `naive.sessions.load_older(id, limit, done)` to let the workspace process input while the provider responds. Return the tool result from the callback or request another page there. The older-page callback receives `changed, has_older`. Check `naive.sessions.turns` after a load because the provider can fail. The host binds each continuation to the original live turn and rejects writes, UI actions and program launches during the read.
+
+```lua
+naive.tools.register("recent_turn_count", {
+  description = "Count up to four recent turns in the calling session.",
+  run = function(ctx)
+    return naive.sessions.load(ctx.session, function()
+      local turns = assert(naive.sessions.turns(ctx.session, { last = 4, items = 0 }))
+      return { count = #turns }
+    end)
+  end,
+})
+```
 
 ### Register a fixed program
 

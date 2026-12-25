@@ -48,20 +48,27 @@ function M.agent_label(session)
   return label
 end
 
+-- Share the same chat filter between handoffs and history tools.
+function M.each_message(turn, visit)
+  visit("User", turn.prompt)
+  for _, item in ipairs(turn.items) do
+    if item.text and item.kind == "message" then
+      visit("Assistant", item.text)
+    elseif item.text and item.kind == "prompt" and item.status == "completed" then
+      visit("User", item.text)
+    end
+  end
+end
+
 -- Quote only recent chat messages. Leave tool output and reasoning behind.
 ---@param turns Naive.Turn[]
 ---@param budget? integer Maximum bytes for a cross-agent handoff.
 function M.excerpt(turns, budget)
   local messages = {}
-  for _, turn in ipairs(turns) do
-    messages[#messages + 1] = "User: " .. turn.prompt
-    for _, item in ipairs(turn.items) do
-      if item.text and (item.kind == "message" or (item.kind == "prompt" and item.status == "completed")) then
-        local role = item.kind == "message" and "Assistant: " or "User: "
-        messages[#messages + 1] = role .. item.text
-      end
-    end
+  local function append(role, text)
+    messages[#messages + 1] = role .. ": " .. text
   end
+  for _, turn in ipairs(turns) do M.each_message(turn, append) end
   local text = table.concat(messages, "\n")
   if budget then
     if #text <= budget then return text, false end
