@@ -613,6 +613,7 @@ t.it("shows conflicts with the base and opens the other pull requests of a stack
     { number = 3, title = "Example", current = true }, { number = 4, title = naive.json.null },
   } }
   local screen, found = read()
+  assert(screen:find(" Example\n\n @ghost  three → two", 1, true), screen)
   assert(screen:find("✗ Conflicts with two", 1, true), screen)
   assert(screen:find("Stack on main%s+3 of 4\n"), screen)
   assert(screen:find("   #1 First step with a title to…%s+Draft\n"), screen)

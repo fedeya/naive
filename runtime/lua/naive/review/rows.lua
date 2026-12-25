@@ -351,6 +351,8 @@ return function(pr, columns)
     for index, line in ipairs(ui.markdown(data.title, cells, { bold = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
+    -- Set the title apart from the facts about the pull request.
+    add("")
     add(aligned(cells, {
       span(author(data.author) .. "  ", "muted"), span(data.headRefName, "special"),
       span(" → ", "muted"), span(data.baseRefName, "info"),
