@@ -345,6 +345,17 @@
 ---@class Naive.TerminalOpenEvent
 ---@field session_id integer Session requesting the terminal, or zero on Home.
 
+---@class Naive.EventTerminal: Naive.Terminal
+---@field visible boolean Shown in the current layout.
+---@field focused boolean Has the keyboard in an active window.
+
+---@class Naive.TerminalEvent
+---@field terminal Naive.EventTerminal
+
+---@class Naive.TerminalNotification: Naive.TerminalEvent
+---@field title string Empty when the program sent only a body.
+---@field body string
+
 ---@class Naive.SessionEvent
 ---@field session Naive.Session
 
@@ -384,6 +395,8 @@
 ---| (fun(name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.create"|"session.enter", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "terminal.open_requested", callback: fun(event: Naive.TerminalOpenEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "terminal.bell", callback: fun(event: Naive.TerminalEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "terminal.notification", callback: fun(event: Naive.TerminalNotification), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())

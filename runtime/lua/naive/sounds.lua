@@ -3,6 +3,7 @@
 ---@class Naive.Sounds
 ---@field request string|string[]|false
 ---@field completed string|string[]|false
+---@field bell string|string[]|false
 ---@field tones table<string, Naive.Tone>
 local M = {}
 
@@ -40,10 +41,12 @@ end
 
 M.request = "ask"
 M.completed = "chime"
+M.bell = "tap"
 
 local fallbacks = {
   request = system_sound("Glass", "dialog-question"),
   completed = system_sound("Tink", "complete"),
+  bell = system_sound("Pop", "bell"),
 }
 local files = {}
 
@@ -90,6 +93,12 @@ end, { desc = "Play input alert" })
 group:on("session.finish", function(event)
   if event.outcome == "completed" then play(M.completed, fallbacks.completed) end
 end, { desc = "Play completion alert" })
+
+-- Shells ring on every failed completion. Only a program that the user is not
+-- typing in needs a sound to be noticed.
+group:on("terminal.bell", function(event)
+  if not event.terminal.focused then play(M.bell, fallbacks.bell) end
+end, { desc = "Play terminal bell" })
 
 function M.toggle()
   naive.g.sounds = naive.g.sounds == false

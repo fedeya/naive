@@ -121,6 +121,16 @@ naive.group("notifications", { clear = true }):on("session.finish", function(eve
   naive.notify(message, { kind = "success" })
 end, { desc = "Show completed agent turns" })
 
+naive.group("notifications"):on("terminal.notification", function(event)
+  -- Whoever is typing in that program already sees it.
+  if event.terminal.focused then return end
+  local parts = {}
+  for _, text in ipairs({ event.title, event.body }) do
+    if text ~= "" then parts[#parts + 1] = text end
+  end
+  if #parts > 0 then naive.notify(table.concat(parts, " · ")) end
+end, { desc = "Show notifications from terminal programs" })
+
 return {
   render = render,
   latest = function() return active[1] and active[1].content end,

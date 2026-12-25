@@ -11,8 +11,8 @@ use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, FloatAction, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
-    ProcessSpec, ResourceId, Response, SessionId, SetupEvent, Stream, TerminalPlacement,
-    TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    ProcessSpec, ResourceId, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
+    TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -553,6 +553,31 @@ impl Runtime {
         }
     }
 
+    fn emit_terminal(&self, app: &App, event: &TerminalEvent) -> mlua::Result<()> {
+        let live = app
+            .terminals()
+            .iter()
+            .find(|t| t.resource == event.terminal);
+        let Some(live) = live else {
+            return Ok(());
+        };
+        let terminal = crate::workspace::terminal_item(&self.lua, live)?;
+        terminal.set("visible", event.visible)?;
+        terminal.set("focused", event.focused)?;
+        let table = self.lua.create_table()?;
+        table.set("terminal", terminal)?;
+        let name = match &event.alert {
+            TerminalAlert::Bell => "terminal.bell",
+            TerminalAlert::Notification { title, body } => {
+                table.set("title", title.as_str())?;
+                table.set("body", body.as_str())?;
+                "terminal.notification"
+            }
+        };
+        let api: Table = self.lua.globals().get("naive")?;
+        api.get::<Function>("emit")?.call((name, table))
+    }
+
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
         self.scene.invalidate(app, &msg);
@@ -571,6 +596,13 @@ impl Runtime {
         // Session slots are append-only. Rows arriving from storage already
         // exist and should not run a plugin's new-session setup a second time.
         let created_from = (!matches!(msg, Msg::Synced(_))).then_some(app.sessions().len());
+        if let Msg::Terminal(events) = &msg {
+            for event in events {
+                if let Err(error) = self.emit_terminal(app, event) {
+                    app.notify(format!("Lua · {error}"));
+                }
+            }
+        }
         let event = turn_event(app, &msg);
         let mut update = app.update(msg);
         if let Some((name, index, value)) = event {

@@ -17,6 +17,30 @@ pub struct LiveTerminal {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalScroll {
+    /// Negative values move toward older output.
+    Rows(i32),
+    Top,
+    Bottom,
+}
+
+/// Something a program wants the user to notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalAlert {
+    Bell,
+    Notification { title: String, body: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalEvent {
+    pub terminal: ResourceId,
+    pub visible: bool,
+    /// The program has the keyboard in an active window.
+    pub focused: bool,
+    pub alert: TerminalAlert,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalSplit {
     pub target: WindowId,
     pub side_by_side: bool,
