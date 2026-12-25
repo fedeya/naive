@@ -1447,3 +1447,117 @@ fn list_keys_are_local_and_can_move_the_cursor_by_id() {
     ));
     assert!(keys.push_for(&app, '\t', global).is_none());
 }
+
+#[test]
+fn plugin_windows_scope_widget_identity_and_retire_children_with_their_owner() {
+    let config = parse(include_str!("../../../../../examples/results.lua")).unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    rt.compose(&mut app, 140, 30);
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
+    rt.compose(&mut app, 140, 30);
+    let first = app.panel();
+    let owner = app.panels.owner(first);
+    let resource = app.panels.window(owner).unwrap().resource;
+    assert!(matches!(resource, naive_client::ResourceId::Plugin(_)));
+    let selected = ItemId::Text("Restore the last tab".into());
+    app.panels.select(first, Some(selected.clone()));
+    run(
+        &mut rt,
+        &mut app,
+        Command::Window(naive_client::WindowAction::SplitDown),
+    );
+    rt.compose(&mut app, 140, 30);
+    let second = app.panel();
+    let other = app.panels.owner(second);
+    assert_ne!(owner, other);
+    assert_ne!(first, second);
+    assert_eq!(resource, app.panels.window(other).unwrap().resource);
+    assert_ne!(
+        app.panels
+            .get(second)
+            .unwrap()
+            .list
+            .as_ref()
+            .unwrap()
+            .cursor
+            .as_ref(),
+        Some(&selected)
+    );
+    run(
+        &mut rt,
+        &mut app,
+        Command::Window(naive_client::WindowAction::Zoom),
+    );
+    rt.compose(&mut app, 140, 30);
+    assert!(app.panels.get(first).is_some());
+    run(&mut rt, &mut app, Command::FocusPanel(first));
+    assert_eq!(app.panel(), second);
+    run(
+        &mut rt,
+        &mut app,
+        Command::Window(naive_client::WindowAction::Close),
+    );
+    rt.compose(&mut app, 140, 30);
+    assert_eq!(app.panel(), first);
+    assert_eq!(
+        app.panels
+            .get(first)
+            .unwrap()
+            .list
+            .as_ref()
+            .unwrap()
+            .cursor
+            .as_ref(),
+        Some(&selected)
+    );
+    assert!(app.panels.get(other).is_none() && app.panels.get(second).is_none());
+    let old = app.current().unwrap().id;
+    app.open("/b".into());
+    assert!(app.delete(old));
+    assert!(app.panels.get(owner).is_none() && app.panels.get(first).is_none());
+}
+
+#[test]
+fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let config = parse(include_str!("../../../../../examples/results.lua")).unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/a".into());
+    rt.compose(&mut app, 130, 25);
+    app.show_terminal(
+        TerminalSpec {
+            cwd: "/a".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Window,
+    )
+    .unwrap();
+    rt.compose(&mut app, 130, 25);
+    let resource = app.terminals()[0].resource;
+    run(&mut rt, &mut app, Command::Normal);
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
+    rt.compose(&mut app, 130, 25);
+    let list = app.panel();
+    assert!(app.panels.get(list).unwrap().list.is_some());
+    assert!(app.terminal_visible(resource));
+    app.terminal_exited(resource);
+    let panes = rt.compose(&mut app, 130, 25);
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.id == list && pane.list.is_some())
+    );
+    assert_eq!(app.panel(), list);
+    assert_eq!(app.mode(), Mode::Normal);
+    run(
+        &mut rt,
+        &mut app,
+        Command::Window(naive_client::WindowAction::Close),
+    );
+    rt.compose(&mut app, 130, 25);
+    assert!(app.panels.get(list).is_none());
+    assert_eq!(app.panel(), app.panels.transcript());
+}

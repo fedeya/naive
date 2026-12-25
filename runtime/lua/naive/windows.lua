@@ -3,7 +3,8 @@ local M = {}
 
 ---@param direction Naive.Split
 local function split(direction)
-  if not naive.tabs.is_terminal() then return naive.windows.split(direction) end
+  local win = naive.windows.current()
+  if (win and win.resource.plugin) or not naive.tabs.is_terminal() then return naive.windows.split(direction) end
   naive.terminals.open({ split = direction, fresh = true })
 end
 

@@ -1,4 +1,4 @@
-//! Both terminal and conversation windows keep their split tree by Lua key.
+//! Each session keeps its split trees by Lua key.
 //! The layout determines visibility. Hiding a tree never retires its leaves.
 use super::*;
 use crate::Event;
@@ -41,6 +41,24 @@ impl App {
             .map(|(key, _)| key.as_str())
     }
 
+    /// The identity of a group is available even when Lua is borrowing
+    /// the widget registry to handle input.
+    pub fn window_root(&self, key: &str) -> Option<ResourceId> {
+        Some(self.windows.groups.get(&self.active)?.get(key)?.root)
+    }
+
+    pub fn collapse_below(&self, key: &str) -> u16 {
+        let Some(group) = self
+            .windows
+            .groups
+            .get(&self.active)
+            .and_then(|groups| groups.get(key))
+        else {
+            return 0;
+        };
+        group.collapse_below(&self.panels)
+    }
+
     pub fn terminal_windows(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
         self.windows
             .groups
@@ -51,8 +69,24 @@ impl App {
                 if !matches!(group.root, ResourceId::Terminal(_)) {
                     return None;
                 }
-                Some((key.as_str(), self.panels.window(group.selected)?.resource))
+                let selected = self.panels.window(group.selected)?.resource;
+                let active = if matches!(selected, ResourceId::Terminal(_)) {
+                    selected
+                } else {
+                    group.root
+                };
+                Some((key.as_str(), active))
             })
+    }
+
+    pub fn plugin_tabs(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
+        self.windows
+            .groups
+            .get(&self.active)
+            .into_iter()
+            .flatten()
+            .filter(|(_, g)| matches!(g.root, ResourceId::Plugin(_)))
+            .map(|(k, g)| (k.as_str(), g.root))
     }
 
     pub fn release_window(&mut self, key: &str) -> Result<(), &'static str> {
@@ -72,7 +106,7 @@ impl App {
         Ok(())
     }
 
-    fn insert_terminal(&mut self, key: String, resource: ResourceId, title: String) -> WindowId {
+    fn insert_group(&mut self, key: String, resource: ResourceId, title: String) -> WindowId {
         let id = self
             .panels
             .add_window(title, ViewState::new(resource, None));
@@ -81,7 +115,7 @@ impl App {
             key,
             Group {
                 root: resource,
-                capture: true,
+                capture: matches!(resource, ResourceId::Terminal(_)),
                 tree: Tree::Leaf(id),
                 area: Bounds::default(),
                 selected: id,
@@ -116,7 +150,7 @@ impl App {
                             && group.tree.contains(id)
                     }))
         }) {
-            self.insert_terminal(key.clone(), resource, title.clone());
+            self.insert_group(key.clone(), resource, title.clone());
         }
         let group = self
             .windows
@@ -141,7 +175,7 @@ impl App {
         {
             key.push('_');
         }
-        self.insert_terminal(key.clone(), resource, "Terminal".into());
+        self.insert_group(key.clone(), resource, "Terminal".into());
         self.lifecycle(Event::WindowOpened {
             session: self.active,
             key: key.clone(),
@@ -192,15 +226,31 @@ impl App {
     }
 
     pub(crate) fn remember_capture(&mut self) {
-        if let Some(group) = self.windows.group_mut(self.active, self.panel()) {
+        if let Some(group) = self
+            .windows
+            .group_mut(self.active, self.panels.owner(self.panel()))
+        {
             group.capture = self.mode == Mode::Terminal;
         }
     }
 
     // Restore the selected leaf when a keyed tree becomes visible again.
     pub(crate) fn restore_focus(&mut self, visible: &[WindowId]) {
-        if self.terminal_layout() {
-            if visible.contains(&self.panel()) {
+        let separate_tab = !self.windows.visible.is_empty()
+            && self.windows.visible.iter().all(|&id| {
+                self.windows.groups.get(&self.active).is_some_and(|groups| {
+                    groups.values().any(|g| {
+                        !matches!(g.root, ResourceId::Conversation(_)) && g.tree.contains(id)
+                    })
+                })
+            });
+        if separate_tab {
+            if visible.contains(&self.panel())
+                || self
+                    .windows
+                    .visible
+                    .contains(&self.panels.owner(self.panel()))
+            {
                 return;
             }
             let groups = &self.windows.groups[&self.active];
@@ -223,7 +273,7 @@ impl App {
                 .or_insert((panel, self.mode));
             self.remember_terminal(id);
             self.focus_panel(id);
-            if capture {
+            if capture && self.window_terminal(id).is_some() {
                 self.mode = Mode::Terminal;
             }
         } else if let Some((id, mode)) = self.windows.return_focus.remove(&self.active) {
@@ -238,5 +288,133 @@ impl App {
                 self.mode = mode;
             }
         }
+    }
+}
+
+impl App {
+    /// Mounting a plugin tab always refers to a live client-owned group.
+    pub fn mount_plugin(
+        &mut self,
+        key: &str,
+        resource: ResourceId,
+        title: &str,
+        area: Bounds,
+    ) -> Result<Vec<(WindowId, Bounds)>, &'static str> {
+        let group = self
+            .windows
+            .groups
+            .get_mut(&self.active)
+            .and_then(|groups| groups.get_mut(key))
+            .filter(|group| group.root == resource)
+            .ok_or("Unknown plugin window")?;
+        Ok(group.mount(area, &mut self.panels, title))
+    }
+
+    pub fn open_plugin(
+        &mut self,
+        resource: ResourceId,
+        tab: bool,
+        right: bool,
+        collapse_below: u16,
+        replace: Option<u64>,
+    ) -> Result<WindowId, &'static str> {
+        let ResourceId::Plugin(token) = resource else {
+            return Err("Expected a plugin resource");
+        };
+        let session = self.active.ok_or("Open a session first")?;
+        let focused = self.panels.owner(self.panel());
+        let target = self
+            .windows
+            .visible
+            .iter()
+            .copied()
+            .find(|id| *id == focused)
+            .or_else(|| {
+                self.last_conversation_window()
+                    .filter(|id| self.windows.visible.contains(id))
+            })
+            .or_else(|| self.windows.visible.first().copied());
+        let previous = replace.and_then(|old| {
+            self.windows.visible.iter().copied().find(|id| {
+                id.get() == old
+                    && self
+                        .panels
+                        .window(*id)
+                        .is_some_and(|v| matches!(v.resource, ResourceId::Plugin(_)))
+            })
+        });
+        if replace.is_some() && previous.is_none() {
+            return Err("Window closed");
+        }
+        let id = if let Some(old) = previous {
+            let group = self
+                .windows
+                .group_mut(Some(session), old)
+                .ok_or("Window closed")?;
+            let next = self
+                .panels
+                .add_window(String::new(), ViewState::new(resource, None));
+            *group.tree.leaf(old).unwrap() = Tree::Leaf(next);
+            group.selected = next;
+            group.repair_root(&self.panels);
+            self.windows.visible.retain(|id| *id != old);
+            self.panels.retire(old);
+            next
+        } else if let Some(target) = target.filter(|_| !tab) {
+            let group = self
+                .windows
+                .group_mut(self.active, target)
+                .ok_or("Focus a window first")?;
+            let (next, _) = group.split(&mut self.panels, target, resource, right)?;
+            group.selected = next;
+            next
+        } else {
+            let mut key = format!("plugin:{token}");
+            while self
+                .windows
+                .groups
+                .get(&self.active)
+                .is_some_and(|g| g.contains_key(&key))
+            {
+                key.push('_');
+            }
+            let panel = if self.panel() == self.panels.prompt() {
+                self.panels.native_prompt()
+            } else {
+                self.panel()
+            };
+            self.windows
+                .return_focus
+                .entry(self.active)
+                .or_insert((panel, self.mode));
+            let next = self.insert_group(key.clone(), resource, String::new());
+            self.lifecycle(Event::WindowOpened {
+                session: self.active,
+                key,
+                startup: false,
+            });
+            next
+        };
+        self.panels.window_mut(id).unwrap().collapse_below = collapse_below;
+        self.terminal_fullscreen = false;
+        self.focus_panel(id);
+        Ok(id)
+    }
+
+    pub fn close_plugin(&mut self, window: u64) -> Result<(), &'static str> {
+        let id = self
+            .windows
+            .visible
+            .iter()
+            .copied()
+            .find(|id| id.get() == window)
+            .filter(|id| {
+                self.panels
+                    .window(*id)
+                    .is_some_and(|v| matches!(v.resource, ResourceId::Plugin(_)))
+            })
+            .ok_or("Window closed")?;
+        self.focus_panel(id);
+        self.window_action(WindowAction::Close)
     }
 }

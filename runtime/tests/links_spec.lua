@@ -115,3 +115,20 @@ t.it("preserves deep links and lets users open PRs externally", function(app)
   links.open(url)
   t.eq({ url .. "#discussion_r123", url .. "/files", url }, opened)
 end)
+
+t.it("lets a plugin claim a link ahead of the defaults and unregister", function()
+  local links = require("naive.links")
+  local seen = {}
+  links.external = function(url) seen[#seen + 1] = "external " .. url end
+  local remove = links.register(function(url)
+    if url == "test://case/17" then
+      seen[#seen + 1] = "test"
+      return true
+    end
+  end)
+  links.open("test://case/17")
+  links.open("https://example.org")
+  remove()
+  links.open("test://case/17")
+  t.eq({ "test", "external https://example.org", "external test://case/17" }, seen)
+end)

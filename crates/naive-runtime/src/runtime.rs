@@ -331,6 +331,14 @@ impl Runtime {
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
+        let mut next_resource = 0u64;
+        lent.set(
+            "new_resource",
+            lua.create_function_mut(move |_, ()| {
+                next_resource += 1;
+                Ok(Resource(ResourceId::Plugin(next_resource)))
+            })?,
+        )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
@@ -358,7 +366,7 @@ impl Runtime {
                 let Some(panels) = lua.app_data_ref::<Panels>() else {
                     return Ok(None);
                 };
-                let id = panels.focused();
+                let id = panels.owner(panels.focused());
                 let Some(view) = panels.window(id) else {
                     return Ok(None);
                 };
@@ -1055,7 +1063,9 @@ impl Runtime {
             .map(crate::workspace::item_key)
             .transpose()?;
         let effect = self.apply(app, pending)?;
-        if let Some(target) = target {
+        if let Some(target) = target
+            && app.panel_available(panel)
+        {
             app.dispatch(Command::FocusPanel(panel));
             app.panels.select(panel, Some(target));
         }
@@ -1274,35 +1284,58 @@ impl Runtime {
             {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
             }
-            let command = match spec.get::<String>("action")?.as_str() {
-                "follow" => {
-                    let target = spec.get::<mlua::AnyUserData>("target")?;
-                    let (window, session) =
-                        *target.borrow::<(naive_client::PanelId, SessionId)>()?;
-                    Command::Read {
-                        window,
-                        session,
-                        anchor: None,
+            let action = spec.get::<String>("action")?;
+            if action == "open_plugin" {
+                let resource = spec
+                    .get::<mlua::AnyUserData>("resource")?
+                    .borrow::<Resource>()?
+                    .0;
+                let id = app
+                    .open_plugin(
+                        resource,
+                        spec.get("tab")?,
+                        spec.get("right")?,
+                        spec.get("collapse_below")?,
+                        spec.get("replace")?,
+                    )
+                    .map_err(mlua::Error::runtime)?;
+                spec.get::<Function>("mounted")?.call::<()>(id.get())?;
+                Effect::None
+            } else if action == "close_plugin" {
+                app.close_plugin(spec.get("id")?)
+                    .map_err(mlua::Error::runtime)?;
+                Effect::None
+            } else {
+                let command = match action.as_str() {
+                    "follow" => {
+                        let target = spec.get::<mlua::AnyUserData>("target")?;
+                        let (window, session) =
+                            *target.borrow::<(naive_client::PanelId, SessionId)>()?;
+                        Command::Read {
+                            window,
+                            session,
+                            anchor: None,
+                        }
                     }
-                }
-                action => Command::Window(match action {
-                    "right" => WindowAction::SplitRight,
-                    "down" => WindowAction::SplitDown,
-                    "close" => WindowAction::Close,
-                    "zoom" => WindowAction::Zoom,
-                    "swap" => WindowAction::Swap,
-                    "resize" => WindowAction::Resize(spec.get("amount")?),
-                    "previous_turn" => WindowAction::PreviousTurn,
-                    "next_turn" => WindowAction::NextTurn,
-                    "select_turn" => WindowAction::SelectTurn,
-                    "set_turn" => WindowAction::SetTurn {
-                        cursor: spec.get("cursor")?,
-                        selection: spec.get("selection")?,
-                    },
-                    _ => return Err(mlua::Error::runtime("Unknown window action")),
-                }),
-            };
-            app.dispatch(command)
+                    action => Command::Window(match action {
+                        "right" => WindowAction::SplitRight,
+                        "down" => WindowAction::SplitDown,
+                        "close" => WindowAction::Close,
+                        "zoom" => WindowAction::Zoom,
+                        "swap" => WindowAction::Swap,
+                        "resize" => WindowAction::Resize(spec.get("amount")?),
+                        "previous_turn" => WindowAction::PreviousTurn,
+                        "next_turn" => WindowAction::NextTurn,
+                        "select_turn" => WindowAction::SelectTurn,
+                        "set_turn" => WindowAction::SetTurn {
+                            cursor: spec.get("cursor")?,
+                            selection: spec.get("selection")?,
+                        },
+                        _ => return Err(mlua::Error::runtime("Unknown window action")),
+                    }),
+                };
+                app.dispatch(command)
+            }
         } else if let Some(draft) = draft {
             if focus.is_some() || open.is_some() || float.is_some() || discover.is_some() {
                 return Err(mlua::Error::runtime(
@@ -1380,7 +1413,7 @@ impl Runtime {
                 let split = open
                     .get::<Option<String>>("split")?
                     .map(|direction| TerminalSplit {
-                        target: app.panel(),
+                        target: app.panels.owner(app.panel()),
                         side_by_side: direction == "right",
                     });
                 Effect::Terminal(terminal.spec.clone(), TerminalPlacement::Resume(id, split))
@@ -1401,10 +1434,11 @@ impl Runtime {
                         TerminalPlacement::Window
                     } else if let Some(direction) = open.get::<Option<String>>("split")? {
                         let fresh = open.get::<bool>("fresh")?;
-                        let target = if fresh && app.panels.window(app.panel()).is_none() {
+                        let focused = app.panels.owner(app.panel());
+                        let target = if fresh && app.panels.window(focused).is_none() {
                             app.panels.transcript()
                         } else {
-                            app.panel()
+                            focused
                         };
                         let split = TerminalSplit {
                             target,
@@ -1440,6 +1474,7 @@ impl Runtime {
         };
         if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
             && let Some(panel) = app.panels.list_id(&cursor.get::<String>("list")?)
+            && app.panel_available(panel)
         {
             let target = crate::workspace::item_key(cursor.get("id")?)?;
             app.dispatch(Command::FocusPanel(panel));

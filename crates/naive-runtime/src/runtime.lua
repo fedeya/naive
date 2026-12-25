@@ -272,6 +272,9 @@ function naive.after_action(callback)
   pending.commit = pending.commit or {}
   table.insert(pending.commit, callback)
 end
+function naive.windows.resource(key)
+  return assert(lent.window_resource, "call from an action callback")(key)
+end
 function naive.windows.release(key) request("release", key) end
 function naive.sessions.edit() request("edit", true) end
 
@@ -298,6 +301,9 @@ naive.sessions.on_enter = hook("enter")
 naive.sessions.on_delete = hook("delete")
 naive.terminals.on_toggle = hook("toggle")
 
+naive.resources = require("naive.resources")(lent.new_resource, function(spec)
+  request("window", spec)
+end)
 naive.tabs = require("naive.tabpages")
 
 ---@param direction Naive.Split

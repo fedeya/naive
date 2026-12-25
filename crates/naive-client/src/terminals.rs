@@ -178,7 +178,7 @@ impl App {
         };
         let mut fullscreen = false;
         let bounds = if let Some(split) = split {
-            if (self.panel() != split.target
+            if (self.panels.owner(self.panel()) != split.target
                 && !(placement.fresh()
                     && self.panels.transcript() == split.target
                     && self.panels.window(self.panel()).is_none()))

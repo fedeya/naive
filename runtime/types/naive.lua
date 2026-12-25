@@ -246,9 +246,30 @@
 ---@field list fun(): Naive.Terminal[]
 ---@field open fun(opts?: Naive.TerminalOptions)
 
+---@class Naive.PluginResource
+---@field plugin integer Client-local resource identity.
+
+---@class Naive.PluginWindow
+---@field id integer Stable until the window closes.
+---@field resource Naive.PluginResource
+---@field focused boolean
+---@field width integer
+---@field height integer
+---@field state table Independent for each window.
+---@field key fun(self: Naive.PluginWindow, name: string): string Qualify a local widget key.
+
+---@class Naive.ResourceSpec
+---@field title? string
+---@field render fun(win: Naive.PluginWindow): Naive.Node
+---@field on_close? fun(id: integer, state: table) Runs once per retired window.
+
+---@class Naive.Resources
+---@field create fun(spec: Naive.ResourceSpec): Naive.PluginResource
+---@field title fun(resource: Naive.PluginResource|Naive.TerminalResource): string?
+
 ---@class Naive.Window
 ---@field id integer
----@field resource Naive.Conversation|Naive.TerminalResource
+---@field resource Naive.Conversation|Naive.TerminalResource|Naive.PluginResource
 ---@field following? boolean
 ---@field zoomed boolean
 ---@field cursor? integer
@@ -264,6 +285,10 @@
 ---@field backend? string
 
 ---@class Naive.Windows
+---@field open fun(resource: Naive.PluginResource, opts?: {split?: Naive.Split, tab?: boolean, replace?: integer, collapse_below?: integer})
+---@field close_view fun(id: integer) Close a visible plugin window by ID.
+---@field visible fun(id: integer): boolean Whether this plugin window was mounted on the last draw.
+---@field resource fun(key: string): Naive.Conversation|Naive.TerminalResource|Naive.PluginResource? Group root in the active session.
 ---@field on_open fun(callback: fun(session: integer, key: string, startup: boolean)): function?
 ---@field on_close fun(callback: fun(session: integer, key: string)): function?
 ---@field session fun(): integer
@@ -425,6 +450,7 @@
 ---@field instructions Naive.Instructions
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
+---@field resources Naive.Resources
 ---@field windows Naive.Windows
 ---@field terminals Naive.Terminals
 ---@field try_action fun(callback: function): boolean, unknown, boolean

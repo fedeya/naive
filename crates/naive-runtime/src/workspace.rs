@@ -73,6 +73,14 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
 }
 
 impl UserData for Resource {
+    fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("plugin", |_, this| {
+            Ok(match this.0 {
+                ResourceId::Plugin(id) => Some(id),
+                _ => None,
+            })
+        });
+    }
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(mlua::MetaMethod::Eq, |_, this, other: AnyUserData| {
             Ok(other.borrow::<Resource>().is_ok_and(|v| v.0 == this.0))
@@ -118,7 +126,10 @@ impl Scene {
                 anchor,
             }) if *window != app.panels.transcript()
                 || app.view_anchor(*window, *session).is_some() == anchor.is_some() => {}
-            Msg::Command(Command::FocusPanel(id)) if app.panels.window(*id).is_some() => {
+            Msg::Command(Command::FocusPanel(id))
+                if app.panels.window(app.panels.owner(*id)).is_some()
+                    || app.panels.window(app.panels.owner(app.panel())).is_some() =>
+            {
                 self.size = None
             }
             Msg::Agent(AgentEvent::Turn {
@@ -205,10 +216,20 @@ impl Scene {
             .map(|session| session.get("requests"))
             .transpose()?;
         let ui: Table = lua.globals().get::<Table>("naive")?.get("ui")?;
+        let live = lua.create_table()?;
+        for (id, panel) in app.panels.iter() {
+            if let Some(ResourceId::Plugin(token)) = panel.view.as_ref().map(|view| view.resource) {
+                live.raw_set(id.get(), token)?;
+            }
+        }
+        ui.get::<Function>("_sync_windows")?.call::<()>(live)?;
         let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(app, root, &mut seen, 0)?;
-        let mut layout = layout_nodes(app, tree, width, height, self.cursor)?;
+        let mut layout: Vec<_> = layout_nodes(app, tree, width, height, self.cursor)?
+            .into_iter()
+            .map(|(node, bounds)| (node, bounds, None))
+            .collect();
         // Process in display order, expanding groups before their next sibling.
         layout.reverse();
         let mut surfaces: HashMap<_, _> = app
@@ -223,7 +244,7 @@ impl Scene {
             .collect();
         let mut sources = Vec::new();
         let mut terminals = HashSet::new();
-        while let Some((leaf, bounds)) = layout.pop() {
+        while let Some((leaf, bounds, owner)) = layout.pop() {
             if bounds.width == 0
                 || bounds.height == 0
                 || bounds.x.saturating_add(bounds.width) > width
@@ -254,11 +275,20 @@ impl Scene {
                         ResourceId::Terminal(_) => app
                             .mount_terminal(resource, key, title, bounds)
                             .map_err(Error::runtime)?,
+                        ResourceId::Plugin(_) => app
+                            .mount_plugin(&key, resource, &title, bounds)
+                            .map_err(Error::runtime)?,
                         ResourceId::Draft(_) => {
                             return Err(Error::runtime("Use ui.input for a draft"));
                         }
                     };
-                    let views = if let Some(callback) = render {
+                    let plugins = windows.iter().any(|(id, _)| {
+                        matches!(
+                            app.panels.window(*id).unwrap().resource,
+                            ResourceId::Plugin(_)
+                        )
+                    });
+                    let views = if render.is_some() || plugins {
                         let visible = lua.create_table()?;
                         for &(id, area) in &windows {
                             let win = lua.create_table()?;
@@ -267,14 +297,14 @@ impl Scene {
                                 "resource",
                                 Resource(app.panels.window(id).unwrap().resource),
                             )?;
-                            win.set("focused", app.panel() == id)?;
+                            win.set("focused", app.panels.owner(app.panel()) == id)?;
                             win.set("width", area.width)?;
                             win.set("height", area.height)?;
                             visible.raw_push(win)?;
                         }
                         Some(
                             ui.get::<Function>("_render_windows")?
-                                .call::<Table>((callback, visible))?,
+                                .call::<Table>((render, visible))?,
                         )
                     } else {
                         None
@@ -287,10 +317,11 @@ impl Scene {
                             return Err(Error::runtime("A terminal can only be visible once"));
                         }
                         let Some(ref views) = views else {
-                            layout.push((Leaf::Mounted(id, projection.clone()), area));
+                            layout.push((Leaf::Mounted(id, projection.clone()), area, None));
                             continue;
                         };
                         let node = views.raw_get(index + 1)?;
+                        let plugin = matches!(actual, ResourceId::Plugin(_)).then_some(id);
                         let children = layout_window(
                             app,
                             node,
@@ -300,7 +331,12 @@ impl Scene {
                             &projection,
                             self.cursor,
                         )?;
-                        layout.extend(children.into_iter().rev());
+                        layout.extend(
+                            children
+                                .into_iter()
+                                .rev()
+                                .map(|(leaf, rect)| (leaf, rect, plugin)),
+                        );
                     }
                     continue;
                 }
@@ -381,6 +417,9 @@ impl Scene {
                     (id, None, Some(spec.actions))
                 }
             };
+            if let Some(window) = owner {
+                app.panels.attach(id, window);
+            }
             sources.push(Source {
                 text: styled,
                 render: None,
@@ -394,8 +433,8 @@ impl Scene {
         if !sources.iter().any(|s| app.panels.focusable(s.id)) {
             return Err(Error::runtime("ui.root needs at least one focusable view"));
         }
-        app.panels
-            .retain_views(|id| sources.iter().any(|s| s.id == id));
+        let visible: HashSet<_> = sources.iter().map(|s| s.id).collect();
+        app.panels.retain_views(|id| visible.contains(&id));
         self.sources = sources;
         Ok(())
     }
@@ -925,6 +964,10 @@ pub(super) fn lend<R>(
         })?;
         lent.set("sessions", sessions)?;
         lent.set(
+            "window_resource",
+            scope.create_function(|_, key: String| Ok(app.window_root(&key).map(Resource)))?,
+        )?;
+        lent.set(
             "draft",
             scope.create_function(|lua, id: usize| lua.create_string(&session(id)?.draft))?,
         )?;
@@ -949,6 +992,7 @@ pub(super) fn lend<R>(
         lent.set("sessions", Value::Nil)?;
         lent.set("draft", Value::Nil)?;
         lent.set("session", Value::Nil)?;
+        lent.set("window_resource", Value::Nil)?;
         lent.set("interrupt_index", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
@@ -1077,15 +1121,18 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("width", width)?;
     ctx.set("terminals", terminal_list(lua, app.terminals())?)?;
     let windows = lua.create_table()?;
-    for (key, resource) in app.terminal_windows() {
+    for (key, resource) in app.terminal_windows().chain(app.plugin_tabs()) {
         windows.set(key, Resource(resource))?;
     }
     ctx.set("windows", windows)?;
     let splits = lua.create_table()?;
+    let collapse = lua.create_table()?;
     for key in app.split_groups() {
         splits.set(key, true)?;
+        collapse.set(key, app.collapse_below(key))?;
     }
     ctx.set("splits", splits)?;
+    ctx.set("collapse_below", collapse)?;
     ctx.set(
         "last_conversation",
         app.last_conversation_window().map(|id| id.get()),
@@ -1160,21 +1207,44 @@ fn layout_window(
     render: &Option<Function>,
     cursor: DraftCursor,
 ) -> Result<Vec<(Leaf, Bounds)>> {
-    let tree = parse_node(app, node, seen, 0)?;
+    let plugin = matches!(
+        app.panels.window(id).unwrap().resource,
+        ResourceId::Plugin(_)
+    );
+    let mut local = HashSet::new();
+    let tree = parse_node(app, node, if plugin { &mut local } else { seen }, 0)?;
     let mut children = layout_nodes(app, tree, area.width, area.height, cursor)?;
     let mut mounted = false;
     for (child, rect) in &mut children {
-        match child {
-            Leaf::Surface(handle) if *handle == id.get() && !mounted => {
-                *child = Leaf::Mounted(id, render.clone());
-                mounted = true;
+        if plugin {
+            let key = match child {
+                Leaf::List(spec) => &mut spec.key,
+                Leaf::Input(spec) if spec.draft.is_none() => &mut spec.key,
+                Leaf::Text { key, .. } => key,
+                _ => {
+                    return Err(Error::runtime(
+                        "Plugin windows accept text, lists and local inputs",
+                    ));
+                }
+            };
+            *key = format!("@window:{}:{key}", id.get());
+            if !seen.insert(key.clone()) {
+                return Err(Error::runtime("Duplicate plugin widget key"));
             }
-            Leaf::Windows { .. } | Leaf::Surface(_) => {
-                return Err(Error::runtime(
-                    "A split cannot mount another window or surface",
-                ));
+            mounted = true;
+        } else {
+            match child {
+                Leaf::Surface(handle) if *handle == id.get() && !mounted => {
+                    *child = Leaf::Mounted(id, render.clone());
+                    mounted = true;
+                }
+                Leaf::Windows { .. } | Leaf::Surface(_) => {
+                    return Err(Error::runtime(
+                        "A split cannot mount another window or surface",
+                    ));
+                }
+                _ => {}
             }
-            _ => {}
         }
         rect.x += area.x;
         rect.y += area.y;

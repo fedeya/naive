@@ -6,7 +6,7 @@ local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
 local M = {}
-local current
+local views = {}
 local tabs = {
   { name = "Overview", key = "gb", short = "PR" },
   { name = "Diff", key = "gd", short = "Diff" },
@@ -14,8 +14,20 @@ local tabs = {
   { name = "Checks", key = "gs", short = "CI" },
 }
 
-local function active(pr)
-  return current == pr and naive.windows.session() == pr.session
+local function current()
+  local win = naive.windows.current()
+  if win and views[win.id] then return views[win.id] end
+  for id, view in pairs(views) do
+    if view.session == naive.windows.session() and naive.windows.visible(id) then return view end
+  end
+end
+
+local function active(view)
+  return views[view.id] == view and naive.windows.visible(view.id) and naive.windows.session() == view.session
+end
+
+local function invalidate(model)
+  for _, view in pairs(model.views) do view.rows = nil end
 end
 
 -- The files endpoint returns a patch per file. Cache it across check updates,
@@ -26,7 +38,7 @@ local function load(pr, resource)
   local request = {}
   pr.pending[resource] = request
   api[resource](pr, function(items, err)
-    if current ~= pr or pr.pending[resource] ~= request then return end
+    if pr.closed or pr.pending[resource] ~= request then return end
     pr.pending[resource] = nil
     if resource == "threads" then
       pr.threads_due = false
@@ -39,37 +51,48 @@ local function load(pr, resource)
       end
     end
     if resource == "files" and items then pr.changes = diff.index(items) end
-    pr[resource], pr.errors[resource], pr.rows = items or pr[resource], err, nil
+    pr[resource], pr.errors[resource] = items or pr[resource], err
+    invalidate(pr)
   end)
 end
 
 local function details(pr)
-  if pr.tab == "Comments" or (pr.tab == "Diff" and pr.expanded.Changes) then load(pr, "files") end
-  load(pr, "threads")
+  if pr.tab == "Comments" or (pr.tab == "Diff" and pr.expanded.Changes) then load(pr.model, "files") end
+  load(pr.model, "threads")
 end
 
 local function refresh(pr)
-  if not active(pr) or pr.loading or pr.writing then return end
+  if pr.closed or pr.session ~= naive.windows.session() or pr.loading or pr.writing then return end
+  local visible = false
+  for _, view in pairs(pr.views) do
+    if active(view) then visible = true break end
+  end
+  if not visible then return end
   pr.loading, pr.expired = true, false
   api.read(pr, function(data, err)
-    if current ~= pr then return end
+    if pr.closed then return end
     pr.loading, pr.error = false, err
     if data then
       local old = pr.data
       local changed = not old or old.headRefOid ~= data.headRefOid or old.baseRefOid ~= data.baseRefOid
       if changed then
         pr.files, pr.threads, pr.pending, pr.errors, pr.changes = nil, nil, {}, {}, nil
-        pr.cursors.Diff, pr.last_thread, pr.open_threads = nil, nil, nil
-        for key in pairs(pr.expanded) do
-          if key:match("^hunk:") then pr.expanded[key] = nil end
+        pr.open_threads = nil
+        for _, view in pairs(pr.views) do
+          view.cursors.Diff, view.last_thread = nil, nil
+          for key in pairs(view.expanded) do
+            if key:match("^hunk:") then view.expanded[key] = nil end
+          end
         end
       end
-      pr.rows = nil
       pr.data, pr.checks, pr.threads_due = data, checks(data), true
-      if active(pr) then details(pr) else pr.expired = true end
-    elseif not pr.data then
-      pr.rows = nil
+      local visible = false
+      for _, view in pairs(pr.views) do
+        if active(view) then details(view) visible = true end
+      end
+      if not visible then pr.expired = true end
     end
+    invalidate(pr)
     naive.defer(err and 60000 or 20000, pr.expire)
   end)
 end
@@ -80,8 +103,9 @@ local function mergeable(pr)
     and not pr.writing and type(data.headRefOid) == "string" and data.headRefOid ~= ""
 end
 
-local function submit(pr, reviewed, action, payload)
-  if not active(pr) or pr.writing or pr.loading or pr.error or pr.data.headRefOid ~= reviewed.headRefOid
+local function submit(view, reviewed, action, payload)
+  local pr = view.model
+  if not active(view) or pr.writing or pr.loading or pr.error or pr.data.headRefOid ~= reviewed.headRefOid
     or pr.data.baseRefOid ~= reviewed.baseRefOid or pr.data.baseRefName ~= reviewed.baseRefName
     or (action ~= "comments" and action ~= "reply" and not mergeable(pr)) then
     naive.notify("PR changed or refreshing · review it again")
@@ -105,8 +129,9 @@ local function submit(pr, reviewed, action, payload)
     naive.notify(pr.repo .. " #" .. pr.number .. " · " .. (err or success[action]))
     if not err and action == "reply" then
       -- Discard any in-flight snapshot that predates the reply.
-      pr.pending.threads, pr.rows = nil, nil
-      pr.expanded[payload.fold] = true
+      pr.pending.threads = nil
+      view.expanded[payload.fold] = true
+      invalidate(pr)
     end
     if not err and action == "merge" then
       pr.data.state = "MERGED"
@@ -157,17 +182,37 @@ function M.open(url)
   if not repo or repo:match("^%.+/") or repo:match("/%.+$") then return false end
   local session = naive.windows.session()
   if session == 0 then return false end
-  local pr = {
+  local previous = current()
+  local model = {
     repo = repo, number = number, url = url:gsub("/$", ""), session = session,
-    tab = "Overview", cursors = {}, level = 2, pending = {}, errors = {}, expanded = { Changes = true },
+    pending = {}, errors = {}, views = {}, expired = true,
   }
-  pr.list = "review-" .. pr.url
-  if current then current.gallery.close() end
-  current = pr
-  pr.gallery = images.new(function() pr.rows = nil end)
-  pr.expire = function() pr.expired = true end
-  pr.refresh = function() refresh(pr) end
-  refresh(pr)
+  model.gallery = images.new(function() invalidate(model) end)
+  model.expire = function() model.expired = true end
+  model.refresh = function() refresh(model) end
+  local resource = naive.resources.create {
+    title = "PR #" .. number,
+    render = function(win)
+      local view = win.state
+      if not view.model then
+        setmetatable(view, { __index = model })
+        view.model, view.id, view.list = model, win.id, win:key("review")
+        view.tab, view.cursors, view.level, view.expanded = "Overview", {}, 2, { Changes = true }
+        views[win.id], model.views[win.id] = view, view
+      end
+      return M.view(view, win.width, win.height)
+    end,
+    on_close = function(id)
+      views[id], model.views[id] = nil, nil
+      if not next(model.views) then
+        model.closed = true
+        model.gallery.close()
+      end
+    end,
+  }
+  naive.windows.open(resource, {
+    split = "right", collapse_below = 76, replace = previous and previous.id,
+  })
   return true
 end
 
@@ -177,9 +222,8 @@ local function toggle(pr, buffer, key)
   details(pr)
 end
 
-local function close()
-  if current then current.gallery.close() end
-  current = nil
+local function close(pr)
+  if active(pr) then naive.windows.close_view(pr.id) end
 end
 local function browser(pr) require("naive.links").external(pr.url) end
 
@@ -204,7 +248,7 @@ local function cycle(pr, step)
 end
 
 function M.menu()
-  local pr = current
+  local pr = current()
   if not pr or not active(pr) then
     local links = {}
     for _, session in ipairs(naive.sessions.list()) do
@@ -221,7 +265,7 @@ function M.menu()
   for _, tab in ipairs(tabs) do
     items[#items + 1] = { tab.name, function() select_tab(pr, tab.name) end, tab.key }
   end
-  items[#items + 1] = { "Refresh", refresh, "R" }
+  items[#items + 1] = { "Refresh", pr.refresh, "R" }
   items[#items + 1] = { "Open on GitHub", browser }
   items[#items + 1] = { "Close", close, "q" }
   items[#items + 1] = { "Post comment…", function() write(pr, "comments") end, "c" }
@@ -245,7 +289,7 @@ local function go_diff(pr, item)
   local thread = item and item.thread
   if not thread then return switch(pr, "Diff") end
   if not pr.files then
-    load(pr, "files")
+    load(pr.model, "files")
     if not pr.files then
       naive.notify(pr.errors.files or "Loading files · retry gd in a moment")
       return
@@ -295,7 +339,7 @@ local function shortcuts(pr, buffer)
       if key then toggle(pr, buffer, key) return key end
     end,
     ["?"] = dialogs.help,
-    R = pr.refresh, q = close,
+    R = pr.refresh, q = function() close(pr) end,
     m = function() write(pr, "merge") end,
     c = function() write(pr, "comments") end,
     r = function(item) write(pr, "reply", item) end,
@@ -334,7 +378,7 @@ local function header(pr, width)
     ui.span("  #" .. pr.number .. "  ", "text", true),
     link(repo .. " ↗", "muted", function() browser(pr) end),
     ui.span(string.rep(" ", room - naive.str.width(repo) + 2)),
-    ui.span("● " .. state, style, true), link("   ×  ", "text", close),
+    ui.span("● " .. state, style, true), link("   ×  ", "text", function() close(pr) end),
     background = "statusline.git",
   }, "header")
 end
@@ -391,13 +435,10 @@ local function footer(pr, width)
   return bar(line, "footer")
 end
 
-function M.view(ctx, height)
-  local pr = current
-  if not pr or ctx.active ~= pr.session or height < 5 then return end
-  if pr.expired and not pr.writing then
+function M.view(pr, width, height)
+  if pr.expired and not pr.writing and not pr.loading then
     naive.defer(0, pr.refresh)
   end
-  local width = ctx.width < 76 and ctx.width or math.min(92, math.max(38, ctx.width * 48 // 100))
   if not pr.rows or pr.width ~= width then pr.rows, pr.width = rows(pr, width), width end
   local buffer = pr.rows
   for key, action in pairs(shortcuts(pr, buffer)) do buffer:map(key, action) end
@@ -411,7 +452,7 @@ function M.view(ctx, height)
     header(pr, width),
     tab_bar(pr, width),
     ui.row { gutter, buffer:view {
-      key = pr.list, title = "Pull request",
+      key = "review", title = "Pull request",
       render = function(item)
         if item.line.images then pr.gallery.load(item) end
         return { item.line }
@@ -426,7 +467,7 @@ function M.view(ctx, height)
   }
   local threads = pr.tab == "Diff" or pr.tab == "Comments"
   local message = pr.error or (threads and pr.errors.threads) or pr.message
-  if message then
+  if message and height >= 5 then
     panel[#panel + 1] = ui.text({ { ui.span(" " .. message:gsub("%c", " "), "warning") } }, { height = 1 })
   end
   panel[#panel + 1] = footer(pr, width)

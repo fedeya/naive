@@ -32,6 +32,8 @@ pub struct Panel {
     pub key: Option<String>,
     pub input: Option<InputBuffer>,
     pub view: Option<ViewState>,
+    /// A plugin window may contain several independently focusable widgets.
+    pub owner: Option<WindowId>,
     pub passive: bool,
     pub scrollable: bool,
     pub lines: Option<Vec<String>>,
@@ -66,6 +68,7 @@ impl Registry {
                 key: None,
                 input: None,
                 view: None,
+                owner: None,
                 passive: false,
                 scrollable: lines.is_some(),
                 lines,
@@ -147,6 +150,14 @@ impl Panels {
 
     pub fn iter(&self) -> impl Iterator<Item = (PanelId, &Panel)> {
         self.registry.entries.iter().map(|(&id, panel)| (id, panel))
+    }
+
+    pub fn owner(&self, id: PanelId) -> WindowId {
+        self.get(id).and_then(|p| p.owner).unwrap_or(id)
+    }
+
+    pub fn attach(&mut self, id: PanelId, window: WindowId) {
+        self.registry.entries.get_mut(&id).unwrap().owner = Some(window);
     }
 
     pub fn window(&self, id: WindowId) -> Option<&ViewState> {
@@ -284,9 +295,18 @@ impl Panels {
 
     pub fn retain_views(&mut self, keep: impl Fn(PanelId) -> bool) {
         let was_prompt = self.focused == self.prompt();
+        // Preserve widgets in hidden windows. Retire removed children of a
+        // visible window, just like transient views in the root layout.
+        let mounted: std::collections::HashSet<_> = self
+            .iter()
+            .filter(|(id, _)| keep(*id))
+            .filter_map(|(_, p)| p.owner)
+            .collect();
         let removed: Vec<_> = self
             .iter()
-            .filter(|(id, p)| p.key.is_some() && !keep(*id))
+            .filter(|(id, p)| {
+                p.key.is_some() && !keep(*id) && p.owner.is_none_or(|id| mounted.contains(&id))
+            })
             .map(|(id, _)| id)
             .collect();
         for id in removed {
@@ -336,8 +356,20 @@ impl Panels {
         if [self.transcript, self.prompt, self.header, self.statusline].contains(&id) {
             return false;
         }
-        if self.registry.entries.remove(&id).is_none() {
+        let Some(panel) = self.registry.entries.remove(&id) else {
             return false;
+        };
+        if panel
+            .view
+            .is_some_and(|v| matches!(v.resource, crate::ResourceId::Plugin(_)))
+        {
+            let children: Vec<_> = self
+                .iter()
+                .filter_map(|(child, p)| (p.owner == Some(id)).then_some(child))
+                .collect();
+            for child in children {
+                self.retire(child);
+            }
         }
         if self.current_view == Some(id) {
             self.current_view = None;

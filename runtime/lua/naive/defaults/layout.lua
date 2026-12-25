@@ -49,8 +49,7 @@ return function(ctx, components, window)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
   if content then main[1] = content end
-  local review = ctx.active and require("naive.review").view(ctx, height)
-  local sidebar_width = review and 138 or 72
+  local sidebar_width = math.max(72, 30 + 2 * (content and ctx.collapse_below[content.key] or 0))
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= sidebar_width)) then
     local sidebar = components.sidebar(ctx)
     if sidebar then
@@ -63,10 +62,7 @@ return function(ctx, components, window)
     if bar then table.insert(main, 1, bar) end
     columns[#columns + 1] = ui.column(main)
   end
-  if review then
-    if review.width == ctx.width then columns = {} end
-    columns[#columns + 1] = review
-  elseif not window and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
+  if not window and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
     ---@type Naive.Children
     local panels = { width = 0.26 }
     for i = 1, math.min(#ctx.panels, height // 3) do

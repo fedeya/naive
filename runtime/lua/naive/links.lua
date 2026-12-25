@@ -53,10 +53,25 @@ function M.actions(kind, text)
   return actions
 end
 
+-- A user handler registered after the defaults gets first refusal.
+local handlers = {}
+function M.register(handler)
+  assert(type(handler) == "function", "expected a link opener")
+  table.insert(handlers, 1, handler)
+  return function()
+    for index, entry in ipairs(handlers) do
+      if entry == handler then table.remove(handlers, index) break end
+    end
+  end
+end
+
 local program
 function M.open(link)
   if not link then return end
-  if not require("naive.review").open(link) then M.external(link) end
+  for _, handler in ipairs(handlers) do
+    if handler(link) then return end
+  end
+  return M.external(link)
 end
 
 function M.external(link)

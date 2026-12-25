@@ -638,7 +638,7 @@ ui.root(function(ctx)
 end)
 ```
 
-`render(win, visible)` runs once per visible window in tree order. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
+`render(win, visible)` runs once per visible conversation or terminal window in tree order. Plugin windows use their own renderer. Each window has a stable `id`, a `resource`, a `focused` flag and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one owner for the shared draft.
 
 Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Keys must be unique across the workspace. Use `projection` for a custom transcript projection.
 
@@ -647,16 +647,46 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 | Function | Result |
 |---|---|
 | `naive.windows.current()` | Return the focused window snapshot or `nil`. Windows expose their client-local `id`, `resource` and `zoomed`. Conversations also expose `following` and optional one-based turn numbers `cursor`, `selection_start` and `anchor_turn` (focused block or scroll anchor). |
-| `naive.windows.split("right")` or `split("down")` | Focus a new live view of the group’s conversation. |
+| `naive.windows.split("right")` or `split("down")` | Duplicate the focused plugin view or open a new view of the group’s conversation. |
 | `naive.terminals.open { command = { "nvim", "." }, split = "right" }` | Open or resume a terminal in the focused group. Use `"down"` for a horizontal split. |
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
 | `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
-| `naive.windows.close()` | Retire the selected split's ID and expand its sibling. Lua owns the last window of a group. |
+| `naive.windows.close()` | Retire the selected split's ID and expand its sibling. Closing a final plugin window also releases its group. |
 | `naive.windows.set_turn(cursor, selection_start)` | Move to a loaded turn and optionally anchor a selection. Omit the second argument to clear the selection. |
 | `naive.windows.previous_turn()`, `next_turn()`, `select_turn()` | Move the window's turn cursor or toggle its selection origin. Scrolling clears the highlight. |
 
 Request one window operation per callback. A failed callback discards the staged operation. Opening another session, editing a draft and changing window layout are separate actions.
+
+### Plugin windows
+
+Use `naive.resources.create` to share data across views. Use `ui.buffer` to build the rows for one view. The [test report](../examples/results.lua) and the [PR viewer](../runtime/lua/naive/review/init.lua) both use the same split tree as conversations and terminals.
+
+```lua
+local ui = require("naive.ui")
+local cases = { "Parser", "History", "Search" }
+local report = naive.resources.create {
+  title = "Test results",
+  render = function(win)
+    local buf = ui.buffer()
+    buf:append(cases)
+    buf:map("q", function() naive.windows.close() end)
+    return buf:view { key = "cases", title = "Test results" }
+  end,
+}
+
+naive.keymap.set("n", "<leader>T", function()
+  naive.windows.open(report, { split = "right" })
+end)
+```
+
+Create the resource once and hold its handle to reopen it. In an action with an active session, call `naive.windows.open(resource, opts)`. Choose a right split (default), `split = "down"`, `tab = true` or `replace = id` for an existing visible plugin window. A new tab opens if the layout has no window to split. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
+
+The renderer receives the window’s `id`, `resource`, `width`, `height`, `focused` flag and a private `state` table. Store shared data in a closure and per-window fields such as folds in `win.state`. Return rows or columns of text, lists and local inputs. Include a focusable widget such as a list. Widget keys are local to a window. Capture `win:key("cases")` to address that list from actions using `ui.cursor` or `ui.set_cursor`.
+
+Hiding a window preserves its ID, widgets and Lua state. `naive.windows.visible(id)` reports visibility for plugin windows. From an action, use `naive.windows.resource(key)` to read the active session’s group root. `naive.windows.close_view(id)` can close a visible plugin window from a toolbar even when another window has focus. Closing, replacing or deleting the session retires the affected windows. An optional `on_close(id, state)` callback runs as a deferred action for each retired window, including hidden ones. Resource handles and window state live in memory for this client.
+
+To open a resource from a link, use `local remove = require("naive.links").register(function(url) ... end)`. Handlers run newest first. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
 
 ### Terminal windows
 
@@ -696,12 +726,12 @@ For labels that depend on available space, pass `ui.text(function(width, height)
 
 ### Choosing windows in Lua
 
-The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes a keyed `ui.windows` to `ui.terminal_tab(ctx, window)` for a terminal. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
+The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes plugin groups to `ui.window_tab(ctx, window)`. Terminal groups call `ui.terminal_tab(ctx, window)`, which defaults to the same layout. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
 
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 
 - `naive.terminals.open { window = true }` starts a new process in its own window. The existing `tab = true` option is an alias.
-- `naive.windows.on_open(function(id, key, startup) ... end)` receives a newly opened or resumed terminal window. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
+- `naive.windows.on_open(function(id, key, startup) ... end)` receives a new plugin tab or a newly opened or resumed terminal window. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
 - `naive.terminals.on_toggle(function(id) ... end)` handles F12 from a terminal layout. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session.
 - `naive.sessions.on_enter(function(session) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Return true or nil to connect the agent, false to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
 - Each of these registration functions returns the previous callback. Wrap it to retain the default behavior. The session ID is zero for Home.

@@ -76,6 +76,8 @@ naive.g.github_review = false -- Open PR links in the browser and keep tracking.
 
 Click a GitHub PR URL in an agent reply or a PR number in the status line. You can also choose a reply link with `:links` or open a tracked PR with `:review`. The [review panel](../runtime/lua/naive/review/init.lua) opens on the right, using the full workspace below 76 columns. Opening a URL alone leaves session tracking unchanged. Links to specific discussions or files still open in the browser.
 
+Reviews belong to their session. Switch sessions and return to the same thread, cursor and folds. With a review focused, use `<leader>ws` to see the same PR below or `<leader>wv` to see it alongside. Each window has independent navigation and shares the GitHub snapshot. Use `<leader>wz` to zoom, `<leader>wx` to swap and `q` to close one view.
+
 The review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Use `:review` again for the action menu.
 
 - **Overview** shows the title, author, branches, head commit, change totals, review decision and description.
@@ -85,7 +87,7 @@ The review opens on **Overview**. Panels wider than 75 columns show shortcuts af
 
 The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. Tables wrap to the panel width, details appear expanded, and checklists retain their state. If HTML is unavailable or layout fails, the panel uses the original Markdown. Open GitHub for complex layouts.
 
-The [image loader](../runtime/lua/naive/review/images.lua) uses `curl` to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to enlarge it. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the panel cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
+The [image loader](../runtime/lua/naive/review/images.lua) uses `curl` to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to enlarge it. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
 In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
 

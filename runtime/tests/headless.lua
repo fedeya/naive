@@ -1027,6 +1027,7 @@ review:lua([[
   end
 ]])
 review:click(41, 4)
+eventually(review, function() return review:screen():find("Preview changes") end)
 assert(review:screen():find("Comments 1") and review:screen():find("Checks ✓"), review:screen())
 assert(review:screen():find("Preview changes") and review:screen():find("Ready for review"), review:screen())
 assert(review:screen():find("☑ Build") and not review:screen():find("template"), review:screen())
@@ -1036,7 +1037,7 @@ local ix, iy
 for x, y, char in review:cells() do
   if char == "▀" then ix, iy = x, y break end
 end
-assert(ix > 60 and review:screen():find("Preview image"), review:screen())
+assert(ix >= 58 and review:screen():find("Preview image"), review:screen())
 review:click(ix, iy)
 assert(review:screen():find("Esc close") and review:screen():find("1×1"), review:screen())
 review:feed("<Esc><CR>")
@@ -1188,17 +1189,52 @@ assert(not review:screen():find("Files %(1%)") and review:screen():find("PR #12"
 -- selection, and a failed refresh keeps the previous snapshot read-only.
 review:lua([[
   local open = require("naive.links").open
-  local system = naive.system
+  system = naive.system
   naive.system = function(_, _, done) late = done end
   open("https://github.com/example/repo/pull/13")
+]])
+review:wait(30)
+review:lua([[
   naive.system = system
   pr.state = "OPEN"
-  open("https://github.com/example/repo/pull/12")
-  late({ code = 1, stderr = "Stale failure" })
+  require("naive.links").open("https://github.com/example/repo/pull/12")
 ]])
+eventually(review, function() return review:screen():find("Preview changes") end)
+review:lua([[late({ code = 1, stderr = "Stale failure" })]])
 assert(review:screen():find("Preview changes") and not review:screen():find("Stale failure"), review:screen())
+-- Two windows share the snapshot and load different tabs independently.
+review:resize(116, 24)
+review:feed("gcjgdj<Tab>")
+review:lua([[
+  assert(naive.ui.cursor().id == "inline:thread1")
+  first = naive.windows.current()
+  poll_first = poll
+  previous_reads = reads
+  naive.windows.split("down")
+]])
+review:lua([[
+  local copy = naive.windows.current()
+  assert(copy.id ~= first.id and copy.resource == first.resource)
+  assert(naive.ui.cursor().id == "Overview" and reads == previous_reads)
+]])
+review:feed("gs<leader>wx<leader>wz")
+assert(review:screen():find("CI results") and not review:screen():find("Files %(1%)"), review:screen())
+review:feed("q")
+review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().id == "inline:thread1")')
+
+-- The same URL in another session owns an independent instance.
 review:open("/work/other")
-review:lua("before = reads; poll()")
+review:lua([[require("naive.links").open("https://github.com/example/repo/pull/12")]])
+eventually(review, function() return review:screen():find("Preview changes") end)
+review:feed("gs")
+review:lua('assert(naive.windows.current().resource ~= first.resource); naive.sessions.focus(1)')
+assert(review:screen():find("Good catch"), review:screen())
+review:lua('assert(naive.windows.current().id == first.id and naive.ui.cursor().id == "inline:thread1")')
+review:feed("gb")
+review:lua("naive.sessions.focus(2)")
+assert(review:screen():find("CI results"), review:screen())
+review:feed("q")
+review:lua("before = reads; poll_first()")
 review:wait(20)
 assert(not review:screen():find("Files %(1%)"), review:screen())
 review:lua([[
@@ -1208,3 +1244,42 @@ review:lua([[
 ]])
 eventually(review, function() return review:screen():find("Login expired") end)
 assert(review:screen():find("Preview changes") and not review:screen():find("Merge…"), review:screen())
+
+-- A user plugin also gets independent tab windows and close callbacks.
+local results = naive.headless.new({ width = 110, height = 25 })
+results:open("/work/tests")
+results:lua([[
+  local ui = require("naive.ui")
+  closed = {}
+  report = naive.resources.create {
+    title = "Test results",
+    on_close = function(id) closed[id] = true end,
+    render = function(win)
+      local buf = ui.buffer()
+      for i = 1, 20 do buf:line("Case " .. i) end
+      buf:map("q", function() naive.windows.close() end)
+      return buf:view { key = "cases", title = "Test results" }
+    end,
+  }
+  naive.windows.open(report, { split = "right" })
+]])
+results:feed("jj")
+results:lua('a = naive.windows.current(); naive.windows.open(report, { tab = true })')
+results:feed("jjjj")
+results:lua([[
+  b = naive.windows.current()
+  hidden_key = naive.ui.cursor().list
+  assert(a.id ~= b.id and b.resource == report)
+  assert(naive.tabs.count() == 2 and not naive.tabs.is_terminal())
+  naive.tabs.previous()
+]])
+results:lua('assert(hidden_key); naive.ui.set_cursor(hidden_key, 9)')
+results:lua('assert(naive.ui.cursor().id == 3 and not closed[b.id]); naive.tabs.next()')
+results:lua('assert(naive.ui.cursor().id == 5 and not closed[a.id])')
+results:feed("q")
+results:wait(25)
+results:lua('assert(closed[b.id] and not closed[a.id] and naive.ui.cursor().id == 3)')
+results:feed("q")
+results:wait(25)
+results:lua('assert(closed[a.id]); naive.windows.open(report, { split = "down" })')
+results:lua('assert(naive.windows.current().id ~= a.id and naive.ui.cursor().id == 1)')

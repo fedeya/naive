@@ -73,7 +73,11 @@ end
 function ui._render_windows(render, visible)
   for _, win in ipairs(visible) do win.view = view end
   local nodes = {}
-  for i, win in ipairs(visible) do nodes[i] = render(win, visible) end
+  for i, win in ipairs(visible) do
+    if win.resource.plugin then nodes[i] = naive.resources._render(win)
+    elseif render then nodes[i] = render(win, visible)
+    else nodes[i] = win:view() end
+  end
   return nodes
 end
 

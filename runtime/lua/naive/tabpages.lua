@@ -90,7 +90,9 @@ end
 function naive.ui.compose(ctx)
   local key = M.key(ctx.active or 0)
   if not key then return naive.ui.root()(ctx) end
-  local window = naive.ui.windows { key = key, resource = ctx.windows[key] }
+  local resource = ctx.windows[key]
+  local window = naive.ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) }
+  if resource and resource.plugin then return naive.ui.window_tab(ctx, window) end
   return naive.ui.terminal_tab(ctx, window)
 end
 
@@ -103,7 +105,12 @@ function M.current()
   return index
 end
 function M.count() return #current() end
-function M.is_terminal() return current().current.key ~= nil end
+function M.is_terminal()
+  local key = current().current.key
+  if not key then return false end
+  local resource = naive.windows.resource(key)
+  return resource ~= nil and not resource.plugin
+end
 
 function M.select(number)
   local set = current()

@@ -33,6 +33,8 @@ pub enum WindowAction {
 pub struct ViewState {
     pub resource: ResourceId,
     pub zoomed: bool,
+    pub(crate) child: Option<WindowId>,
+    pub(crate) collapse_below: u16,
     pub anchor: Option<Anchor>,
     pub cursor: Option<usize>,
     pub selection: Option<usize>,
@@ -45,6 +47,8 @@ impl ViewState {
         Self {
             resource,
             zoomed: false,
+            child: None,
+            collapse_below: 0,
             anchor,
             cursor: None,
             selection: None,
@@ -120,11 +124,36 @@ impl Group {
         });
     }
 
+    // A tab can outlive its original shell or plugin. Its key and remaining
+    // windows stay stable when the root resource disappears.
+    fn repair_root(&mut self, panels: &Panels) {
+        if matches!(self.root, ResourceId::Conversation(_)) {
+            return;
+        }
+        let mut found = false;
+        self.tree
+            .visit(&mut |id| found |= panels.window(id).unwrap().resource == self.root);
+        if !found {
+            self.root = panels.window(self.selected).unwrap().resource;
+        }
+    }
+
+    fn collapse_below(&self, panels: &Panels) -> u16 {
+        let mut min = 0;
+        self.tree
+            .visit(&mut |id| min = min.max(panels.window(id).unwrap().collapse_below));
+        min
+    }
+
     fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> Vec<(WindowId, Bounds)> {
         self.area = area;
         let (width, height) = self.tree.minimum();
         let mut out = Vec::new();
-        if self.zoom || area.width < width || area.height < height {
+        if self.zoom
+            || area.width < self.collapse_below(panels)
+            || area.width < width
+            || area.height < height
+        {
             out.push((self.selected, area));
         } else {
             self.tree.layout(area, &mut out);
@@ -427,6 +456,7 @@ impl App {
                         if matches!(group.tree, Tree::Leaf(_)) {
                             group.zoom = false;
                         }
+                        group.repair_root(&self.panels);
                         fallback = Some(other);
                     }
                     true
@@ -548,12 +578,13 @@ impl App {
 
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
-        let id = self.panel();
+        let id = self.panels.owner(self.panel());
         let group = self
             .windows
             .group_mut(self.active, id)
             .ok_or("Focus a window first")?;
         let terminal = matches!(group.root, ResourceId::Terminal(_));
+        let resource = self.panels.window(id).unwrap().resource;
         let mut target = id;
         match action {
             PreviousTurn | NextTurn | SelectTurn | SetTurn { .. } => {
@@ -574,7 +605,7 @@ impl App {
                 self.panels.window_mut(id).unwrap().navigate(action, last);
             }
             SplitRight | SplitDown => {
-                if terminal {
+                if terminal && !matches!(resource, ResourceId::Plugin(_)) {
                     return Err("Use a shell split in a terminal group");
                 }
                 let session = self.active.ok_or("Open a session first")?;
@@ -582,14 +613,34 @@ impl App {
                     .split(
                         &mut self.panels,
                         id,
-                        ResourceId::Conversation(session),
+                        if matches!(resource, ResourceId::Plugin(_)) {
+                            resource
+                        } else {
+                            ResourceId::Conversation(session)
+                        },
                         action == SplitRight,
                     )?
                     .0;
+                if matches!(resource, ResourceId::Plugin(_)) {
+                    let threshold = self.panels.window(id).unwrap().collapse_below;
+                    self.panels.window_mut(target).unwrap().collapse_below = threshold;
+                }
             }
             Close => {
+                if matches!(resource, ResourceId::Plugin(_)) && matches!(group.tree, Tree::Leaf(_))
+                {
+                    let key = self.windows.groups[&self.active]
+                        .iter()
+                        .find(|(_, g)| g.tree.contains(id))
+                        .unwrap()
+                        .0
+                        .clone();
+                    return self.release_window(&key);
+                }
                 target = group.tree.remove(id).ok_or("Only one window")?;
                 group.zoom = false;
+                group.selected = target;
+                group.repair_root(&self.panels);
                 self.windows.visible.retain(|&visible| visible != id);
                 if let Some(session) = self.active
                     && self.windows.last.get(&session) == Some(&id)
@@ -653,8 +704,10 @@ impl App {
         self.terminal_fullscreen = false;
         if self.mode != Mode::Terminal || target != id {
             self.mode = Mode::Normal;
-            self.focus_panel(target);
-            if terminal {
+            if target != id {
+                self.focus_panel(target);
+            }
+            if terminal && self.window_terminal(target).is_some() {
                 self.mode = Mode::Terminal;
             }
         }
