@@ -18,6 +18,7 @@ Read the linked skills when they apply, even if your client does not discover th
 - **Implementation.** Use [naive-ship](.agents/skills/naive-ship/SKILL.md) to check upstream changes at the start and before publishing. An explicit implementation request includes verification, commit, push and opening or updating a PR unless the user limits delivery. Questions, exploration and review alone do not authorize publication. Merge only on explicit request.
 - **Visible changes.** Use [naive-preview](.agents/skills/naive-preview/SKILL.md) to exercise real input with synthetic data. Include rendered screenshots in the first implementation report and identify simulated behavior.
 - **Before delivery.** Use [naive-review](.agents/skills/naive-review/SKILL.md) to review the diff and fix in-scope problems. Test feature behavior in `runtime/tests/` and shared mechanics in Rust. When a change needs Rust, explain the missing capability and how a plugin can use it.
+- **Pull requests.** Use [visual-pr](.agents/skills/visual-pr/SKILL.md) to write the description whenever you create or update a PR.
 - **Design questions.** Evaluate the underlying API separately from implementation correctness. Compare concrete alternatives and explain which evidence supports keeping or revising the design.
 
 ## Conventions
