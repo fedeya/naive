@@ -12,9 +12,9 @@ use mlua::{Function, IntoLua, IntoLuaMulti, Lua, LuaSerdeExt, Table, Value};
 use naive_client::{
     App, Binding, Command, Direction, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec, OpenIntent, Panels, ProcessEvent,
-    ProcessInput, ProcessRequest, ProcessSpec, Response, SessionId, SetupEvent, Stream,
-    TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UdpSpec, UiEvent, Update,
-    WindowAction, project_name,
+    ProcessInput, ProcessRequest, ProcessSpec, Relay, RelaySpec, Response, SessionId, SetupEvent,
+    Stream, TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UdpSpec, UiEvent,
+    Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -400,6 +400,7 @@ impl Runtime {
             )?,
         )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
+        lent.set("relay", lua.create_function(relay)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
@@ -496,6 +497,12 @@ impl Runtime {
     /// Sockets to open, use or close after an update.
     pub fn net_requests(&mut self) -> Vec<NetRequest> {
         std::mem::take(&mut self.sockets)
+    }
+
+    /// Let plugins open relays. Without one, `naive.net.relay` reports that
+    /// none is available.
+    pub fn set_relay(&self, relay: Box<dyn Relay>) {
+        self.lua.set_app_data(relay);
     }
 
     /// Text that an action wants in the user's clipboard.
@@ -1268,6 +1275,13 @@ impl Runtime {
             NetEvent::Failed(reason) => ("error", reason.into_lua(&self.lua)?),
             NetEvent::Ended => ("end", Value::Nil),
             NetEvent::Closed(reason) => ("close", reason.into_lua(&self.lua)?),
+            NetEvent::Relayed(result) => {
+                let table = self.lua.create_table()?;
+                table.set("method", result.method)?;
+                table.set("status", result.status)?;
+                table.set("error", result.error)?;
+                ("result", Value::Table(table))
+            }
         };
         let hook = self.hooks.get::<Function>("net")?;
         self.call(app, hook, (id, kind, value, peer))
@@ -2017,6 +2031,115 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         binary: callbacks.binary,
     };
     Ok((ProcessRequest::Start(id, process), callbacks))
+}
+
+/// Open, change or close a relay of the host. A failure comes back as a
+/// reason for Lua to show, never as an error with the headers in it.
+fn relay(
+    lua: &Lua,
+    (action, id, spec): (String, u64, Option<Table>),
+) -> mlua::Result<(Option<Table>, Option<String>)> {
+    let Some(host) = lua.app_data_ref::<Box<dyn Relay>>() else {
+        return Ok((None, Some("Relays are not available here".into())));
+    };
+    if action == "close" {
+        host.close(id);
+        return Ok((None, None));
+    }
+    let spec = spec.ok_or_else(|| mlua::Error::runtime("expected relay options"))?;
+    let spec = RelaySpec {
+        url: spec.get("url")?,
+        headers: spec
+            .get::<Option<HashMap<String, String>>>("headers")?
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        forward: spec.get("forward")?,
+        methods: spec.get("methods")?,
+        claim: spec.get("claim")?,
+        max_bytes: spec.get("max_bytes")?,
+        session: spec.get("session")?,
+    };
+    let entry = lua.create_table()?;
+    let result = if action == "set" {
+        host.set(id, spec)
+    } else {
+        host.open(id, spec).and_then(|opened| {
+            let fields = entry
+                .set("url", opened.url)
+                .and_then(|()| entry.set("token", opened.token));
+            fields.map_err(|error| error.to_string())
+        })
+    };
+    Ok(match result {
+        Ok(()) => (Some(entry), None),
+        Err(reason) => (None, Some(reason)),
+    })
+}
+
+/// A host relay that records what Lua asked for.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct RecordedRelay(pub std::rc::Rc<std::cell::RefCell<Vec<(String, u64, RelaySpec)>>>);
+
+#[cfg(test)]
+impl RecordedRelay {
+    fn is_open(&self, id: u64) -> bool {
+        let last = self
+            .0
+            .borrow()
+            .iter()
+            .rev()
+            .find(|call| call.1 == id)
+            .cloned();
+        last.is_some_and(|(action, ..)| action != "close")
+    }
+
+    fn record(&self, action: &str, id: u64, spec: RelaySpec) -> Result<(), String> {
+        if spec.url.starts_with("file:") {
+            return Err("The address must start with http:// or https://".into());
+        }
+        self.0.borrow_mut().push((action.into(), id, spec));
+        Ok(())
+    }
+
+    /// Calls as `action id url`, in order.
+    pub fn calls(&self) -> Vec<String> {
+        let calls = self.0.borrow();
+        let line =
+            |(action, id, spec): &(String, u64, RelaySpec)| format!("{action} {id} {}", spec.url);
+        calls.iter().map(line).collect()
+    }
+}
+
+#[cfg(test)]
+impl Relay for RecordedRelay {
+    fn open(&self, id: u64, spec: RelaySpec) -> Result<naive_client::RelayEntry, String> {
+        self.record("open", id, spec)?;
+        Ok(naive_client::RelayEntry {
+            url: format!("http://127.0.0.1:9/{id}"),
+            token: format!("token-{id}"),
+        })
+    }
+
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String> {
+        if !self.is_open(id) {
+            return Err("The relay is closed".into());
+        }
+        self.record("set", id, spec)
+    }
+
+    fn close(&self, id: u64) {
+        let spec = self
+            .0
+            .borrow()
+            .iter()
+            .find(|call| call.1 == id)
+            .map(|call| call.2.clone());
+        if let Some(spec) = spec {
+            self.0.borrow_mut().push(("close".into(), id, spec));
+        }
+    }
 }
 
 fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {

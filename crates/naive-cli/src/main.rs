@@ -308,6 +308,8 @@ async fn event_loop(
     let executable = std::env::current_exe()?;
     let mut processes = process::Processes::new();
     let mut sockets = net::Net::new();
+    let relays = sockets.relays();
+    runtime.set_relay(Box::new(relays.clone()));
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
     let mut frames = Frames::default();
@@ -328,6 +330,12 @@ async fn event_loop(
         if update.persist {
             #[cfg(unix)]
             mcp.retain(|id| app.sessions().get(id.index()).is_some_and(|s| !s.deleted));
+            // Lua counts sessions from one.
+            relays.retain(|id| {
+                app.sessions()
+                    .get(id.wrapping_sub(1))
+                    .is_some_and(|s| !s.deleted)
+            });
             saves.send_replace(std::sync::Arc::new(app.saved_state()));
         }
         if update.redraw {

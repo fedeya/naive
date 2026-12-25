@@ -1,6 +1,7 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
 ---@field file_index fun(path: string): fun(query: string, limit: integer): fun(): string[]?
+---@field relay fun(action: "open"|"set"|"close", id: integer, spec?: table): {url?: string, token?: string}?, string?
 ---@field pending fun(): Naive.Pending?
 ---@field hints table<Naive.Mapping, string>
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
@@ -344,6 +345,63 @@ function naive.net.udp(address, handlers)
   })
   naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
   return socket
+end
+
+-- A relay answers at once, so the caller can hand out its address in the same
+-- step. Only its results arrive later.
+local Relay = {}
+Relay.__index = Relay
+local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {} }
+
+---@param spec Naive.RelayOptions
+local function relay_request(spec)
+  assert(type(spec) == "table" and type(spec.url) == "string", "expected a table with a url")
+  local request = { url = spec.url, headers = spec.headers, session = spec.session }
+  for field, default in pairs(relay_defaults) do
+    local names = {}
+    for i, name in ipairs(spec[field] or default) do
+      assert(type(name) == "string", field .. " must be a list of names")
+      names[i] = field == "methods" and name:upper() or name:lower()
+    end
+    request[field] = names
+  end
+  request.max_bytes = spec.max_bytes or 8 * 1024 * 1024
+  assert(math.type(request.max_bytes) == "integer" and request.max_bytes >= 0, "max_bytes must be a size in bytes")
+  return request
+end
+
+---Replace what the relay forwards and adds. Its address, credential and
+---handlers stay.
+---@param self Naive.Relay
+---@param spec Naive.RelayOptions
+---@return boolean ok, string? reason
+function Relay.set(self, spec)
+  if self.closed then return false, "The relay is closed" end
+  local entry, reason = lent.relay("set", self.id, relay_request(spec))
+  return entry ~= nil, reason
+end
+
+---@param self Naive.Relay
+function Relay.close(self)
+  if self.closed then return end
+  self.closed = true
+  sockets[self.id] = nil
+  lent.relay("close", self.id)
+end
+
+---@param spec Naive.RelayOptions
+---@return Naive.Relay? relay, string? reason
+function naive.net.relay(spec)
+  local handlers = { on_result = true, on_close = true }
+  check_handlers(spec, handlers)
+  for name in pairs(handlers) do handlers[name] = spec[name] end
+  local request = relay_request(spec)
+  local entry, reason = lent.relay("open", opened_sockets + 1, request)
+  if not entry then return nil, reason end
+  opened_sockets = opened_sockets + 1
+  local relay = setmetatable({ id = opened_sockets, url = entry.url, token = entry.token }, Relay)
+  sockets[relay.id] = { socket = relay, handlers = handlers }
+  return relay
 end
 
 local function accept(listener, id)

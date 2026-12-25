@@ -65,7 +65,7 @@ end
 ---@return table[] tools, string? instructions, table<string, Naive.McpServer>? servers
 function M.describe(session, model)
   local ctx = M.context(session, model)
-  return M.list(session.cwd), naive.instructions.resolve(ctx), naive.mcp.resolve(ctx)
+  return M.list(session.cwd), naive.instructions.resolve(ctx), naive.mcp.prepare(ctx)
 end
 
 ---The context of the session on screen, for the inspectors.

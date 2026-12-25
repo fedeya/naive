@@ -846,6 +846,34 @@ metrics:send("deploys:1|c", { port = 8125 })
 
 Sockets carry plain bytes, without TLS. For HTTP and HTTPS, run `curl` with `naive.system`. Pass secrets through `stdin` with `--config -`, because other users can see arguments.
 
+### Relay HTTP with private headers
+
+`naive.net.relay` gives a program a local address for one HTTP service and keeps the credential in Naive. The program calls the local address with the relay's own token. Naive forwards the request to the real address, adds your headers and passes the response back as it arrives. This action runs a script against a GraphQL API without giving it the key.
+
+```lua
+local relay, reason = naive.net.relay({
+  url = "https://api.example.com/graphql",
+  headers = { Authorization = "Bearer " .. os.getenv("TRACKER_KEY") },
+  on_result = function(result)
+    if result.error or result.status >= 400 then naive.notify("Tracker · " .. (result.error or result.status)) end
+  end,
+})
+if not relay then return naive.notify(reason) end
+naive.system({ "sync-issues", "--api", relay.url }, { env = { API_TOKEN = relay.token } }, function()
+  relay:close()
+end)
+```
+
+- The call returns at once with `url` and `token`, or with nil and a reason. It needs no action callback, so it also works while Naive works out the [MCP servers](agent-tools.md#keep-credentials-in-naive) of a session. In `init.lua`, wrap it in `naive.defer(0, callback)`. The caller sends the token as `Authorization: Bearer <token>`.
+- Requests go only to `url`, without the path or query of the caller. `headers` are added on the last hop and win over what the caller sent.
+- `forward` lists the headers that pass in both directions, by default `accept` and `content-type`. A name that ends in `*` matches by prefix. The caller's `Authorization`, `Host` and the headers of the connection never pass.
+- `methods` defaults to `{ "POST" }`. `max_bytes` limits the request body and defaults to 8 MiB.
+- `claim` names headers whose values the service issues, such as a session ID. A request can only send a value that came back through the same relay.
+- `session` ties the relay to a session ID. Deleting the session closes it and runs `on_close()`.
+- `on_result(result)` runs after each forwarded request with `method` and either the `status` of the service or an `error`. The error never holds the address or a header value. Naive answers `502` to the caller when the service cannot be reached or answers with a redirect, which it does not follow.
+- `relay:set(options)` replaces what it forwards, such as a renewed key. The address, the token and the handlers stay, so a running program keeps working. It returns false and a reason if the options are wrong or the relay is closed. `relay:close()` stops it and ends its open requests.
+- The relay listens on `127.0.0.1`. Without the token a caller gets `401`, and a request from a web page gets `403`. Relays end with the workspace, and [previews](preview.md) have none.
+
 ## Text panels available today
 
 Add a panel to [your startup configuration](../README.md#lua-keybindings) with `naive.ui.panel`. Each call registers a separate instance and returns its numeric ID.

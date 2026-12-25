@@ -464,10 +464,35 @@
 ---@field send fun(self: Naive.Datagrams, data: string, to: Naive.Address) Queue one datagram, even before it opens.
 ---@field close fun(self: Naive.Datagrams) Send what is queued, then close.
 
+---What a relay forwards and what it adds on the way.
+---@class Naive.RelayOptions
+---@field url string The only address that receives requests.
+---@field headers? table<string, string> Added on the last hop. Whoever calls the relay never sees them.
+---@field forward? string[] Headers that pass in both directions. A name ending in `*` matches by prefix. Defaults to accept and content-type.
+---@field methods? string[] Defaults to POST.
+---@field claim? string[] Headers whose values the upstream issues. A request can only send a value that came back through this relay.
+---@field max_bytes? integer Largest request body. Defaults to 8 MiB.
+---@field session? integer The relay closes when this session is deleted.
+---@field on_result? fun(result: Naive.RelayResult) After each forwarded request.
+---@field on_close? fun() Naive closed it because its session was deleted.
+
+---@class Naive.RelayResult
+---@field method string
+---@field status? integer What the upstream answered.
+---@field error? string Why there was no answer. It never holds the address or a header value.
+
+---@class Naive.Relay
+---@field url string A local address. Give it to the program that calls the upstream.
+---@field token string Its credential, sent as `Authorization: Bearer <token>`.
+---@field set fun(self: Naive.Relay, options: Naive.RelayOptions): boolean, string? Replace what it forwards. The address and credential stay.
+---@field closed? boolean
+---@field close fun(self: Naive.Relay) Stop answering and end open requests.
+
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
 ---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
 ---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
+---@field relay fun(options: Naive.RelayOptions): Naive.Relay?, string? A reason instead of a relay when none can open.
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string
@@ -507,6 +532,14 @@
 ---@field env? table<string, string> Added to the environment of the program.
 ---@field url? string
 ---@field headers? table<string, string> Sent with each HTTP request.
+---@field relay? boolean Reach a `url` server through Naive, which keeps the headers. Defaults to true when it has headers.
+
+---What a relayed server last answered. Empty until the agent calls it.
+---@class Naive.McpStatus
+---@field ok? boolean
+---@field problem? string Such as `credentials refused (401)`.
+---@field hint? string What to check, or the cause of a failed connection.
+---@field at? integer When, as `os.time()`.
 
 ---@class Naive.Skill
 ---@field name string

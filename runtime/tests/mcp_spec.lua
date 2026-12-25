@@ -5,6 +5,25 @@ local function context(app, path)
   return naive.tools.context(app:current())
 end
 
+---Stand in for the relay of the host, which previews and specs do not have.
+---A plugin can replace `naive.net.relay` the same way.
+local function relays()
+  local opened = {}
+  naive.net.relay = function(spec)
+    local id = #opened + 1
+    local relay = { url = "http://127.0.0.1:4000/" .. id, token = "token" .. id, spec = spec, changes = 0 }
+    function relay.set(self, changed)
+      if self.closed then return false, "The relay is closed" end
+      self.spec, self.changes = changed, self.changes + 1
+      return true
+    end
+    function relay.close(self) self.closed = true end
+    opened[id] = relay
+    return relay
+  end
+  return opened
+end
+
 t.describe("MCP servers", function()
   t.it("resolves the servers of each session", function(app)
     t.eq(nil, naive.mcp.resolve(context(app, "/work/shop")))
@@ -45,6 +64,8 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { 1 } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { a = "b" } }))
     t.eq("MCP server docs · env must map names to text", problem("docs", { command = "x", env = { PORT = 80 } }))
+    t.eq("MCP server docs · relay must be true or false", problem("docs", { url = "https://x.dev", relay = "yes" }))
+    t.eq("MCP server docs · relay needs a url", problem("docs", { command = "x", relay = false }))
     assert(problem("naive", { command = "x" }):find("built-in server", 1, true))
     assert(problem("my.docs", { command = "x" }):find("letters, digits", 1, true))
     naive.mcp.add("late", function() return { command = "x", args = "y" } end)
@@ -66,8 +87,176 @@ t.describe("MCP servers", function()
     local dialog = app:dialog()
     local text = table.concat(dialog.rows, "\n") .. table.concat(dialog.preview, "\n")
     assert(text:find("database%s+db%-mcp %-%-read%-only"), text)
-    assert(text:find("docs%s+https://example.com/mcp"), text)
+    assert(text:find("docs%s+not used yet · https://example.com"), text)
     assert(text:find("Environment · DATABASE_URL", 1, true), text)
     assert(not text:find("secret", 1, true) and not text:find("elsewhere", 1, true), text)
+  end)
+
+  t.it("sends a server with headers through a relay and keeps the headers in Naive", function(app)
+    local opened = relays()
+    naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" } })
+    naive.mcp.add("open", { url = "https://example.com/open" })
+    naive.mcp.add("direct", { url = "https://example.com/direct", headers = { ["X-Key"] = "mine" }, relay = false })
+    naive.mcp.add("watched", { url = "https://example.com/watched", relay = true })
+    naive.mcp.add("local", { command = "db-mcp" })
+    local ctx = context(app, "/work/shop")
+    -- Looking at the servers opens nothing and shows them as written.
+    local written = naive.mcp.resolve(ctx)
+    t.eq({ url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" }, relay = true }, written.docs)
+    t.eq({ url = "https://example.com/direct", headers = { ["X-Key"] = "mine" } }, written.direct)
+    t.eq({}, opened)
+
+    local _, _, servers = naive.tools.describe(app:current())
+    t.eq(2, #opened)
+    local by_url = {}
+    for _, relay in ipairs(opened) do by_url[relay.spec.url] = relay end
+    local docs, watched = by_url["https://example.com/mcp"], by_url["https://example.com/watched"]
+    t.eq({
+      docs = { url = docs.url, headers = { Authorization = "Bearer " .. docs.token } },
+      watched = { url = watched.url, headers = { Authorization = "Bearer " .. watched.token } },
+      open = { url = "https://example.com/open" },
+      direct = { url = "https://example.com/direct", headers = { ["X-Key"] = "mine" } },
+      ["local"] = { command = "db-mcp" },
+    }, servers)
+    t.eq({ Authorization = "Bearer secret" }, docs.spec.headers)
+    t.eq(nil, watched.spec.headers)
+    t.eq(ctx.session, docs.spec.session)
+    t.eq({ "GET", "POST", "DELETE" }, docs.spec.methods)
+    t.eq({ "accept", "content-type", "last-event-id", "mcp-*" }, docs.spec.forward)
+    t.eq({ "mcp-session-id" }, docs.spec.claim)
+    t.eq(8 * 1024 * 1024, docs.spec.max_bytes)
+
+    -- A long-lived provider keeps its entry, so the next turn changes the relay in place.
+    naive.mcp.add("docs", { url = "https://example.com/v2", headers = { Authorization = "Bearer rotated" } })
+    local _, _, again = naive.tools.describe(app:current())
+    t.eq(servers.docs, again.docs)
+    t.eq(2, #opened)
+    t.eq({ 1, "https://example.com/v2", "Bearer rotated" },
+      { docs.changes, docs.spec.url, docs.spec.headers.Authorization })
+  end)
+
+  t.it("gives each session its own relay and closes the ones no longer used", function(app)
+    local opened = relays()
+    naive.mcp.add("docs", function(ctx)
+      if ctx.project ~= "blog" then
+        return { url = "https://example.com/mcp", headers = { Authorization = "Bearer " .. ctx.project } }
+      end
+    end)
+    naive.mcp.add("tracker", { url = "https://example.com/tracker", headers = { ["X-Key"] = "k" } })
+    local function servers(path)
+      app:open(path)
+      return select(3, naive.tools.describe(app:current()))
+    end
+    local shop, other = servers("/work/shop"), servers("/work/other")
+    t.eq(4, #opened)
+    assert(shop.docs.url ~= other.docs.url and shop.docs.headers.Authorization ~= other.docs.headers.Authorization)
+    local blog = servers("/work/blog")
+    t.eq(nil, blog.docs)
+    t.eq(5, #opened)
+
+    -- Removing a server ends its relay with the next turn of each session.
+    naive.mcp.remove("tracker")
+    t.eq({ docs = other.docs }, servers("/work/other"))
+    local closed = {}
+    for _, relay in ipairs(opened) do closed[#closed + 1] = relay.closed and relay.spec.url or nil end
+    t.eq({ "https://example.com/tracker" }, closed)
+
+    -- The host ends the relays of a deleted session and says so.
+    app:open("/work/shop")
+    local session = app:current().id
+    t.eq({ docs = {}, tracker = {} }, naive.mcp.status(session))
+    for _, relay in ipairs(opened) do
+      if relay.url == shop.docs.url or relay.url == shop.tracker.url then
+        relay.closed = true
+        relay.spec.on_close()
+      end
+    end
+    t.eq({}, naive.mcp.status(session))
+
+    -- If the host no longer has a relay, the next turn opens another.
+    for _, relay in ipairs(opened) do
+      if relay.url == other.docs.url then relay.closed = true end
+    end
+    local reopened = servers("/work/other")
+    t.eq(6, #opened)
+    assert(reopened.docs.url ~= other.docs.url, reopened.docs.url)
+    t.eq("Bearer other", opened[6].spec.headers.Authorization)
+  end)
+
+  t.it("stops the turn instead of handing the headers to the provider", function(app)
+    naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" } })
+    app:open("/work/shop")
+    local ok, message = pcall(naive.tools.describe, app:current())
+    t.eq(false, ok)
+    t.eq("MCP server docs · could not open its relay · Relays are not available here", message)
+    -- Opting out is a decision of the user.
+    naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" }, relay = false })
+    local _, _, servers = naive.tools.describe(app:current())
+    t.eq({ docs = { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" } } }, servers)
+  end)
+
+  t.it("shows in the inspector what each relayed server last answered", function(app)
+    local opened = relays()
+    for _, name in ipairs({ "docs", "tracker", "search", "quiet", "later" }) do
+      naive.mcp.add(name, { url = "https://example.com/" .. name, headers = { Authorization = "Bearer secret-" .. name } })
+    end
+    naive.mcp.add("direct", { url = "https://example.com/direct", headers = { ["X-Key"] = "secret" }, relay = false })
+    app:open("/work/shop")
+    local session = app:current().id
+    t.eq({}, naive.mcp.status(session))
+    naive.mcp.remove("later")
+    naive.tools.describe(app:current())
+    naive.mcp.add("later", { url = "https://example.com/later", headers = { Authorization = "Bearer secret-later" } })
+    local answer = {}
+    for _, relay in ipairs(opened) do answer[relay.spec.url:match("[^/]+$")] = relay.spec.on_result end
+    answer.docs({ method = "POST", status = 401 })
+    answer.docs({ method = "POST", status = 200 })
+    -- A server may refuse to open an event stream. That says nothing about it.
+    answer.docs({ method = "GET", status = 405 })
+    answer.docs({ method = "DELETE", status = 404 })
+    answer.tracker({ method = "POST", status = 200 })
+    answer.tracker({ method = "GET", status = 401 })
+    answer.search({
+      method = "POST",
+      error = "error sending request · client error (Connect) · tcp connect error · Connection refused (os error 61)",
+    })
+    local status = naive.mcp.status(session)
+    t.eq({ true, nil }, { status.docs.ok, status.docs.problem })
+    t.eq({ false, "credentials refused (401)", "check its headers" },
+      { status.tracker.ok, status.tracker.problem, status.tracker.hint })
+    t.eq({ "not reachable", "Connection refused (os error 61)" }, { status.search.problem, status.search.hint })
+    t.eq({}, status.quiet)
+    t.eq(nil, status.later)
+    for result, problem in pairs({
+      [{ method = "POST", status = 302 }] = { "redirected (302)", "check its url" },
+      [{ method = "POST", status = 404 }] = { "not found (404)", "check its url" },
+      [{ method = "POST", status = 400 }] = { "request refused (400)" },
+      [{ method = "GET", status = 503 }] = { "server failed (503)" },
+    }) do
+      t.eq({ false, problem[1], problem[2] }, { naive.mcp.judge(result) })
+    end
+
+    app:feed(":")
+    app:filter("mcp")
+    app:feed("<CR>")
+    local dialog = app:dialog(140, 30)
+    local text = table.concat(dialog.rows, "\n")
+    assert(text:find("✓ docs%s+reachable · https://example.com/docs"), text)
+    assert(text:find("! tracker%s+credentials refused %(401%) · https://"), text)
+    assert(text:find("! search%s+not reachable · https://example.com/search"), text)
+    assert(text:find("quiet%s+no answer yet · https://example.com/quiet"), text)
+    assert(text:find("later%s+not used yet · https://example.com/later"), text)
+    assert(text:find("direct%s+https://example.com/direct%s*\n"), text)
+    local preview = table.concat(dialog.preview, "\n")
+    assert(preview:find("Headers · Authorization", 1, true), preview)
+    assert(preview:find("Through Naive", 1, true) and preview:find("Reachable · answered just now", 1, true), preview)
+    app:feed("<Down>")
+    preview = preview .. table.concat(app:dialog(140, 30).preview, "\n")
+    assert(preview:find("Credentials refused (401) · check its headers · just now", 1, true), preview)
+    app:feed("<Down>")
+    preview = preview .. table.concat(app:dialog(140, 30).preview, "\n")
+    assert(preview:find("Not reachable · Connection refused (os error 61) · just now", 1, true), preview)
+    local all = text .. preview
+    assert(not all:find("secret", 1, true) and not all:find("token", 1, true) and not all:find("127.0.0.1", 1, true), all)
   end)
 end)

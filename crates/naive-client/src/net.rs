@@ -1,4 +1,4 @@
-//! Sockets opened by plugins. They report as messages, like processes.
+//! Sockets and relays opened by plugins. They report as messages, like processes.
 use std::{fmt, path::PathBuf, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,4 +66,51 @@ pub enum NetEvent {
     Ended,
     /// Always the last event, with a reason unless it ended normally.
     Closed(Option<String>),
+    /// A relay forwarded one request.
+    Relayed(RelayResult),
+}
+
+/// What a relay forwards and what it adds. Lua chooses all of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelaySpec {
+    /// The only address that receives requests.
+    pub url: String,
+    /// Added on the last hop. The caller of the relay never sees them.
+    pub headers: Vec<(String, String)>,
+    /// Lowercase names of the headers that pass in both directions. A name
+    /// that ends in `*` matches by prefix.
+    pub forward: Vec<String>,
+    pub methods: Vec<String>,
+    /// Lowercase names of headers whose values the upstream issues. A request
+    /// can only send a value that came back through this relay.
+    pub claim: Vec<String>,
+    /// The largest request body.
+    pub max_bytes: usize,
+    /// The one-based ID of the session that this relay ends with.
+    pub session: Option<usize>,
+}
+
+/// Where the caller reaches a relay and the credential that it has to send.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayEntry {
+    pub url: String,
+    pub token: String,
+}
+
+/// The answer of the upstream, or why there was none. It never holds the
+/// address or a header value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayResult {
+    pub method: String,
+    pub status: Option<u16>,
+    pub error: Option<String>,
+}
+
+/// The local HTTP relay of the host. A caller needs the address before it
+/// returns, so these run at once instead of waiting in the request queue.
+pub trait Relay {
+    fn open(&self, id: u64, spec: RelaySpec) -> Result<RelayEntry, String>;
+    /// Replace what an open relay forwards. Its address and credential stay.
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String>;
+    fn close(&self, id: u64);
 }

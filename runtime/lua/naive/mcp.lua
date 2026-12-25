@@ -3,7 +3,22 @@
 local M = {}
 ---@type {name: string, source: Naive.McpServer|fun(ctx: Naive.AgentContext): Naive.McpServer?}[]
 local entries = {}
-local fields = { command = true, args = true, env = true, url = true, headers = true }
+local fields = { command = true, args = true, env = true, url = true, headers = true, relay = true }
+
+---What a relay passes to carry MCP over streamable HTTP. Change it before
+---the first conversation to let another header through.
+---@type {methods: string[], forward: string[], claim: string[], max_bytes: integer}
+M.transport = {
+  methods = { "GET", "POST", "DELETE" },
+  forward = { "accept", "content-type", "last-event-id", "mcp-*" },
+  -- A session belongs to the conversation that started it.
+  claim = { "mcp-session-id" },
+  max_bytes = 8 * 1024 * 1024,
+}
+
+-- The open relays and what each last heard, by session and server.
+---@type table<integer, table<string, {relay: Naive.Relay, last?: Naive.McpStatus}>>
+local routes = {}
 
 ---Copy only what an adapter may read. Empty lists stay out so they never
 ---reach a provider as the wrong JSON type.
@@ -31,10 +46,15 @@ local function check(name, spec)
   if spec.url ~= nil then
     expect(type(spec.url) == "string" and spec.url:match("^https?://%S+$"), "url must start with http:// or https://")
     expect(spec.command == nil and spec.args == nil and spec.env == nil, "set either url or command")
-    return { url = spec.url, headers = map("headers") }
+    expect(spec.relay == nil or type(spec.relay) == "boolean", "relay must be true or false")
+    local headers, relay = map("headers"), spec.relay
+    -- Headers are where a credential goes, so they stay in Naive by default.
+    if relay == nil then relay = headers ~= nil end
+    return { url = spec.url, headers = headers, relay = relay or nil }
   end
   expect(type(spec.command) == "string" and spec.command ~= "", "set command or url")
   expect(spec.headers == nil, "headers need a url")
+  expect(spec.relay == nil, "relay needs a url")
   expect(spec.args == nil or type(spec.args) == "table", "args must be a list of text")
   local args
   for key, value in pairs(spec.args or {}) do
@@ -76,6 +96,8 @@ function M.list()
   return names
 end
 
+---The servers of a session as you wrote them. `relay` is true for the ones
+---that go through Naive. This opens nothing, so inspectors can call it.
 ---@param ctx Naive.AgentContext
 ---@return table<string, Naive.McpServer>? servers Nil when the session gets none.
 function M.resolve(ctx)
@@ -91,6 +113,93 @@ function M.resolve(ctx)
   return servers
 end
 
+---What one answer says about a server. Replace it to word or weigh answers
+---differently.
+---@param result Naive.RelayResult
+---@return boolean? ok, string? problem, string? hint Nothing for an answer that says nothing.
+function M.judge(result)
+  local status = result.status
+  if not status then
+    local error = result.error or "unknown error"
+    -- The last cause is the specific one, such as a refused connection.
+    return false, "not reachable", error:match(".* · (.*)$") or error
+  end
+  if status < 300 then return true end
+  if status == 401 or status == 403 then
+    return false, ("credentials refused (%d)"):format(status), "check its headers"
+  end
+  if status < 400 then return false, ("redirected (%d)"):format(status), "check its url" end
+  if status >= 500 then return false, ("server failed (%d)"):format(status) end
+  -- A server may offer no event stream and no way to end a session.
+  if result.method ~= "POST" then return nil end
+  if status == 404 then return false, "not found (404)", "check its url" end
+  return false, ("request refused (%d)"):format(status)
+end
+
+---@param name string
+---@param spec Naive.McpServer
+---@param ctx Naive.AgentContext
+---@return Naive.RelayOptions
+local function request(name, spec, ctx)
+  local options = { url = spec.url, headers = spec.headers, session = ctx.session }
+  for key, value in pairs(M.transport) do options[key] = value end
+  options.on_result = function(result)
+    local route = (routes[ctx.session] or {})[name]
+    local ok, problem, hint = M.judge(result)
+    if route and ok ~= nil then route.last = { ok = ok, problem = problem, hint = hint, at = os.time() } end
+  end
+  -- The host ended it with its session.
+  options.on_close = function()
+    local open = routes[ctx.session]
+    if open and open[name] and open[name].relay.closed then open[name] = nil end
+    if open and not next(open) then routes[ctx.session] = nil end
+  end
+  return options
+end
+
+---What the provider of a session receives. A relayed server keeps its name
+---and points at Naive, which holds the real address and headers. The address
+---and its credential stay the same for as long as the session has the server.
+---@param ctx Naive.AgentContext
+---@return table<string, Naive.McpServer>? servers
+function M.prepare(ctx)
+  local servers = M.resolve(ctx)
+  local open, kept = routes[ctx.session] or {}, {}
+  for name, spec in pairs(servers or {}) do
+    if spec.relay then
+      local route, reason = open[name], nil
+      -- Open another if the host no longer has this one.
+      if route and not route.relay:set(request(name, spec, ctx)) then route = nil end
+      if not route then
+        local relay
+        relay, reason = naive.net.relay(request(name, spec, ctx))
+        route = relay and { relay = relay }
+      end
+      -- Never fall back to handing the headers to the provider.
+      if not route then error(("MCP server %s · could not open its relay · %s"):format(name, reason), 0) end
+      kept[name] = route
+      servers[name] = { url = route.relay.url, headers = { Authorization = "Bearer " .. route.relay.token } }
+    end
+  end
+  for name, route in pairs(open) do
+    if kept[name] ~= route then route.relay:close() end
+  end
+  routes[ctx.session] = next(kept) and kept or nil
+  return servers
+end
+
+---What the relayed servers of a session last answered, by name. A server is
+---absent until its session starts a conversation with it.
+---@param session integer
+---@return table<string, Naive.McpStatus>
+function M.status(session)
+  local status = {}
+  for name, route in pairs(routes[session] or {}) do
+    status[name] = route.last or {}
+  end
+  return status
+end
+
 ---@param values? table<string, string>
 ---@return string? names Never the values, which can be credentials.
 local function names(values)
@@ -100,24 +209,56 @@ local function names(values)
   if #list > 0 then return table.concat(list, ", ") end
 end
 
+---@param seconds integer
+local function ago(seconds)
+  if seconds < 60 then return "just now" end
+  if seconds < 3600 then return ("%d min ago"):format(seconds // 60) end
+  return ("%d h ago"):format(seconds // 3600)
+end
+
 function M.show()
   local ctx = naive.tools.active()
   if not ctx then return naive.notify("Open a session first") end
-  local servers, items = M.resolve(ctx) or {}, {}
+  local icons = require("naive.conversation").icons
+  local servers, status, items = M.resolve(ctx) or {}, M.status(ctx.session), {}
   for _, name in ipairs(M.list()) do
     local spec = servers[name]
     if spec then
       local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
       local private = names(spec.url and spec.headers or spec.env)
-      items[#items + 1] = {
-        name = name, target = target,
-        detail = target .. (private and ("\n\n%s · %s"):format(spec.url and "Headers" or "Environment", private) or ""),
-      }
+      local detail = { target, "" }
+      if private then detail[#detail + 1] = ("%s · %s"):format(spec.url and "Headers" or "Environment", private) end
+      local item = { name = name, target = target }
+      if spec.relay then
+        local last = status[name]
+        detail[#detail + 1] = "Through Naive · the agent gets a local address and Naive adds the headers"
+        if not last then
+          item.state = "not used yet"
+          detail[#detail + 1] = "Not used yet · this session has to start a conversation first"
+        elseif last.ok == nil then
+          item.state = "no answer yet"
+          detail[#detail + 1] = "No answer yet · the agent has not called it"
+        elseif last.ok then
+          item.state, item.icon = "reachable", icons.done
+          detail[#detail + 1] = "Reachable · answered " .. ago(os.time() - last.at)
+        else
+          item.state, item.icon = last.problem, icons.error
+          local problem = last.problem:gsub("^%l", string.upper) .. (last.hint and " · " .. last.hint or "")
+          detail[#detail + 1] = ("%s · %s"):format(problem, ago(os.time() - last.at))
+        end
+      elseif spec.url then
+        detail[#detail + 1] = private and "Direct · the agent receives the headers" or "Direct · the agent connects by itself"
+      end
+      item.detail = table.concat(detail, "\n")
+      items[#items + 1] = item
     end
   end
   naive.ui.select(items, {
     header = "MCP servers for this session", empty = "No servers · add one with naive.mcp.add", action = "close",
-    format_item = function(item) return item.name, item.target end,
+    format_item = function(item)
+      -- The state comes first, since a narrow list cuts the end of the row.
+      return item.name, (item.state and item.state .. " · " or "") .. item.target, item.icon
+    end,
     preview = function(item) return item.detail end,
   }, function() end)
 end

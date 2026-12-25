@@ -1,5 +1,6 @@
 use super::*;
-use naive_client::{NetAddress, NetEvent, NetRequest, UdpSpec};
+use crate::runtime::RecordedRelay;
+use naive_client::{NetAddress, NetEvent, NetRequest, RelayResult, UdpSpec};
 
 fn setup(source: &str) -> (Runtime, App, Command) {
     let config = parse(source).unwrap();
@@ -207,4 +208,114 @@ fn a_program_can_exchange_raw_bytes() {
             b"Content-Length: 2\r\n\r\n{}\xff".to_vec()
         )]
     );
+}
+
+#[test]
+fn a_plugin_relays_http_and_hears_each_result() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        local seen, relay, ended = {}, nil, nil
+        local function note(text) seen[#seen + 1] = text end
+        local steps = {
+          function()
+            local none, reason = naive.net.relay({ url = "https://example.com/api" })
+            note(tostring(none) .. " " .. reason)
+          end,
+          function()
+            local none, reason = naive.net.relay({ url = "file:///etc/passwd" })
+            note(tostring(none) .. " " .. reason)
+            relay = assert(naive.net.relay({
+              url = "https://example.com/api", headers = { Authorization = "Bearer key" },
+              forward = { "Accept", "MCP-*" }, methods = { "get", "post" }, claim = { "Mcp-Session-Id" },
+              max_bytes = 1024, session = 3,
+              on_result = function(result)
+                note(("%s %s %s"):format(result.method, tostring(result.status), tostring(result.error)))
+              end,
+            }))
+            ended = assert(naive.net.relay({
+              url = "https://example.com/ended", session = 4, on_close = function() note("ended") end,
+            }))
+            note(relay.url .. " " .. relay.token)
+            assert(not pcall(naive.net.relay, { url = "https://example.com", max_bytes = "many" }))
+            assert(not pcall(naive.net.relay, { url = "https://example.com", on_result = "text" }))
+          end,
+          function()
+            note(tostring(relay:set({ url = "https://example.com/v2" })))
+            note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
+            relay:close()
+            relay:close()
+            note(table.concat({ tostring(relay:set({ url = "https://example.com/v3" })) }, " "))
+            local ok, reason = ended:set({ url = "https://example.com/v4" })
+            note(("%s %s %s"):format(tostring(ended.closed), tostring(ok), reason))
+          end,
+        }
+        naive.keymap.set("n", "P", function()
+          table.remove(steps, 1)()
+          naive.notify(table.concat(seen, "\n"))
+          seen = {}
+        end)"#,
+    );
+    run(&mut rt, &mut app, key.clone());
+    assert_eq!(
+        notification(&rt).as_deref(),
+        Some("nil Relays are not available here")
+    );
+
+    let relay = RecordedRelay::default();
+    rt.set_relay(Box::new(relay.clone()));
+    run(&mut rt, &mut app, key.clone());
+    assert_eq!(
+        notification(&rt).unwrap(),
+        "nil The address must start with http:// or https://\nhttp://127.0.0.1:9/1 token-1"
+    );
+    let (action, id, spec) = relay.0.borrow()[0].clone();
+    assert_eq!((action.as_str(), id), ("open", 1));
+    assert_eq!(spec.url, "https://example.com/api");
+    assert_eq!(
+        spec.headers,
+        [("Authorization".into(), "Bearer key".into())]
+    );
+    assert_eq!(spec.forward, ["accept", "mcp-*"]);
+    assert_eq!(spec.methods, ["GET", "POST"]);
+    assert_eq!(spec.claim, ["mcp-session-id"]);
+    assert_eq!((spec.max_bytes, spec.session), (1024, Some(3)));
+
+    let answered = |status, error: Option<&str>| {
+        NetEvent::Relayed(RelayResult {
+            method: "POST".into(),
+            status,
+            error: error.map(str::to_owned),
+        })
+    };
+    send(&mut rt, &mut app, 1, answered(Some(401), None));
+    let refused = answered(None, Some("Connection refused"));
+    send(&mut rt, &mut app, 1, refused);
+    // The host ended the second one with its session.
+    send(&mut rt, &mut app, 2, NetEvent::Closed(None));
+    run(&mut rt, &mut app, key);
+    assert_eq!(
+        notification(&rt).unwrap(),
+        "POST 401 nil\nPOST nil Connection refused\nended\ntrue\n\
+         The address must start with http:// or https://\nfalse\ntrue false The relay is closed"
+    );
+    // The defaults pass a JSON request and nothing else.
+    let (_, _, spec) = relay.0.borrow()[2].clone();
+    assert_eq!(spec.forward, ["accept", "content-type"]);
+    assert_eq!(
+        (spec.methods, spec.max_bytes),
+        (vec!["POST".to_owned()], 8 << 20)
+    );
+    assert!(spec.headers.is_empty() && spec.claim.is_empty() && spec.session.is_none());
+    assert_eq!(
+        relay.calls(),
+        [
+            "open 1 https://example.com/api",
+            "open 2 https://example.com/ended",
+            "set 1 https://example.com/v2",
+            "close 1 https://example.com/api"
+        ]
+    );
+    // A result that was already on its way reaches nobody.
+    send(&mut rt, &mut app, 1, answered(Some(200), None));
+    assert_eq!(notification(&rt).unwrap().lines().count(), 7);
 }

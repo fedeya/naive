@@ -1,0 +1,493 @@
+//! A local HTTP address that forwards to one upstream and adds its headers.
+//! Whoever calls it holds a credential of the relay, never one of the
+//! upstream. Bodies pass through as they arrive and never enter Lua.
+use std::{
+    collections::{HashMap, VecDeque},
+    convert::Infallible,
+    error::Error,
+    future::Future,
+    net::{Ipv4Addr, SocketAddr},
+    pin::Pin,
+    sync::{Arc, Mutex, Weak},
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use http_body_util::{BodyExt, Either, Full, Limited};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Body, Bytes, Frame, Incoming, SizeHint},
+    header::{self, HeaderMap, HeaderName, HeaderValue},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use naive_client::{NetEvent, Relay, RelayEntry, RelayResult, RelaySpec};
+use reqwest::{Client, Url, redirect::Policy};
+use tokio::{
+    net::TcpListener,
+    sync::{OnceCell, Semaphore, mpsc, oneshot, watch},
+};
+
+use super::{Report, Reports};
+
+/// A caller that opens more connections than this waits for one to close.
+const CONNECTIONS: usize = 256;
+/// The values kept for each claimed header. An older one has to start again.
+const CLAIMS: usize = 64;
+/// A host that never answers should not hold a request for minutes.
+const CONNECT: Duration = Duration::from_secs(10);
+/// These describe one connection or belong to the relay itself.
+const NEVER: [&str; 10] = [
+    "authorization",
+    "proxy-authorization",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "upgrade",
+    "te",
+    "trailer",
+];
+
+struct Target {
+    url: Url,
+    headers: HeaderMap,
+    forward: Vec<String>,
+    methods: Vec<Method>,
+    claim: Vec<HeaderName>,
+    max_bytes: usize,
+    session: Option<usize>,
+}
+
+impl Target {
+    fn parse(spec: RelaySpec) -> Result<Self, String> {
+        let url = Url::parse(&spec.url).map_err(|_| "Invalid address".to_owned())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err("The address must start with http:// or https://".into());
+        }
+        let mut headers = HeaderMap::new();
+        for (name, value) in spec.headers {
+            // Name the header and keep its value out of the message.
+            let invalid = || format!("Invalid header {name}");
+            let key = HeaderName::try_from(name.as_str()).map_err(|_| invalid())?;
+            let mut value = HeaderValue::try_from(value).map_err(|_| invalid())?;
+            value.set_sensitive(true);
+            headers.insert(key, value);
+        }
+        let name = |name: String| {
+            HeaderName::try_from(name.as_str()).map_err(|_| format!("Invalid header {name}"))
+        };
+        Ok(Self {
+            url,
+            headers,
+            forward: spec.forward,
+            methods: spec
+                .methods
+                .iter()
+                .map(|method| Method::from_bytes(method.as_bytes()))
+                .collect::<Result<_, _>>()
+                .map_err(|_| "Invalid method".to_owned())?,
+            claim: spec.claim.into_iter().map(name).collect::<Result<_, _>>()?,
+            max_bytes: spec.max_bytes,
+            session: spec.session,
+        })
+    }
+
+    fn forwards(&self, name: &HeaderName) -> bool {
+        let name = name.as_str();
+        !NEVER.contains(&name)
+            && self
+                .forward
+                .iter()
+                .any(|rule| match rule.strip_suffix('*') {
+                    Some(prefix) => name.starts_with(prefix),
+                    None => name == rule,
+                })
+    }
+}
+
+struct Route {
+    token: String,
+    target: Arc<Target>,
+    /// Values that the upstream issued through this route, by header.
+    claimed: HashMap<HeaderName, VecDeque<HeaderValue>>,
+    /// Dropping it ends the requests and streams that are still open.
+    open: watch::Sender<()>,
+}
+
+struct Shared {
+    routes: Mutex<HashMap<u64, Route>>,
+    address: Mutex<Option<SocketAddr>>,
+    /// Reading the system's certificates and proxy takes a moment, so wait
+    /// for the first request and stay off the thread that draws.
+    client: OnceCell<Result<Client, String>>,
+    /// In the order of the answers. A forwarded request never waits for Lua.
+    events: mpsc::UnboundedSender<(u64, NetEvent)>,
+    /// Dropping it stops the listener.
+    stop: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+/// The relays of one workspace share a listener, which opens with the first.
+#[derive(Clone)]
+pub struct Relays(Arc<Shared>);
+
+impl Relays {
+    pub(super) fn new(reports: Reports) -> Self {
+        let (events, mut received) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some((id, event)) = received.recv().await {
+                if reports.send((id, Report::Event(event))).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self(Arc::new(Shared {
+            routes: Mutex::default(),
+            address: Mutex::default(),
+            client: OnceCell::new(),
+            events,
+            stop: Mutex::default(),
+        }))
+    }
+
+    /// Close the relays of sessions that no longer exist and tell their owners.
+    pub fn retain(&self, live: impl Fn(usize) -> bool) {
+        let mut routes = self.0.routes.lock().unwrap();
+        routes.retain(|id, route| {
+            let keep = route.target.session.is_none_or(&live);
+            if !keep {
+                let _ = self.0.events.send((*id, NetEvent::Closed(None)));
+            }
+            keep
+        });
+    }
+
+    fn address(&self) -> Result<SocketAddr, String> {
+        let mut address = self.0.address.lock().unwrap();
+        if let Some(address) = *address {
+            return Ok(address);
+        }
+        // Only this machine can connect.
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| {
+                listener.set_nonblocking(true)?;
+                Ok(listener)
+            })
+            .map_err(|error| error.to_string())?;
+        let local = listener.local_addr().map_err(|error| error.to_string())?;
+        let (stop, stopped) = oneshot::channel();
+        *self.0.stop.lock().unwrap() = Some(stop);
+        tokio::spawn(listen(listener, Arc::downgrade(&self.0), stopped));
+        *address = Some(local);
+        Ok(local)
+    }
+}
+
+impl Relay for Relays {
+    fn open(&self, id: u64, spec: RelaySpec) -> Result<RelayEntry, String> {
+        let target = Arc::new(Target::parse(spec)?);
+        let address = self.address()?;
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let route = Route {
+            token: token.clone(),
+            target,
+            claimed: HashMap::new(),
+            open: watch::channel(()).0,
+        };
+        self.0.routes.lock().unwrap().insert(id, route);
+        Ok(RelayEntry {
+            url: format!("http://{address}/{id}"),
+            token,
+        })
+    }
+
+    fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String> {
+        let target = Arc::new(Target::parse(spec)?);
+        let mut routes = self.0.routes.lock().unwrap();
+        let route = routes.get_mut(&id).ok_or("The relay is closed")?;
+        route.target = target;
+        Ok(())
+    }
+
+    fn close(&self, id: u64) {
+        self.0.routes.lock().unwrap().remove(&id);
+    }
+}
+
+async fn listen(
+    listener: std::net::TcpListener,
+    shared: Weak<Shared>,
+    stopped: oneshot::Receiver<()>,
+) {
+    let Ok(listener) = TcpListener::from_std(listener) else {
+        return;
+    };
+    let slots = Arc::new(Semaphore::new(CONNECTIONS));
+    let mut stopped = std::pin::pin!(stopped);
+    loop {
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
+        let stream = tokio::select! {
+            next = listener.accept() => match next {
+                Ok((stream, _)) => stream,
+                Err(_) => continue,
+            },
+            _ = &mut stopped => return,
+        };
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |request| {
+                let shared = shared.upgrade();
+                async move {
+                    Ok::<_, Infallible>(match shared {
+                        Some(shared) => exchange(&shared, request).await,
+                        None => refuse(StatusCode::NOT_FOUND, "The relay is closed"),
+                    })
+                }
+            });
+            // A caller that hangs up drops the request it was waiting for,
+            // which also cancels the upstream one.
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+            drop(slot);
+        });
+    }
+}
+
+type Reply = Response<Either<Full<Bytes>, Piped>>;
+
+fn refuse(status: StatusCode, message: &str) -> Reply {
+    let body = serde_json::json!({ "error": message }).to_string();
+    let mut response = Response::new(Either::Left(Full::new(Bytes::from(body))));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Compare every byte, so the time taken says nothing about the credential.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
+}
+
+async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
+    // No browser page has a reason to call a relay.
+    if request.headers().contains_key(header::ORIGIN) {
+        return refuse(StatusCode::FORBIDDEN, "Browsers cannot use this relay");
+    }
+    let id = request
+        .uri()
+        .path()
+        .strip_prefix('/')
+        .and_then(|id| id.parse::<u64>().ok());
+    let bearer = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
+    let (target, mut closed) = {
+        let routes = shared.routes.lock().unwrap();
+        let route = id.and_then(|id| routes.get(&id));
+        // An unknown relay and a wrong credential look the same from outside.
+        let Some(route) =
+            route.filter(|route| bearer.is_some_and(|b| same(b, route.token.as_bytes())))
+        else {
+            return refuse(
+                StatusCode::UNAUTHORIZED,
+                "This relay needs its own credential",
+            );
+        };
+        for name in &route.target.claim {
+            let issued = route.claimed.get(name);
+            let owned = |value| issued.is_some_and(|values| values.contains(value));
+            if !request.headers().get_all(name).iter().all(owned) {
+                // Whoever holds a session of another relay starts its own.
+                return refuse(StatusCode::NOT_FOUND, "Unknown session");
+            }
+        }
+        (route.target.clone(), route.open.subscribe())
+    };
+    let id = id.unwrap();
+    if !target.methods.contains(request.method()) {
+        let mut response = refuse(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        let allow = target
+            .methods
+            .iter()
+            .map(Method::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Ok(allow) = HeaderValue::try_from(allow) {
+            response.headers_mut().insert(header::ALLOW, allow);
+        }
+        return response;
+    }
+    let (head, body) = request.into_parts();
+    // Read no more than the limit, whatever the caller announced.
+    let large = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large");
+    if body.size_hint().lower() > target.max_bytes as u64 {
+        return large();
+    }
+    let Ok(body) = Limited::new(body, target.max_bytes).collect().await else {
+        return large();
+    };
+    let body = body.to_bytes();
+
+    let mut headers = HeaderMap::new();
+    for (name, value) in &head.headers {
+        if target.forwards(name) || target.claim.contains(name) {
+            headers.append(name, value.clone());
+        }
+    }
+    // What the owner of the relay configured wins over what the caller sent.
+    for (name, value) in &target.headers {
+        headers.insert(name, value.clone());
+    }
+    let result = |status, error| {
+        let method = head.method.to_string();
+        let result = RelayResult {
+            method,
+            status,
+            error,
+        };
+        let _ = shared.events.send((id, NetEvent::Relayed(result)));
+    };
+    let client = shared
+        .client
+        .get_or_init(|| async {
+            match tokio::task::spawn_blocking(client).await {
+                Ok(client) => client.map_err(describe),
+                Err(error) => Err(error.to_string()),
+            }
+        })
+        .await;
+    let sent = match client {
+        Ok(client) => {
+            let mut upstream = client
+                .request(head.method.clone(), target.url.clone())
+                .headers(headers);
+            if !body.is_empty() {
+                upstream = upstream.body(body);
+            }
+            tokio::select! {
+                sent = upstream.send() => sent.map_err(describe),
+                _ = closed.changed() => return refuse(StatusCode::NOT_FOUND, "The relay is closed"),
+            }
+        }
+        Err(error) => Err(error.clone()),
+    };
+    let upstream = match sent {
+        Ok(upstream) => upstream,
+        Err(error) => {
+            result(None, Some(error));
+            return refuse(StatusCode::BAD_GATEWAY, "The server could not be reached");
+        }
+    };
+    let status = upstream.status();
+    result(Some(status.as_u16()), None);
+    // Following it would carry the headers to an address nobody configured.
+    if status.is_redirection() {
+        return refuse(
+            StatusCode::BAD_GATEWAY,
+            "The server answered with a redirect",
+        );
+    }
+    if status.is_success() {
+        let mut routes = shared.routes.lock().unwrap();
+        let Some(route) = routes.get_mut(&id) else {
+            return refuse(StatusCode::NOT_FOUND, "The relay is closed");
+        };
+        for name in &target.claim {
+            let values = route.claimed.entry(name.clone()).or_default();
+            for value in upstream.headers().get_all(name) {
+                if !values.contains(value) {
+                    values.push_back(value.clone());
+                }
+            }
+            while values.len() > CLAIMS {
+                values.pop_front();
+            }
+        }
+    }
+    let mut headers = HeaderMap::new();
+    for (name, value) in upstream.headers() {
+        if target.forwards(name) || target.claim.contains(name) {
+            headers.append(name, value.clone());
+        }
+    }
+    // An event stream has to arrive as it is sent.
+    let cache = HeaderValue::from_static("no-store, no-transform");
+    headers.insert(header::CACHE_CONTROL, cache);
+    let mut response = Response::new(Either::Right(Piped {
+        body: upstream.into(),
+        closed: Box::pin(async move {
+            let _ = closed.changed().await;
+        }),
+    }));
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    response
+}
+
+/// The body of the upstream, cut short when its relay closes.
+struct Piped {
+    body: reqwest::Body,
+    closed: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl Body for Piped {
+    type Data = Bytes;
+    type Error = Box<dyn Error + Send + Sync>;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if self.closed.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Some(Err("The relay is closed".into())));
+        }
+        Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+fn client() -> reqwest::Result<Client> {
+    Client::builder()
+        .user_agent(concat!("naive/", env!("CARGO_PKG_VERSION")))
+        // The address can hold a secret.
+        .referer(false)
+        .connect_timeout(CONNECT)
+        .redirect(Policy::none())
+        .build()
+}
+
+/// Every cause, without the address, since a notice could show its secrets.
+fn describe(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let more = error.to_string();
+        if !text.contains(&more) {
+            text = format!("{text} · {more}");
+        }
+        cause = error.source();
+    }
+    text
+}
+
+#[cfg(test)]
+#[path = "relay_tests.rs"]
+mod tests;
