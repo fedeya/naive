@@ -131,6 +131,7 @@ In insert mode, start a prompt with `/` to browse Naive commands. Type to filter
 |---|---|
 | `:` | Open the floating [command line](docs/ui.md#command-line). Try `:set ` to see session options or [`:lua =naive.windows.current()`](docs/ui.md#run-lua) to inspect the focused window. `Tab` completes, `Enter` runs and `Esc` cancels. |
 | `/side <question>` | Ask in a [side chat](docs/projects.md#side-chats) with recent context. Use `/side` alone for an empty chat. |
+| `/spawn <agent> <task>` | [Start a background task](docs/projects.md#delegate-a-task) in the same checkout. Mentions like `@codex` stay in the message. |
 | `:parent`, `:children`, `:promote` | Return to the parent, pick a child, or make the current session independent. |
 | `<leader>n` | Choose a project or **No project** and start a new session in insert mode. You can also click **+ New session**. |
 | `<leader>s` | [Find a session](docs/projects.md#find-a-session) by title or project, with a preview of its conversation. |

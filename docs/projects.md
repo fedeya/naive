@@ -32,7 +32,9 @@ Deleting a parent makes its direct children independent. Settling a parent leave
 
 ## Delegate a task
 
-Type `@` at the start of a message, choose a registered agent with the arrow keys and press `Tab`. Add the task and press `Enter`. For example, `@claude Review the error handling in src/main.rs` starts a child session in the background. You can [insert a PR or issue](ui.md#chat-references) in the task. Only a registered agent name at the beginning of a draft triggers delegation. A message like `How would @codex handle this?` goes to the current chat.
+Type `/spawn ` in the prompt, choose a registered agent with the arrow keys and press `Tab`. Add the task and press `Enter`. For example, `/spawn claude Review the error handling in src/main.rs` starts a child session in the background. You can [insert a PR or issue](ui.md#chat-references) in the task. Use `:spawn claude <task>` from normal mode to keep an existing draft in the parent.
+
+An agent mention alone stays in the current chat. For example, `@claude Review this` sends those words to the current agent.
 
 The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. Open the child from the sidebar or `:children` to see its reply, answer requests or send more instructions. Use `:parent` to return.
 

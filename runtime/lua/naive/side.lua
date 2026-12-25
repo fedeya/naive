@@ -10,15 +10,26 @@ local function current()
   naive.notify("Open a session first")
 end
 
----Only a registered agent at the start of the draft is a destination.
----@param text string
----@return string?, string?
-function M.mention(text)
-  local name, tail = text:match("^@(%S+)(.*)$")
-  if not name then return end
+---@param id Naive.SessionId
+---@param args string
+---@param draft? string
+local function spawn(id, args, draft)
+  local agent, task = args:match("^%s*@?(%S+)%s*(.*)$")
+  if not agent then return naive.notify("Usage: /spawn <agent> <task>") end
   for _, backend in ipairs(naive.backends.list()) do
-    if name == backend then return name, (tail:gsub("^%s+", "")) end
+    if agent == backend then
+      if task == "" then return naive.notify("Add a task after " .. agent) end
+      return naive.sessions.create({
+        parent = id, backend = agent, background = true, prompt = task, consume = draft,
+      })
+    end
   end
+  naive.notify("Unknown agent: " .. agent)
+end
+
+function M.spawn(args)
+  local session = current()
+  if session then spawn(session.id, args) end
 end
 
 local excerpt = require("naive.conversation").excerpt
@@ -27,15 +38,8 @@ local excerpt = require("naive.conversation").excerpt
 ---@param text string
 ---@return boolean
 function M.submit(id, text)
-  local agent, task = M.mention(text)
-  if agent then
-    if task == "" then
-      naive.notify("Add a task after @" .. agent)
-    else
-      naive.sessions.create({
-        parent = id, backend = agent, background = true, prompt = task, consume = text,
-      })
-    end
+  if text == "/spawn" or text:match("^/spawn%s") then
+    spawn(id, text:sub(7), text)
     return true
   end
   if text ~= "/side" and not text:match("^/side%s") then return false end

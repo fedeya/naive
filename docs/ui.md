@@ -834,7 +834,9 @@ The [bundled composer](../runtime/lua/naive/components/composer.lua) is a separa
 
 Type `/` at the start of a draft to see the [registered commands](#command-line), including those added with `naive.commands.add` unless they set `prompt = false`. Type more letters to narrow the list. Move down with `Ctrl-n` or `↓` and up with `Ctrl-p` or `↑`. The mouse wheel also works. Click a row or press `Tab` to complete without sending. `Enter` completes a partial match or runs a fully typed command. `Esc` returns to normal mode and preserves the draft. Unrecognized names and paths like `/tmp/file` pass through to the agent.
 
-Try `/si` followed by `Tab` to start a side question, `@` at the start of the draft to [send a background task](projects.md#delegate-a-task) or `/set model=` to browse the active agent's models.
+Try `/si` followed by `Tab` to start a side question or `/set model=` to browse the active agent's models.
+
+Type `@` after a space or newline, or at the start of the draft, to complete an agent name. Mentions stay in the message as written, including the first word. For example, `@claude Compare this with @codex` goes to the current chat. Use [`/spawn <agent> <task>`](projects.md#delegate-a-task) to start a background task.
 
 | Keys in the default prompt | Action |
 |---|---|
@@ -895,7 +897,7 @@ require("naive.defaults").setup {
 - `ctx.draft` is an opaque handle to the active session's existing text buffer. Capture the session ID in the callback. Edits survive a view change and use the normal SQLite save path. Omit `initial` when binding a buffer. A root can show one draft editor, including the legacy prompt surface.
 - `i`, a click or `Enter` on the focused field starts editing. In insert mode, `Enter` calls `on_submit(text)`. Only `naive.sessions.submit(id)` requests a send. It uses the session's current draft and respects history loading and active turns.
 - `naive.sessions.set_draft(id, text, opts?)` replaces the active session's draft and schedules persistence. Pass `{ undo = true }` for a single undoable edit in a modal input, such as a structured put or a command completion. By default, replacing the text resets undo history. The modal composer preserves newlines. Plain inputs flatten them. Other control characters become spaces. An action can request one draft edit or one submission. Combining either with navigation is rejected. A callback error discards its staged request.
-- A modal input can supply a read-only `complete(text)` callback. It runs before the footer so the footer can show lookup progress. Return a list of suggestions with replacement `text`, an optional `label` and optional `detail`. Suggestions appear in insert mode at the end of the draft. Accepting one replaces the entire draft in a single undo step. Return `nil` or an empty list to hide the menu.
+- A modal input can supply a read-only `complete(text)` callback. Return a list of suggestions with replacement `text`, an optional `label` and optional `detail`. Suggestions appear in insert mode at the end of the draft. Accepting one replaces the entire draft in a single undo step. Return `nil` or an empty list to hide the menu. With an empty list, you can return a second value with plain text or an array of spans, for example `return {}, { ui.span("No matches", "muted") }`. This hint uses the first row of `margin_top` while editing at the end of the draft. It takes no input and stays hidden when there is no margin.
 - A draft's `on_submit` can return `"consume"` after handling a local command. This clears the originating draft before applying the command's requests, even when the command opens a picker or switches sessions. A callback error leaves the draft in place.
 - In `init.lua` or an action callback, use `naive.keymap.set("i", "jk", "<Esc>")` to leave insert mode in any modal draft. The action can also be a Lua function, for example `naive.keymap.set("i", ";;", require("naive.pickers").projects)`. Only printable sequences are supported. A partial match waits up to `naive.g.insert_timeout` milliseconds (default 300) for each next key. Unmatched characters become draft text. Pasting bypasses mappings. Remove a mapping with `naive.keymap.del("i", "jk")`. Normal mappings, dialogs, plain fields and terminals are independent.
 - `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
@@ -906,6 +908,8 @@ The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix wi
 ### Chat references
 
 Type `#` at the start of a word at the end of the draft. Choose `#pr:` or `#issue:`, then narrow the list with a number or a word from the title. For example, try `Review #pr:42`. Press `Tab` or click a result to insert its URL. You can keep writing and add more references. The agent receives the visible text. Choosing a PR leaves [session tracking](projects.md#track-github-pull-requests) unchanged.
+
+While a lookup is pending, the composer shows `◌ Loading pull requests…` or `◌ Loading issues…` above the draft. Results replace this hint.
 
 The [GitHub sources](../runtime/lua/naive/sources/github.lua) run `gh pr list` or `gh issue list` in the session directory, using the project root while the checkout is pending. Sign in with `gh auth login` first. Each lookup reads up to 100 open entries and caches them for one minute. Filtering happens locally. Set `naive.g.github = false` to disable the two GitHub sources and automatic GitHub checks.
 

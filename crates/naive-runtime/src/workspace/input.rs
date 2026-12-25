@@ -78,6 +78,7 @@ impl InputSpec {
             view: InputView {
                 vim,
                 completions: Default::default(),
+                completion_hint: Vec::new(),
                 controls: controls.keys().copied().collect(),
                 placeholder: text(node, "placeholder", &title)?,
                 border: node.get("border")?,
@@ -109,7 +110,8 @@ impl InputSpec {
         let Some(complete) = &self.complete else {
             return Ok(());
         };
-        let Some(items) = complete.call::<Option<Table>>(draft)? else {
+        let (items, hint): (Option<Table>, Option<mlua::Value>) = complete.call(draft)?;
+        let Some(items) = items else {
             return Ok(());
         };
         let mut choices = Vec::new();
@@ -123,6 +125,11 @@ impl InputSpec {
                 detail: text(&item, "detail", "")?,
                 text: replacement,
             });
+        }
+        if choices.is_empty()
+            && let Some(hint) = hint
+        {
+            self.view.completion_hint = super::line(hint)?;
         }
         self.view.completions = choices.into();
         Ok(())
