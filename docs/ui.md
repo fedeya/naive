@@ -657,7 +657,7 @@ The [run example](../examples/run.lua) asks for a command and follows its output
 
 ## Connect to other programs
 
-`naive.net` opens TCP and Unix sockets. A plugin can talk to a debugger or a local service, or let another program send it work. This [example](../examples/net.lua) shows a notification for each line that it receives.
+`naive.net` opens TCP, UDP and Unix sockets. A plugin can talk to a debugger or a local service, or let another program send it work. This [example](../examples/net.lua) shows a notification for each line that it receives.
 
 ```lua
 naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
@@ -690,7 +690,23 @@ naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
 - Set `keep_alive = true` to keep a detached workspace running while the socket is open. Sockets never block quitting, and a restart closes them. [Previews](preview.md) disable them.
 - [Agent tools](agent-tools.md#register-a-tool) cannot open a socket directly. Schedule it with `naive.defer(0, callback)`.
 
-**Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP port, and so can a web page through your browser. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
+**Datagrams.** `naive.net.udp(address, handlers)` opens a UDP socket. It has no connection, so it sends to any peer and hears from any. This action counts a deploy in a StatsD server on your machine.
+
+```lua
+local metrics = naive.net.udp({ port = 0 }, {
+  on_error = function(reason) naive.notify(reason) end,
+})
+metrics:send("deploys:1|c", { port = 8125 })
+```
+
+- `socket:send(data, address)` queues one datagram for a `host` and `port`, even before `on_open(address)` reports the port that the system chose.
+- `on_message(data, from)` receives each datagram whole, with the `host` and `port` that sent it. Answer with `socket:send(reply, from)`.
+- `on_error(reason)` reports a datagram that could not be sent, such as one for an unknown host or one that is too large. The socket stays open. Nothing reports a datagram that the network loses.
+- With the default host, the socket only reaches your machine. Set `host = "0.0.0.0"` to reach others, which also lets them send to it. Add `broadcast = true` to send to a broadcast address.
+- To find devices with SSDP or mDNS, send the query to its multicast address. The answers come back to the socket. It cannot join a multicast group to hear what others ask.
+- `close`, `keep_alive` and the 16 MiB limit work as they do for the other sockets.
+
+**Choose who can connect.** Naive creates a Unix socket for your user only, removes its file on close and replaces one left by a crash. Any program on your machine can reach a TCP or UDP port, and a web page can reach a TCP port through your browser. A datagram can also lie about who sent it. Ask for a secret before acting on what arrives. A `host` such as `0.0.0.0` also opens it to your network.
 
 Sockets carry plain bytes, without TLS. For HTTP and HTTPS, run `curl` with `naive.system`. Pass secrets through `stdin` with `--config -`, because other users can see arguments.
 

@@ -422,7 +422,7 @@
 ---Set either `path` or `port`.
 ---@class Naive.Address
 ---@field host? string Name or IP. Defaults to 127.0.0.1.
----@field port? integer Zero lets the system choose when listening.
+---@field port? integer Zero lets the system choose when listening or opening a UDP socket.
 ---@field path? string Absolute path of a Unix socket.
 
 ---@class Naive.SocketHandlers
@@ -450,9 +450,23 @@
 ---@field write fun(self: Naive.Socket, data: string) Queue bytes, even before it opens.
 ---@field close fun(self: Naive.Socket) Send what is queued, then close.
 
+---@class Naive.UdpOptions
+---@field on_open? fun(address: Naive.Address) Ready, with the port that the system chose.
+---@field on_message? fun(data: string, from: Naive.Address) One whole datagram and who sent it.
+---@field on_error? fun(reason: string) A datagram could not be sent or received. The socket stays open.
+---@field on_close? fun(reason?: string)
+---@field broadcast? boolean Allow sending to a broadcast address.
+---@field keep_alive? boolean Keep a detached workspace running while it is open.
+
+---@class Naive.Datagrams
+---@field id integer
+---@field send fun(self: Naive.Datagrams, data: string, to: Naive.Address) Queue one datagram, even before it opens.
+---@field close fun(self: Naive.Datagrams) Send what is queued, then close.
+
 ---@class Naive.Net
 ---@field connect fun(address: Naive.Address, handlers: Naive.ConnectOptions): Naive.Socket
 ---@field listen fun(address: Naive.Address, handlers: Naive.ListenOptions): Naive.Listener
+---@field udp fun(address: Naive.Address, handlers: Naive.UdpOptions): Naive.Datagrams
 
 ---@class Naive.Strings
 ---@field lower fun(text: string): string

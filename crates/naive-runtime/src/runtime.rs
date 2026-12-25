@@ -13,8 +13,8 @@ use naive_client::{
     App, Binding, Command, Direction, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
     LiveTerminal, Msg, NetAddress, NetEvent, NetRequest, NetSpec, OpenIntent, Panels, ProcessEvent,
     ProcessInput, ProcessRequest, ProcessSpec, Response, SessionId, SetupEvent, Stream,
-    TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction,
-    project_name,
+    TerminalAlert, TerminalEvent, TerminalPlacement, TerminalSplit, UdpSpec, UiEvent, Update,
+    WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
@@ -1232,11 +1232,12 @@ impl Runtime {
 
     /// Lua keeps the handlers of each socket and decides which one runs.
     fn net(&mut self, app: &mut App, id: u64, event: NetEvent) -> mlua::Result<Effect> {
+        let mut peer = None;
         let (kind, value) = match event {
             NetEvent::Opened(address) => {
                 let table = self.lua.create_table()?;
                 match address {
-                    NetAddress::Tcp(host, port) => {
+                    NetAddress::Inet(host, port) => {
                         table.set("host", host)?;
                         table.set("port", port)?;
                     }
@@ -1246,11 +1247,19 @@ impl Runtime {
             }
             NetEvent::Accepted(child) => ("accept", child.into_lua(&self.lua)?),
             NetEvent::Data(data) => ("data", Value::String(self.lua.create_string(data)?)),
+            NetEvent::Datagram(data, host, port) => {
+                let from = self.lua.create_table()?;
+                from.set("host", host)?;
+                from.set("port", port)?;
+                peer = Some(from);
+                ("message", Value::String(self.lua.create_string(data)?))
+            }
+            NetEvent::Failed(reason) => ("error", reason.into_lua(&self.lua)?),
             NetEvent::Ended => ("end", Value::Nil),
             NetEvent::Closed(reason) => ("close", reason.into_lua(&self.lua)?),
         };
         let hook = self.hooks.get::<Function>("net")?;
-        self.call(app, hook, (id, kind, value))
+        self.call(app, hook, (id, kind, value, peer))
     }
 
     fn process(&mut self, app: &mut App, id: u64, event: ProcessEvent) -> mlua::Result<Effect> {
@@ -1992,10 +2001,24 @@ fn parse_net(spec: &Table) -> mlua::Result<NetRequest> {
             let data = spec.get::<mlua::LuaString>("data")?;
             NetRequest::Write(id, data.as_bytes().to_vec())
         }
+        "send" => {
+            let data = spec.get::<mlua::LuaString>("data")?;
+            let peer = (spec.get("host")?, spec.get("port")?);
+            NetRequest::Send(id, peer, data.as_bytes().to_vec())
+        }
+        "udp" => NetRequest::Bind(
+            id,
+            UdpSpec {
+                host: spec.get("host")?,
+                port: spec.get("port")?,
+                broadcast: spec.get("broadcast")?,
+                keep_alive: spec.get("keep_alive")?,
+            },
+        ),
         _ => {
             let address = match spec.get::<Option<PathBuf>>("path")? {
                 Some(path) => NetAddress::Unix(path),
-                None => NetAddress::Tcp(spec.get("host")?, spec.get("port")?),
+                None => NetAddress::Inet(spec.get("host")?, spec.get("port")?),
             };
             let spec = NetSpec {
                 address,

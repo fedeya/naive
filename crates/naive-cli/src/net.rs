@@ -1,4 +1,6 @@
 //! Run the sockets that plugins request. The UI never waits for them.
+mod udp;
+
 use std::{
     collections::HashMap,
     future::pending,
@@ -37,6 +39,9 @@ enum Report {
 
 type Reports = mpsc::Sender<(u64, Report)>;
 
+/// Bytes to send. Only a datagram names where it goes.
+type Outgoing = (Vec<u8>, Option<(String, u16)>);
+
 enum Stop {
     /// Send what is queued first.
     Close,
@@ -48,7 +53,7 @@ struct Handle {
     /// Dropping the sender ends the task at once.
     stop: Option<oneshot::Sender<Stop>>,
     read: Option<oneshot::Sender<()>>,
-    input: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    input: Option<mpsc::UnboundedSender<Outgoing>>,
     queued: Arc<AtomicUsize>,
 }
 
@@ -56,7 +61,7 @@ struct Handle {
 struct Wires {
     stopped: oneshot::Receiver<Stop>,
     read: oneshot::Receiver<()>,
-    writes: mpsc::UnboundedReceiver<Vec<u8>>,
+    writes: mpsc::UnboundedReceiver<Outgoing>,
     queued: Arc<AtomicUsize>,
 }
 
@@ -153,22 +158,17 @@ impl Net {
                     let _ = read.send(());
                 }
             }
-            NetRequest::Write(id, data) => {
-                let Some(handle) = self.live.get_mut(&id) else {
-                    return;
-                };
-                let Some(input) = &handle.input else { return };
-                let size = data.len();
-                if handle.queued.fetch_add(size, Ordering::Relaxed) + size > LIMIT {
-                    // Never block the UI or silently skip part of a protocol.
-                    handle.input = None;
-                    if let Some(stop) = handle.stop.take() {
-                        let _ = stop.send(Stop::Fail("Write queue full".into()));
-                    }
-                } else {
-                    let _ = input.send(data);
-                }
+            NetRequest::Bind(id, spec) => {
+                let (handle, wires) = wire(spec.keep_alive);
+                self.live.insert(id, handle);
+                let reports = self.reports.clone();
+                tokio::spawn(async move {
+                    let reason = udp::run(id, spec, wires, &reports).await;
+                    finish(id, reason, &reports).await;
+                });
             }
+            NetRequest::Write(id, data) => self.queue(id, (data, None)),
+            NetRequest::Send(id, peer, data) => self.queue(id, (data, Some(peer))),
             NetRequest::Close(id) => {
                 if let Some(handle) = self.live.get_mut(&id) {
                     handle.input = None;
@@ -177,6 +177,23 @@ impl Net {
                     }
                 }
             }
+        }
+    }
+
+    fn queue(&mut self, id: u64, outgoing: Outgoing) {
+        let Some(handle) = self.live.get_mut(&id) else {
+            return;
+        };
+        let Some(input) = &handle.input else { return };
+        let size = outgoing.0.len();
+        if handle.queued.fetch_add(size, Ordering::Relaxed) + size > LIMIT {
+            // Never block the UI or silently skip part of a protocol.
+            handle.input = None;
+            if let Some(stop) = handle.stop.take() {
+                let _ = stop.send(Stop::Fail("Write queue full".into()));
+            }
+        } else {
+            let _ = input.send(outgoing);
         }
     }
 
@@ -208,7 +225,7 @@ async fn finish(id: u64, reason: Option<String>, reports: &Reports) {
 
 async fn connect(address: &NetAddress) -> io::Result<Box<dyn Stream>> {
     Ok(match address {
-        NetAddress::Tcp(host, port) => {
+        NetAddress::Inet(host, port) => {
             let stream = TcpStream::connect((host.as_str(), *port)).await?;
             stream.set_nodelay(true)?;
             Box::new(stream)
@@ -257,10 +274,10 @@ async fn bind(path: &std::path::Path) -> io::Result<(UnixListener, SocketFile)> 
 async fn listen(id: u64, address: &NetAddress, reports: &Reports) -> io::Result<()> {
     let opened = |address| reports.send((id, Report::Event(NetEvent::Opened(address))));
     match address {
-        NetAddress::Tcp(host, port) => {
+        NetAddress::Inet(host, port) => {
             let listener = TcpListener::bind((host.as_str(), *port)).await?;
             let bound = listener.local_addr()?;
-            let _ = opened(NetAddress::Tcp(bound.ip().to_string(), bound.port())).await;
+            let _ = opened(NetAddress::Inet(bound.ip().to_string(), bound.port())).await;
             loop {
                 let stream = listener.accept().await.map(|(stream, _)| {
                     let _ = stream.set_nodelay(true);
@@ -329,7 +346,7 @@ async fn exchange(
         io::Result::Ok(())
     });
     let mut write = pin!(async {
-        while let Some(data) = writes.recv().await {
+        while let Some((data, _)) = writes.recv().await {
             output.write_all(&data).await?;
             queued.fetch_sub(data.len(), Ordering::Relaxed);
         }

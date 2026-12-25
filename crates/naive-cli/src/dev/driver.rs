@@ -121,7 +121,10 @@ impl Preview {
                 }
             }
             for request in self.runtime.net_requests() {
-                if let NetRequest::Connect(id, _) | NetRequest::Listen(id, _) = request {
+                if let NetRequest::Connect(id, _)
+                | NetRequest::Listen(id, _)
+                | NetRequest::Bind(id, _) = request
+                {
                     let reason = "Sockets are disabled in previews".to_owned();
                     queue.push_back(Msg::Net(id, NetEvent::Closed(Some(reason))));
                 }
