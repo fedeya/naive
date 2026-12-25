@@ -15,7 +15,7 @@
 ---@field statusline_icons? boolean Use Nerd Font glyphs for Git and section edges.
 ---@field statusline_git? boolean Show the Git branch and unstaged line counts.
 ---@field sounds? boolean Play sounds for agent requests and successful turns.
----@field schedules? boolean Let agents schedule prompts.
+---@field schedules? boolean Run schedules, such as the prompts that agents schedule.
 ---@field github? boolean Automatically discover and refresh GitHub PRs in worktrees.
 ---@field github_review? boolean Open GitHub PR links inside Naive.
 ---@field auto_settle? boolean Settle when the last open GitHub PR merges.

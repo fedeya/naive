@@ -53,6 +53,7 @@ end)
 t.it("identifies completed background turns and ignores interruptions", function()
   naive.group("github"):clear()
   naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
   naive.group("sounds"):clear()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local session = { id = 1, title = "Review parser", active = false }
@@ -66,6 +67,7 @@ end)
 
 t.it("tells finished agents from those with background work", function()
   naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
   naive.group("github"):clear()
   naive.group("sounds"):clear()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
@@ -81,6 +83,7 @@ end)
 
 t.it("leaves a delegated task to its parent until it has reported", function()
   naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
   naive.group("github"):clear()
   naive.group("sounds"):clear()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
@@ -128,6 +131,7 @@ end)
 t.it("uses the installed provider for commands and agent completions", function(app)
   naive.group("github"):clear()
   naive.group("delegation"):clear()
+  naive.group("schedules"):clear()
   naive.group("sounds"):clear()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local seen = {}

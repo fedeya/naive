@@ -3,6 +3,7 @@ local conversation = require("naive.conversation")
 local projects = require("naive.projects")
 local pickers = require("naive.pickers")
 local github = require("naive.github")
+local schedules = require("naive.schedules")
 local organize = require("naive.sessions")
 
 -- Session IDs start at one, so overrides can still sort every row by ID.
@@ -27,7 +28,11 @@ local function render(session, state)
   local icon = conversation.icon(session)
   local padding = string.rep("  ", math.min(3, session.depth or 0))
   local indent = session.parent and padding .. "↳ " or ""
-  local prs = github.label(session)
+  -- What the session has, then what it waits for, then where it is.
+  local details = { github.label(session), schedules.label(session), projects.label(session) }
+  for i = #details, 1, -1 do
+    if details[i] == "" then table.remove(details, i) end
+  end
   return {
     background = background,
     {
@@ -37,7 +42,7 @@ local function render(session, state)
       ui.span(conversation.title(session),
         session.active and "sidebar.active" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session), "sidebar.detail") },
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. table.concat(details, " · "), "sidebar.detail") },
   }
 end
 
