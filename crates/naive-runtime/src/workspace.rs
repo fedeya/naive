@@ -425,7 +425,7 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
 
 impl Workspace for Runtime {
     fn theme(&self) -> std::rc::Rc<naive_ui::Theme> {
-        self.theme.clone()
+        self.theme.borrow().clone()
     }
 
     fn transcript_view(&self, window: PanelId) -> Option<u64> {

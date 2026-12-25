@@ -11,11 +11,13 @@ local expanded = false
 
 ---@param session Naive.Session
 ---@param state Naive.RowState
----@return Naive.Line[]
+---@return Naive.ListRows
 local function render(session, state)
+  local background = state.selected and "sidebar.selected" or state.active and "sidebar.current" or nil
   if session.id == SETTLED then
     ---@cast session unknown
     return {
+      background = background,
       "",
       { ui.span(("  %s Settled  %d"):format(expanded and "▾" or "▸", session.count),
         state.selected and "accent" or "muted") },
@@ -27,14 +29,15 @@ local function render(session, state)
   local indent = session.parent and padding .. "↳ " or ""
   local prs = github.label(session)
   return {
+    background = background,
     {
       ui.span(state.selected and "▸ " or session.active and "› " or "  ", "accent"),
       ui.span(indent, "muted"),
       settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
       ui.span(conversation.title(session),
-        session.active and "accent" or settled and "muted" or "text"),
+        session.active and "sidebar.active" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session), "muted") },
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session), "sidebar.detail") },
   }
 end
 

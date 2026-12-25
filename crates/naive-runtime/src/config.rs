@@ -101,7 +101,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
         ))
         .set_mode(ChunkMode::Text)
         .exec()?;
-    runtime.theme = theme::parse(&lua)?.into();
+    theme::install(&runtime)?;
     let panels = lua.remove_app_data::<Panels>().unwrap();
     let edits: Table = finish.call(&runtime.lent)?;
     let value = settings.get::<String>("mapleader")?;

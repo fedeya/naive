@@ -29,7 +29,7 @@ return function(ctx)
       end
       local prefix = ("  %d: "):format(i)
       local label = prefix .. naive.str.truncate(name:gsub("%c", " "), math.max(0, size - #prefix - 1)) .. " "
-      local span = ui.span(label, item.active and "accent" or "muted")
+      local span = ui.span(label, item.active and "tabs.active" or "tabs.inactive")
       span.on_click = function()
         if naive.windows.session() ~= id then return end
         -- A background shell can exit between display and click.

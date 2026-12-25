@@ -942,7 +942,7 @@ impl Vim {
                     } else {
                         palette.fg("normal")
                     })
-                    .set_fg(ratatui::style::Color::Black);
+                    .set_fg(palette.bg("base"));
             }
         }
     }
@@ -1191,7 +1191,7 @@ mod tests {
         editor.event(Event::Paste("first\n\nthird".into()));
         editor.keys("\x1bVk");
         let mut theme = naive_ui::Theme::default();
-        theme.backgrounds.insert("selected".into(), [1, 2, 3]);
+        theme.styles.entry("selected".into()).or_default().bg = Some([1, 2, 3]);
         let palette = Palette(theme.into());
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 3)).unwrap();
         term.draw(|frame| {

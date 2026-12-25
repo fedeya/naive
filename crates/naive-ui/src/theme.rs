@@ -6,7 +6,6 @@ use crate::Span;
 #[derive(Default)]
 pub struct Theme {
     pub styles: HashMap<String, Paint>,
-    pub backgrounds: HashMap<String, [u8; 3]>,
     pub gutter: u16,
     pub prompt: MessageStyle,
     pub message: MessageStyle,
@@ -14,12 +13,16 @@ pub struct Theme {
 
 #[derive(Clone, Copy, Default)]
 pub struct Paint {
-    pub color: [u8; 3],
+    pub fg: Option<[u8; 3]>,
+    pub bg: Option<[u8; 3]>,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub reverse: bool,
     pub bold: bool,
     pub italic: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MessageStyle {
     pub background: Option<String>,
     pub prefix: Span,

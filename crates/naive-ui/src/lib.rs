@@ -220,6 +220,7 @@ pub struct List {
 
 pub struct Row {
     pub key: ItemId,
+    pub background: Option<String>,
     pub lines: Vec<Vec<Span>>,
     pub active: bool,
 }

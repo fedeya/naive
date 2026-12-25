@@ -109,10 +109,14 @@ impl ListSpec {
                 state.set("selected", focused && key == &nav.selected)?;
                 state.set("active", active)?;
                 state.set("width", bounds.width)?;
-                let value = self.render.call((self.items[key].clone(), state))?;
+                let value: Value = self.render.call((self.items[key].clone(), state))?;
                 list.rows.push(Row {
                     key: key.clone(),
                     active,
+                    background: match &value {
+                        Value::Table(rows) => rows.get("background")?,
+                        _ => None,
+                    },
                     lines: lines(value, self.row_height)?,
                 });
             }
