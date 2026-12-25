@@ -113,6 +113,9 @@ pending:lua([[
   local turns = naive.sessions.turns(1)
   assert(#turns == 1 and turns[1].status == "working" and turns[1].prompt == "First prompt")
 ]])
+pending:notify("reply", { session = 1, text = "First reply" })
+screen = pending:screen()
+assert(screen:find("First reply") and screen:find("Next draft"), screen)
 
 -- Click the actual cells of a rendered reply, including the continuation of a
 -- long URL. Capture process arguments instead of launching desktop apps.

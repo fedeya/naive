@@ -91,7 +91,7 @@ impl Projection {
                 }
                 self.turns[index].blocks = ui.transcript_blocks(window, turn, index, width);
                 dirty.insert(index);
-                if !turn.active() {
+                if finished(turn) {
                     self.finished += 1;
                 }
             }
