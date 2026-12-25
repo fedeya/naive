@@ -237,9 +237,6 @@
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
----@field recap? Naive.Component|false
----@field queued? Naive.Component|false
----@field requests? Naive.Component|false
 ---@field composer? Naive.Component|false
 ---@field statusline? (fun(ctx: Naive.Context, scope?: "workspace"): Naive.Node?)|false
 ---@field activity? Naive.TranscriptFooter|false
@@ -377,6 +374,7 @@
 ---@field color Naive.Color
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
+---@field slot fun(name: string): Naive.Slot A named place that plugins fill and layouts mount.
 ---@field row fun(spec: Naive.Children): Naive.Node
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node

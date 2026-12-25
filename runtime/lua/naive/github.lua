@@ -1,5 +1,6 @@
 -- Discover PRs only for separate checkouts. Sessions in the project itself
 -- can share a branch even when they are working on unrelated tasks.
+local ui = require("naive.ui")
 local M = {}
 local group = naive.group("github", { clear = true })
 local pr = "^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)$"
@@ -40,6 +41,21 @@ function M.label(session)
   for i, entry in ipairs(M.pull_requests(session)) do labels[i] = entry.label end
   return table.concat(labels, " · ")
 end
+
+ui.slot("sidebar.detail"):add("pull_requests", function(session)
+  local label = M.label(session)
+  if label ~= "" then return label end
+end, { order = 10 })
+
+ui.slot("statusline"):add("pull_requests", function(ctx)
+  local segments = {}
+  for i, entry in ipairs(M.pull_requests(ctx.session)) do
+    local span = ui.span(entry.label, "special")
+    span.on_click = function() require("naive.links").open(entry.url) end
+    segments[i] = { side = "left", { span } }
+  end
+  return segments
+end, { order = 60 })
 
 -- Linked PRs that can still change.
 local function tracked(session)

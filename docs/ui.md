@@ -1207,7 +1207,7 @@ end, { desc = "Careful mode" })
 
 ### Interactive requests
 
-The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt. In normal mode, `<leader>r` opens pending requests for the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Set `requests = false` in the defaults to hide the inline view and keep the picker.
+The [default component](../runtime/lua/naive/components/requests.lua) shows the first pending request once above the prompt. In normal mode, `<leader>r` opens pending requests for the active session. `naive.requests.approve()` and `naive.requests.decline()` answer the first request if it offers an action with the ID `approve` or `decline`. Call `naive.ui.slot("conversation.prompt"):remove("requests")` to hide the inline view and keep the picker.
 
 Approvals use the same card as questions. Click an inline action to respond immediately. When the request or its choices do not fit, click **Review** or press `<leader>r` to see the full request. Commands display as literal text. Each approval has one entry in the pending picker, including when the agent offers a session-wide permission.
 
@@ -1223,23 +1223,21 @@ The chat shows the current question and a row of clickable answers. Click a choi
 
 Inline questions and approvals use the active colorscheme’s accent to tint the background and choices. Override `question` and `question.choice` to change those backgrounds. The batch counter and dialog shortcut use `question.progress` and `question.hint`. Inline approval shortcuts use `question.shortcut`.
 
-Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this component shows choices in a compact list and keeps the default view for other kinds.
+Each item in `ctx.session.requests` carries the [backend fields](backends.md#interactive-requests), a one-based `turn`, a `responding` flag and an opaque `handle`. Pass the original item to `naive.requests.respond` from an action callback. For example, this entry replaces the bundled one in its [slot](#slots). It shows choices in a compact list and keeps the default view for other kinds.
 
 ```lua
 local requests = require("naive.components.requests")
-require("naive.defaults").setup {
-  requests = function(ctx)
-    local item = ctx.session and ctx.session.requests[1]
-    if not item or item.kind ~= "choice" or item.responding then return requests(ctx) end
-    return naive.ui.list {
-      key = ("choice/%d/%d/%s"):format(ctx.session.id, item.turn, item.id),
-      title = "Choice", heading = item.title, height = 3,
-      items = item.actions,
-      render = function(action) return action.label end,
-      on_activate = function(action) naive.requests.respond(item, action.id) end,
-    }
-  end,
-}
+naive.ui.slot("conversation.prompt"):add("requests", function(ctx)
+  local item = ctx.session.requests[1]
+  if not item or item.kind ~= "choice" or item.responding then return requests(ctx) end
+  return naive.ui.list {
+    key = ("choice/%d/%d/%s"):format(ctx.session.id, item.turn, item.id),
+    title = "Choice", heading = item.title, height = 3,
+    items = item.actions,
+    render = function(action) return action.label end,
+    on_activate = function(action) naive.requests.respond(item, action.id) end,
+  }
+end)
 ```
 
 A keybinding or picker callback can read the last displayed snapshot with `naive.requests.list()`. Send one response per callback. A callback error discards the response. A stale selection cannot answer a different request, even when another turn reuses the ID.
@@ -1613,7 +1611,7 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 
 ### Customize the defaults
 
-Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `recap`, `queued`, `requests`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout. The rows above the prompt, the pieces of the status line and the details of a sidebar row are entries of [slots](#slots) instead, so several plugins can add to them.
 
 The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = require("naive.components.header") }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
 
@@ -1639,6 +1637,61 @@ require("naive.defaults").setup {
 The **Settled** heading is one of `view.items`, with `id = 0`. It only exists while there are settled sessions. Skip it if you replace `view.render`.
 
 Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The command line uses this to show the shortcut for each suggestion.
+
+### Slots
+
+A slot is a named place in a view. Any plugin adds an entry to it and any layout mounts it, so neither needs to know the other. This row appears above the prompt of every conversation, next to pending requests.
+
+```lua
+local ui = naive.ui
+local failed = {} -- Filled by your build watcher, by session ID.
+
+ui.slot("conversation.prompt"):add("build", function(ctx)
+  if failed[ctx.session.id] then
+    return ui.text({ { ui.span("  Build failed", "warning") } }, { height = 1 })
+  end
+end, { order = 25 })
+```
+
+- `add(name, fill, opts)` replaces the entry with the same name, so loading a configuration again never duplicates it. It returns a function that removes that entry. `remove(name)` removes any entry, including a bundled one, and `names()` lists them in order.
+- Entries run by `order` and then by name. The default order is 50. A replacement keeps the order of the entry it replaces unless you pass another one.
+- An entry that returns nil adds nothing. An entry that fails is skipped and reported once in a notice, and the rest of the view still draws.
+
+| Slot | An entry receives | An entry returns | Bundled entries and their order |
+|---|---|---|---|
+| `conversation.heading` | The render context with the session and size of that window, then the window | A node above the conversation | `subagents` |
+| `conversation.prompt` | The same context, then the window that holds the draft | A node between the conversation and the prompt | `recap` 20, `queued` 30, `requests` 40 |
+| `statusline` | The render context, then a view with `scope` and `room(side)` | A segment or an array of segments | `position` 10, `status` 20, `running` 30, `git` 40, `context` 50, `pull_requests` 60 |
+| `sidebar.detail` | The session of the row | Text for its second line | `pull_requests` 10, `project` 20, `age` 30 |
+
+A conversation without a heading shows its position among the splits. The sidebar joins its details with ` · `.
+
+A status segment is `{ side = "left", spans, shorter, shortest }`. `side` is `"left"` for the section next to the mode or `"right"` for the edge of the screen. Each array holds spans, from the longest version to the shortest, and the status line shows the first that fits. Entries run in order while the room lasts, so a lower order claims space first. `view.room(side)` returns the cells left for the spans of the next segment on that side. `view.scope` is `"workspace"` while a terminal tab owns the row.
+
+```lua
+ui.slot("statusline"):add("tests", function(ctx)
+  local count = failed[ctx.session.id]
+  if count then return { side = "right", { ui.span(count .. " tests failed", "warning") }, { ui.span("✗ " .. count, "warning") } } end
+end, { order = 45 })
+```
+
+A layout of your own mounts a slot with `each` or `collect`. Both call every entry with the arguments you pass. `collect` returns the results in an array. `each` hands them over one at a time, so the layout can change what the next entry sees, as the status line does with its room.
+
+```lua
+local transcript = require("naive.components.transcript")
+local composer = require("naive.components.composer")
+
+ui.root(function(ctx)
+  local rows = { transcript(ctx) }
+  for _, row in ui.slot("conversation.prompt"):each(ctx) do rows[#rows + 1] = row end
+  rows[#rows + 1] = composer(ctx)
+  return ui.column(rows)
+end)
+```
+
+A plugin can offer a slot of its own. Pick a name such as `my-plugin.footer`, document what an entry receives and returns, and mount it where the entries belong.
+
+When updating an older config, replace `setup { requests = ... }` and `setup { queued = ... }` with entries of `conversation.prompt`. `setup` reports both names as an error.
 
 ### Compose a layout
 

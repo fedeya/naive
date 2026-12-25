@@ -288,6 +288,14 @@ The [default layout](runtime/lua/naive/defaults/layout.lua) composes reusable [L
 require("naive.defaults").setup { sidebar = false }
 ```
 
+Plugins add to a view without replacing it through [slots](docs/ui.md#slots). This puts a segment at the right of the status line.
+
+```lua
+naive.ui.slot("statusline"):add("clock", function()
+  return { side = "right", { naive.ui.span(os.date("%H:%M"), "muted") } }
+end)
+```
+
 The [bundled composer](runtime/lua/naive/components/composer.lua) uses the same [draft input API](docs/ui.md#draft-inputs) as plugins. Try `cargo run --locked -- --config examples/composer.lua`. Open a session, press `i`, type a draft and press `Ctrl-r` to add a review prefix. Only `Enter` sends it to your configured backend.
 
 Run `:colorscheme` to preview 13 [color schemes](docs/ui.md#colors-and-message-layout). Put `naive.colorscheme("paper")` in `init.lua` to start with a light theme. Try the [compact theme](examples/theme.lua) with `naive --config examples/theme.lua`.

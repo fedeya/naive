@@ -31,26 +31,29 @@ return function(ctx, components, window)
     end
     if not session then return win:view() end
     local draft = draft_window(visible, win.resource, ctx.last_conversation)
-    local rows = { win:view() }
-    local heading = require("naive.subagents").header(ctx, win, session)
-    if not heading and (win ~= draft or not session.active or not status) and win.height >= 4 then
-      local position = require("naive.windows").position(win)
-      if position then
-        local line = { ui.span("  " .. position, win.focused and "normal" or "muted"), background = "panel" }
-        heading = ui.text({ line }, { height = 1 })
-      end
-    end
-    if heading then table.insert(rows, 1, heading) end
-    if win ~= draft then return heading and ui.column(rows) or rows[1] end
-
+    -- Slots see the session of this window and its size.
     local area = setmetatable({
       width = win.width, height = win.height, active = session.id,
       session = session, draft = session.draft_resource,
     }, { __index = ctx })
+    local rows = ui.slot("conversation.heading"):collect(area, win)
+    if #rows == 0 and (win ~= draft or not session.active or not status) and win.height >= 4 then
+      local position = require("naive.windows").position(win)
+      if position then
+        local line = { ui.span("  " .. position, win.focused and "normal" or "muted"), background = "panel" }
+        rows[1] = ui.text({ line }, { height = 1 })
+      end
+    end
+    local view = win:view()
+    if win ~= draft then
+      if #rows == 0 then return view end
+      rows[#rows + 1] = view
+      return ui.column(rows)
+    end
+    rows[#rows + 1] = view
+
+    for _, row in ui.slot("conversation.prompt"):each(area, win) do rows[#rows + 1] = row end
     local pane = (split or session ~= ctx.session) and area or ctx
-    if components.recap then rows[#rows + 1] = components.recap(area) end
-    if components.queued then rows[#rows + 1] = components.queued(pane) end
-    if components.requests then rows[#rows + 1] = components.requests(area) end
     if components.composer then rows[#rows + 1] = components.composer(pane) end
     return ui.column(rows)
   end

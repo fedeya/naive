@@ -418,15 +418,13 @@ recap.rest = nil      -- Seconds after a turn before asking ahead of time. Nil a
 recap.prompt = recap.prompt .. " Mention the pull request if there is one."
 ```
 
-With both `away` and `rest` set to nil, Naive asks an agent only when you press `<leader>aw`. To draw the recap differently, pass your own component.
+With both `away` and `rest` set to nil, Naive asks an agent only when you press `<leader>aw`. The rows are the `recap` entry of the [`conversation.prompt` slot](ui.md#slots). Replace the entry to draw the recap differently, or remove it to hide the rows.
 
 ```lua
-require("naive.defaults").setup {
-  recap = function(ctx)
-    local standing = ctx.session and recap.get(ctx.session)
-    if standing then return naive.ui.text("  " .. standing.state, { height = 1 }) end
-  end,
-}
+naive.ui.slot("conversation.prompt"):add("recap", function(ctx)
+  local standing = recap.get(ctx.session)
+  if standing then return naive.ui.text("  " .. standing.state, { height = 1 }) end
+end)
 ```
 
 ## Find a session

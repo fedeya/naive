@@ -157,19 +157,17 @@ fn a_stale_choice_never_targets_another_request_or_another_run() {
 fn a_custom_component_can_respond_without_trusting_mutable_lua_ids() {
     let config = parse(
         r#"
-      require("naive.defaults").setup({
-        requests = function(ctx)
-          local item = ctx.session.requests[1]
-          if not item then return end
-          item.id = "other"
-          return naive.ui.list {
-            key = "review", title = "Review", height = 1,
-            items = item.actions,
-            render = function(action) return "Custom " .. action.label end,
-            on_activate = function(action) naive.requests.respond(item, action.id, "Check dependencies") end,
-          }
-        end,
-      })
+      naive.ui.slot("conversation.prompt"):add("requests", function(ctx)
+        local item = ctx.session.requests[1]
+        if not item then return end
+        item.id = "other"
+        return naive.ui.list {
+          key = "review", title = "Review", height = 1,
+          items = item.actions,
+          render = function(action) return "Custom " .. action.label end,
+          on_activate = function(action) naive.requests.respond(item, action.id, "Check dependencies") end,
+        }
+      end)
       naive.keymap.set("n", "r", function()
         naive.requests.respond(naive.requests.list()[1], "inspect")
         error("discard me")

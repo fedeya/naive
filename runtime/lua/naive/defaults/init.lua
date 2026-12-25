@@ -2,6 +2,12 @@ local ui = require("naive.ui")
 local layout = require("naive.defaults.layout")
 local M = {}
 local remove_hints
+-- The rows of a conversation that belong to no single component.
+local prompt = ui.slot("conversation.prompt")
+prompt:add("queued", require("naive.components.queued"), { order = 30 })
+prompt:add("requests", require("naive.components.requests"), { order = 40 })
+ui.slot("conversation.heading"):add("subagents", require("naive.subagents").header)
+require("naive.recap")
 require("naive.handoff")
 require("naive.idle")
 require("naive.titles")
@@ -13,10 +19,12 @@ function M.setup(opts)
   opts = opts or {}
   ---@type Naive.Components
   local components = {}
-  for _, name in ipairs({ "header", "sidebar", "tabs", "transcript", "recap", "queued", "requests", "composer", "statusline", "which_key", "activity" }) do
+  for _, name in ipairs({ "queued", "requests" }) do
+    assert(opts[name] == nil, name .. ' is now an entry of naive.ui.slot("conversation.prompt")')
+  end
+  for _, name in ipairs({ "header", "sidebar", "tabs", "transcript", "composer", "statusline", "which_key", "activity" }) do
     local component = opts[name]
     if component == nil and name == "header" then component = false end
-    if component == nil and name == "recap" then component = require("naive.recap").component end
     if component == nil then component = require("naive.components." .. name) end
     assert(component == false or type(component) == "function",
       name .. " must be a function or false")

@@ -27,6 +27,7 @@ ui.row = constructor("row")
 ui.column = constructor("column")
 ui.list = constructor("list")
 ui.buffer = require("naive.ui.buffer")
+ui.slot = require("naive.ui.slots")
 ui.diff = require("naive.ui.diff")
 
 function ui.markdown(text, width, opts)

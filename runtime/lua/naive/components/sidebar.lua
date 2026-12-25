@@ -1,13 +1,17 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
-local projects = require("naive.projects")
 local pickers = require("naive.pickers")
-local github = require("naive.github")
 local organize = require("naive.sessions")
 
 -- Session IDs start at one, so overrides can still sort every row by ID.
 local SETTLED = 0
 local expanded = false
+
+-- Tell the sessions left for hours or days from the ones in use.
+ui.slot("sidebar.detail"):add("age", function(session)
+  local updated = session.updated_at // 1000000
+  if updated > 0 and not session.busy and os.time() - updated >= 3600 then return conversation.ago(updated) end
+end, { order = 30 })
 
 ---@param session Naive.Session
 ---@param state Naive.RowState
@@ -27,10 +31,7 @@ local function render(session, state)
   local icon = conversation.icon(session)
   local padding = string.rep("  ", math.min(3, session.depth or 0))
   local indent = session.parent and padding .. "↳ " or ""
-  local prs = github.label(session)
-  -- Tell the sessions left for hours or days from the ones in use.
-  local updated = session.updated_at // 1000000
-  local age = not session.busy and os.time() - updated >= 3600 and conversation.ago(updated) or ""
+  local detail = table.concat(ui.slot("sidebar.detail"):collect(session), " · ")
   return {
     background = background,
     {
@@ -40,8 +41,7 @@ local function render(session, state)
       ui.span(conversation.title(session),
         session.active and "sidebar.active" or settled and "muted" or "text"),
     },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. (prs ~= "" and prs .. " · " or "") .. projects.label(session)
-      .. (age ~= "" and " · " .. age or ""), "sidebar.detail") },
+    { ui.span("    " .. padding .. (session.parent and "  " or "") .. detail, "sidebar.detail") },
   }
 end
 

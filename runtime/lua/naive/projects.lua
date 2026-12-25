@@ -22,6 +22,8 @@ function M.label(session)
   return scratch(session.root) and "No project" or session.project
 end
 
+require("naive.ui").slot("sidebar.detail"):add("project", M.label, { order = 20 })
+
 ---Give a standalone conversation a persistent directory of its own.
 function M.scratch(backend, options)
   local path, reason = naive.fs.tempdir(naive.paths.data(), prefix)

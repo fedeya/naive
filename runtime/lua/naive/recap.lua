@@ -162,7 +162,7 @@ local function field(rows, label, text, room, limit)
   end
 end
 
----The rows above the composer, or nil while the recap is hidden.
+---The rows above the prompt, or nil while the recap is hidden.
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 function M.component(ctx)
@@ -207,6 +207,8 @@ function M.component(ctx)
   end
   return ui.text(rows, { key = "recap", height = #rows })
 end
+
+ui.slot("conversation.prompt"):add("recap", M.component, { order = 20 })
 
 local group = naive.group("recap", { clear = true })
 

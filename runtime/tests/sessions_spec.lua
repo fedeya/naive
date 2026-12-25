@@ -100,6 +100,7 @@ t.it("tells in the sidebar how long ago a session was last used", function(app)
   app:panes(80, 24)
   for title, age in pairs({ today = false, hours = "5h", days = "3d", unknown = false }) do
     t.eq(age, details[title]:match(" · (%d+%a)$") or false)
+    assert(not details[title]:find(" · $"), details[title])
   end
 end)
 
