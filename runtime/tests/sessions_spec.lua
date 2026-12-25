@@ -10,8 +10,9 @@ t.describe("Session navigation", function()
   end)
 
   t.it("follows sidebar activity and nesting in both directions", function(app)
+    t.one_project()
     app:restore { { updated_at = 10 }, {}, { parent = 1 }, {} }
-    t.eq({ 1, 3, 4, 2 }, app:list_ids("sessions"))
+    t.eq({ "project:work", "section:work:Idle", 1, 3, 4, 2 }, app:list_ids("sessions"))
     t.eq(4, app:current().id)
 
     for _, step in ipairs { { "[s", 3 }, { "[s", 1 }, { "[s", 2 }, { "]s", 1 }, { "]s", 3 } } do
@@ -21,8 +22,11 @@ t.describe("Session navigation", function()
   end)
 
   t.it("leaves an active settled session and skips it on wraparound", function(app)
+    t.one_project()
     app:restore { {}, {}, { stage = "settled" } }
-    t.eq({ 2, 1, 0, 3 }, app:list_ids("sessions"))
+    t.eq({ 2, 1 }, t.sessions(app))
+    -- The list at the bottom stays folded around the current session.
+    t.eq({ "section", 3 }, app:list_ids("settled"))
     app:feed("[s")
     t.eq(1, app:current().id)
     app:feed("]s")
@@ -76,6 +80,115 @@ t.describe("Subagents in the sidebar", function()
   end)
 end)
 
+t.describe("Projects and sections in the sidebar", function()
+  local organize = require("naive.sessions")
+  local pr = "https://github.com/acme/app/pull/7"
+
+  -- Read results in project `a`, newest first, unless a session says otherwise.
+  local function prepare(sessions)
+    for i, session in ipairs(sessions) do
+      session.id, session.updated_at, session.links = i, -i, session.links or {}
+      session.status, session.root = session.status or "done", session.root or "/a"
+      session.project, session.finished = session.root:match("[^/]+$"), session.status == "done"
+    end
+    return sessions
+  end
+
+  local function ids(sessions)
+    local list = {}
+    for i, session in ipairs(sessions) do list[i] = session.id end
+    return list
+  end
+
+  -- Each project with its fold and the sessions of each section.
+  local function shape(sessions)
+    local outline = organize.outline(prepare(sessions))
+    local projects = {}
+    for i, project in ipairs(outline.projects) do
+      projects[i] = { project.label, project.folded }
+      for _, group in ipairs(project.groups) do
+        table.insert(projects[i], { group.section.name, ids(group.sessions) })
+      end
+    end
+    return projects, ids(outline.settled)
+  end
+
+  t.it("sort the open sessions of a project by what they need", function()
+    require("naive.github")
+    local projects, settled = shape {
+      {}, { status = "working" }, { status = "needs_input" }, { unread = true },
+      { links = { [pr] = "open" } }, { links = { [pr] = "merged" } }, { stage = "settled" },
+      { status = "error", send_failed = true },
+    }
+    t.eq({ { "a", true,
+      { "Needs you", { 3, 4, 8 } }, { "Working", { 2 } }, { "In review", { 5 } }, { "Idle", { 1, 6 } },
+    } }, projects)
+    t.eq({ 7 }, settled)
+  end)
+
+  t.it("keep a session with the tasks below it", function()
+    local sessions = { {}, { parent = 1, status = "working" }, { parent = 2 }, {} }
+    t.eq({ { "a", true, { "Working", { 1, 2, 3 } }, { "Idle", { 4 } } } }, (shape(sessions)))
+    -- Each one still knows where it would go alone.
+    t.eq("Idle", sessions[1].section.name)
+    t.eq("Working", sessions[2].section.name)
+    sessions[3].status, sessions[3].finished = "needs_input", false
+    t.eq({ { "a", true, { "Needs you", { 1, 2, 3 } }, { "Idle", { 4 } } } }, (shape(sessions)))
+  end)
+
+  t.it("open the project of the current session and list the others by name", function()
+    local projects, settled = shape {
+      { root = "/z" }, { root = "/b", active = true }, { root = "/a", stage = "settled" }, { root = "/b" },
+    }
+    t.eq({ { "b", false, { "Idle", { 2, 4 } } }, { "z", true, { "Idle", { 1 } } } }, projects)
+    -- A project without open sessions only shows up in the settled list.
+    t.eq({ 3 }, settled)
+  end)
+
+  t.it("follow the sections and the groups of a plugin", function()
+    local blocked = { name = "Blocked", folded = true, match = function(session) return session.blocked end }
+    organize.add_section(blocked, "Working")
+    organize.add_section(blocked, "Working")
+    local sessions = { { blocked = true }, { status = "working" }, { root = "/b" } }
+    t.eq({
+      { "a", true, { "Blocked", { 1 } }, { "Working", { 2 } } }, { "b", true, { "Idle", { 3 } } },
+    }, (shape(sessions)))
+    t.eq(true, organize.folded(blocked))
+    organize.fold(blocked)
+    t.eq(false, organize.folded(blocked))
+    -- Without a match the session still has a place.
+    organize.sections = { blocked }
+    organize.group = function(session) return session.status, session.status end
+    t.eq({
+      { "done", true, { "Blocked", { 1 } }, { "Other", { 3 } } }, { "working", true, { "Other", { 2 } } },
+    }, (shape(sessions)))
+  end)
+
+  t.it("start a picker with the project on view", function()
+    local sessions = prepare {
+      { root = "/b" }, { root = "/a", active = true }, { root = "/b", status = "working" },
+      { root = "/a", stage = "settled" }, { root = "/a", status = "needs_input" },
+    }
+    t.eq({ 5, 2, 1, 3, 4 }, ids(organize.ordered(sessions)))
+  end)
+
+  t.it("show another project without leaving the session", function(app)
+    app:restore { {}, {}, {} }
+    local one, two, three = "project:/work/project-1", "project:/work/project-2", "project:/work/project-3"
+    t.eq({ one, two, three, "section:/work/project-3:Idle", 3 }, app:list_ids("sessions"))
+    app:feed("[p")
+    t.eq({ one, two, "section:/work/project-2:Idle", 2, three, 3 }, app:list_ids("sessions"))
+    t.eq(3, app:current().id)
+    -- Sessions on view are one step away, and the view follows the focus.
+    app:feed("]s")
+    t.eq(2, app:current().id)
+    t.eq({ one, two, "section:/work/project-2:Idle", 2, three }, app:list_ids("sessions"))
+    app:feed("]p")
+    app:feed("]p")
+    t.eq({ one, "section:/work/project-1:Idle", 1, two, 2, three }, app:list_ids("sessions"))
+  end)
+end)
+
 local function projects(count)
   local sessions = {}
   for i = 1, count do sessions[i] = { title = "task " .. i } end
@@ -94,8 +207,10 @@ t.describe("Session picker", function()
     sessions[2].stage = "settled"
     sessions[3].parent = 1
     sessions[4].stage = "settled"
+    t.one_project()
     app:restore(sessions)
-    t.eq({ 1, 3, 5, 0 }, app:list_ids("sessions"))
+    t.eq({ 1, 3, 5 }, t.sessions(app))
+    t.eq({ "section" }, app:list_ids("settled"))
     app:feed(" s")
     local rows = app:dialog(120, 40).rows
     for i, id in ipairs { 1, 3, 5, 4, 2 } do
@@ -146,18 +261,19 @@ t.describe("Session picker", function()
 end)
 
 t.it("settles the session under the cursor without moving focus", function(app)
+  t.one_project()
   app:restore(projects(4))
   app:feed("]s")
   app:feed("]s")
   app:select("sessions", 4)
-  for _, step in ipairs { { 4, { 3, 2, 1, 0 } }, { 3, { 2, 1, 0 } } } do
+  for _, step in ipairs { { 4, { 3, 2, 1 } }, { 3, { 2, 1 } } } do
     app:feed(" d")
     t.eq("Settled · task " .. step[1], app:notice())
-    t.eq(step[2], app:list_ids("sessions"))
+    t.eq(step[2], t.sessions(app))
     t.eq(2, app:current().id)
     t.eq("sessions", app:focused())
   end
-  app:select("sessions", 0)
+  app:select("sessions", "section:work:Idle")
   app:feed(" D")
   t.eq(nil, app:dialog())
   t.eq("Move to a session first", app:notice())

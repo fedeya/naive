@@ -441,7 +441,7 @@ Passive floats paint in registration order above the workspace and any dialog. C
 
 ### Session stages
 
-A stage is any name you choose. The host saves it as `stage` and gives it no meaning. The bundled sidebar folds sessions whose stage is `settled`, and the bundled composer clears that stage when you send a prompt. A custom composer can do the same by calling `set_stage(id)` before `submit(id)`. This shortcut marks the current session for review.
+A stage is any name you choose. The host saves it as `stage` and gives it no meaning. The bundled sidebar moves sessions whose stage is `settled` to a folded list at the bottom, and the bundled composer clears that stage when you send a prompt. A custom composer can do the same by calling `set_stage(id)` before `submit(id)`. This shortcut marks the current session for review.
 
 ```lua
 naive.keymap.set("n", "gr", function()
@@ -1693,7 +1693,7 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 
 ### Customize the defaults
 
-Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `queued`, `requests`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `settled`, `transcript`, `queued`, `requests`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
 
 The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = require("naive.components.header") }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
 
@@ -1701,22 +1701,24 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines nativ
 
 Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Its default width is 30 cells. This example keeps its actions and styling while showing the newest sessions first.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Its default width is 30 cells. This example keeps its rows and actions, makes it wider and shows the newest sessions first.
 
 ```lua
 local sidebar = require("naive.components.sidebar")
 
+require("naive.sessions").by_activity = function(a, b) return a.id > b.id end
 require("naive.defaults").setup {
   sidebar = function(ctx)
     local view = sidebar(ctx)
-    table.sort(view.items, function(a, b) return a.id > b.id end)
     view.width = 0.34
     return view
   end,
 }
 ```
 
-The **Settled** heading is one of `view.items`, with `id = 0`. It only exists while there are settled sessions. Skip it if you replace `view.render`.
+`view.items` holds sessions and the [headings above them](projects.md#the-sidebar). A heading has a text `id` and a `kind` of `project`, `section` or `up`, so skip those if you replace `view.render`. The same page covers sections and groups of your own.
+
+The settled sessions are a second list, the `settled` component, which the layout places below the sidebar. It returns `nil` while nothing is settled. Pass `settled = false` to leave it out. Both lists draw their rows with [`naive.session_rows`](../runtime/lua/naive/session_rows.lua), which a list of your own can use too.
 
 Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The command line uses this to show the shortcut for each suggestion.
 
@@ -1796,7 +1798,7 @@ end
 - Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. The button shares the heading row, aligned to the right. Only its text and any spaces you include are clickable.
 - Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
 - The renderer receives `state.width`, `state.focused`, `state.selected`, `state.active` and `state.marked`, which is true for rows in a visual selection. The frontend shades those rows with `text.selected`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. A line’s `background` shades that line when no row background, cursor or active highlight takes precedence. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
-- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. Return an item ID synchronously from `on_activate` to focus the list and select that row. Global `[s` and `]s` cycle through open sessions in sidebar order.
+- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. Return an item ID synchronously from `on_activate` to focus the list and select that row. Global `[s` and `]s` cycle through the session rows of the bundled sidebar.
 - Optional `keys` map printable normal-mode sequences and `<Tab>` to callbacks while this list has focus. A local match takes precedence over a workspace binding. The callback receives the selected item, or nil for an empty list. Return an item ID synchronously to move the cursor on the next draw, including to a row you just expanded. Return nil to keep the cursor. For example, `keys = { ["]g"] = function(item) return item and item.next_group_id end }` can jump between groups in a session list. The [PR review](../runtime/lua/naive/review/init.lua) uses the same mechanism to jump between hunks.
 - Every list supports [visual selection](#select-rows-in-a-list). Optional `copy(items)` returns the text for a yank. By default, Naive joins the rendered rows. `naive.ui.selection(list?)` returns the selected `items`, or the one under the cursor, with the positions `cursor` and `anchor` in `all` and a `text(items)` function that applies `copy`.
 - Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.

@@ -1,88 +1,181 @@
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
-local projects = require("naive.projects")
 local pickers = require("naive.pickers")
 local github = require("naive.github")
 local schedules = require("naive.schedules")
 local organize = require("naive.sessions")
+local rows = require("naive.session_rows")
 
--- Session IDs start at one, so overrides can still sort every row by ID.
-local SETTLED = 0
-local expanded = false
+---A project and the sessions that are open in it.
+---@class Naive.SidebarProject
+---@field id string
+---@field kind "project"
+---@field group Naive.ProjectGroup
 
+---A section of a project.
+---@class Naive.SidebarSection
+---@field id string
+---@field kind "section"
+---@field key string Of its project.
+---@field section Naive.SessionSection
+---@field count integer
+
+---The way back from one project to all of them.
+---@class Naive.SidebarUp
+---@field id string
+---@field kind "up"
+---@field up Naive.ProjectGroup[] The other projects.
+
+-- The PRs that can still change, then what the session waits for. The status
+-- line names the other PRs.
 ---@param session Naive.Session
----@param state Naive.RowState
----@return Naive.ListRows
-local function render(session, state)
-  local background = state.selected and "sidebar.selected" or state.active and "sidebar.current" or nil
-  if session.id == SETTLED then
-    ---@cast session unknown
-    return {
-      background = background,
-      "",
-      { ui.span(("  %s Settled  %d"):format(expanded and "▾" or "▸", session.count),
-        state.selected and "accent" or "muted") },
-    }
+---@return Naive.Span[]
+local function details(session)
+  local spans = {}
+  for _, entry in ipairs(github.pull_requests(session)) do
+    if entry.state == "open" or entry.state == "linked" then
+      spans[#spans + 1] = ui.span((#spans > 0 and " " or "") .. "#" .. entry.number .. (entry.conflicting and "!" or ""),
+        entry.conflicting and "warning" or "sidebar.detail")
+    end
   end
-  local settled = session.stage == "settled"
-  local icon = conversation.icon(session)
-  local padding = string.rep("  ", math.min(3, session.depth or 0))
-  local indent = session.parent and padding .. "↳ " or ""
-  -- What the session has, then what it waits for, then where it is.
-  local details = { github.label(session), schedules.label(session), projects.label(session) }
-  for i = #details, 1, -1 do
-    if details[i] == "" then table.remove(details, i) end
+  local waits = schedules.label(session)
+  if waits ~= "" then spans[#spans + 1] = ui.span((#spans > 0 and "  " or "") .. waits, "sidebar.detail") end
+  return spans
+end
+
+-- What folded projects have going on.
+---@param projects Naive.ProjectGroup[]
+---@return Naive.Span[]
+local function marks(projects)
+  -- Count each session on its own, wherever its parent took it.
+  local counts = {}
+  for _, project in ipairs(projects) do
+    for _, session in ipairs(project.sessions) do
+      if session.section.mark then counts[session.section] = (counts[session.section] or 0) + 1 end
+    end
   end
-  return {
-    background = background,
-    {
-      ui.span(state.selected and "▸ " or session.active and "› " or "  ", "accent"),
-      ui.span(indent, "muted"),
-      settled and ui.span(icon.text, "muted") or icon, ui.span(" "),
-      ui.span(conversation.title(session),
-        session.active and "sidebar.active" or settled and "muted" or "text"),
-    },
-    { ui.span("    " .. padding .. (session.parent and "  " or "") .. table.concat(details, " · "), "sidebar.detail") },
-  }
+  local spans = {}
+  for _, section in ipairs(organize.sections) do
+    if counts[section] then
+      spans[#spans + 1] = ui.span((#spans > 0 and "  " or "") .. section.mark.text .. " " .. counts[section], section.mark.style)
+    end
+  end
+  return spans
+end
+
+---@param rooted boolean
+---@return fun(item: Naive.Session|Naive.SidebarSection|Naive.SidebarProject|Naive.SidebarUp, state: Naive.RowState): Naive.ListRows
+local function renderer(rooted)
+  -- One project alone needs no room for the level above.
+  local indent = rooted and "" or "  "
+  return function(item, state)
+    if item.kind == "up" then
+      local style = state.selected and "accent" or "muted"
+      return {
+        background = rows.background(state),
+        rows.line({ ui.span("‹ ", style) }, ui.span("Projects  " .. #item.up, style), marks(item.up), state.width),
+      }
+    end
+    if item.kind == "project" then
+      local label = ui.span(item.group.label, state.selected and "accent" or "text", true)
+      return rows.heading(item.group, label, #item.group.sessions, state, { right = marks({ item.group }) })
+    end
+    if item.kind == "section" then
+      local label = ui.span(item.section.name, state.selected and "accent" or "muted")
+      return rows.heading(item.section, label, item.count, state, { indent = indent })
+    end
+    return rows.session(item, state, { indent = indent, right = details(item) })
+  end
+end
+
+---@param items table[]
+---@param project Naive.ProjectGroup
+---@param closed boolean
+local function append(items, project, closed)
+  for _, group in ipairs(project.groups) do
+    local folded = closed or organize.folded(group.section)
+    if not closed then
+      -- Count the sessions that belong here, not the ones their parent brought along.
+      local count = 0
+      for _, session in ipairs(group.sessions) do
+        if session.section == group.section then count = count + 1 end
+      end
+      items[#items + 1] = {
+        id = ("section:%s:%s"):format(project.key, group.section.name), kind = "section",
+        key = project.key, section = group.section, count = count,
+      }
+    end
+    for _, session in ipairs(group.sessions) do
+      -- The current session is always on the list.
+      if session.active or not folded then items[#items + 1] = session end
+    end
+  end
 end
 
 ---@param ctx Naive.Context
 ---@return Naive.Node
 return function(ctx)
-  local items, settled = organize.split(ctx.sessions)
-  local open = #items
-  if #settled > 0 then
-    items[#items + 1] = { id = SETTLED, count = #settled }
-    for _, session in ipairs(settled) do
-      -- The current session is always on the list.
-      if expanded or session.active then items[#items + 1] = session end
+  local outline = organize.outline(ctx.sessions)
+  local root = outline.root
+  local items, open, others = {}, 0, {}
+  if outline.rooted then
+    if root then append(items, root, false) end
+    for _, project in ipairs(outline.projects) do
+      if project ~= root then others[#others + 1] = project end
+    end
+    if #others > 0 or not root then items[#items + 1] = { id = "up", kind = "up", up = others } end
+    for _, project in ipairs(others) do append(items, project, true) end
+    open = root and #root.sessions or 0
+  else
+    for _, project in ipairs(outline.projects) do
+      open = open + #project.sessions
+      items[#items + 1] = { id = "project:" .. project.key, kind = "project", group = project }
+      append(items, project, organize.folded(project))
     end
   end
   return ui.list {
     key = "sessions",
     title = "Sessions",
-    heading = "  Sessions  " .. open,
+    heading = ("  %s  %d"):format(root and root.label or "Sessions", open),
     button = " + ",
     on_button = pickers.new_session,
     items = items,
     active = ctx.active,
     follow_active = true,
-    row_height = 2,
-    render = render,
-    -- Leave out the status icons and the indentation.
+    render = renderer(outline.rooted),
+    keys = {
+      -- Step into the project under the cursor, and back out of it.
+      ["."] = function(item)
+        if not item or outline.rooted then return end
+        organize.root(item.kind == "project" and item.group.key or item.key or organize.group(item))
+        if item.kind ~= "project" then return item.id end
+      end,
+      ["-"] = function()
+        if not outline.rooted then return end
+        organize.root()
+        return root and "project:" .. root.key or nil
+      end,
+    },
+    -- Leave out the sections, the status icons and the indentation.
     copy = function(selected)
       local titles = {}
-      for _, session in ipairs(selected) do
-        if session.id ~= SETTLED then titles[#titles + 1] = conversation.title(session) end
+      for _, item in ipairs(selected) do
+        if item.kind == "project" then
+          titles[#titles + 1] = item.group.label
+        elseif not item.kind then
+          titles[#titles + 1] = conversation.title(item)
+        end
       end
       return table.concat(titles, "\n")
     end,
-    ---@param session Naive.Session
-    on_activate = function(session)
-      if session.id == SETTLED then
-        expanded = not expanded
+    on_activate = function(item)
+      if item.kind == "up" then
+        organize.root()
+        return root and "project:" .. root.key or nil
+      elseif item.kind then
+        organize.fold(item.group or item.section)
       else
-        naive.sessions.focus(session.id)
+        naive.sessions.focus(item.id)
       end
     end,
   }

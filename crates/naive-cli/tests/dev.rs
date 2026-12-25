@@ -178,6 +178,7 @@ fn scripts_drive_independent_clients_without_saving() {
     for file in [
         "runtime/tests/headless.lua",
         "runtime/tests/headless/selection.lua",
+        "runtime/tests/headless/sidebar.lua",
         "examples/headless.lua",
     ] {
         dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);

@@ -246,6 +246,7 @@
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
+---@field settled? Naive.Component|false Sessions that are settled, below the sidebar.
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field queued? Naive.Component|false
 ---@field requests? Naive.Component|false

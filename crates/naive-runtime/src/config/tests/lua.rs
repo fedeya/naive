@@ -371,7 +371,12 @@ impl UserData for TestApp {
                 .ok_or_else(|| Error::runtime(format!("missing text: {key}")))?;
             this.dispatch(Command::Activate(panel, Some(ItemId::Integer(index - 1))))
         });
-        methods.add_method_mut("select", |_, this, (key, id): (String, i64)| {
+        methods.add_method_mut("select", |_, this, (key, id): (String, mlua::Value)| {
+            let id = match id {
+                mlua::Value::Integer(n) => ItemId::Integer(n),
+                mlua::Value::String(text) => ItemId::Text(text.to_str()?.to_owned()),
+                _ => return Err(Error::runtime("expected an item ID")),
+            };
             this.runtime.compose(&mut this.app, 100, 24);
             let panel = this
                 .app
@@ -381,7 +386,7 @@ impl UserData for TestApp {
                 .map(|(id, _)| id)
                 .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;
-            this.dispatch(Command::SelectItem(panel, ItemId::Integer(id)))?;
+            this.dispatch(Command::SelectItem(panel, id))?;
             this.runtime.compose(&mut this.app, 100, 24);
             this.check_error()
         });

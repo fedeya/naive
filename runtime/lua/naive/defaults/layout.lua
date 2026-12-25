@@ -72,6 +72,14 @@ return function(ctx, components, window)
   if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= sidebar_width)) then
     local sidebar = components.sidebar(ctx)
     if sidebar then
+      -- What is settled stays at the bottom, out of the way.
+      local settled = components.settled and components.settled(ctx)
+      if settled then
+        local width = sidebar.width
+        sidebar.width = nil
+        sidebar = ui.column { sidebar, settled }
+        sidebar.width = width
+      end
       if #main > 0 then sidebar.width = sidebar.width or 30 end
       columns[#columns + 1] = sidebar
     end

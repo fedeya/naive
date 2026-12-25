@@ -163,7 +163,8 @@ You can also ask an agent to [delegate tasks to other agents and models](docs/ag
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
 | `<leader>D` | Delete the session after confirming. |
-| `[s` / `]s` | Move to the previous or next session in sidebar order, skipping settled ones. |
+| `[s` / `]s` | Move to the previous or next session row of the [sidebar](docs/projects.md#the-sidebar), skipping what is folded. |
+| `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |

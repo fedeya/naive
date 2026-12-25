@@ -25,7 +25,8 @@ function M.pull_requests(session)
     if number and state ~= "unlinked" then
       local conflicting = state == "open" and conflicts[url:lower()] or nil
       entries[#entries + 1] = {
-        url = url, label = "#" .. number .. " " .. (conflicting and "conflicts" or state), conflicting = conflicting,
+        url = url, number = number, state = state,
+        label = "#" .. number .. " " .. (conflicting and "conflicts" or state), conflicting = conflicting,
       }
     end
   end
@@ -53,6 +54,20 @@ local function tracked(session)
 end
 
 local function tracking(session) return #tracked(session) > 0 end
+
+local function conflicting(session)
+  for _, url in ipairs(tracked(session)) do
+    if conflicts[url:lower()] then return true end
+  end
+  return false
+end
+
+-- A PR with conflicts waits for you. Any other open one waits for somebody else.
+local organize = require("naive.sessions")
+organize.add_section({
+  name = "Conflicts", mark = require("naive.conversation").icons.needs_input, match = conflicting,
+}, "Working")
+organize.add_section({ name = "In review", folded = true, match = tracking }, "Idle")
 
 local function dedicated(session)
   return not session.parent and session.cwd ~= session.root
