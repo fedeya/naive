@@ -67,7 +67,7 @@ return {
       border = "#3f4352",
     },
     highlights = {
-      dim = { fg = "border" }, composer = { bg = "#2f2e3c" }, code = { bg = "#20202d" },
+      composer = { bg = "#2f2e3c" }, code = { bg = "#20202d" },
       ["diff.added"] = { bg = "#18332b" }, ["diff.removed"] = { bg = "#3e212a" },
       ["statusline.git"] = { fg = "#ebbcba", bg = "#343047" },
     },
