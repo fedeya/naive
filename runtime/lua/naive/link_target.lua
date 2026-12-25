@@ -1,9 +1,19 @@
--- Strip editor positions and Markdown fragments from local paths.
+-- Strip editor positions and Markdown fragments from local paths. Return the
+-- line and the column separately.
 return function(value, markdown, code)
   if value:find("%c") then return end
   if value:lower():match("^https?://[^/?#%s]") then return value end
 
-  local path = value:gsub(":%d+:%d+$", ""):gsub(":%d+$", ""):gsub("#L%d+[%dLC%-]*$", "")
+  local path, line, column = value:match("^(.-):(%d+):(%d+)$")
+  if not path then path, line = value:match("^(.-):(%d+)$") end
+  path = path or value
+  local base, fragment = path:match("^(.-)#(L%d+[%dLC%-]*)$")
+  if base then
+    path = base
+    if not line then line, column = fragment:match("^L(%d+)C?(%d*)") end
+  end
+  -- Drop numbers that are too large for an integer.
+  line, column = math.tointeger(tonumber(line)), math.tointeger(tonumber(column))
   local file = path:match("^file://localhost(/.*)") or path:match("^file://(/.*)")
   if file then
     path = file
@@ -22,6 +32,6 @@ return function(value, markdown, code)
     if not home then return end
     path = home .. path:sub(2)
   end
-  if path:sub(1, 1) == "/" then return path end
-  return "./" .. path:gsub("^%./", "")
+  if path:sub(1, 1) ~= "/" then path = "./" .. path:gsub("^%./", "") end
+  return path, line, column
 end

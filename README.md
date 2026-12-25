@@ -76,7 +76,7 @@ For a shell outside any session, press `Ctrl-a c` at the initial project picker 
 | Keys | Action |
 |---|---|
 | `Space t` | Open or resume an interactive shell in the current project. |
-| `Space e` | Open or resume `nvim .` in the current project. |
+| `Space e` | Open or resume Neovim in the current project. |
 | `Space o` | Switch to a running terminal or choose a directory to open in Neovim. Try typing `~/.config`. |
 | `F12` | Toggle between Naive and the most recent terminal. |
 | `Ctrl-\` then `Ctrl-n` | Return to Naive from a terminal. In a full-screen overlay you can also click the bottom bar. |
@@ -182,7 +182,7 @@ You can also ask an agent to [delegate tasks to other agents and models](docs/ag
 | `<leader>ay` / `<leader>an` | Approve or decline from normal mode in any panel. |
 | `<leader>r` | Review pending approvals and answer questions in the current session. |
 | `:images` | Browse [session images](docs/transcript.md#image-previews) full screen. Click a preview to open it and press `Esc` to return. |
-| `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. |
+| `<leader>u` | Search [files and web links](docs/transcript.md#open-a-link) in agent replies with `:links`. You can also click an underlined link directly in the transcript. Code opens in `$EDITOR` at the cited line. |
 | `<leader>ag` | Choose or switch agents between turns. |
 | `<leader>au` | Show [agent usage](#agent-usage). |
 | `<leader>am` / `<leader>ar` / `<leader>ap` | Choose the model, reasoning level or permissions for this session. `<leader>aa` lists every option. |
@@ -197,7 +197,7 @@ Try [interactive requests](docs/backends.md#interactive-requests) locally with `
 
 Scroll back to a plan and press `Space w v` in normal mode. The left window stays where you were reading. The new window on the right follows the same agent. Use `Ctrl-h/j/k/l` or click to focus a window. The mouse wheel scrolls the window under the pointer without moving focus.
 
-To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-h` to focus the agent and `Ctrl-l` to resume typing in the editor. To stay on the terminal in normal mode, press `Ctrl-\` then `Ctrl-n`. Closing its split keeps the program running. Repeating the shortcut brings it back.
+To edit next to the agent, focus the transcript and press `Space w e`. Neovim receives the keyboard immediately. Press `Ctrl-h` to focus the agent and `Ctrl-l` to resume typing in the editor. To stay on the terminal in normal mode, press `Ctrl-\` then `Ctrl-n`. Closing its split keeps the program running. Repeating the shortcut brings it back. Clicking a file in a reply opens it in that same Neovim.
 
 | Default keys | Action in a window group |
 |---|---|
