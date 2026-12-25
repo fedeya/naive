@@ -1,16 +1,27 @@
 local ui = require("naive.ui")
 local width = naive.str.width
 
----@param complete fun(text: string): Naive.Completion[], string?
+---@param complete fun(text: string, refresh: fun()): Naive.Completion[], string?
 return function(complete)
-  local items, empty = complete("")
+  local items, empty, query
   local selected, top = 1, 1
   ---@type Naive.Float
   local spec
 
+  local function refresh()
+    if not ui.is_open(spec) then return end
+    local previous = items[selected]
+    items, empty = complete(query, refresh)
+    selected = 1
+    for i, item in ipairs(items) do
+      if previous and item.text == previous.text or not previous and item.current then selected = i end
+    end
+  end
+
   ---@param text string
   local function update(text)
-    items, empty = complete(text)
+    query = text
+    items, empty = complete(text, refresh)
     selected, top = 1, 1
     if text:match("[=%s]$") then
       for i, item in ipairs(items) do
@@ -102,5 +113,6 @@ return function(complete)
       }
     end,
   }
+  update("")
   ui.float(spec)
 end

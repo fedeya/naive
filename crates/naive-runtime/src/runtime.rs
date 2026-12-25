@@ -10,16 +10,13 @@ use crate::workspace::{RequestTarget, Resource, Scene, lend, styled_rows};
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value};
 use naive_client::{
     App, Binding, Command, Effect, History, InputBuffer, InsertAction, ItemId, Keymap,
-    LiveTerminal, Msg, OpenIntent, OptionSpec, Panels, ProcessEvent, ProcessInput, ProcessRequest,
-    ProcessSpec, Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent,
-    TerminalPlacement, TerminalSplit, UiEvent, Update, WindowAction, project_name,
+    LiveTerminal, Msg, OpenIntent, Panels, ProcessEvent, ProcessInput, ProcessRequest, ProcessSpec,
+    Response, SessionId, SetupEvent, Stream, TerminalAlert, TerminalEvent, TerminalPlacement,
+    TerminalSplit, UiEvent, Update, WindowAction, project_name,
 };
 use naive_ui::TextFormat;
 
 mod submission;
-
-/// Lent to action callbacks with the current values of the active session.
-struct SessionOptions(Vec<(OptionSpec, String)>);
 
 #[derive(Default)]
 struct ProcessCallbacks {
@@ -358,16 +355,6 @@ impl Runtime {
                 Ok(lua.app_data_ref::<PathBuf>().map(|path| path.clone()))
             })?,
         )?;
-        api.get::<Table>("sessions")?.set(
-            "options",
-            lua.create_function(|lua, ()| match lua.app_data_ref::<SessionOptions>() {
-                Some(options) => crate::workspace::option_list(
-                    lua,
-                    options.0.iter().map(|(spec, value)| (spec, value.as_str())),
-                ),
-                None => lua.create_table(),
-            })?,
-        )?;
         api.set(
             "transcript",
             lua.load("return require('naive.transcript')")
@@ -664,6 +651,18 @@ impl Runtime {
                 if let Err(error) = self.emit_terminal(app, event) {
                     app.notify(format!("Lua · {error}"));
                 }
+            }
+        }
+        if let Msg::BackendOptions(name, _) = &msg {
+            let emit = || -> mlua::Result<()> {
+                let event = self.lua.create_table()?;
+                event.set("backend", name.as_str())?;
+                let api: Table = self.lua.globals().get("naive")?;
+                api.get::<Function>("emit")?
+                    .call(("backend.options", event))
+            };
+            if let Err(error) = emit() {
+                app.notify(format!("Lua · {error}"));
             }
         }
         let event = turn_event(app, &msg);
@@ -1023,12 +1022,6 @@ impl Runtime {
     ) -> mlua::Result<Table> {
         if let Some(current) = app.current() {
             self.lua.set_app_data(current.directory.clone());
-            let options = app.options(current.id).into_iter();
-            self.lua.set_app_data(SessionOptions(
-                options
-                    .map(|(spec, c)| (spec.clone(), c.id.clone()))
-                    .collect(),
-            ));
         }
         self.lua.set_app_data(app.terminals().to_vec());
         self.lua.set_app_data(std::mem::take(&mut app.panels));
@@ -1039,7 +1032,6 @@ impl Runtime {
             self.run.call((callback, requests, float, tool, args))
         });
         self.lua.remove_app_data::<PathBuf>();
-        self.lua.remove_app_data::<SessionOptions>();
         self.lua.remove_app_data::<Vec<LiveTerminal>>();
         app.panels = self.lua.remove_app_data::<Panels>().unwrap();
         result
@@ -1213,6 +1205,7 @@ impl Runtime {
                 session,
                 backend: spec.get("name")?,
                 remember: spec.get("remember")?,
+                options: spec.get("options")?,
             });
             if app.backend(session) != from {
                 self.emit_session(app, "session.backend_changed", session.index(), Some(from));
@@ -1465,6 +1458,7 @@ impl Runtime {
                             .transpose()?,
                         project: project_path(&open)?,
                         backend: open.get("backend")?,
+                        options: open.get("options")?,
                         prepare: open.get::<Option<bool>>("prepare")?.unwrap_or_default(),
                     }
                 } else {
@@ -1498,6 +1492,9 @@ impl Runtime {
             } else {
                 Some(session_id(app, id)?)
             });
+        }
+        if let Some(name) = pending.get::<Option<String>>("connect")? {
+            self.deferred.push_back(Effect::Connect(name));
         }
         // After the dialog, so that opening one keeps its own discovery alive.
         let effect = match discover {

@@ -161,6 +161,7 @@ pub enum Command {
         value: String,
     },
     SetBackend {
+        options: Settings,
         remember: bool,
         session: SessionId,
         backend: String,
@@ -223,6 +224,7 @@ pub enum OpenIntent {
         project: Option<PathBuf>,
         /// Use the default backend unless another one is named.
         backend: Option<String>,
+        options: Settings,
         /// Leave the working directory for Lua to assign.
         prepare: bool,
     },
@@ -555,15 +557,29 @@ impl App {
                             parent,
                             project,
                             backend,
+                            options,
                             prepare,
                         },
                     ) => {
+                        if !self.valid_options(
+                            backend.as_deref().unwrap_or(&self.default_backend),
+                            None,
+                            &options,
+                        ) {
+                            self.notice = Some("These options are no longer available".into());
+                            return Update {
+                                effect: Effect::None,
+                                persist: false,
+                                redraw: true,
+                            };
+                        }
                         let session = self.workspace.restore(
                             path,
                             Record {
                                 parent,
                                 project,
                                 backend,
+                                options,
                                 pending: prepare,
                                 ..Record::new()
                             },
@@ -955,14 +971,41 @@ impl App {
     /// The option values that the next prompt will use. Empty until the backend
     /// has connected.
     pub fn options(&self, id: SessionId) -> Vec<(&OptionSpec, &OptionChoice)> {
-        let (Some(session), Some(specs)) =
-            (self.workspace.get(id), self.options.get(self.backend(id)))
-        else {
+        self.preview_options(self.backend(id), Some(id), &Settings::new())
+    }
+
+    /// Resolve a proposed selection without switching agents or mutating a session.
+    pub fn preview_options(
+        &self,
+        backend: &str,
+        id: Option<SessionId>,
+        overrides: &Settings,
+    ) -> Vec<(&OptionSpec, &OptionChoice)> {
+        let Some(specs) = self.options.get(backend) else {
             return Vec::new();
         };
-        let mut layers = vec![&session.options];
-        layers.extend(self.option_defaults.get(self.backend(id)));
+        let mut layers = vec![overrides];
+        if let Some(session) = id.and_then(|id| self.workspace.get(id)) {
+            if session.provider_or(&self.default_backend) == backend {
+                layers.push(&session.options);
+            } else {
+                layers.extend(session.provider_options.get(backend));
+            }
+        }
+        layers.extend(self.option_defaults.get(backend));
         naive_core::resolve(specs, &layers)
+    }
+
+    fn valid_options(&self, backend: &str, id: Option<SessionId>, options: &Settings) -> bool {
+        if options.is_empty() {
+            return true;
+        }
+        let resolved = self.preview_options(backend, id, options);
+        options.iter().all(|(key, value)| {
+            resolved
+                .iter()
+                .any(|(spec, choice)| &spec.id == key && &choice.id == value)
+        })
     }
 
     /// What to send with a prompt. Pass on values that the backend has not
@@ -1591,14 +1634,29 @@ impl App {
                 session,
                 backend,
                 remember,
+                options,
             } => {
-                if self.backend(session) == backend || !self.claim(session) {
+                let switching = self.backend(session) != backend;
+                if (!switching && options.is_empty()) || !self.claim(session) {
                     return Effect::None;
                 }
-                if !self.workspace.set_backend(session, backend, remember) {
+                let source = (remember || !switching).then_some(session);
+                if !self.valid_options(&backend, source, &options) {
+                    self.notice = Some("These options are no longer available".into());
+                    return Effect::None;
+                }
+                if switching && !self.workspace.set_backend(session, backend, remember) {
                     self.notice =
                         Some("Wait for the current turn to finish before switching agents".into());
-                } else if let Some(error) = self.offline.get(self.backend(session)) {
+                    return Effect::None;
+                }
+                for (key, value) in options {
+                    self.workspace.set_option(session, key, value);
+                }
+                if !switching {
+                    return Effect::None;
+                }
+                if let Some(error) = self.offline.get(self.backend(session)) {
                     self.notice = Some(error.clone());
                 } else if self.capabilities(session).is_none() {
                     return Effect::Connect(self.backend(session).to_owned());
@@ -2236,6 +2294,7 @@ mod async_tests {
                     parent: None,
                     project: None,
                     backend: None,
+                    options: Settings::new(),
                     prepare: false,
                 }
             ),
@@ -2279,6 +2338,7 @@ mod async_tests {
                     parent: None,
                     project: None,
                     backend: None,
+                    options: Settings::new(),
                     prepare: false,
                 }
             ),

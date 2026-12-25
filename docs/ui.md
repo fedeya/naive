@@ -63,6 +63,22 @@ Use `:set verbosity=compact` to group successful tool calls immediately. This se
 
 Try `:new` to start a session, `:sessions` to switch, or `:shell` to open a terminal. With a conversation window focused, `:split` opens a view below and `:vsplit` opens one to the right. `:quit` behaves like `q` in normal mode.
 
+### Command arguments
+
+With `:`, press `Tab` on a command to see its arguments. Press `Enter` on the bare name to keep using the picker or default action. Separate arguments with spaces or commas. After completing a value with `Tab`, type a space to add another argument.
+
+| Example | Action |
+| --- | --- |
+| `:new agent=claude, project=naive` | Start a Claude session in the named project. Omit the project to choose it interactively. |
+| `:agent claude model=` | List Claude models before switching. Pick one and press `Enter` to apply both choices. |
+| `:new project=~/work agent=codex model=` | Choose a model for a new session. Add `reasoning=` after a model to see its supported levels. |
+| `:scratch agent=claude` | Start a standalone Claude session. |
+| `:projects naive` | Resume a project. |
+| `:shell project=naive`, `:edit "/work/my project"` | Open a shell or Neovim in a project by name or path. |
+| `:options model` | Open the current session's model picker. |
+
+Project names come from the [project sources](projects.md#project-sources). Use double quotes for spaces or commas. If several projects share a name, select a path and confirm it. Agent names and option IDs come from registered backends. Choose the agent before its options. Listing choices can start the backend to fetch its catalog. The session changes only on confirmation.
+
 ### Draft display options
 
 A draft inherits each option from the workspace until you override it. Each session has one draft, so its local settings follow it across views. These settings last for the lifetime of the workspace. Put defaults in `init.lua` to keep them across restarts.
@@ -133,6 +149,8 @@ naive.commands.add("echo", function(text) naive.notify(text) end,
   { desc = "Show a message", args = true, prompt = false })
 ```
 
+For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `naive.commands.add`. Return completions and an optional empty message. Each item's `text` replaces the whole line without the colon. Include `run` to execute on confirmation. The callback receives the text after the command name and a per-command `ctx.cache` for this dialog. After asynchronous results arrive, call `ctx.refresh()` to recompute the latest query if the dialog is still open. Slash commands retain their own argument behavior.
+
 For plugins that run other actions, `naive.try_action(callback)` returns success, the first result or error, and whether the callback requested a view or operation that conflicts with another float. Call it before staging any requests except closing the current dialog. It refreshes the layout and discards requests on callback failure. Host validation still runs after the outer action returns. Use `naive.traceback(message)` inside an `xpcall` error handler to capture the Lua stack.
 
 Plugins can call `naive.restart()` from an action or process exit callback to [restart an idle workspace](server.md#update-and-restart), for example after changing configuration or installing a new build. `naive.executable` is the absolute path of the workspace executable at startup, or nil when unavailable. Use it for diagnostics or to locate a development checkout as the [update command](../runtime/lua/naive/update.lua) does.
@@ -143,7 +161,7 @@ Call `naive.sessions.interrupt()` from an action such as a command or a custom s
 
 After `naive.sessions.load(id, done)`, check the history in `done` before calling `naive.sessions.follow_up(id, text)`. This starts a new turn in a loaded, writable, idle conversation without focusing it or changing its draft. It can continue interrupted work or send a review request to another session.
 
-To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives `naive.commands.complete`, a function that takes the text after the colon and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
+To remap the command line, delete the `:` mapping with `naive.keymap.del("n", ":")` and bind `naive.commands.open`. Replace `naive.ui.command_line` to change the [default view](../runtime/lua/naive/ui/command_line.lua). It receives a completion function that takes the text after the colon and an optional refresh callback and returns a list of completions and an optional message for an empty list. Each completion has `label`, `detail`, the full replacement `text`, an optional `current` marker and a `run` callback when ready to execute.
 
 ## Lua pickers
 
@@ -212,7 +230,7 @@ end
 
 A key maps to a name in `picker.actions` or to a function that receives the picker. Use `opts.keys` with the same shape for a single picker. The layout receives the screen size, the `total` rows before filtering, and whether the picker is `loading` or can show a `preview`. Replace `picker.row` to draw rows your own way.
 
-By default, pickers use 84% of the screen width, or 92% with a side preview. Short lists shrink to fit their items. The expanded session picker uses 92% of the width and 85% of the height even when filtering leaves a single result.
+Standard pickers fit within 64 columns and 16 rows. Short lists shrink to fit their items. A preview adds room up to 20 rows and, when placed beside the list, 112 columns. The expanded session picker uses up to 112 columns and 24 rows. All layouts shrink on smaller screens and keep their size while filtering.
 
 For a centered picker that takes 80% of the screen width and 70% of its height, set the following in `init.lua`. The preview takes half of the picker width when shown on the right. With `preview = "below"`, `preview_size` refers to the picker height. Both include the preview border.
 
@@ -231,7 +249,7 @@ end
 
 - `naive.ui.select(items, opts, choose)` accepts a Lua array or a function that calls `done(array)`. The default project source is the function `naive.projects.list`. Passing the function lets the user type during discovery.
 - `opts.format_item(item)` returns a label and optionally a detail string and a marker. The marker is a boolean, or a span one cell wide to show instead of the dot. It defaults to `tostring`. The fuzzy matcher searches the label, and also the detail with `opts.search_detail = true`. Supply `opts.filter(items, query)` to return your own ordered array, or `nil` to fall back to it.
-- Set `opts.expanded = true` to use most of the screen and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
+- Set `opts.expanded = true` to reserve space for a preview and show each detail below its label. The session picker uses this layout. A custom `picker.layout` receives the setting as `ctx.expanded`.
 - `opts.preview(item, size)` returns text or styled lines for a second pane. `size` has its `width` and `height`. It appears beside the list on wide screens and below it on narrow ones. Small screens hide it. Set `opts.preview_end = true` to start at the end of the text.
 - `opts.on_move(item)` runs when the cursor reaches another item. Use it to load what the preview needs. `opts.on_empty()` runs when filtering removes the last match.
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
@@ -374,6 +392,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `terminal.notification` | `terminal`, `title`, `body` | A program requests a desktop notification with OSC 9 or OSC 777. Treat both strings as untrusted text. The title can be empty. |
 | `selection.finish` | `text` | The mouse button is released after [dragging over text](#copy-text). |
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
+| `backend.options` | `backend` | The named backend published its option catalog. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
@@ -847,6 +866,10 @@ To build a different switcher, store window keys in Lua and return the selected 
 - From an action, `naive.windows.session()` returns the active session ID. `naive.sessions.edit()` connects the agent and focuses its prompt. Use `naive.after_action(callback)` to commit a Lua state change only if the calling action returns successfully. Callbacks run in registration order. Outside an action they run immediately.
 
 ### Session options
+
+To build a session launcher or agent switcher, call `naive.sessions.connect("claude")` from an action to start the worker if needed. Read `naive.sessions.options("claude", { model = id })` to preview dependent choices for a fresh session. Pass a session ID as the third argument to include remembered settings. An empty list can mean the catalog is pending. Listen for `backend.options` to refresh it.
+
+Apply the choices with `naive.sessions.create({ cwd = path, backend = "claude", options = { model = id } })` or `naive.sessions.set_backend("claude", { model = id })`. Creation with options requires an explicit directory. The host checks all supplied choices together against the latest catalog before applying any of them.
 
 `naive.sessions.options()` lists the [options](backends.md#session-options) of the active session with their current values. `ctx.session.options` holds the same list inside a component. `naive.sessions.set_option(id, value)` changes one from a callback, which can set several in order. This mapping switches to a careful setup.
 

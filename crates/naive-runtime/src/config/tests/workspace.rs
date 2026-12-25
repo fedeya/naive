@@ -339,6 +339,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
             parent: None,
             project: None,
             backend: None,
+            options: Default::default(),
             prepare: false,
         },
     );

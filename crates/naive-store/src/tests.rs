@@ -875,6 +875,7 @@ async fn restoring_a_window_across_handovers_reads_each_thread_in_order() {
     assert!(!s.has_older());
     assert_eq!(app.backend(session), "opencode");
     app.dispatch(Command::SetBackend {
+        options: Default::default(),
         remember: true,
         session,
         backend: "claude".into(),

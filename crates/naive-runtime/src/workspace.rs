@@ -991,6 +991,34 @@ pub(super) fn lend<R>(
         })?;
         lent.set("sessions", sessions)?;
         lent.set(
+            "options",
+            scope.create_function(
+                |lua,
+                 (backend, overrides, id): (
+                    Option<String>,
+                    Option<naive_client::Settings>,
+                    Option<usize>,
+                )| {
+                    let (name, id) = match backend.as_deref() {
+                        Some(name) => (name, id.map(session).transpose()?.map(|s| s.id)),
+                        None => {
+                            let Some(current) = app.current() else {
+                                return lua.create_table();
+                            };
+                            (app.backend(current.id), Some(current.id))
+                        }
+                    };
+                    let choices = app.preview_options(name, id, &overrides.unwrap_or_default());
+                    option_list(
+                        lua,
+                        choices
+                            .into_iter()
+                            .map(|(spec, choice)| (spec, choice.id.as_str())),
+                    )
+                },
+            )?,
+        )?;
+        lent.set(
             "windows",
             scope.create_function(|lua, current_only: bool| {
                 let items = lua.create_table()?;
@@ -1059,6 +1087,7 @@ pub(super) fn lend<R>(
         )?;
         let result = call();
         lent.set("sessions", Value::Nil)?;
+        lent.set("options", Value::Nil)?;
         lent.set("draft", Value::Nil)?;
         lent.set("session", Value::Nil)?;
         lent.set("window_resource", Value::Nil)?;

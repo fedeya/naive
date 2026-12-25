@@ -8,6 +8,7 @@
 ---@field interrupt_index? integer
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
+---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
 ---@field sessions? fun(writable: boolean): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
@@ -37,7 +38,8 @@ local lent = ...
 ---@field interrupt? {id: integer, index: integer}
 ---@field response? {handle: Naive.RequestHandle, action: string}
 ---@field options? {id: string, value: string}[]
----@field backend? {id: integer, from: string, name: string, remember: boolean}
+---@field backend? {id: integer, from: string, name: string, remember: boolean, options: table<string,string>}
+---@field connect? string
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string}
 ---@field focus? integer
 ---@field list_cursor? {list: string, id: Naive.Id}
@@ -48,7 +50,7 @@ local lent = ...
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -517,6 +519,16 @@ local function check_backend(name)
   error("unknown backend: " .. tostring(name))
 end
 
+function naive.sessions.options(backend, overrides, session)
+  if not lent.options then return {} end
+  return lent.options(backend, overrides, session)
+end
+
+function naive.sessions.connect(name)
+  check_backend(name)
+  request("connect", name)
+end
+
 ---@param opts Naive.CreateSession
 function naive.sessions.create(opts)
   local parent = opts.parent and session_id(opts.parent)
@@ -527,6 +539,7 @@ function naive.sessions.create(opts)
   end
   if opts.backend then check_backend(opts.backend) end
   if not opts.cwd then
+    assert(not opts.options, "options require an explicit directory")
     assert(parent and not (opts.project or opts.prepare), "expected a directory or a parent session")
     return request("open", {
       inherit = parent, backend = opts.backend, prompt = opts.prompt,
@@ -534,7 +547,10 @@ function naive.sessions.create(opts)
     })
   end
   assert(not (opts.prompt or opts.consume or opts.background), "prompt, consume and background require an inherited directory")
-  request("open", { path = opts.cwd, create = true, parent = parent, project = opts.project, backend = opts.backend, prepare = opts.prepare })
+  request("open", {
+    path = opts.cwd, create = true, parent = parent, project = opts.project,
+    backend = opts.backend, prepare = opts.prepare, options = opts.options or {},
+  })
 end
 
 ---@param id Naive.SessionId
@@ -560,16 +576,21 @@ function naive.sessions.fail(id, reason)
 end
 
 ---@param name string
-function naive.sessions.set_backend(name)
+---@param options? table<string,string>
+function naive.sessions.set_backend(name, options)
   check_backend(name)
   for _, session in ipairs(naive.sessions.list()) do
     if session.active then
       local id, from = session.id, session.provider
-      if from == name then return end
-      local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
-      if not event.cancelled then
-        request("backend", { id = id, from = from, name = name, remember = event.remember == true })
+      local remember = true
+      if from ~= name then
+        local event = naive.dispatch("session.before_backend_change", { session = session, from = from, to = name })
+        if event.cancelled then return end
+        remember = event.remember == true
+      elseif not options or not next(options) then
+        return
       end
+      request("backend", { id = id, from = from, name = name, remember = remember, options = options or {} })
       return
     end
   end
