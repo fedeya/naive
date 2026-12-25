@@ -74,6 +74,10 @@ enum Command {
         #[arg(long)]
         port: u16,
     },
+    /// Encrypted connections between computers, driven by the remote plugin.
+    #[cfg(unix)]
+    #[command(subcommand, hide = true)]
+    Remote(Remote),
     /// Check configuration, backend, local tools and paths.
     Doctor,
     /// Write a shell completion script to stdout.
@@ -81,6 +85,24 @@ enum Command {
         #[arg(value_enum)]
         shell: Shell,
     },
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum Remote {
+    /// Let paired computers into the workspace behind a socket.
+    Serve {
+        #[arg(long)]
+        port: u16,
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Exchange keys with a computer described on stdin.
+    Pair,
+    /// Show the workspace of the computer described in NAIVE_REMOTE.
+    Attach,
 }
 
 pub fn run() -> io::Result<()> {
@@ -126,6 +148,14 @@ pub fn run() -> io::Result<()> {
         #[cfg(unix)]
         Some(Command::Mcp) => naive_mcp::proxy(),
         Some(Command::Web { port }) => naive_web::run(&naive_store::data_dir()?, port),
+        #[cfg(unix)]
+        Some(Command::Remote(command)) => match command {
+            Remote::Serve { port, socket, name } => {
+                naive_remote::serve(&naive_store::data_dir()?, port, socket, name)
+            }
+            Remote::Pair => crate::remote::pair(),
+            Remote::Attach => crate::remote::attach(),
+        },
         Some(Command::Dev(cmd)) => crate::dev::run(source, cmd),
         Some(Command::Doctor) => doctor(source, &mut io::stdout().lock()),
         #[cfg(unix)]

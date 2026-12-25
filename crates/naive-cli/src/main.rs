@@ -8,6 +8,8 @@ mod ipc;
 mod process;
 mod projects;
 mod protocol;
+#[cfg(unix)]
+mod remote;
 mod server;
 mod storage;
 
@@ -18,7 +20,7 @@ use std::{
 };
 
 use naive_backend::{Event as BackendEvent, Host};
-use naive_client::{App, Command, Effect, Msg, ProcessEvent, Setup};
+use naive_client::{App, Command, Effect, Msg, ProcessEvent, ProcessRequest, ProcessResult, Setup};
 use naive_runtime::{Runtime, config};
 use naive_tui::{Farewell, Tui};
 use tokio::{
@@ -81,7 +83,7 @@ async fn standalone(source: config::Source, restart: Option<String>) -> io::Resu
             shutdown,
             server::Listener::Once(Some(server))
         ),
-        attach::attach(client),
+        attach::attach(client, false),
     );
     // Without a workspace there was nothing to attach to. Report why.
     ended?;
@@ -137,8 +139,16 @@ async fn serve(source: config::Source, restart: Option<String>) -> io::Result<()
     let Some(lock) = daemon::lock(&naive_store::data_dir()?, &source).await? else {
         return Ok(()); // Another server won.
     };
-    run(&source, restart, shutdown, server::Listener::Shared(lock)).await
+    let listener = server::Listener::Shared(lock);
+    if let Some(Relaunch(data)) = run(&source, restart, shutdown, listener).await? {
+        daemon::relaunch(&source, data.as_deref())?;
+    }
+    Ok(())
 }
+
+/// The workspace restarts and a terminal on another computer was using it. That
+/// one cannot start it again, and it may be the only one.
+struct Relaunch(Option<String>);
 
 #[cfg(unix)]
 fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
@@ -146,9 +156,12 @@ fn signals() -> io::Result<impl Future<Output = io::Result<()>>> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     Ok(async move {
-        tokio::select! {
-            _ = interrupt.recv() => Ok(()),
-            _ = terminate.recv() => Ok(()),
+        loop {
+            tokio::select! {
+                _ = interrupt.recv() => if attach::lent() { continue },
+                _ = terminate.recv() => {}
+            }
+            return Ok(());
         }
     })
 }
@@ -163,8 +176,17 @@ async fn run(
     restart: Option<String>,
     shutdown: impl Future<Output = io::Result<()>>,
     listener: server::Listener,
-) -> io::Result<()> {
+) -> io::Result<Option<Relaunch>> {
     let config = source.load()?;
+    let socket = match &listener {
+        #[cfg(unix)]
+        server::Listener::Shared(lock) => Some(lock.socket()),
+        server::Listener::Once(_) => None,
+    };
+    config
+        .runtime
+        .started(socket)
+        .map_err(|e| io::Error::other(e.to_string()))?;
     if let Some(data) = restart {
         config
             .runtime
@@ -191,13 +213,16 @@ async fn run(
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
     tui.appearance = config.appearance;
     let (mut host, events) = Host::new(config.backends);
+    let mut processes = process::Processes::new();
     let result = tokio::select! {
-        result = shutdown => result,
-        result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut host, events, control, &mut connections) => result,
+        result = shutdown => result.map(|()| None),
+        result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut host, events, control, &mut processes, &mut connections) => result,
     };
     drop(tui);
     // Restore the terminals before waiting for agents to exit.
     connections.close().await;
+    // One of them may have carried the farewell to another computer.
+    drop(processes);
     let _ = tokio::time::timeout(Duration::from_secs(2), host.shutdown()).await;
     writer.await??;
     result
@@ -294,13 +319,13 @@ async fn event_loop(
     host: &mut Host,
     mut events: mpsc::Receiver<BackendEvent>,
     mut control: ipc::Server,
+    processes: &mut process::Processes,
     connections: &mut server::Connections,
-) -> io::Result<()> {
+) -> io::Result<Option<Relaunch>> {
     #[cfg(unix)]
     let mut mcp = naive_mcp::Server::start(control.directory.path())?;
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
-    let mut processes = process::Processes::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
     let mut frames = Frames::default();
@@ -323,6 +348,21 @@ async fn event_loop(
             frames.request(Instant::now(), immediate);
         }
         for request in runtime.process_requests() {
+            if let ProcessRequest::Start(id, spec) = request.clone()
+                && spec.foreground
+            {
+                if let Err(reason) = tui.lend(id, spec) {
+                    let error = Some(reason.into());
+                    processes.ended(
+                        id,
+                        ProcessResult {
+                            error,
+                            ..Default::default()
+                        },
+                    );
+                }
+                continue;
+            }
             processes.apply(request, tui.directory().unwrap_or(Path::new(".")));
         }
         if let Some(text) = runtime.take_clipboard()
@@ -343,8 +383,8 @@ async fn event_loop(
                         interrupt(app, host, &mut events).await;
                         saves.send_replace(std::sync::Arc::new(app.saved_state()));
                     }
-                    tui.restart(&executable, data);
-                    return Ok(());
+                    let remote = tui.restart(&executable, data.clone());
+                    return Ok(remote.then_some(Relaunch(data)));
                 }
             }
             // Only this terminal leaves. Everything else continues without it.
@@ -358,12 +398,12 @@ async fn event_loop(
             Effect::Quit if !app.terminals().is_empty() => {
                 let now = Instant::now();
                 if quit_armed.is_some_and(|deadline| deadline > now) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 quit_armed = Some(now + Duration::from_secs(3));
                 app.notify("Live terminals · quit again within 3s to stop them".into());
             }
-            Effect::Quit => return Ok(()),
+            Effect::Quit => return Ok(None),
             Effect::Terminal(spec, placement) => tui.open_terminal(
                 app,
                 spec,
@@ -442,7 +482,7 @@ async fn event_loop(
                 && jobs.is_empty()
                 && !runtime.keep_alive();
             if connections.finished(tui.is_attached(), idle) {
-                return Ok(());
+                return Ok(None);
             }
             // Check every iteration, including when the stream is always ready.
             if frames.take_due(Instant::now()) {
@@ -458,14 +498,17 @@ async fn event_loop(
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
                 // Keep the elapsed time of a visible setup moving.
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
-                stop = connections.next() => match (stop, running(app, processes.working())) {
+                report = connections.next() => match (report, running(app, processes.working())) {
                     (None, _) => {}
-                    (Some(stop), Some(work)) if !stop.force => {
+                    (Some(server::Report::Returned(id, result)), _) => {
+                        break Msg::Process(id, ProcessEvent::Exited(result));
+                    }
+                    (Some(server::Report::Stop(stop)), Some(work)) if !stop.force => {
                         let _ = stop.refused.send(format!(
                             "{work} still running · `naive stop --force` ends that work"
                         ));
                     }
-                    _ => return Ok(()),
+                    _ => return Ok(None),
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
                 Some(rows) = synced.recv() => break Msg::Synced(rows),

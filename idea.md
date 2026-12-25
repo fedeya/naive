@@ -212,6 +212,7 @@ We can test this separation before building a desktop app. Running `aih` on the 
 - Naive [stores session metadata and conversation references in SQLite](./docs/persistence.md). Each provider owns its message history. The first adapter starts and resumes persistent Codex threads directly.
 - [Backend adapters](docs/backends.md) are Lua modules. Each active backend runs in a separate Lua state on a worker thread. Rust owns subprocesses, transport and typed workspace events. Codex uses the same module contract as user adapters.
 - Phones and other computers can [follow and answer sessions from a browser](docs/web.md). Naive serves the pages itself, only to paired devices, over a network the user already has. The policy is a Lua plugin and the pages are rendered in Rust.
+- One computer can [open the Naive of another](docs/remote.md). Lua transports decide how to get there, starting with Tailscale. Naive encrypts and pairs by itself, so it does not depend on trusting a transport. Naive operates no relay.
 - Users choose how to sort and group the session list.
 - Naive handles handoffs between backends.
 - Mouse support is available from the start. You can scroll, click, and read without knowing any shortcuts.

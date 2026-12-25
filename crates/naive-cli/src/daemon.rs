@@ -106,6 +106,10 @@ pub async fn lock(data: &Path, source: &Source) -> io::Result<Option<Lock>> {
 }
 
 impl Lock {
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
     pub fn listen(self) -> io::Result<Listener> {
         private_run_dir(self.socket.parent().expect("socket directory"))?;
         // The lock proves that nobody listens on a socket left by a crash.
@@ -170,6 +174,12 @@ fn spawn(source: &Source, log: &Path, data: Option<&str>) -> io::Result<Child> {
         .spawn()
 }
 
+/// Start the next server when nobody else will. It waits for this process to exit.
+pub fn relaunch(source: &Source, data: Option<&str>) -> io::Result<()> {
+    let paths = Paths::new(&naive_store::data_dir()?, source)?;
+    spawn(source, &paths.log, data).map(drop)
+}
+
 /// Attach to the workspace and return its farewell.
 pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_tui::Farewell> {
     let data = naive_store::data_dir()?;
@@ -179,7 +189,7 @@ pub async fn attach(source: &Source, restart: Option<&str>) -> io::Result<naive_
     let mut server: Option<(Child, u64)> = None;
     loop {
         if let Ok(stream) = UnixStream::connect(&paths.socket).await
-            && let Some(farewell) = crate::attach::attach(stream).await?
+            && let Some(farewell) = crate::attach::attach(stream, false).await?
         {
             return Ok(farewell);
         }

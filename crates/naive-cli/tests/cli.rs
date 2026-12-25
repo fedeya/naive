@@ -177,9 +177,16 @@ mod attached {
         }
 
         fn wait(&self, text: &str) {
+            self.find(text, |seen| seen.contains(text).then_some(()));
+        }
+
+        fn find<T>(&self, text: &str, look: impl Fn(&str) -> Option<T>) -> T {
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut seen = Vec::new();
-            while !String::from_utf8_lossy(&seen).contains(text) {
+            loop {
+                if let Some(found) = look(&String::from_utf8_lossy(&seen)) {
+                    return found;
+                }
                 let left = deadline.saturating_duration_since(Instant::now());
                 let Ok(bytes) = self.output.recv_timeout(left) else {
                     panic!("{text:?} not in {}", String::from_utf8_lossy(&seen));
@@ -239,8 +246,14 @@ exec /bin/sh -c "$4"
 
     impl Workspace<'_> {
         fn stop(&self, force: bool) -> String {
+            let config = self.0.join("config.lua");
             let output = Command::new(env!("CARGO_BIN_EXE_naive"))
-                .args(["--clean", "stop"])
+                .args(if config.exists() {
+                    vec!["--config".as_ref(), config.as_os_str()]
+                } else {
+                    vec!["--clean".as_ref()]
+                })
+                .arg("stop")
                 .args(force.then_some("--force"))
                 .env("NAIVE_DATA_DIR", self.0.join("data"))
                 .output()
@@ -280,6 +293,178 @@ exec /bin/sh -c "$4"
             terminal.send("\x03");
             assert!(terminal.child.wait().unwrap().success());
         }
+    }
+
+    /// Two computers, except that both run here and a plugin connects them.
+    #[test]
+    fn a_paired_computer_opens_this_workspace_and_comes_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap()
+            .port();
+        let [work, laptop] = ["work", "laptop"].map(|name| {
+            let dir = tmp.path().join(name);
+            fs::create_dir_all(dir.join("projects/sample")).unwrap();
+            fs::write(
+                dir.join("config.lua"),
+                format!(
+                    r#"
+                    require("naive.projects").sources = {{}}
+                    local remote = require("naive.remote")
+                    remote.register("loopback", {{
+                      share = function() return "127.0.0.1" end,
+                      connect = function(address, port)
+                        return {{ command = {{ "nc", address, tostring(port) }} }}
+                      end,
+                    }})
+                    remote.setup {{ transport = "loopback", port = {port}, name = "{name}" }}
+                "#
+                ),
+            )
+            .unwrap();
+            dir
+        });
+        let _stop = [Workspace(&work), Workspace(&laptop)];
+        let config = |dir: &Path| dir.join("config.lua").to_str().unwrap().to_owned();
+        let open = |dir: &Path| {
+            let mut terminal = Terminal::with_args(dir, 100, &["--config", &config(dir)]);
+            terminal.wait("INSERT");
+            for _ in 0..2 {
+                terminal.send("\x1b");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            terminal
+        };
+        let mut here = open(&laptop);
+        here.send(" t");
+        here.wait("F12");
+        here.send("\x1b[24~");
+        here.wait("Terminals · 1");
+
+        let mut there = open(&work);
+        there.send(":share\r");
+        let code = there.find("a code", |seen| {
+            seen.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .find(|word| word.len() == 19 && word.matches('-').count() == 3)
+                .map(str::to_owned)
+        });
+        here.send(":connect 127.0.0.1\r");
+        here.wait("Code that");
+        here.send(&format!("{}\r", code.to_lowercase()));
+        there.wait("is connected");
+        here.wait("NORMAL");
+
+        // The shell runs there, and both see it.
+        here.send(" t");
+        here.wait("F12");
+        here.send("echo in-$(basename $(dirname $NAIVE_DATA_DIR))\r");
+        here.wait("in-work");
+        there.wait("in-work");
+        here.send("exit\r");
+        here.wait("NORMAL");
+
+        // Leaving goes back to where this computer was.
+        here.send(":quit\r");
+        here.wait("Terminals · 1");
+
+        // Nobody is at the other computer, and Naive restarts there anyway.
+        there.child.kill().unwrap();
+        there.child.wait().unwrap();
+        here.send(":connect work\r");
+        here.wait("Connecting to work");
+        here.wait("NORMAL");
+        here.send(":restart\r");
+        here.wait("Reconnecting to work");
+        here.wait("INSERT");
+        for _ in 0..2 {
+            here.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        here.send(":quit\r");
+        here.wait("Terminals · 1");
+    }
+
+    #[test]
+    fn another_computer_cannot_run_programs_here() {
+        use std::{io::BufRead, os::unix::net::UnixListener, process::Stdio};
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tmp.path();
+        let naive = |dir: &Path, args: &[&str]| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_naive"));
+            command.args(args).env("NAIVE_DATA_DIR", dir.join("data"));
+            command.stdin(Stdio::piped()).stdout(Stdio::piped());
+            command
+        };
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap()
+            .port()
+            .to_string();
+        let socket = dir.join("host.sock");
+        let workspace = UnixListener::bind(&socket).unwrap();
+        let path = socket.to_str().unwrap();
+        let mut host = naive(
+            &dir.join("host"),
+            &["remote", "serve", "--port", &port, "--socket", path],
+        )
+        .spawn()
+        .unwrap();
+        let mut said = std::io::BufReader::new(host.stdout.take().unwrap()).lines();
+        assert!(said.next().unwrap().unwrap().contains("ready"));
+        let mut ask = host.stdin.take().unwrap();
+        ask.write_all(b"{\"type\":\"code\"}\n").unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(&said.next().unwrap().unwrap()).unwrap();
+
+        let mut target = serde_json::json!({"command": ["nc", "127.0.0.1", port], "name": "host"});
+        target["code"] = reply["code"].clone();
+        let mut pair = naive(dir, &["remote", "pair"]).spawn().unwrap();
+        let mut input = pair.stdin.take().unwrap();
+        input.write_all(target.to_string().as_bytes()).unwrap();
+        drop(input);
+        let paired: serde_json::Value =
+            serde_json::from_slice(&pair.wait_with_output().unwrap().stdout).unwrap();
+        target["key"] = paired["key"].clone();
+
+        let file = dir.join("created");
+        let program = serde_json::json!({"command": ["touch", file], "env": [], "cwd": "/"});
+        let fake = std::thread::spawn(move || {
+            let (mut stream, _) = workspace.accept().unwrap();
+            for message in [
+                serde_json::json!({"Lend": [1, program]}),
+                serde_json::json!({"Bye": "done"}),
+            ] {
+                let body = message.to_string();
+                stream.write_all(&[0]).unwrap();
+                let len = u32::try_from(body.len()).unwrap();
+                stream.write_all(&len.to_be_bytes()).unwrap();
+                stream.write_all(body.as_bytes()).unwrap();
+            }
+            let _ = stream.read_to_end(&mut Vec::new());
+        });
+        // The shell sets the variable that the plugin would.
+        let script = dir.join("attach.sh");
+        fs::write(
+            &script,
+            format!(
+                "export NAIVE_REMOTE='{target}'\nexec '{}' remote attach\n",
+                env!("CARGO_BIN_EXE_naive")
+            ),
+        )
+        .unwrap();
+        let pty = native_pty_system().openpty(PtySize::default()).unwrap();
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.arg(&script);
+        command.env("NAIVE_DATA_DIR", dir.join("data"));
+        let mut child = pty.slave.spawn_command(command).unwrap();
+        let mut reader = pty.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+        assert!(child.wait().unwrap().success());
+        fake.join().unwrap();
+        assert!(!file.exists());
+        host.kill().unwrap();
+        host.wait().unwrap();
     }
 
     #[test]

@@ -1,0 +1,21 @@
+[package]
+name = "naive-remote"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.4"
+naive-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+snow = { version = "0.10", default-features = false, features = ["std", "use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-std", "net", "rt-multi-thread"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["system"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

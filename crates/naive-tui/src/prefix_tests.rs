@@ -19,7 +19,8 @@ fn setup() -> (App, Runtime, Tui, mpsc::Sender<Input>) {
             cell: None,
             directory: "/".into(),
             notice: None,
-            clipboard: mpsc::channel(1).0,
+            errands: mpsc::channel(1).0,
+            remote: false,
             close: tokio::sync::oneshot::channel().0,
         },
     );

@@ -28,6 +28,7 @@ ratatui.workspace = true
 unicode-width.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+naive-remote.workspace = true
 rustix.workspace = true
 naive-mcp.workspace = true
 

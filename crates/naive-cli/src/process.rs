@@ -109,6 +109,12 @@ impl Processes {
         }
     }
 
+    /// Report the end of a program that runs elsewhere.
+    pub fn ended(&self, id: u64, result: ProcessResult) {
+        let events = self.events.clone();
+        tokio::spawn(async move { events.send((id, ProcessEvent::Exited(result))).await });
+    }
+
     pub async fn next(&mut self) -> (u64, ProcessEvent) {
         // This struct holds a sender, so the channel cannot close.
         let (id, event) = self.received.recv().await.unwrap();
@@ -288,12 +294,12 @@ async fn execute(
 }
 
 #[cfg(unix)]
-fn signal(status: ExitStatus) -> Option<i32> {
+pub fn signal(status: ExitStatus) -> Option<i32> {
     std::os::unix::process::ExitStatusExt::signal(&status)
 }
 
 #[cfg(not(unix))]
-fn signal(_: ExitStatus) -> Option<i32> {
+pub fn signal(_: ExitStatus) -> Option<i32> {
     None
 }
 
@@ -394,6 +400,7 @@ printf '%s\n' "$@"
             stream_stdout: false,
             stream_stderr: false,
             service: false,
+            foreground: false,
         }
     }
 

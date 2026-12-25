@@ -378,6 +378,7 @@
 ---@field on_stdout? fun(lines: string[]) Receive lines as they arrive. The result leaves them out.
 ---@field on_stderr? fun(lines: string[])
 ---@field service? boolean Let the workspace stop, restart or close while this runs. For helpers rather than work.
+---@field foreground? boolean Lend the program the terminal in use until it exits. Accepts only cwd and env, and the result has no output.
 
 ---@class Naive.ProcessResult
 ---@field code? integer Absent when a signal ended the process or it never started.
@@ -483,6 +484,7 @@
 ---@field label string
 
 ---@alias Naive.Listen
+---| (fun(name: "workspace.start", callback: fun(), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "backend.options", callback: fun(event: {backend: string}), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_prepare", callback: fun(event: Naive.PrepareEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.before_submit", callback: fun(event: Naive.SubmitEvent), opts?: Naive.ListenerOptions): fun())
@@ -541,6 +543,7 @@
 ---@field image {decode: (fun(bytes: string): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Suspends the calling action while decoding.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
+---@field socket? string Where `naive` attaches to this workspace. Nil in init.lua and with --standalone. Its protocol is private, so pass it to a helper that comes with Naive.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
 ---@field group fun(name: string, opts?: {clear?: boolean}): Naive.EventGroup
 ---@field dispatch fun(name: string, event?: table): table Run listeners in order in the calling task and return the shared event.

@@ -14,7 +14,7 @@ mod selection;
 mod terminal;
 mod transcript;
 pub use console::{Console, Events, copy};
-pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
+pub use screen::{ClientId, Errand, Farewell, Input, Painter, Picture, View};
 pub use terminal::TerminalOutput;
 mod view;
 
@@ -128,16 +128,31 @@ impl Tui {
     /// Reach the terminal of whoever sent the latest input, also over SSH.
     pub fn copy(&self, text: String) -> Result<(), &'static str> {
         let view = self.screen.latest().ok_or("no terminal is attached")?;
-        let sent = view.clipboard.try_send(text);
+        let sent = view.errands.try_send(Errand::Copy(text));
         sent.map_err(|_| "the terminal is busy")
     }
 
-    pub fn restart(&mut self, executable: &Path, data: Option<String>) {
+    /// Lend the terminal of whoever sent the latest input to a program.
+    pub fn lend(&self, id: u64, spec: naive_client::ProcessSpec) -> Result<(), &'static str> {
+        let view = self.screen.latest().ok_or("No terminal is attached")?;
+        if view.remote {
+            return Err("This terminal belongs to another computer");
+        }
+        let sent = view.errands.try_send(Errand::Run(id, spec));
+        sent.map_err(|_| "The terminal is busy")
+    }
+
+    /// Return whether a terminal on another computer was attached. It cannot
+    /// start the workspace again.
+    pub fn restart(&mut self, executable: &Path, data: Option<String>) -> bool {
+        let mut remote = false;
         while let Some(view) = self.screen.detach_latest() {
+            remote |= view.remote;
             let _ = view
                 .close
                 .send(Farewell::Restart(executable.to_owned(), data.clone()));
         }
+        remote
     }
 
     pub fn open_terminal(
@@ -787,7 +802,8 @@ mod prefetch_tests {
                 cell: None,
                 directory: "/".into(),
                 notice: None,
-                clipboard: mpsc::channel(1).0,
+                errands: mpsc::channel(1).0,
+                remote: false,
                 close,
             },
         ))

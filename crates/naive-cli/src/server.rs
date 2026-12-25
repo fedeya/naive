@@ -1,8 +1,16 @@
 //! Connections of one running workspace. The UI loop never waits for a socket:
 //! each connection follows the latest frame at its own pace.
-use std::{env, fs, future::pending, io, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
+use std::{
+    env, fs,
+    future::pending,
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::UNIX_EPOCH,
+};
 
-use naive_tui::{ClientId, Farewell, Input, Painter, Picture, Tui, View};
+use naive_client::ProcessResult;
+use naive_tui::{ClientId, Errand, Farewell, Input, Painter, Picture, Tui, View};
 use ratatui::layout::Size;
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, split},
@@ -11,12 +19,19 @@ use tokio::{
     time::{Duration, Instant, sleep_until, timeout},
 };
 
-use crate::protocol::{self, Control, Hello, Request};
+use crate::protocol::{self, Control, Ended, Hello, Program, Request};
 
 /// A request to stop. Dropping it unanswered accepts it.
 pub struct Stop {
     pub force: bool,
     pub refused: oneshot::Sender<String>,
+}
+
+/// What a terminal asks of the workspace besides input.
+pub enum Report {
+    Stop(Stop),
+    /// A program that borrowed a terminal ended.
+    Returned(u64, ProcessResult),
 }
 
 /// Identify the executable, so rebuilding it while it runs does not go unnoticed.
@@ -35,7 +50,7 @@ struct Shared {
     build: String,
     control: Option<PathBuf>,
     inputs: mpsc::Sender<Input>,
-    stops: mpsc::Sender<Stop>,
+    reports: mpsc::Sender<Report>,
     pictures: watch::Receiver<Arc<Picture>>,
 }
 
@@ -66,7 +81,7 @@ pub struct Connections {
     // The client that started the server is about to connect.
     grace: Option<Instant>,
     shared: Shared,
-    stops: mpsc::Receiver<Stop>,
+    reports: mpsc::Receiver<Report>,
     tasks: JoinSet<()>,
     last_id: ClientId,
 }
@@ -80,20 +95,20 @@ impl Connections {
             Listener::Shared(lock) => Source::Shared(lock.listen()?),
         };
         let (inputs, rx) = mpsc::channel(64);
-        let (stops, stopped) = mpsc::channel(1);
+        let (reports, received) = mpsc::channel(8);
         let tui = Tui::new(rx);
         let shared = Shared {
             build: build(),
             control,
             inputs,
-            stops,
+            reports,
             pictures: tui.pictures(),
         };
         let connections = Self {
             source,
             grace: Some(Instant::now() + GRACE),
             shared,
-            stops: stopped,
+            reports: received,
             tasks: JoinSet::new(),
             last_id: 0,
         };
@@ -114,9 +129,9 @@ impl Connections {
         !attached && self.grace.is_none() && (idle || !self.shared())
     }
 
-    /// Serve the next terminal or return a request to stop. None means that it
+    /// Serve the next terminal or return what one of them reports. None means that it
     /// may be time to check `finished`.
-    pub async fn next(&mut self) -> Option<Stop> {
+    pub async fn next(&mut self) -> Option<Report> {
         let next = async {
             match &mut self.source {
                 Source::Once(stream) => match stream.take() {
@@ -129,7 +144,7 @@ impl Connections {
         };
         let stream = tokio::select! {
             stream = next => stream,
-            Some(stop) = self.stops.recv() => return Some(stop),
+            Some(report) = self.reports.recv() => return Some(report),
             _ = sleep_until(self.grace.unwrap_or_else(Instant::now)), if self.grace.is_some() => return None,
         };
         match stream {
@@ -168,7 +183,8 @@ impl Shared {
             Ok(Some(Request::Attach(hello))) if hello.version == protocol::VERSION => hello,
             Ok(Some(Request::Stop { force })) => {
                 let (refused, reason) = oneshot::channel();
-                if self.stops.send(Stop { force, refused }).await.is_err() {
+                let stop = Report::Stop(Stop { force, refused });
+                if self.reports.send(stop).await.is_err() {
                     return Ok(());
                 }
                 let answer = match reason.await {
@@ -178,6 +194,10 @@ impl Shared {
                 return protocol::control(&mut out, &answer).await;
             }
             Ok(None) => return Ok(()),
+            Ok(Some(Request::Attach(hello))) if hello.remote => {
+                let reason = "Each computer runs a different version of Naive. Update both and restart Naive there";
+                return protocol::control(&mut out, &Control::Refused(reason.into())).await;
+            }
             _ => {
                 let reason =
                     "A different version of Naive is running. Run `naive stop` and try again";
@@ -194,10 +214,13 @@ impl Shared {
             size,
             directory,
             kitty_cell,
+            remote,
             ..
         } = hello;
         let (close, closed) = oneshot::channel();
-        let (clipboard, copied) = mpsc::channel(8);
+        let (errands, errand) = mpsc::channel(8);
+        let lent = Lent::default();
+        let (returned, back) = mpsc::channel(1);
         let (resized, terminal) = watch::channel((area(size), kitty_cell));
         let mut pictures = self.pictures.clone();
         // Whatever was drawn before now may belong to another layout.
@@ -205,20 +228,41 @@ impl Shared {
         let view = View {
             size: terminal.borrow().0,
             cell: kitty_cell,
-            directory,
-            notice: (build != self.build).then(|| {
+            // The path belongs to the other computer.
+            directory: if remote {
+                env::home_dir().unwrap_or_else(|| "/".into())
+            } else {
+                directory
+            },
+            remote,
+            notice: (!remote && build != self.build).then(|| {
                 "Naive was rebuilt · `naive stop` ends the older one still running".into()
             }),
-            clipboard,
+            errands,
             close,
         };
         if self.inputs.send(Input::Attach(id, view)).await.is_err() {
             return Ok(());
         }
         let result = tokio::select! {
-            result = self.read(id, &mut input, resized) => result,
-            result = write(&mut out, pictures, terminal, (copied, closed)) => result,
+            result = self.read(id, &mut input, resized, (&lent, returned)) => result,
+            result = write(&mut out, pictures, terminal, (errand, closed), (&lent, back)) => result,
         };
+        if remote {
+            // Closing ends the program that carries the farewell, so wait until
+            // the other computer has read it and hung up.
+            let mut rest = tokio::io::sink();
+            let left = tokio::io::copy(&mut input, &mut rest);
+            let _ = timeout(Duration::from_secs(1), left).await;
+        }
+        let programs = std::mem::take(&mut *lent.lock().unwrap());
+        for program in programs {
+            let result = ProcessResult {
+                error: Some("The terminal closed".into()),
+                ..Default::default()
+            };
+            let _ = self.reports.send(Report::Returned(program, result)).await;
+        }
         let _ = self.inputs.send(Input::Detach(id)).await;
         result
     }
@@ -228,6 +272,7 @@ impl Shared {
         id: ClientId,
         input: &mut (impl AsyncRead + Unpin),
         resized: watch::Sender<Terminal>,
+        (lent, returned): (&Lent, mpsc::Sender<()>),
     ) -> io::Result<()> {
         use crossterm::event::Event;
         while let Some(request) = protocol::request(input).await? {
@@ -236,6 +281,33 @@ impl Shared {
                 Request::Cell(cell) => {
                     resized.send_modify(|terminal| terminal.1 = cell);
                     if self.inputs.send(Input::Cell(id, cell)).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Request::Returned(Ended {
+                    id,
+                    code,
+                    signal,
+                    error,
+                }) => {
+                    let known = {
+                        let mut lent = lent.lock().unwrap();
+                        let index = lent.iter().position(|program| *program == id);
+                        index.map(|index| lent.remove(index))
+                    };
+                    if known.is_none() {
+                        return Err(io::Error::from(io::ErrorKind::InvalidData));
+                    }
+                    let result = ProcessResult {
+                        code,
+                        signal,
+                        error,
+                        ..Default::default()
+                    };
+                    let _ = returned.send(()).await;
+                    let report = Report::Returned(id, result);
+                    if self.reports.send(report).await.is_err() {
                         break;
                     }
                     continue;
@@ -255,6 +327,9 @@ impl Shared {
     }
 }
 
+/// Programs that have this terminal now.
+type Lent = Mutex<Vec<u64>>;
+
 /// The grid of a terminal and its pixels per cell, if it draws images.
 type Terminal = (Size, Option<(u16, u16)>);
 
@@ -267,7 +342,8 @@ async fn write(
     out: &mut (impl AsyncWrite + Unpin),
     mut pictures: watch::Receiver<Arc<Picture>>,
     mut terminal: watch::Receiver<Terminal>,
-    (mut copied, mut closed): (mpsc::Receiver<String>, oneshot::Receiver<Farewell>),
+    (mut errands, mut closed): (mpsc::Receiver<Errand>, oneshot::Receiver<Farewell>),
+    (lent, mut returned): (&Lent, mpsc::Receiver<()>),
 ) -> io::Result<()> {
     let mut painter = Painter::new(terminal.borrow().1);
     let mut keys = false;
@@ -283,9 +359,29 @@ async fn write(
                 };
                 return protocol::control(out, &message).await;
             }
-            Some(text) = copied.recv() => {
-                protocol::paint(out, &naive_tui::copy(&text)).await?;
+            Some(errand) = errands.recv() => {
+                match errand {
+                    Errand::Copy(text) => protocol::paint(out, &naive_tui::copy(&text)).await?,
+                    Errand::Run(id, spec) => {
+                        lent.lock().unwrap().push(id);
+                        let program = Program {
+                            command: spec.argv,
+                            env: spec.env,
+                            cwd: spec.cwd.unwrap_or_else(|| ".".into()),
+                        };
+                        protocol::control(out, &Control::Lend(id, program)).await?;
+                    }
+                }
                 continue;
+            }
+            Some(()) = returned.recv() => {
+                // The program left its own screen behind.
+                painter = Painter::new(terminal.borrow().1);
+                keys = false;
+                protocol::control(out, &Control::Resumed).await?;
+                if !started {
+                    continue;
+                }
             }
             Ok(()) = pictures.changed() => started = true,
             Ok(()) = terminal.changed(), if started => {}
@@ -320,6 +416,7 @@ mod tests {
             directory: "/".into(),
             kitty_cell: None,
             inside: None,
+            remote: false,
         }
     }
 
@@ -418,5 +515,25 @@ mod tests {
         assert_eq!(control(&mut active).await, Control::Bye("See you".into()));
         drop(tui);
         connections.close().await;
+    }
+
+    #[tokio::test]
+    async fn closing_waits_until_another_computer_hangs_up() {
+        let (mut connections, mut tui) = Connections::open(Listener::Once(None), None).unwrap();
+        let mut far = hello((80, 24));
+        far.remote = true;
+        let mut far = attach(&mut connections, far).await;
+        let mut app = App::default();
+        while !tui.is_attached() {
+            tui.next_command(&mut app).await;
+        }
+        tui.detach("See you".into());
+        assert_eq!(control(&mut far).await, Control::Bye("See you".into()));
+        drop(tui);
+        let moment = Duration::from_millis(200);
+        let mut close = std::pin::pin!(connections.close());
+        assert!(timeout(moment, &mut close).await.is_err());
+        drop(far);
+        timeout(moment, close).await.unwrap();
     }
 }

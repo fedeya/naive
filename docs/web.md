@@ -1,6 +1,6 @@
 # Sessions on your phone
 
-Follow, answer, approve and stop sessions from a phone or another computer. The agents keep running where Naive runs. The other device only needs a browser.
+Follow, answer, approve and stop sessions from a phone or another computer. To use all of Naive from another computer, [connect to it](remote.md) instead. The agents keep running where Naive runs. The other device only needs a browser.
 
 ## Pair a device
 

@@ -153,7 +153,7 @@ For custom `:` suggestions, pass `complete = function(tail, ctx) ... end` to `na
 
 For plugins that run other actions, `naive.try_action(callback)` returns success, the first result or error, and whether the callback requested a view or operation that conflicts with another float. Call it before staging any requests except closing the current dialog. It refreshes the layout and discards requests on callback failure. Host validation still runs after the outer action returns. Use `naive.traceback(message)` inside an `xpcall` error handler to capture the Lua stack.
 
-Plugins can call `naive.restart()` from an action or process exit callback to [restart an idle workspace](server.md#update-and-restart), for example after changing configuration or installing a new build. `naive.executable` is the absolute path of the workspace executable at startup, or nil when unavailable. Use it for diagnostics or to locate a development checkout as the [update command](../runtime/lua/naive/update.lua) does.
+Plugins can call `naive.restart()` from an action or process exit callback to [restart an idle workspace](server.md#update-and-restart), for example after changing configuration or installing a new build. `naive.socket` is where `naive` attaches to this workspace, for helpers such as [sharing](remote.md). It is nil in `init.lua` and with `--standalone`. `naive.executable` is the absolute path of the workspace executable at startup, or nil when unavailable. Use it for diagnostics or to locate a development checkout as the [update command](../runtime/lua/naive/update.lua) does.
 
 A command name can end in `!` to offer a separate action such as `:update!`. Passing `force = true` to `naive.restart({ force = true, data = "example" })` ends agent turns, terminals and programs, losing unsaved edits. The optional `data` string travels in process arguments, so keep it short (at most 64 KiB) and free of secrets. Register `naive.on_restart(function(data) ... end)` to receive it in the new workspace after startup. Restarting discards suspended Lua tasks. Use the hook to start fresh work from the supplied data. The hook returns the previous handler, which you can call for data your plugin does not recognize. Plugins can use this for restoring views or continuing a workflow.
 
@@ -418,6 +418,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.request` | `session`, `request_id` | An agent asks for input. Duplicate pending IDs are ignored. |
 | `backend.options` | `backend` | The named backend published its option catalog. |
 | `session.backend_changed` | `session`, `from` | The picker or a plugin changed the selected agent. The new ID is `session.provider`. |
+| `workspace.start` | none | The configuration loaded and the workspace is about to run. Start helpers here, because `init.lua` cannot launch programs. |
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
 | `session.idle` | `session`, `outcome` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back. |
@@ -597,6 +598,7 @@ local branch, status = naive.task.all({
 - `command` is a program followed by its arguments. No shell interprets them. Use `{ "sh", "-c", text }` when you need one.
 - `opts.cwd` defaults to the current project. `opts.env` adds variables. `opts.stdin` is text to send. `opts.timeout` is in milliseconds.
 - `opts.service = true` marks a helper that nobody waits for, such as a local server or a file watcher. It lets `naive stop`, `:restart` and `:update` proceed, and does not keep the workspace open by itself. It still ends with the workspace.
+- `opts.foreground = true` lends the program the terminal in use until it exits, like an editor started from a shell. Use it for a sign-in such as `gh auth login` or another full-screen program. Agents and other terminals continue. The result has `code`, `signal` or `error` but no output, and only `cwd` and `env` apply. It fails when nobody is attached and from [another computer](remote.md).
 - With an exit callback, set `opts.stdin = true` to keep a pipe open for `process:write(text)`. Each write queues UTF-8 text exactly as supplied. Call `process:close_stdin()` to send EOF after queued writes. Further writes and repeated closes are ignored. Use a timeout in case the program stops responding. If the queue fills (64 pending writes), Naive stops the program and reports an error in the exit callback.
 - `opts.on_stdout(lines)` and `opts.on_stderr(lines)` receive lines as they arrive. The final result then leaves that stream out.
 - `opts.binary = true` preserves stdout bytes, including NUL and invalid UTF-8, in the Lua string `result.stdout`. It excludes `opts.on_stdout`. Stderr stays text. Use binary capture for Git blobs or screenshots.
@@ -616,7 +618,7 @@ process:write("alpha\n")
 process:close_stdin()
 ```
 
-A program has no terminal, so interactive ones belong in `naive.terminals.open`. It keeps the [workspace](server.md) alive after you detach and stops with it. If a callback raises an error, the programs it requested never start.
+Other programs have no terminal. Interactive ones that should stay next to your work belong in `naive.terminals.open`. It keeps the [workspace](server.md) alive after you detach and stops with it. If a callback raises an error, the programs it requested never start.
 
 UI plugins can use the same [JSON helpers](backends.md#processes) as backend workers. For example, use `naive.json.decode(result.stdout)` to read `gh pr list --json number,title` or decode individual lines in `on_stdout` for a JSON-RPC server. Invalid JSON returns nil and an error string. The [usage dialog](../runtime/lua/naive/usage.lua) shows both forms.
 

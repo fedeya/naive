@@ -208,12 +208,14 @@ local function start(command, opts, on_exit)
     "expected a program followed by its arguments")
   opts = opts or {}
   assert(not (opts.binary and opts.on_stdout), "binary and on_stdout are mutually exclusive")
+  assert(not opts.foreground or not (opts.stdin or opts.binary or opts.on_stdout or opts.on_stderr
+    or opts.timeout or opts.service), "a foreground program uses the terminal and accepts only cwd and env")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
     env = opts.env, stdin = opts.stdin, timeout = opts.timeout,
     binary = opts.binary, on_stdout = opts.on_stdout, on_stderr = opts.on_stderr,
-    service = opts.service,
+    service = opts.service, foreground = opts.foreground,
     on_exit = on_exit,
   })
   return setmetatable({ id = processes, writable = opts.stdin == true }, Process)

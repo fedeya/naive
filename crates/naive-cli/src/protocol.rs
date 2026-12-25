@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Increase this after any change to the messages below.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 // Large enough for any paste or frame, small enough to reject garbage.
 const LIMIT: u32 = 64 << 20;
 const JSON: u8 = 0;
@@ -19,6 +19,8 @@ pub enum Request {
     Event(Event),
     /// Pixels per cell after the font may have changed.
     Cell(Option<(u16, u16)>),
+    /// The terminal is back from a program.
+    Returned(Ended),
     // Other versions must still understand this one.
     Stop {
         force: bool,
@@ -35,6 +37,26 @@ pub struct Hello {
     pub directory: PathBuf,
     /// The control socket inherited when this terminal runs inside Naive.
     pub inside: Option<PathBuf>,
+    /// On another computer, where local paths and programs mean nothing.
+    #[serde(default)]
+    pub remote: bool,
+}
+
+/// Something to run in the terminal instead of the workspace.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    pub command: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub cwd: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Ended {
+    pub id: u64,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    /// Why it could not run.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +68,10 @@ pub enum Reply {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control {
     TerminalKeys(bool),
+    /// Step aside for this program. Clients of another computer ignore it.
+    Lend(u64, Program),
+    /// The next frame starts from an empty screen.
+    Resumed,
     /// The request cannot be granted.
     Refused(String),
     /// The connection ends normally.

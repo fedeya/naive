@@ -1067,7 +1067,8 @@ mod tests {
                 cell: None,
                 directory: "/".into(),
                 notice: None,
-                clipboard: mpsc::channel(1).0,
+                errands: mpsc::channel(1).0,
+                remote: false,
                 close: oneshot::channel().0,
             },
         );

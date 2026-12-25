@@ -122,7 +122,8 @@ impl Bench {
             cell: None,
             directory: "/".into(),
             notice: None,
-            clipboard: mpsc::channel(1).0,
+            errands: mpsc::channel(1).0,
+            remote: false,
             close,
         };
         inputs.try_send(Input::Attach(1, view)).ok().unwrap();

@@ -15,6 +15,8 @@ pub struct ProcessSpec {
     pub stream_stderr: bool,
     /// Supports the workspace instead of doing work that someone waits for.
     pub service: bool,
+    /// Borrow the terminal in use instead of running without one.
+    pub foreground: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +27,7 @@ pub enum ProcessInput {
     Pipe,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessRequest {
     Start(u64, ProcessSpec),
     Write(u64, String),

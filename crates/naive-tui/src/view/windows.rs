@@ -529,7 +529,8 @@ async fn scrolling_tui(height: u16) -> (App, Runtime, Tui, impl Fn(Event)) {
         cell: None,
         directory: "/".into(),
         notice: None,
-        clipboard: tokio::sync::mpsc::channel(1).0,
+        errands: tokio::sync::mpsc::channel(1).0,
+        remote: false,
         close,
     };
     inputs.try_send(Input::Attach(1, view)).ok().unwrap();

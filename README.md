@@ -134,6 +134,10 @@ sounds.completed = "soft"
 
 Run `:events` to inspect [event listeners and groups](docs/ui.md#event-listeners). The [sounds plugin](runtime/lua/naive/sounds.lua) registers both alerts in the `sounds` group. Use `naive.group("sounds"):clear()` to remove them before registering your own.
 
+## Naive on another computer
+
+Run `:share` on one computer and `:connect` on another. After typing a code once, `:connect work` opens its projects, sessions and shells in your terminal, and detaching brings you back. It uses [Tailscale](https://tailscale.com) by default, and a plugin can [add another transport](docs/remote.md#add-a-transport). See [what a paired computer can do](docs/remote.md#what-a-paired-computer-can-do) first.
+
 ## Sessions on your phone
 
 Run `:web` and choose **Pair a device** to follow, answer, approve and stop sessions from a phone or another computer. It uses your own [Tailscale](https://tailscale.com) network. See [what a paired device can do](docs/web.md) before pairing one.
@@ -396,7 +400,7 @@ naive.g.title_model = nil
 
 ## Development
 
-The monorepo uses a [Cargo workspace](Cargo.toml) with eight crates and one executable, `naive`. Run development commands from the repository root.
+The monorepo uses a [Cargo workspace](Cargo.toml) with several crates and one executable, `naive`. Run development commands from the repository root.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -406,6 +410,7 @@ The monorepo uses a [Cargo workspace](Cargo.toml) with eight crates and one exec
 | [naive-ui](crates/naive-ui/src/lib.rs) | Computes pane geometry with Taffy and defines list navigation and visible content for frontends. |
 | [naive-tui](crates/naive-tui/src/lib.rs) | Renders with Ratatui, hosts [interactive terminals](crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
 | [naive-web](crates/naive-web/src/lib.rs) | Draws the [pages for phones and other computers](docs/web.md) and checks paired devices. |
+| [naive-remote](crates/naive-remote/src/lib.rs) | Encrypts [connections between computers](docs/remote.md), pairs them and checks who may enter. |
 | [naive-cli](crates/naive-cli/src/main.rs) | Runs the [shared workspace](docs/server.md) and attaches terminals to it, starts Tokio and [plugin processes](crates/naive-cli/src/process.rs), handles signals, schedules frames, and resolves [local projects](crates/naive-cli/src/projects.rs). |
 | [naive-store](crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
 | [naive-backend](crates/naive-backend/src/lib.rs) | Loads backend modules in separate Lua states and manages their processes, RPC and typed events. |

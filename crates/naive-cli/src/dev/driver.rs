@@ -24,7 +24,7 @@ pub(super) struct Preview {
     input: mpsc::Sender<Input>,
     projects: Vec<PathBuf>,
     backend: InMemory,
-    clipboard: mpsc::Receiver<String>,
+    errands: mpsc::Receiver<naive_tui::Errand>,
     copied: Option<String>,
 }
 
@@ -42,7 +42,7 @@ impl Preview {
         let size = size(opts.get("width")?, opts.get("height")?)?;
         let config = source.load()?;
         let (input, rx) = mpsc::channel(1);
-        let (copy, clipboard) = mpsc::channel(8);
+        let (send, errands) = mpsc::channel(8);
         let mut tui = Tui::new(rx);
         tui.appearance = config.appearance;
         let mut app = App::default();
@@ -58,7 +58,7 @@ impl Preview {
             input,
             projects: opts.get("projects")?,
             backend,
-            clipboard,
+            errands,
             copied: None,
         };
         p.input
@@ -69,7 +69,8 @@ impl Preview {
                     cell: opts.get::<Option<[u16; 2]>>("cell")?.map(Into::into),
                     directory: opts.get("cwd")?,
                     notice: None,
-                    clipboard: copy,
+                    errands: send,
+                    remote: false,
                     close: oneshot::channel().0,
                 },
             ))
@@ -101,7 +102,9 @@ impl Preview {
             // Report the text instead of touching the clipboard of the host.
             if let Some(text) = self.runtime.take_clipboard() {
                 self.tui.copy(text).map_err(Error::runtime)?;
-                self.copied = self.clipboard.try_recv().ok();
+                if let Ok(naive_tui::Errand::Copy(text)) = self.errands.try_recv() {
+                    self.copied = Some(text);
+                }
             }
             for request in self.runtime.process_requests() {
                 if let ProcessRequest::Start(id, _) = request {

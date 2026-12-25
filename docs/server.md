@@ -32,6 +32,8 @@ A restart closes the workspace and relaunches attached clients from the same exe
 
 ## Connect over SSH
 
+To open another computer from inside Naive without setting up SSH, [pair both with `:share` and `:connect`](remote.md). SSH works without pairing.
+
 Leave Naive running on a Mac or Linux host you can reach with SSH. From another computer with Naive and OpenSSH installed, run one of these commands.
 
 ```sh
@@ -64,7 +66,7 @@ Running `naive` inside a terminal of the same workspace is refused, because the 
 
 - **Server.** The hidden `naive server` command owns the client state, Lua, backends, PTYs and SQLite writer. The [server](../crates/naive-cli/src/server.rs) exchanges input and frames with the UI loop through channels, so a slow terminal never delays an agent or another terminal.
 - **Rendering.** The [screen](../crates/naive-tui/src/screen.rs) composes each frame once. Every connection compares the latest frame with what its terminal shows and sends the difference. A slow terminal skips frames, and a new one receives a full frame. Nothing is drawn while nobody is attached.
-- **Client.** The [client](../crates/naive-cli/src/attach.rs) sends keys, mouse events, pasted text and its size. It prints the bytes it receives and restores the terminal at the end.
+- **Client.** The [client](../crates/naive-cli/src/attach.rs) sends keys, mouse events, pasted text and its size. It prints the bytes it receives and restores the terminal at the end. For a [foreground program](ui.md#run-programs) it lends the terminal and then draws everything again.
 - **Discovery.** The [daemon module](../crates/naive-cli/src/daemon.rs) listens on `/tmp/naive-<uid>/<id>.sock`, in a directory only you can access. The ID comes from the data directory and configuration path. A lock on `server-<id>.lock` in the data directory ensures a single process, so a socket left by a crash can be replaced safely. Startup errors and panics go to `server-<id>.log` beside it.
 - **Protocol.** The [frames](../crates/naive-cli/src/protocol.rs) carry JSON messages and painted bytes. The protocol is private and versioned. A client from an incompatible version asks you to run `naive stop`.
 

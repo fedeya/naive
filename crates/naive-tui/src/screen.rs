@@ -25,6 +25,14 @@ pub enum Farewell {
     Restart(PathBuf, Option<String>),
 }
 
+/// What a terminal does besides showing the workspace.
+pub enum Errand {
+    /// Replace its clipboard.
+    Copy(String),
+    /// Step aside for a program and report how it ended.
+    Run(u64, naive_client::ProcessSpec),
+}
+
 /// A terminal attached to this workspace.
 pub struct View {
     pub size: Size,
@@ -33,8 +41,9 @@ pub struct View {
     /// Where the user ran `naive`. Relative paths start here.
     pub directory: PathBuf,
     pub notice: Option<String>,
-    /// Text for the clipboard of this terminal.
-    pub clipboard: mpsc::Sender<String>,
+    pub errands: mpsc::Sender<Errand>,
+    /// On another computer, which must never run what this one says.
+    pub remote: bool,
     /// Ends the connection with a farewell. Dropping it means the workspace stopped.
     pub close: oneshot::Sender<Farewell>,
 }
@@ -365,7 +374,8 @@ mod tests {
             cell: None,
             directory: "/".into(),
             notice: None,
-            clipboard: mpsc::channel(1).0,
+            errands: mpsc::channel(1).0,
+            remote: false,
             close: oneshot::channel().0,
         }
     }

@@ -419,6 +419,14 @@ impl Runtime {
         Ok(())
     }
 
+    /// The workspace is about to run. Other terminals can attach to its socket,
+    /// if it has one.
+    pub fn started(&self, socket: Option<&std::path::Path>) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.set("socket", socket.and_then(std::path::Path::to_str))?;
+        api.get::<Function>("emit")?.call("workspace.start")
+    }
+
     pub fn next_timer(&self) -> Option<Instant> {
         if self.submissions.iter().any(submission::Pending::ready) {
             return Some(Instant::now());
@@ -1742,6 +1750,7 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         stream_stdout: callbacks.stdout.is_some(),
         stream_stderr: callbacks.stderr.is_some(),
         service: spec.get::<Option<bool>>("service")?.unwrap_or_default(),
+        foreground: spec.get::<Option<bool>>("foreground")?.unwrap_or_default(),
     };
     Ok((ProcessRequest::Start(id, process), callbacks))
 }
