@@ -1561,3 +1561,120 @@ fn plugin_split_survives_the_exit_of_its_terminal_tab_root() {
     assert!(app.panels.get(list).is_none());
     assert_eq!(app.panel(), app.panels.transcript());
 }
+
+#[test]
+fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handles() {
+    use naive_client::{TerminalPlacement, TerminalSpec};
+    let config = parse(
+        r#"
+        naive.keymap.set("n", "<leader>T", function()
+          term = term or naive.terminals.list()[1].resource
+          assert(term.kind == "terminal")
+          naive.windows.open(term, { split = "right" })
+        end)
+        naive.keymap.set("n", "<leader>U", function()
+          naive.windows.open(term, { tab = true })
+        end)
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/work".into());
+    rt.compose(&mut app, 120, 30);
+    let home = app.panel();
+    app.show_terminal(
+        TerminalSpec {
+            cwd: "/work".into(),
+            argv: vec![],
+        },
+        TerminalPlacement::Fullscreen,
+    )
+    .unwrap();
+    let resource = app.terminals()[0].resource;
+    let open = || leader_callback(&config.keymap, 'T');
+    for _ in 0..2 {
+        run(&mut rt, &mut app, Command::Normal);
+        assert_eq!(run(&mut rt, &mut app, open()), Effect::None);
+        rt.compose(&mut app, 120, 30);
+        assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
+        assert_eq!(app.window_terminal(app.panel()).unwrap().resource, resource);
+        assert_eq!(app.mode(), Mode::Terminal);
+    }
+    let first = app.panel();
+    run(&mut rt, &mut app, Command::Normal);
+    run(&mut rt, &mut app, leader_callback(&config.keymap, 'U'));
+    rt.compose(&mut app, 120, 30);
+    assert_ne!(first, app.panel());
+    assert_eq!(app.window_terminal(app.panel()).unwrap().resource, resource);
+    assert_eq!(app.terminals().len(), 1);
+    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 1);
+    app.terminal_exited(resource);
+    rt.compose(&mut app, 120, 30);
+    assert_eq!(app.panel(), home);
+    run(&mut rt, &mut app, open());
+    assert!(app.notice().unwrap().contains("Terminal has exited"));
+    assert_eq!(app.window_leaves().len(), 1);
+}
+
+#[test]
+fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
+    let plugin = r#"
+        naive.resources.register("tests", {
+          open = function(uri)
+            assert(uri == "tests://suite")
+            return { render = function(win)
+              local buf = naive.ui.buffer()
+              buf:line(win.state.label)
+              return buf:view { key = "tests" }
+            end }
+          end,
+          save = function(state) return state.label end,
+          restore = function(uri, label)
+            restored = label
+            return { split = "right", state = { label = label } }
+          end,
+        })
+        naive.on_restart(function(data) payload = data end)
+        naive.keymap.set("n", "<leader>T", function()
+          local report = naive.resources.get_or_create { uri = "tests://suite" }
+          naive.windows.open(report, { state = { label = "Reopened", secret = "omit-me" } })
+        end)
+        naive.keymap.set("n", "<leader>U", function() naive.restart { data = "update:opaque" } end)
+    "#;
+    let mut config = parse(plugin).unwrap();
+    let mut app = App::default();
+    app.open("/work".into());
+    let rt = &mut config.runtime;
+    rt.compose(&mut app, 120, 30);
+    run(rt, &mut app, leader_callback(&config.keymap, 'T'));
+    rt.compose(&mut app, 120, 30);
+    let Effect::Restart {
+        data: Some(data), ..
+    } = run(rt, &mut app, leader_callback(&config.keymap, 'U'))
+    else {
+        panic!("{:?}", app.notice());
+    };
+    assert!(
+        data.contains("Reopened") && !data.contains("omit-me"),
+        "{data}"
+    );
+    let (mut app, first) = App::restore(app.saved_state());
+    let mut rt = parse(plugin).unwrap().runtime;
+    rt.restarted(data).unwrap();
+    run(&mut rt, &mut app, first);
+    for _ in 0..6 {
+        rt.update(&mut app, Msg::Timer);
+        rt.compose(&mut app, 120, 30);
+    }
+    assert_eq!(
+        rt.lua.globals().get::<String>("payload").unwrap(),
+        "update:opaque"
+    );
+    assert_eq!(
+        rt.lua.globals().get::<String>("restored").unwrap(),
+        "Reopened"
+    );
+    assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
+    assert!(app.panels.get(app.panel()).unwrap().list.is_some());
+}

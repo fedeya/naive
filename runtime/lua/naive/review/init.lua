@@ -6,7 +6,7 @@ local diff = require("naive.review.diff")
 local dialogs = require("naive.review.dialogs")
 local images = require("naive.review.images")
 local M = {}
-local views = {}
+local resources, windows = naive.resources, naive.windows
 local tabs = {
   { name = "Overview", key = "gb", short = "PR" },
   { name = "Diff", key = "gd", short = "Diff" },
@@ -14,20 +14,25 @@ local tabs = {
   { name = "Checks", key = "gs", short = "CI" },
 }
 
+local review_kind = {}
+
 local function current()
-  local win = naive.windows.current()
-  if win and views[win.id] then return views[win.id] end
-  for id, view in pairs(views) do
-    if view.session == naive.windows.session() and naive.windows.visible(id) then return view end
+  local first
+  for _, win in ipairs(windows.list()) do
+    if win.visible and win.state and win.state.kind == review_kind then
+      if win.focused then return win.state end
+      first = first or win.state
+    end
   end
+  return first
 end
 
 local function active(view)
-  return views[view.id] == view and naive.windows.visible(view.id) and naive.windows.session() == view.session
+  return view.session == windows.session() and windows.visible(view.id)
 end
 
 local function invalidate(model)
-  for _, view in pairs(model.views) do view.rows = nil end
+  for _, view in pairs(resources.states(model.resource)) do view.rows = nil end
 end
 
 -- The files endpoint returns a patch per file. Cache it across check updates,
@@ -63,11 +68,7 @@ end
 
 local function refresh(pr)
   if pr.closed or pr.session ~= naive.windows.session() or pr.loading or pr.writing then return end
-  local visible = false
-  for _, view in pairs(pr.views) do
-    if active(view) then visible = true break end
-  end
-  if not visible then return end
+  if not resources.visible(pr.resource) then return end
   pr.loading, pr.expired = true, false
   api.read(pr, function(data, err)
     if pr.closed then return end
@@ -78,19 +79,18 @@ local function refresh(pr)
       if changed then
         pr.files, pr.threads, pr.pending, pr.errors, pr.changes = nil, nil, {}, {}, nil
         pr.open_threads = nil
-        for _, view in pairs(pr.views) do
-          view.cursors.Diff, view.last_thread = nil, nil
-          for key in pairs(view.expanded) do
+        for _, view in pairs(resources.states(pr.resource)) do
+          if view.cursors then view.cursors.Diff, view.last_thread = nil, nil end
+          for key in pairs(view.expanded or {}) do
             if key:match("^hunk:") then view.expanded[key] = nil end
           end
         end
       end
       pr.data, pr.checks, pr.threads_due = data, checks(data), true
-      local visible = false
-      for _, view in pairs(pr.views) do
-        if active(view) then details(view) visible = true end
+      for _, view in pairs(resources.states(pr.resource)) do
+        if view.model and active(view) then details(view) end
       end
-      if not visible then pr.expired = true end
+      if not resources.visible(pr.resource) then pr.expired = true end
     end
     invalidate(pr)
     naive.defer(err and 60000 or 20000, pr.expire)
@@ -137,7 +137,7 @@ local function submit(view, reviewed, action, payload)
       pr.data.state = "MERGED"
       require("naive.github").refresh_link(pr.session, pr.url)
     end
-    pr.expired = true
+    pr.expire()
   end
   if action == "reply" then api.reply(payload.id, payload.body, finish)
   else api.write(pr, action, payload, finish) end
@@ -176,42 +176,72 @@ local function write(pr, action, item)
   end
 end
 
-function M.open(url)
-  if naive.g.github == false or naive.g.github_review == false then return false end
-  local repo, number = url:match("^https://github%.com/([%w_.-]+/[%w_.-]+)/pull/(%d+)/?$")
-  if not repo or repo:match("^%.+/") or repo:match("/%.+$") then return false end
-  local session = naive.windows.session()
-  if session == 0 then return false end
-  local previous = current()
+local function parse(uri)
+  local repo, number = uri:match("^github://([%w_.-]+/[%w_.-]+)/pull/(%d+)$")
+  if repo and not repo:match("^%.+/") and not repo:match("/%.+$") then return repo, number end
+end
+
+local function enabled()
+  return naive.g.github ~= false and naive.g.github_review ~= false
+end
+
+local function review(uri)
+  local repo, number = parse(uri)
+  assert(repo and enabled(), "Invalid or disabled GitHub review")
   local model = {
-    repo = repo, number = number, url = url:gsub("/$", ""), session = session,
-    pending = {}, errors = {}, views = {}, expired = true,
+    repo = repo, number = number, url = "https://github.com/" .. repo .. "/pull/" .. number,
+    kind = review_kind, session = windows.session(), pending = {}, errors = {}, expired = true,
   }
   model.gallery = images.new(function() invalidate(model) end)
-  model.expire = function() model.expired = true end
   model.refresh = function() refresh(model) end
-  local resource = naive.resources.create {
+  model.expire = function()
+    model.expired = true
+    if not model.closed and resources.visible(model.resource) then naive.defer(0, model.refresh) end
+  end
+  return {
     title = "PR #" .. number,
+    setup = function(resource)
+      model.resource = resource
+      resource:on("visible", function() if model.expired then refresh(model) end end)
+      resource:on("dispose", function()
+        model.closed = true
+        model.gallery.close()
+      end)
+    end,
     render = function(win)
       local view = win.state
       if not view.model then
         setmetatable(view, { __index = model })
         view.model, view.id, view.list = model, win.id, win:key("review")
-        view.tab, view.cursors, view.level, view.expanded = "Overview", {}, 2, { Changes = true }
-        views[win.id], model.views[win.id] = view, view
+        view.tab, view.cursors, view.level, view.expanded = view.tab or "Overview", {}, 2, { Changes = true }
       end
       return M.view(view, win.width, win.height)
     end,
-    on_close = function(id)
-      views[id], model.views[id] = nil, nil
-      if not next(model.views) then
-        model.closed = true
-        model.gallery.close()
-      end
-    end,
   }
-  naive.windows.open(resource, {
-    split = "right", collapse_below = 76, replace = previous and previous.id,
+end
+
+resources.register("github", {
+  open = review,
+  save = function(view) return view.tab end,
+  restore = function(uri, name)
+    if not enabled() or not parse(uri) then return end
+    for _, tab in ipairs(tabs) do
+      if name == tab.name then
+        return { split = "right", collapse_below = 76, state = { tab = name } }
+      end
+    end
+  end,
+})
+
+function M.open(url)
+  if not enabled() then return false end
+  local path = url:match("^https://github%.com/(.+)$")
+  local uri = path and "github://" .. path:gsub("/$", "")
+  if not uri or not parse(uri) or windows.session() == 0 then return false end
+  local previous = current()
+  local resource = resources.get_or_create { uri = uri }
+  windows.open(resource, {
+    split = "right", collapse_below = 76, reuse = true, replace = previous and previous.id,
   })
   return true
 end
@@ -223,7 +253,7 @@ local function toggle(pr, buffer, key)
 end
 
 local function close(pr)
-  if active(pr) then naive.windows.close_view(pr.id) end
+  if active(pr) then windows.close(pr.id) end
 end
 local function browser(pr) require("naive.links").external(pr.url) end
 
@@ -436,9 +466,6 @@ local function footer(pr, width)
 end
 
 function M.view(pr, width, height)
-  if pr.expired and not pr.writing and not pr.loading then
-    naive.defer(0, pr.refresh)
-  end
   if not pr.rows or pr.width ~= width then pr.rows, pr.width = rows(pr, width), width end
   local buffer = pr.rows
   for key, action in pairs(shortcuts(pr, buffer)) do buffer:map(key, action) end

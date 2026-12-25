@@ -55,7 +55,7 @@
 ---@field height Naive.Extent
 
 ---@class Naive.Node: Naive.Size
----@field resource? Naive.Conversation|Naive.TerminalResource|Naive.PluginResource
+---@field resource? Naive.WindowResource
 ---@field shows_agent? boolean Status line already shows the agent, model and reasoning level.
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
@@ -85,7 +85,7 @@
 
 ---@class Naive.WindowLeaf
 ---@field id integer
----@field resource Naive.Conversation|Naive.TerminalResource|Naive.PluginResource
+---@field resource Naive.WindowResource
 ---@field focused boolean
 ---@field view fun(self: Naive.WindowLeaf): Naive.Node
 ---@field width integer
@@ -96,7 +96,7 @@
 ---@class Naive.WindowsSpec: Naive.Size
 ---@field key string
 ---@field title? string
----@field resource Naive.Conversation|Naive.TerminalResource|Naive.PluginResource
+---@field resource Naive.WindowResource
 ---@field follow? boolean
 ---@field render? Naive.WindowRenderer
 ---@field projection? Naive.TranscriptProjection
@@ -182,7 +182,7 @@
 ---@field panels Naive.Node[]
 ---@field splits table<string, boolean> Keys of groups with splits, including zoomed groups.
 ---@field last_conversation? integer Last focused conversation window in this session.
----@field windows table<string, Naive.TerminalResource|Naive.PluginResource> Tab resources by group key.
+---@field windows table<string, Naive.WindowResource> Tab resources by group key.
 ---@field collapse_below table<string, integer> Minimum group width requested by plugin windows.
 ---@field surfaces {header: integer, statusline: integer, transcript: integer, prompt?: integer}
 

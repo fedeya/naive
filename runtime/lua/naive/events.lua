@@ -6,15 +6,15 @@ local listeners = {}
 local Group = {}
 Group.__index = Group
 
-local function remove(index)
-  local entry = table.remove(listeners, index)
+local function remove(list, index)
+  local entry = table.remove(list, index)
   -- Queued actions hold the entry until their timer runs.
   entry.callback = nil
 end
 
 function Group:clear()
   for i = #listeners, 1, -1 do
-    if listeners[i].group == self.name then remove(i) end
+    if listeners[i].group == self.name then remove(listeners, i) end
   end
 end
 
@@ -28,7 +28,7 @@ function M.group(name, opts)
   return group
 end
 
-local function subscribe(group, name, callback, opts)
+local function subscribe(list, group, name, callback, opts)
   assert(type(name) == "string" and name ~= "", "expected an event name")
   assert(type(callback) == "function", "expected an event callback")
   opts = opts or {}
@@ -37,10 +37,10 @@ local function subscribe(group, name, callback, opts)
   local entry = {
     group = group, name = name, callback = callback, once = opts.once, desc = opts.desc,
   }
-  table.insert(listeners, entry)
+  table.insert(list, entry)
   function entry.stop()
-    for i, item in ipairs(listeners) do
-      if item == entry then return remove(i) end
+    for i, item in ipairs(list) do
+      if item == entry then return remove(list, i) end
     end
   end
   return entry.stop
@@ -51,7 +51,7 @@ end
 ---@param opts? Naive.ListenerOptions
 ---@return fun()
 function M.on(name, callback, opts)
-  return subscribe(nil, name, callback, opts)
+  return subscribe(listeners, nil, name, callback, opts)
 end
 
 ---@param name string
@@ -70,17 +70,17 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun()
 function Group:on(name, callback, opts)
-  return subscribe(self.name, name, callback, opts)
+  return subscribe(listeners, self.name, name, callback, opts)
 end
 
 ---Each listener runs as a separate action so it can yield or fail independently.
 ---@param name string
 ---@param event? table
-function M.emit(name, event)
+local function emit(list, name, event)
   assert(type(name) == "string" and name ~= "", "expected an event name")
   assert(event == nil or type(event) == "table", "expected an event table")
   event = event or {}
-  for _, entry in ipairs(listeners) do
+  for _, entry in ipairs(list) do
     if entry.name == name and not entry.queued then
       -- Reserve the first emission even if more arrive before the callback runs.
       if entry.once then entry.queued = true end
@@ -92,6 +92,19 @@ function M.emit(name, event)
       end, true)
     end
   end
+end
+
+function M.emit(name, event)
+  emit(listeners, name, event)
+end
+
+-- A resource owns its listeners. The workspace event list must not pin it.
+function M.local_events()
+  local list = {}
+  return {
+    on = function(name, callback, opts) return subscribe(list, nil, name, callback, opts) end,
+    emit = function(name, event) emit(list, name, event) end,
+  }
 end
 
 ---Run listeners in the caller's task, sharing changes and waiting across yields.

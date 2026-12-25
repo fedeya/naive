@@ -30,6 +30,13 @@ pub enum WindowAction {
     },
 }
 
+pub struct WindowLeaf<'a> {
+    pub group: &'a str,
+    pub independent: bool,
+    pub id: WindowId,
+    pub visible: bool,
+}
+
 pub struct ViewState {
     pub resource: ResourceId,
     pub zoomed: bool,
@@ -107,6 +114,7 @@ pub(crate) struct Windows {
 }
 
 struct Group {
+    independent: bool,
     root: ResourceId,
     capture: bool,
     tree: Tree,
@@ -127,7 +135,7 @@ impl Group {
     // A tab can outlive its original shell or plugin. Its key and remaining
     // windows stay stable when the root resource disappears.
     fn repair_root(&mut self, panels: &Panels) {
-        if matches!(self.root, ResourceId::Conversation(_)) {
+        if !self.independent {
             return;
         }
         let mut found = false;
@@ -371,17 +379,32 @@ impl Tree {
 }
 
 impl App {
+    // A PTY has a single visible size. Also reuse leaves hidden by zoom.
+    fn terminal_leaf(&self, target: WindowId, resource: ResourceId) -> Option<WindowId> {
+        let group = self
+            .windows
+            .groups
+            .get(&self.active)?
+            .values()
+            .find(|g| g.tree.contains(target))?;
+        self.panels.iter().find_map(|(id, panel)| {
+            (panel.view.as_ref().is_some_and(|v| v.resource == resource)
+                && (self.windows.visible.contains(&id) || group.tree.contains(id)))
+            .then_some(id)
+        })
+    }
+
     pub(crate) fn attach_terminal(
         &mut self,
         split: TerminalSplit,
         resource: ResourceId,
     ) -> Result<Option<Bounds>, &'static str> {
-        let existing = self.windows.visible.iter().copied().find(|&id| {
-            self.panels
-                .window(id)
-                .is_some_and(|view| view.resource == resource)
-        });
-        if let Some(id) = existing {
+        if let Some(id) = self.terminal_leaf(split.target, resource) {
+            if !self.windows.visible.contains(&id)
+                && let Some(group) = self.windows.group_mut(self.active, id)
+            {
+                group.zoom = false;
+            }
             self.focus_panel(id);
             return Ok(None);
         }
@@ -389,16 +412,6 @@ impl App {
             .windows
             .group_mut(self.active, split.target)
             .ok_or("Focus a window first")?;
-        // Zoom and narrow layouts can hide an existing leaf.
-        let hidden = self.panels.iter().find_map(|(id, panel)| {
-            (panel.view.as_ref().is_some_and(|v| v.resource == resource) && group.tree.contains(id))
-                .then_some(id)
-        });
-        if let Some(id) = hidden {
-            group.zoom = false;
-            self.focus_panel(id);
-            return Ok(None);
-        }
         let (id, bounds) =
             group.split(&mut self.panels, split.target, resource, split.side_by_side)?;
         self.focus_panel(id);
@@ -494,7 +507,7 @@ impl App {
         let groups = self.windows.groups.entry(Some(session)).or_default();
         let saved = groups
             .values()
-            .all(|g| matches!(g.root, ResourceId::Terminal(_)))
+            .all(|g| g.independent)
             .then(|| self.anchors.get(&session).copied())
             .flatten();
         if groups
@@ -518,6 +531,7 @@ impl App {
                 ViewState::new(ResourceId::Conversation(session), anchor),
             );
             Group {
+                independent: false,
                 root: ResourceId::Conversation(session),
                 capture: false,
                 tree: Tree::Leaf(id),
@@ -541,7 +555,9 @@ impl App {
             return;
         };
         group.selected = id;
-        if let ResourceId::Conversation(session) = group.root {
+        if !group.independent
+            && let ResourceId::Conversation(session) = group.root
+        {
             self.windows.focused.insert(session, id);
             if self.panels.window(id).unwrap().resource == ResourceId::Conversation(session) {
                 self.windows.last.insert(session, id);
@@ -605,7 +621,7 @@ impl App {
                 self.panels.window_mut(id).unwrap().navigate(action, last);
             }
             SplitRight | SplitDown => {
-                if terminal && !matches!(resource, ResourceId::Plugin(_)) {
+                if terminal && matches!(resource, ResourceId::Terminal(_)) {
                     return Err("Use a shell split in a terminal group");
                 }
                 let session = self.active.ok_or("Open a session first")?;
@@ -626,29 +642,7 @@ impl App {
                     self.panels.window_mut(target).unwrap().collapse_below = threshold;
                 }
             }
-            Close => {
-                if matches!(resource, ResourceId::Plugin(_)) && matches!(group.tree, Tree::Leaf(_))
-                {
-                    let key = self.windows.groups[&self.active]
-                        .iter()
-                        .find(|(_, g)| g.tree.contains(id))
-                        .unwrap()
-                        .0
-                        .clone();
-                    return self.release_window(&key);
-                }
-                target = group.tree.remove(id).ok_or("Only one window")?;
-                group.zoom = false;
-                group.selected = target;
-                group.repair_root(&self.panels);
-                self.windows.visible.retain(|&visible| visible != id);
-                if let Some(session) = self.active
-                    && self.windows.last.get(&session) == Some(&id)
-                {
-                    self.windows.last.remove(&session);
-                }
-                self.panels.retire(id);
-            }
+            Close => return self.close_window(id.get()),
             Zoom => {
                 if matches!(group.tree, Tree::Leaf(_)) {
                     return Err("Only one window");

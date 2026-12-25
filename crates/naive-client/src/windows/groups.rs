@@ -79,13 +79,13 @@ impl App {
             })
     }
 
-    pub fn plugin_tabs(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
+    pub fn resource_tabs(&self) -> impl Iterator<Item = (&str, ResourceId)> + '_ {
         self.windows
             .groups
             .get(&self.active)
             .into_iter()
             .flatten()
-            .filter(|(_, g)| matches!(g.root, ResourceId::Plugin(_)))
+            .filter(|(_, g)| g.independent && !matches!(g.root, ResourceId::Terminal(_)))
             .map(|(k, g)| (k.as_str(), g.root))
     }
 
@@ -114,6 +114,7 @@ impl App {
         if let Some(old) = groups.insert(
             key,
             Group {
+                independent: true,
                 root: resource,
                 capture: matches!(resource, ResourceId::Terminal(_)),
                 tree: Tree::Leaf(id),
@@ -163,10 +164,16 @@ impl App {
     }
 
     pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) -> String {
-        let ResourceId::Terminal(id) = resource else {
-            unreachable!()
+        self.open_group(resource, startup).0
+    }
+
+    fn open_group(&mut self, resource: ResourceId, startup: bool) -> (String, WindowId) {
+        let mut key = match resource {
+            ResourceId::Conversation(session) => format!("conversation:{}", session.index()),
+            ResourceId::Terminal(id) => format!("terminal:{id}"),
+            ResourceId::Plugin(id) => format!("plugin:{id}"),
+            ResourceId::Draft(_) => unreachable!(),
         };
-        let mut key = format!("terminal:{id}");
         while self
             .windows
             .groups
@@ -175,13 +182,18 @@ impl App {
         {
             key.push('_');
         }
-        self.insert_group(key.clone(), resource, "Terminal".into());
+        let title = if matches!(resource, ResourceId::Terminal(_)) {
+            "Terminal"
+        } else {
+            ""
+        };
+        let id = self.insert_group(key.clone(), resource, title.into());
         self.lifecycle(Event::WindowOpened {
             session: self.active,
             key: key.clone(),
             startup,
         });
-        key
+        (key, id)
     }
 
     pub(crate) fn resume_window(&mut self, resource: ResourceId) -> Option<String> {
@@ -239,9 +251,9 @@ impl App {
         let separate_tab = !self.windows.visible.is_empty()
             && self.windows.visible.iter().all(|&id| {
                 self.windows.groups.get(&self.active).is_some_and(|groups| {
-                    groups.values().any(|g| {
-                        !matches!(g.root, ResourceId::Conversation(_)) && g.tree.contains(id)
-                    })
+                    groups
+                        .values()
+                        .any(|g| g.independent && g.tree.contains(id))
                 })
             });
         if separate_tab {
@@ -310,7 +322,7 @@ impl App {
         Ok(group.mount(area, &mut self.panels, title))
     }
 
-    pub fn open_plugin(
+    pub fn open_window(
         &mut self,
         resource: ResourceId,
         tab: bool,
@@ -318,10 +330,17 @@ impl App {
         collapse_below: u16,
         replace: Option<u64>,
     ) -> Result<WindowId, &'static str> {
-        let ResourceId::Plugin(token) = resource else {
-            return Err("Expected a plugin resource");
-        };
-        let session = self.active.ok_or("Open a session first")?;
+        match resource {
+            ResourceId::Conversation(session) if Some(session) != self.active => {
+                return Err("Conversation belongs to another session");
+            }
+            ResourceId::Terminal(_) if !self.terminals.iter().any(|t| t.resource == resource) => {
+                return Err("Terminal has exited");
+            }
+            ResourceId::Plugin(_) if self.active.is_none() => return Err("Open a session first"),
+            ResourceId::Draft(_) => return Err("Use ui.input for a draft"),
+            _ => {}
+        }
         let focused = self.panels.owner(self.panel());
         let target = self
             .windows
@@ -334,22 +353,28 @@ impl App {
                     .filter(|id| self.windows.visible.contains(id))
             })
             .or_else(|| self.windows.visible.first().copied());
-        let previous = replace.and_then(|old| {
-            self.windows.visible.iter().copied().find(|id| {
-                id.get() == old
-                    && self
-                        .panels
-                        .window(*id)
-                        .is_some_and(|v| matches!(v.resource, ResourceId::Plugin(_)))
+        let previous = replace
+            .map(|old| {
+                self.windows
+                    .visible
+                    .iter()
+                    .copied()
+                    .find(|id| id.get() == old)
+                    .ok_or("Window closed")
             })
-        });
-        if replace.is_some() && previous.is_none() {
-            return Err("Window closed");
+            .transpose()?;
+        if matches!(resource, ResourceId::Terminal(_))
+            && !tab
+            && let Some(target) = previous.or(target)
+            && let Some(id) = self.terminal_leaf(target, resource)
+        {
+            self.focus_window(id.get())?;
+            return Ok(id);
         }
         let id = if let Some(old) = previous {
             let group = self
                 .windows
-                .group_mut(Some(session), old)
+                .group_mut(self.active, old)
                 .ok_or("Window closed")?;
             let next = self
                 .panels
@@ -358,6 +383,8 @@ impl App {
             group.selected = next;
             group.repair_root(&self.panels);
             self.windows.visible.retain(|id| *id != old);
+            self.windows.last.retain(|_, id| *id != old);
+            self.windows.focused.retain(|_, id| *id != old);
             self.panels.retire(old);
             next
         } else if let Some(target) = target.filter(|_| !tab) {
@@ -369,15 +396,6 @@ impl App {
             group.selected = next;
             next
         } else {
-            let mut key = format!("plugin:{token}");
-            while self
-                .windows
-                .groups
-                .get(&self.active)
-                .is_some_and(|g| g.contains_key(&key))
-            {
-                key.push('_');
-            }
             let panel = if self.panel() == self.panels.prompt() {
                 self.panels.native_prompt()
             } else {
@@ -387,34 +405,101 @@ impl App {
                 .return_focus
                 .entry(self.active)
                 .or_insert((panel, self.mode));
-            let next = self.insert_group(key.clone(), resource, String::new());
-            self.lifecycle(Event::WindowOpened {
-                session: self.active,
-                key,
-                startup: false,
-            });
-            next
+            self.open_group(resource, false).1
         };
         self.panels.window_mut(id).unwrap().collapse_below = collapse_below;
-        self.terminal_fullscreen = false;
-        self.focus_panel(id);
+        self.select_window(id);
         Ok(id)
     }
 
-    pub fn close_plugin(&mut self, window: u64) -> Result<(), &'static str> {
-        let id = self
-            .windows
-            .visible
-            .iter()
-            .copied()
-            .find(|id| id.get() == window)
-            .filter(|id| {
-                self.panels
-                    .window(*id)
-                    .is_some_and(|v| matches!(v.resource, ResourceId::Plugin(_)))
-            })
-            .ok_or("Window closed")?;
+    /// Stable tree order within each group. Other sessions are private.
+    pub fn window_leaves(&self) -> Vec<WindowLeaf<'_>> {
+        let mut leaves = Vec::new();
+        let Some(groups) = self.windows.groups.get(&self.active) else {
+            return leaves;
+        };
+        let mut groups: Vec<_> = groups.iter().collect();
+        groups.sort_by_key(|(key, _)| *key);
+        for (key, group) in groups {
+            group.tree.visit(&mut |id| {
+                leaves.push(WindowLeaf {
+                    group: key,
+                    independent: group.independent,
+                    id,
+                    visible: self.windows.visible.contains(&id),
+                })
+            });
+        }
+        leaves
+    }
+
+    fn resolve_window(&self, window: u64) -> Result<WindowId, &'static str> {
+        self.window_leaves()
+            .into_iter()
+            .find(|leaf| leaf.id.get() == window)
+            .map(|leaf| leaf.id)
+            .ok_or("Window closed")
+    }
+
+    fn select_window(&mut self, id: WindowId) {
+        self.terminal_fullscreen = false;
         self.focus_panel(id);
-        self.window_action(WindowAction::Close)
+        if self.window_terminal(id).is_some() {
+            self.remember_terminal(id);
+            self.mode = Mode::Terminal;
+        }
+    }
+
+    pub fn focus_window(&mut self, window: u64) -> Result<(), &'static str> {
+        let id = self.resolve_window(window)?;
+        if !self.windows.group_mut(self.active, id).unwrap().independent {
+            self.windows.clear_return_focus(self.active);
+        }
+        self.select_window(id);
+        Ok(())
+    }
+
+    pub fn close_window(&mut self, window: u64) -> Result<(), &'static str> {
+        let id = self.resolve_window(window)?;
+        let focused = self.panels.owner(self.panel()) == id;
+        let group = self.windows.group_mut(self.active, id).unwrap();
+        if group.independent && matches!(group.tree, Tree::Leaf(_)) {
+            let key = self.windows.groups[&self.active]
+                .iter()
+                .find(|(_, g)| g.tree.contains(id))
+                .unwrap()
+                .0
+                .clone();
+            return self.release_window(&key);
+        }
+        // The workspace owns its last slot. A replacement can release
+        // that slot back to the conversation without closing the session.
+        let target = if let Some(other) = group.tree.remove(id) {
+            other
+        } else if self.panels.window(id).unwrap().resource != group.root {
+            let next = self
+                .panels
+                .add_window(String::new(), ViewState::new(group.root, None));
+            group.tree = Tree::Leaf(next);
+            next
+        } else {
+            return Err("Only one window");
+        };
+        if group.selected == id {
+            group.selected = target;
+            group.zoom = false;
+        }
+        if matches!(group.tree, Tree::Leaf(_)) {
+            group.zoom = false;
+        }
+        group.repair_root(&self.panels);
+        self.windows.visible.retain(|&visible| visible != id);
+        self.windows.last.retain(|_, last| *last != id);
+        self.windows.focused.retain(|_, last| *last != id);
+        self.panels.retire(id);
+        if focused {
+            self.select_window(target);
+        }
+        Ok(())
     }
 }

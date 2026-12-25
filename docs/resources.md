@@ -2,7 +2,7 @@
 
 **Design direction.** A session groups work. A resource keeps its identity while the UI changes. A window shows a resource. Lua components decide how to present it.
 
-The [Lua composer](ui.md#draft-inputs), [conversation windows](ui.md#conversation-windows), [terminal splits](terminal.md#edit-alongside-the-agent) and [plugin windows](ui.md#plugin-windows) implement this separation today. A [background process](server.md) keeps them alive between terminals. Lua plugins can register link handlers and open client-local resources. Durable resource references and routing across clients remain proposals.
+The [Lua composer](ui.md#draft-inputs), [conversation windows](ui.md#conversation-windows), [terminal splits](terminal.md#edit-alongside-the-agent) and [plugin windows](ui.md#plugin-windows) implement this separation today. A [background process](server.md) keeps them alive between terminals. Lua plugins can register link handlers and open client-local resources. Registered providers can [reopen named views after a restart](ui.md#restoring-named-resources). Durable resource references and routing across clients remain proposals.
 
 ## What survives closing a view?
 

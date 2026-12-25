@@ -112,7 +112,7 @@ function naive.restart(opts)
   opts = opts or {}
   assert(opts.data == nil or (type(opts.data) == "string" and #opts.data <= 65536
     and not opts.data:find("%z")), "invalid restart data")
-  request("restart", opts)
+  request("restart", { force = opts.force, data = naive.resources._pack(opts.data) })
 end
 
 naive.instructions = require("naive.instructions")
@@ -294,14 +294,27 @@ local function hook(name)
   end
 end
 
-naive.on_restart = hook("restart")
-naive.windows.on_open = hook("open")
-naive.windows.on_close = hook("close")
+naive.on_restart = hook("restart_data")
+function hooks.restart(data)
+  local payload = naive.resources._unpack(data)
+  if payload and hooks.restart_data then hooks.restart_data(payload) end
+end
+-- Keep the synchronous layout policy separate from asynchronous observers.
+naive.windows.on_open = hook("open_group")
+naive.windows.on_close = hook("close_group")
+function hooks.open(session, key, startup)
+  naive.emit("window.open", { session = session, key = key, startup = startup })
+  if hooks.open_group then hooks.open_group(session, key, startup) end
+end
+function hooks.close(session, key)
+  naive.emit("window.close", { session = session, key = key })
+  if hooks.close_group then hooks.close_group(session, key) end
+end
 naive.sessions.on_enter = hook("enter")
 naive.sessions.on_delete = hook("delete")
 naive.terminals.on_toggle = hook("toggle")
 
-naive.resources = require("naive.resources")(lent.new_resource, function(spec)
+naive.resources = require("naive.resources")(lent, function(spec)
   request("window", spec)
 end)
 naive.tabs = require("naive.tabpages")
@@ -325,7 +338,7 @@ function naive.windows.resize(amount)
     "expected an integer percentage from -100 to 100")
   request("window", { action = "resize", amount = amount })
 end
-for _, action in ipairs({ "close", "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
+for _, action in ipairs({ "swap", "zoom", "previous_turn", "next_turn", "select_turn" }) do
   naive.windows[action] = function() request("window", { action = action }) end
 end
 

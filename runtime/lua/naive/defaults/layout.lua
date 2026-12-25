@@ -40,6 +40,7 @@ return function(ctx, components, window)
     return ui.column(rows)
   end
 
+  if window and not window.render then window.render = render end
   local content = window or (components.transcript and components.transcript(ctx, render))
   split = content and content.kind == "windows" and ctx.splits[content.key]
   status = components.statusline and components.statusline(ctx, (window or split) and "workspace" or nil)

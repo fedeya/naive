@@ -652,11 +652,41 @@ Use these functions from action callbacks. The [bundled mappings](../runtime/lua
 | `naive.windows.swap()` | Exchange the window and its sibling subtree, preserving their relative sizes. |
 | `naive.windows.resize(10)` | Increase the window's share of the nearest split by ten percentage points. Use a negative number to shrink. Shares are clamped to 10–90% and minimum sizes still apply. |
 | `naive.windows.zoom()` | Toggle between the selected window and the group's tree. |
-| `naive.windows.close()` | Retire the selected split's ID and expand its sibling. Closing a final plugin window also releases its group. |
+| `naive.windows.close(id?)` | Retire the named or focused split's ID and expand its sibling. Closing the last window of an independent tab releases its group. |
 | `naive.windows.set_turn(cursor, selection_start)` | Move to a loaded turn and optionally anchor a selection. Omit the second argument to clear the selection. |
 | `naive.windows.previous_turn()`, `next_turn()`, `select_turn()` | Move the window's turn cursor or toggle its selection origin. Scrolling clears the highlight. |
 
 Request one window operation per callback. A failed callback discards the staged operation. Opening another session, editing a draft and changing window layout are separate actions.
+
+### Opening and finding windows
+
+From an action, `naive.windows.open(resource, opts)` accepts a conversation in the active session, a running terminal or a plugin resource. Use `ui.input` for a draft. Read `resource.kind` to distinguish `"conversation"`, `"terminal"`, `"plugin"` and `"draft"`.
+
+```lua
+local windows = naive.windows
+naive.keymap.set("n", "<leader>V", function()
+  local win = windows.current()
+  if win then windows.open(win.resource, { tab = true }) end
+end)
+
+naive.keymap.set("n", "<leader>H", function()
+  local shell = naive.terminals.list()[1]
+  if shell then windows.open(shell.resource, { split = "down", reuse = true }) end
+end)
+```
+
+Choose a right split (default), `split = "down"`, `tab = true` or `replace = id` for a visible window. Without a split target a new tab opens. `reuse = true` first focuses an existing view, including a hidden tab. A conversation can have multiple independent views. A PTY can have only one visible size, so a split targeting a terminal already in the tree selects that leaf. Opening a terminal handle reuses its process. Closing the window leaves the process running.
+
+| Function | Result |
+|---|---|
+| `windows.list()` | Snapshots of all leaves in the active session, including hidden groups. Each has an ID, resource, group key, independent group flag, visibility and focus. |
+| `windows.get(id)` | Snapshot or nil for a retired window or another session. |
+| `windows.find { resource = handle }` | First matching window, preferring focus and then visibility. Filters also include `uri` and `visible`. |
+| `windows.focus(id)` | Select a window and reveal its group in the default layout. |
+| `windows.visible(id)` | Whether this window was visible on the last draw. |
+| `windows.resource(key)` | Root resource of the active session’s group. |
+
+Use `windows.close(id)` to close a particular view, including a hidden one. This replaces the earlier `close_view(id)` helper for plugins. Closing a replacement in the final workspace slot returns it to the conversation. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
 
 ### Plugin windows
 
@@ -680,11 +710,50 @@ naive.keymap.set("n", "<leader>T", function()
 end)
 ```
 
-Create the resource once and hold its handle to reopen it. In an action with an active session, call `naive.windows.open(resource, opts)`. Choose a right split (default), `split = "down"`, `tab = true` or `replace = id` for an existing visible plugin window. A new tab opens if the layout has no window to split. Set `collapse_below` in columns to show just the selected window when a group gets narrow. `ctx.collapse_below[key]` reports the largest threshold in each split group.
+Keep an anonymous handle from `create` to reopen it later. For a named document, use `get_or_create { uri = "tests://suite", render = render }`. The first call supplies the spec. The default scope is the active session. Choose `scope = "client"` to share a model across sessions. A mounted view pins the resource. After the last view closes, the next lookup creates a fresh named resource.
 
 The renderer receives the window’s `id`, `resource`, `width`, `height`, `focused` flag and a private `state` table. Store shared data in a closure and per-window fields such as folds in `win.state`. Return rows or columns of text, lists and local inputs. Include a focusable widget such as a list. Widget keys are local to a window. Capture `win:key("cases")` to address that list from actions using `ui.cursor` or `ui.set_cursor`.
 
-Hiding a window preserves its ID, widgets and Lua state. `naive.windows.visible(id)` reports visibility for plugin windows. From an action, use `naive.windows.resource(key)` to read the active session’s group root. `naive.windows.close_view(id)` can close a visible plugin window from a toolbar even when another window has focus. Closing, replacing or deleting the session retires the affected windows. An optional `on_close(id, state)` callback runs as a deferred action for each retired window, including hidden ones. Resource handles and window state live in memory for this client.
+Hiding a window preserves its ID, widgets and state. Closing, replacing or deleting the session retires the affected windows. An optional `on_close(id, state)` runs once per retired window. `naive.resources.states(resource)` maps window IDs to their live state tables, including hidden ones. `naive.resources.visible(resource)` reports whether any copy is visible.
+
+Subscribe once in the spec’s `setup(resource)` callback. Each subscription returns a function that removes the listener. Events run as independent deferred actions. Two visible copies share one visibility transition.
+
+```lua
+local function setup(resource)
+  resource:on("visible", start_polling)
+  resource:on("hidden", stop_polling)
+  resource:on("dispose", release_cache)
+end
+```
+
+`visible` fires on the first visible view, `hidden` when the last visible view disappears and `dispose` when the last view closes. An anonymous resource retained by a plugin can start another cycle. Observe group changes with `naive.on("window.open", callback)` and `naive.on("window.close", callback)`. The event has `session` and `key`, plus `startup` on open. The synchronous layout hooks below remain replaceable.
+
+### Restoring named resources
+
+Register a scheme once and omit `render` from the lookup. The provider creates a spec once per live identity. Registration returns an unregister function. Both `save` and `restore` are optional. Supplying both opts session-scoped views into the restart handoff.
+
+```lua
+naive.resources.register("tests", {
+  open = function(uri)
+    return { title = "Tests", render = function(win)
+      local buf = naive.ui.buffer()
+      buf:line(uri .. " · " .. (win.state.filter or "all"))
+      return buf:view { key = "tests" }
+    end }
+  end,
+  save = function(state) return state.filter or "all" end,
+  restore = function(uri, filter)
+    return { split = "down", state = { filter = filter } }
+  end,
+})
+
+naive.keymap.set("n", "<leader>T", function()
+  local report = naive.resources.get_or_create { uri = "tests://suite" }
+  naive.windows.open(report, { reuse = true, split = "down" })
+end)
+```
+
+During `naive.restart`, including updates, `save(state)` returns a small JSON value per window. Return nil to skip a view. **The URI and saved value travel in process arguments. Keep secrets out of both.** If the combined payload exceeds 64 KiB, Naive preserves the caller’s restart data and skips the views. When the same session UUID is next displayed, `restore(uri, saved)` returns placement options and optional initial state, or nil to skip. The provider rebuilds the content. Ordinary quit, exact split geometry and running processes are outside this handoff.
 
 To open a resource from a link, use `local remove = require("naive.links").register(function(url) ... end)`. Handlers run newest first. Return true to claim a link. Unclaimed links open externally. Call `remove()` to unregister.
 
@@ -726,12 +795,13 @@ For labels that depend on available space, pass `ui.text(function(width, height)
 
 ### Choosing windows in Lua
 
-The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes plugin groups to `ui.window_tab(ctx, window)`. Terminal groups call `ui.terminal_tab(ctx, window)`, which defaults to the same layout. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
+The [tab plugin](../runtime/lua/naive/tabpages.lua) keeps order, selection, names and history per session. It calls `ui.root()(ctx)` for the regular workspace and passes conversation and plugin groups to `ui.window_tab(ctx, window)`. Terminal groups call `ui.terminal_tab(ctx, window)`, which defaults to the same layout. Return the window directly to give it the whole screen. Replace the labels through `require("naive.defaults").setup { tabs = my_component }` or hide them with `tabs = false`.
 
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 
 - `naive.terminals.open { window = true }` starts a new process in its own window. The existing `tab = true` option is an alias.
-- `naive.windows.on_open(function(id, key, startup) ... end)` receives a new plugin tab or a newly opened or resumed terminal window. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
+- `naive.windows.on_open(function(id, key, startup) ... end)` receives a new independent group or a resumed terminal window. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
+- `naive.windows.on_reveal(function(win) ... end)` lets a layout show the group of a hidden window when an action focuses it. The bundled tab switcher selects the matching entry after the action succeeds.
 - `naive.terminals.on_toggle(function(id) ... end)` handles F12 from a terminal layout. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session.
 - `naive.sessions.on_enter(function(session) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Return true or nil to connect the agent, false to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
 - Each of these registration functions returns the previous callback. Wrap it to retain the default behavior. The session ID is zero for Home.

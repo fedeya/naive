@@ -360,32 +360,6 @@ impl Runtime {
                 None => lua.create_table(),
             })?,
         )?;
-        api.get::<Table>("windows")?.set(
-            "current",
-            lua.create_function(|lua, ()| {
-                let Some(panels) = lua.app_data_ref::<Panels>() else {
-                    return Ok(None);
-                };
-                let id = panels.owner(panels.focused());
-                let Some(view) = panels.window(id) else {
-                    return Ok(None);
-                };
-                let snapshot = lua.create_table()?;
-                snapshot.set("id", id.get())?;
-                snapshot.set("resource", Resource(view.resource))?;
-                if matches!(view.resource, ResourceId::Conversation(_)) {
-                    snapshot.set("following", view.anchor.is_none())?;
-                }
-                snapshot.set("zoomed", view.zoomed)?;
-                snapshot.set(
-                    "anchor_turn",
-                    view.block.or(view.anchor).map(|a| a.turn + 1),
-                )?;
-                snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
-                snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
-                Ok(Some(snapshot))
-            })?,
-        )?;
         api.set(
             "transcript",
             lua.load("return require('naive.transcript')")
@@ -1285,13 +1259,13 @@ impl Runtime {
                 return Err(mlua::Error::runtime("A window action must run on its own"));
             }
             let action = spec.get::<String>("action")?;
-            if action == "open_plugin" {
+            if action == "open_resource" {
                 let resource = spec
                     .get::<mlua::AnyUserData>("resource")?
                     .borrow::<Resource>()?
                     .0;
                 let id = app
-                    .open_plugin(
+                    .open_window(
                         resource,
                         spec.get("tab")?,
                         spec.get("right")?,
@@ -1299,10 +1273,16 @@ impl Runtime {
                         spec.get("replace")?,
                     )
                     .map_err(mlua::Error::runtime)?;
-                spec.get::<Function>("mounted")?.call::<()>(id.get())?;
+                if let Some(mounted) = spec.get::<Option<Function>>("mounted")? {
+                    mounted.call::<()>(id.get())?;
+                }
                 Effect::None
-            } else if action == "close_plugin" {
-                app.close_plugin(spec.get("id")?)
+            } else if action == "focus_window" {
+                app.focus_window(spec.get("id")?)
+                    .map_err(mlua::Error::runtime)?;
+                Effect::None
+            } else if action == "close_window" {
+                app.close_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;
                 Effect::None
             } else {

@@ -92,7 +92,7 @@ function naive.ui.compose(ctx)
   if not key then return naive.ui.root()(ctx) end
   local resource = ctx.windows[key]
   local window = naive.ui.windows { key = key, resource = resource, title = resource and naive.resources.title(resource) }
-  if resource and resource.plugin then return naive.ui.window_tab(ctx, window) end
+  if resource and resource.kind ~= "terminal" then return naive.ui.window_tab(ctx, window) end
   return naive.ui.terminal_tab(ctx, window)
 end
 
@@ -109,8 +109,15 @@ function M.is_terminal()
   local key = current().current.key
   if not key then return false end
   local resource = naive.windows.resource(key)
-  return resource ~= nil and not resource.plugin
+  return resource ~= nil and resource.kind == "terminal"
 end
+
+-- Selecting a hidden leaf also reveals its group in the bundled layout.
+naive.windows.on_reveal(function(win)
+  local set = current()
+  local item = find(set, win.independent and win.group or nil)
+  if item then naive.after_action(function() select(set, item) end) end
+end)
 
 function M.select(number)
   local set = current()

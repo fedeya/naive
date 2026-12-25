@@ -74,6 +74,20 @@ fn request_list(lua: &Lua, session: &Session) -> Result<Table> {
 
 impl UserData for Resource {
     fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("kind", |_, this| {
+            Ok(match this.0 {
+                ResourceId::Conversation(_) => "conversation",
+                ResourceId::Terminal(_) => "terminal",
+                ResourceId::Plugin(_) => "plugin",
+                ResourceId::Draft(_) => "draft",
+            })
+        });
+        fields.add_field_method_get("on", |lua, _| {
+            lua.globals()
+                .get::<Table>("naive")?
+                .get::<Table>("resources")?
+                .get::<Function>("on")
+        });
         fields.add_field_method_get("plugin", |_, this| {
             Ok(match this.0 {
                 ResourceId::Plugin(id) => Some(id),
@@ -223,7 +237,7 @@ impl Scene {
             }
         }
         ui.get::<Function>("_sync_windows")?.call::<()>(live)?;
-        let root: Table = ui.get::<Function>("compose")?.call(ctx)?;
+        let root: Table = ui.get::<Function>("compose")?.call(&ctx)?;
         let mut seen = HashSet::new();
         let tree = parse_node(app, root, &mut seen, 0)?;
         let mut layout: Vec<_> = layout_nodes(app, tree, width, height, self.cursor)?
@@ -435,6 +449,8 @@ impl Scene {
         }
         let visible: HashSet<_> = sources.iter().map(|s| s.id).collect();
         app.panels.retain_views(|id| visible.contains(&id));
+        ui.get::<Function>("_finish_windows")?
+            .call::<()>(ctx.get::<Value>("session")?)?;
         self.sources = sources;
         Ok(())
     }
@@ -964,6 +980,44 @@ pub(super) fn lend<R>(
         })?;
         lent.set("sessions", sessions)?;
         lent.set(
+            "windows",
+            scope.create_function(|lua, current_only: bool| {
+                let items = lua.create_table()?;
+                let Some(panels) = lua.app_data_ref::<naive_client::Panels>() else {
+                    return Ok(items);
+                };
+                let focused = panels.owner(panels.focused());
+                for leaf in app.window_leaves() {
+                    let id = leaf.id;
+                    if current_only && id != focused {
+                        continue;
+                    }
+                    let Some(view) = panels.window(id) else {
+                        continue;
+                    };
+                    let snapshot = lua.create_table()?;
+                    snapshot.set("id", id.get())?;
+                    snapshot.set("resource", Resource(view.resource))?;
+                    if matches!(view.resource, ResourceId::Conversation(_)) {
+                        snapshot.set("following", view.anchor.is_none())?;
+                    }
+                    snapshot.set("zoomed", view.zoomed)?;
+                    snapshot.set(
+                        "anchor_turn",
+                        view.block.or(view.anchor).map(|a| a.turn + 1),
+                    )?;
+                    snapshot.set("cursor", view.cursor.map(|turn| turn + 1))?;
+                    snapshot.set("selection_start", view.selection.map(|turn| turn + 1))?;
+                    snapshot.set("group", leaf.group)?;
+                    snapshot.set("independent", leaf.independent)?;
+                    snapshot.set("visible", leaf.visible)?;
+                    snapshot.set("focused", focused == id)?;
+                    items.raw_push(snapshot)?;
+                }
+                Ok(items)
+            })?,
+        )?;
+        lent.set(
             "window_resource",
             scope.create_function(|_, key: String| Ok(app.window_root(&key).map(Resource)))?,
         )?;
@@ -993,6 +1047,7 @@ pub(super) fn lend<R>(
         lent.set("draft", Value::Nil)?;
         lent.set("session", Value::Nil)?;
         lent.set("window_resource", Value::Nil)?;
+        lent.set("windows", Value::Nil)?;
         lent.set("interrupt_index", Value::Nil)?;
         lent.set("turns", Value::Nil)?;
         lent.set("revision", Value::Nil)?;
@@ -1121,7 +1176,7 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     ctx.set("width", width)?;
     ctx.set("terminals", terminal_list(lua, app.terminals())?)?;
     let windows = lua.create_table()?;
-    for (key, resource) in app.terminal_windows().chain(app.plugin_tabs()) {
+    for (key, resource) in app.terminal_windows().chain(app.resource_tabs()) {
         windows.set(key, Resource(resource))?;
     }
     ctx.set("windows", windows)?;

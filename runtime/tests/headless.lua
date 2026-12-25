@@ -1210,6 +1210,11 @@ review:lua([[
   first = naive.windows.current()
   poll_first = poll
   previous_reads = reads
+  require("naive.links").open("https://github.com/example/repo/pull/12/")
+]])
+review:lua([[
+  assert(naive.windows.current().id == first.id and first.uri == "github://example/repo/pull/12")
+  assert(naive.ui.cursor().id == "inline:thread1" and reads == previous_reads)
   naive.windows.split("down")
 ]])
 review:lua([[
@@ -1283,3 +1288,117 @@ results:feed("q")
 results:wait(25)
 results:lua('assert(closed[a.id]); naive.windows.open(report, { split = "down" })')
 results:lua('assert(naive.windows.current().id ~= a.id and naive.ui.cursor().id == 1)')
+
+-- URI reuse reveals the right tab without redrawing the resource as a new view.
+local browser = naive.headless.new({ width = 130, height = 28 })
+browser:open("/work/views")
+browser:lua([[
+  w, r = naive.windows, naive.resources
+  transitions, registrations = {}, 0
+  local function count() registrations = registrations + 1 end
+  naive.on("window.open", count)
+  naive.on("window.open", count)
+  function report()
+    return r.get_or_create {
+      uri = "tests://package",
+      setup = function(resource)
+        for _, event in ipairs({ "visible", "hidden", "dispose" }) do
+          resource:on(event, function(e)
+            assert(e.resource == resource)
+            table.insert(transitions, event)
+          end)
+        end
+        resource:on("visible", function() error("removed listener") end)()
+        resource:on("visible", count, { once = true })
+      end,
+      render = function(win)
+        local buf = naive.ui.buffer()
+        for i = 1, 10 do buf:line("Test " .. i) end
+        return buf:view { key = "tests" }
+      end,
+    }
+  end
+  conversation = naive.sessions.list()[1].conversation
+  main = w.find { resource = conversation }
+  assert(main.visible and main.resource.kind == "conversation")
+  w.open(report(), { tab = true })
+]])
+browser:wait(25)
+browser:feed("jjj")
+browser:lua([[
+  saved = w.current()
+  assert(registrations == 3 and #w.list() == 2)
+  assert(saved.resource == report() and saved.uri == "tests://package")
+  w.focus(main.id)
+]])
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == main.id and not w.get(saved.id).visible)
+  w.open(report(), { reuse = true })
+]])
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == saved.id and naive.ui.cursor().id == 4 and registrations == 3)
+  w.open(saved.resource, { split = "down" })
+]])
+browser:lua([[
+  copy = w.current()
+  assert(copy.id ~= saved.id and w.find { resource = report() }.id == copy.id)
+  w.close(saved.id)
+]])
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == copy.id and not w.get(saved.id))
+  assert(table.concat(transitions, ",") == "visible,hidden,visible")
+  w.focus(main.id)
+]])
+browser:lua("w.close(copy.id)")
+browser:wait(25)
+browser:lua([[
+  assert(w.current().id == main.id and #w.list() == 1 and report() ~= saved.resource)
+  assert(table.concat(transitions, ",") == "visible,hidden,visible,hidden,dispose")
+  w.open(conversation, { split = "down" })
+]])
+browser:lua([[
+  other = w.current()
+  assert(other.resource == conversation and other.id ~= main.id)
+  w.open(conversation, { tab = true })
+]])
+browser:lua([[
+  local tab = w.current()
+  assert(tab.independent and tab.resource == conversation and #w.list() == 3)
+  assert(not naive.tabs.is_terminal())
+  w.close()
+]])
+browser:lua('assert(w.current().id == other.id and #w.list() == 2)')
+
+browser:lua("w.close(other.id)")
+browser:lua("w.open(report(), { replace = main.id })")
+browser:lua("assert(#w.list() == 1 and w.current().uri == 'tests://package'); w.close()")
+browser:lua("assert(#w.list() == 1 and w.current().resource == conversation and not w.get(main.id))")
+
+-- Client-scoped resources share data across sessions. A stale window ID
+-- must never select a leaf belonging to a different session.
+browser:lua([[
+  function shared()
+    return r.get_or_create {
+      scope = "client", uri = "tests://package",
+      render = function(win)
+        local buf = naive.ui.buffer()
+        buf:line("Suite")
+        return buf:view { key = "suite" }
+      end,
+    }
+  end
+  common, private = shared(), report()
+  assert(common ~= private)
+  w.open(common)
+]])
+browser:lua("left = w.current()")
+browser:open("/work/another")
+browser:lua([[
+  assert(w.get(left.id) == nil and not pcall(w.focus, left.id))
+  assert(shared() == common and report() ~= private and not pcall(w.open, private))
+  w.open(common, { reuse = true })
+]])
+browser:lua("assert(w.current().id ~= left.id and w.current().resource == common)")
