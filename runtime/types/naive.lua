@@ -82,8 +82,8 @@
 ---@alias Naive.Scope "draft"|"conversation"|"list"
 
 ---@class Naive.Keymap
----@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string, repeat_ms?: integer}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
----@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope})
+---@field set (fun(mode: "n"|"x"|("n"|"x")[], keys: string, action: fun(ctx: Naive.DocumentAction), opts: {buffer: Naive.Document, target?: "item", desc?: string}))|(fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string, repeat_ms?: integer}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope, buffer?: Naive.Document})
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
@@ -309,9 +309,49 @@
 ---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
----@class Naive.OpenWindow
----@field tab? boolean
+---@class Naive.DocumentLine
+---@field id string
+---@field text string
+---@field style? Naive.Style
+
+---@class Naive.DocumentItem
+---@field id string
+---@field lines Naive.DocumentLine[]
+
+---@class Naive.Document
+---@field key string
+---@field resource Naive.WindowResource
+---@field revision integer
+---@field replace fun(self: Naive.Document, items: Naive.DocumentItem[]): integer
+
+---@class Naive.DocumentPosition
+---@field item string
+---@field line string
+---@field byte integer Zero-based source byte.
+
+---@class Naive.DocumentTarget: Naive.DocumentPosition
+---@field revision integer
+
+---@class Naive.DocumentAction
+---@field buffer Naive.Document
+---@field host integer|"root"
+---@field window? Naive.Window
+---@field mount string
+---@field target? Naive.DocumentTarget
+---@field cursor? Naive.DocumentPosition
+---@field anchor? Naive.DocumentPosition
+---@field top? Naive.DocumentPosition
+
+---@class Naive.Buffers
+---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
+
+---@class Naive.Placement
+---@field float? boolean
+---@field maximized? boolean
 ---@field split? Naive.Split
+
+---@class Naive.OpenWindow: Naive.Placement
+---@field tab? boolean
 ---@field replace? integer ID of a visible window.
 ---@field reuse? boolean Reveal an existing view before attempting placement.
 ---@field collapse_below? integer
@@ -342,6 +382,8 @@
 ---@field title fun(resource: Naive.Resource): string?
 
 ---@class Naive.Window
+---@field primary? Naive.Document
+---@field floating boolean
 ---@field id integer
 ---@field resource Naive.WindowResource
 ---@field focused boolean
@@ -374,11 +416,12 @@
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
 ---@class Naive.Windows
----@field open fun(resource: Naive.WindowResource, opts?: Naive.OpenWindow)
----@field set_resource fun(id: integer, resource: Naive.WindowResource) Rebind a window without changing its ID or taking focus.
+---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)
+---@field place fun(id: integer, opts: Naive.Placement)
+---@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document) Rebind a window without changing its ID or taking focus.
 ---@field list fun(): Naive.Window[] All leaves in this client, including hidden tabs.
 ---@field get fun(id: integer): Naive.Window?
----@field find fun(filter: {resource?: Naive.WindowResource, uri?: string, group?: string, visible?: boolean}): Naive.Window?
+---@field find fun(filter: {resource?: Naive.WindowResource, primary?: Naive.Document, uri?: string, group?: string, visible?: boolean}): Naive.Window?
 ---@field focus fun(id: integer)
 ---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
 ---@field visible fun(id: integer): boolean
@@ -672,6 +715,7 @@
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
 ---@field resources Naive.Resources
+---@field buffers Naive.Buffers
 ---@field windows Naive.Windows
 ---@field panels Naive.Panels
 ---@field terminals Naive.Terminals

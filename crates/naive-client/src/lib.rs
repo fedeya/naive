@@ -180,7 +180,7 @@ pub enum Command {
     ClickItem(PanelId, ItemId, u16),
     ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
-    ListKey(PanelId, String),
+    ListKey(PanelId, String, Option<i64>),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -1851,17 +1851,36 @@ impl App {
             }
             Command::SelectText(text) if text.trim().is_empty() => {}
             Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
-            Command::ListKey(panel, keys) => {
-                if self.panel() == panel {
+            Command::ListKey(panel, keys, document) => {
+                if self.panel() == panel
+                    && self.focused_list().is_some_and(|list| {
+                        list.document == document
+                            && (document.is_none() || list.wheel.unwrap_or_default() == 0)
+                    })
+                {
                     return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
             Command::Activate(panel, key) => {
-                self.panels.set_anchor(panel, None);
+                if self
+                    .panels
+                    .get(panel)
+                    .and_then(|p| p.list.as_ref())
+                    .is_none_or(|l| l.document.is_none())
+                {
+                    self.panels.set_anchor(panel, None);
+                }
                 return Effect::Ui(UiEvent::Activate(panel, key, None));
             }
             Command::ClickItem(panel, key, column) => {
-                self.panels.set_anchor(panel, None);
+                if self
+                    .panels
+                    .get(panel)
+                    .and_then(|p| p.list.as_ref())
+                    .is_none_or(|l| l.document.is_none())
+                {
+                    self.panels.set_anchor(panel, None);
+                }
                 return Effect::Ui(UiEvent::Activate(panel, Some(key), Some(column)));
             }
             Command::Float(id, action) => {

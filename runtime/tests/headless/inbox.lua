@@ -1,0 +1,407 @@
+-- Run with --config examples/inbox.lua. The plugin only uses public APIs.
+local app = naive.headless.new { width = 146, height = 27 }
+app:open("/work/reports")
+app:feed("<Esc><leader>D")
+app:lua([[
+  local win = naive.windows.current()
+  assert(win.floating and win.primary.key == "list")
+  first, list = win.id, win.primary
+  function check(id, item, line, anchor)
+    local win = naive.windows.current()
+    assert(win.id == id and win.primary == list)
+    local selection = naive.ui.selection()
+    local at = selection.all[selection.cursor]
+    assert(at.item == item and at.line == line, at.item .. "/" .. at.line)
+    assert((selection.anchor and selection.all[selection.anchor].line) == anchor)
+  end
+  check(first, "d7", "title")
+]])
+app:feed("jjvjs")
+app:resize(90, 21)
+app:lua([[
+  assert(not naive.windows.current().floating)
+  check(first, "d9", "summary", "title")
+]])
+app:feed("m")
+app:lua([[
+  assert(naive.windows.current().zoomed)
+  check(first, "d9", "summary", "title")
+]])
+app:feed("<Esc>zar")
+app:lua([[check(first, "d9", "title")]])
+app:resize(160, 30)
+app:feed("<leader>D")
+app:lua([[
+  second = naive.windows.current().id
+  assert(second ~= first)
+  check(second, "d18", "title")
+]])
+app:feed("jjjjj")
+app:lua([[check(second, "d9", "summary")]])
+app:feed("r<CR>")
+app:lua([[assert(naive.windows.current().primary.key == "detail/d9")]])
+app:feed("q")
+app:lua([[check(second, "d9", "summary")]])
+app:feed("q")
+app:lua([[check(first, "d9", "title")]])
+app:feed("j")
+app:lua([[check(first, "d12", "title")]])
+app:feed("k<CR>")
+app:lua([[assert(naive.windows.current().primary.key == "detail/d9")]])
+
+-- The same document in two slots and in the root. Reorder the slots,
+-- change one projection and check that the other readers are unaffected.
+local slots = naive.headless.new { width = 140, height = 25 }
+slots:open("/work/test")
+slots:feed("<Esc>")
+slots:lua([[
+  local ui = naive.ui
+  local root = ui.root()
+  local function body(key, buf) return ui.document { key = key, buffer = buf } end
+  owner = naive.resources.create {
+    render = function()
+      local a, b = body("a", switch and other or shared), body("b", shared)
+      return ui.row { reversed and b or a, reversed and a or b }
+    end,
+  }
+  shared = naive.buffers.get_or_create(owner, "all")
+  assert(naive.buffers.get_or_create(owner, "all") == shared)
+  other = naive.buffers.get_or_create(owner, "subset")
+  local function item(n) return { id = "i"..n, lines = { { id = "text", text = "Line "..n } } } end
+  local items = {}
+  for n = 1, 100 do items[n] = item(n) end
+  shared:replace(items)
+  other:replace { item(100) }
+  assert(not pcall(shared.replace, shared, { item(1), item(1) }) and shared.revision == 1)
+  items[1].lines[1].text = "mutated"
+  ui.root(function(ctx)
+    return ui.row { ui.document { key = "outside", buffer = shared, width = 18 }, root(ctx) }
+  end)
+  naive.keymap.set("n", "X", function(ctx)
+    last = { ctx.host, ctx.mount, ctx.target.item, ctx.top.item }
+  end, { buffer = shared, target = "item" })
+]])
+slots:click(2, 2)
+slots:feed("X")
+slots:lua([[
+  assert(last[1] == "root" and last[2] == "outside" and last[3] == "i3")
+  naive.windows.open(shared, { maximized = true })
+]])
+slots:feed("jX")
+slots:lua([[
+  win = naive.windows.current().id
+  assert(last[1] == win and last[2] == "a" and last[3] == "i2")
+]])
+slots:feed("<C-l><C-d>X")
+slots:lua([[
+  assert(last[1] == win and last[2] == "b" and last[3] ~= "i2")
+  page, reversed = last[3], true
+]])
+slots:feed("X")
+slots:lua([[assert(last[2] == "b" and last[3] == page); switch = true]])
+slots:feed("<C-l>")
+slots:lua([[assert(naive.ui.selection().items[1].item == "i100"); switch = false]])
+slots:feed("X")
+slots:lua([[assert(last[2] == "a" and last[3] == "i2")]])
+slots:feed("GX")
+slots:lua([[assert(last[3] == "i100"); top = last[4] ]])
+slots:resize(130, 25)
+slots:feed("X")
+slots:lua([[assert(last[4] == top); naive.windows.close(win)]])
+slots:click(2, 2)
+slots:feed("X")
+slots:lua([[assert(last[1] == "root" and last[3] == "i3")]])
+
+-- Readers pin a named resource even in another provider's hidden window.
+-- Staged actions and saved selections cannot escape either failure path.
+for _, failure in ipairs { "Duplicate", "bad row" } do
+  local client = naive.headless.new { width = 130, height = 22 }
+  client:open("/work/example")
+  client:feed("<Esc>")
+  client:lua([[
+    local ui = naive.ui
+    disposed, calls, weak = 0, 0, setmetatable({}, { __mode = "v" })
+    function create()
+      return naive.resources.get_or_create {
+        uri = "example://inbox", scope = "client",
+        render = function(win) return ui.document { key = "body", buffer = win.primary } end,
+      }
+    end
+    resource = create()
+    resource:on("dispose", function() disposed = disposed + 1 end)
+    buffer = naive.buffers.get_or_create(resource, "list")
+    buffer:replace { { id = "one", lines = { { id = "title", text = "Decision one" } } } }
+    local function action() calls = calls + 1 end
+    weak.action = action
+    naive.keymap.set("n", "X", action, { buffer = buffer, target = "item" })
+    naive.windows.open(buffer, { split = "right" })
+  ]])
+  client:feed("X")
+  client:lua([[
+    assert(calls == 1)
+    first = naive.windows.current().id
+    holder = naive.resources.create {
+      render = function()
+        local ui = naive.ui
+        return ui.column {
+          ui.document { key = "foreign", buffer = buffer },
+          ui.list {
+            key = failure == "Duplicate" and "foreign" or "footer", height = 1,
+            items = { { id = 1 } }, on_activate = function() end,
+            render = function() assert(not failure, "bad row"); return "Status" end,
+          },
+        }
+      end,
+    }
+    naive.windows.open(holder, { tab = true })
+  ]])
+  client:wait(50)
+  client:lua([[
+    second = naive.windows.current().id
+    assert(not naive.windows.visible(first))
+    naive.windows.close(first)
+  ]])
+  client:wait(25)
+  local function broken(code, expected)
+    local ok, err = pcall(client.lua, client, code)
+    assert(not ok and tostring(err):find(expected or failure, 1, true), tostring(err))
+  end
+  broken(([[
+    assert(disposed == 0 and naive.resources.visible(resource))
+    saved = assert(naive.ui.selection())
+    assert(saved.text(saved.items) == "Decision one")
+    failure = %q
+  ]]):format(failure))
+  pcall(client.feed, client, "X")
+  broken([[
+    assert(not naive.ui.selection(saved.list) and not saved.text(saved.items))
+    assert(calls == 1 and disposed == 0)
+  ]])
+  client:lua("failure = nil")
+  broken([[
+    assert(not saved.text(saved.items))
+    naive.ui.compose = function() error("broken root") end
+  ]], "broken root")
+  broken("naive.windows.close(second)", "broken root")
+  for _ = 1, 4 do pcall(client.wait, client, 10) end
+  broken([[
+    collectgarbage("collect")
+    collectgarbage("collect")
+    assert(disposed == 1 and not weak.action)
+    assert(not pcall(buffer.replace, buffer, {}))
+    assert(create() ~= resource)
+  ]], "broken root")
+end
+
+-- Cover and an unrelated failing plugin both unpublish actions. Neither
+-- removes the two root slots. A successful layout without them does.
+local root = naive.headless.new { width = 100, height = 25 }
+root:open("/work/cover")
+root:feed("<Esc>")
+root:lua([[
+  local ui = naive.ui
+  local spec = { uri = "reports://tests", render = function() error("root only") end }
+  named = naive.resources.get_or_create(spec)
+  anonymous = naive.resources.create(spec)
+  disposed, hits = 0, 0
+  local function document(resource)
+    resource:on("dispose", function() disposed = disposed + 1 end)
+    local b = naive.buffers.get_or_create(resource, "tests")
+    local items = {}
+    for i = 1, 40 do
+      items[i] = { id = "i"..i, lines = { {id="title",text="Title "..i}, {id="body",text="More "..i} } }
+    end
+    b:replace(items)
+    for _, key in ipairs { "<C-x>", "<Tab>", "g<Down>" } do
+      assert(not pcall(naive.keymap.set, "n", key, function() end, {buffer=b}))
+    end
+    naive.keymap.set("n", "<leader>Z", function() hits = hits + 1 end, {buffer=b})
+    return b
+  end
+  a,b = document(named),document(anonymous)
+  local original = ui.root()
+  ui.root(function(ctx)
+    if removed then return original(ctx) end
+    assert(not layout_error, "layout failed")
+    return ui.row {
+      ui.document { key="a",buffer=a }, ui.document { key="b",buffer=b },
+      ui.list { key="unrelated",width=10,items={{id=1}},on_activate=function() end,
+        render=function() assert(not row_error, "row failed"); return "Other" end },
+    }
+  end)
+  function check()
+    assert(disposed == 0)
+    for _, k in ipairs {"a","b"} do
+      local s = assert(ui.selection(k))
+      assert(s.all[s.cursor].item == "i15" and s.all[s.cursor].line == "title")
+      assert(s.all[s.cursor+1].item == "i16")
+    end
+  end
+]])
+for _, x in ipairs { 2, 48 } do
+  root:click(x, 2)
+  root:feed("gg" .. string.rep("j",28) .. "za<leader>Z")
+end
+root:lua("check(); assert(hits == 2)")
+root:resize(20, 6)
+root:lua("assert(not naive.ui.selection('a') and disposed == 0)")
+root:resize(100, 25)
+root:lua("check()")
+for _, flag in ipairs { "layout_error", "row_error" } do
+  local ok, err = pcall(root.lua, root, "saved = naive.ui.selection('a'); "..flag.." = true")
+  assert(not ok and tostring(err):find("failed"), tostring(err))
+  pcall(root.feed, root, "<leader>Z")
+  root:lua("assert(hits == 2 and not naive.ui.selection('b') and not saved.text(saved.items)); "..flag.." = false")
+  root:lua("check(); assert(not saved.text(saved.items))")
+end
+root:lua("removed = true")
+root:wait(50)
+root:lua("assert(disposed == 2 and not pcall(a.replace, a, {}))")
+
+-- A primary change keeps the host and restores the original projection.
+app:feed("q")
+app:lua([[
+  check(first, "d9", "title")
+  assert(not pcall(naive.windows.open, list, { tab = true, float = true }))
+  detail = naive.buffers.get_or_create(list.resource, "detail/d7")
+  naive.windows.set_resource(first, detail)
+]])
+app:lua([[
+  local win = naive.windows.current()
+  assert(win.id == first and win.primary == detail)
+  naive.windows.set_resource(first, list)
+]])
+app:lua([[check(first, "d9", "title")]])
+
+-- Visual Enter never calls the normal action. Wheel input scrolls the
+-- viewport independently of both visual endpoints, even offscreen.
+local wheel = naive.headless.new { width = 80, height = 12 }
+wheel:open("/work/wheel")
+wheel:feed("<Esc>")
+wheel:lua([[
+  local ui = naive.ui
+  local resource = naive.resources.create { render = function() error("root") end }
+  doc = naive.buffers.get_or_create(resource, "wheel")
+  local items = {}
+  for i = 1, 100 do items[i] = { id="r"..i, lines={{id="text",text="Row "..i}} } end
+  doc:replace(items)
+  ui.root(function() return ui.document {key="body", buffer=doc} end)
+  naive.keymap.set("n", "<CR>", function(ctx) normal = ctx.target.item end, {buffer=doc,target="item"})
+  naive.keymap.set({"n","x"}, "X", function(ctx)
+    top, cursor, anchor = ctx.top.item, ctx.cursor.item, ctx.anchor and ctx.anchor.item
+  end, {buffer=doc})
+]])
+wheel:feed("Vjj<CR>X")
+wheel:lua([[
+  assert(not normal and cursor=="r3" and anchor=="r1")
+  naive.keymap.set("x","<CR>",function(ctx) visual=ctx.cursor.item end,{buffer=doc})
+]])
+wheel:feed("<CR>")
+wheel:lua([[assert(not normal and visual=="r3")]])
+for i = 1, 6 do wheel:scroll(2, 2, "down") end
+wheel:feed("X")
+wheel:lua([[
+  assert(tonumber(top:sub(2)) > 3 and cursor=="r3" and anchor=="r1")
+  local s = naive.ui.selection()
+  assert(s.text(s.items) == "Row 1\nRow 2\nRow 3")
+]])
+wheel:feed("<Esc>gg")
+wheel:scroll(2,2,"down")
+wheel:feed("X<CR>")
+wheel:lua([[assert(top ~= "r1" and cursor == top and normal == top and not anchor)]])
+
+-- The overlay covers the whole rectangle. The lower reader must not
+-- see a press or wheel event through the title, border or footer.
+local layers = naive.headless.new { width = 142, height = 36 }
+layers:open("/work/layers")
+layers:feed("<Esc>")
+layers:lua([[
+  local ui = naive.ui
+  resource = naive.resources.create {
+    render = function(win)
+      return ui.column {
+        ui.text({ { ui.span("Title", "info") } }, { height = 1 }),
+        ui.document { key="body",buffer=win.primary },
+        ui.text({ { ui.span("Footer", "muted") } }, { height = 1 }),
+      }
+    end,
+  }
+  list = naive.buffers.get_or_create(resource, "log")
+  local rows = {}
+  for i=1,100 do rows[i]={id="entry"..i,lines={{id="line",text="Event "..i}}} end
+  list:replace(rows)
+  naive.windows.open(list, {maximized=true})
+]])
+local function bounds()
+  local frame = layers:inspect()
+  for _, w in ipairs(frame.windows) do
+    if w.id == frame.focused then return table.unpack(w.bounds) end
+  end
+  error("missing focused reader")
+end
+local function background(x,y)
+  for col,row,_,_,bg in layers:cells() do
+    if col==x and row==y then return bg end
+  end
+end
+local bx,by = bounds()
+local bg = assert(background(bx+1,by+2))
+layers:lua([[
+  lower = naive.windows.current().id
+  assert(naive.windows.current().zoomed)
+  naive.windows.open(list, {float=true})
+]])
+local x,y,w,h = bounds()
+local upper = layers:inspect().focused
+assert(background(x+1,y+2) == bg)
+for _, at in ipairs { {x,y-2}, {x,y-1}, {x,y+h}, {x,y+h+1}, {x-1,y}, {x+w,y} } do
+  layers:scroll(at[1],at[2],"down")
+  layers:click(at[1],at[2])
+  assert(layers:inspect().focused == upper, layers:screen())
+  layers:lua([[
+    assert(naive.windows.current().floating)
+    assert(naive.ui.selection("@window:"..lower..":body").cursor==1)
+  ]])
+end
+layers:lua([[upper = naive.windows.current().id; naive.windows.focus(lower)]])
+layers:lua([[
+  assert(naive.windows.get(upper).floating)
+  naive.windows.close(upper)
+]])
+layers:lua([[
+  assert(naive.windows.current().id == lower and naive.windows.current().zoomed)
+  naive.windows.open(list, {float=true})
+]])
+layers:lua([[upper = naive.windows.current().id; naive.windows.place(lower, {maximized=true})]])
+layers:lua([[assert(not naive.windows.get(upper).floating and not naive.windows.get(upper).visible)]])
+
+-- Store a visual range spanning rows of one logical line. Keep the source
+-- positions when a wider frame puts those rows under different breaks.
+local wrap = naive.headless.new { width = 40, height = 10 }
+wrap:open("/work/wrap")
+wrap:feed("<Esc>")
+wrap:lua([[
+  local owner = naive.resources.create { render = function() error("root") end }
+  local b = naive.buffers.get_or_create(owner, "wrapped")
+  b:replace {
+    { id = "a", lines = { { id = "text", text = ("界"):rep(600) } } },
+    { id = "b", lines = { { id = "text", text = "Last" } } },
+  }
+  naive.ui.root(function() return naive.ui.document {key = "body", buffer = b} end)
+  naive.keymap.set({"n","x"}, "X", function(ctx)
+    top, cursor, anchor = ctx.top.byte, ctx.cursor.byte, ctx.anchor and ctx.anchor.byte
+  end, { buffer = b })
+]])
+wrap:scroll(1, 1, "down")
+wrap:feed("V<Down>X")
+wrap:lua([[assert(top == 180 and cursor == 240 and anchor == 180)]])
+wrap:resize(71, 10)
+wrap:feed("X")
+wrap:lua([[assert(cursor == 240 and anchor == 180)]])
+wrap:resize(40, 10)
+wrap:feed("X")
+wrap:lua([[assert(top == 180 and cursor == 240 and anchor == 180)]])
+wrap:feed("<Esc>j")
+wrap:lua([[assert(naive.ui.selection().items[1].item == "b")]])
+wrap:feed("kX")
+wrap:lua([[assert(cursor == 0 and not anchor)]])

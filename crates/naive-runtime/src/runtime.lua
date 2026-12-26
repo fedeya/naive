@@ -587,6 +587,8 @@ naive.tabs = require("naive.tabpages")
 ---@param direction Naive.Split
 function naive.windows.split(direction)
   assert(direction == "right" or direction == "down", "expected right or down")
+  local win = naive.windows.current()
+  if win and win.primary then return naive.windows.open(win.primary, { split = direction }) end
   request("window", { action = direction })
 end
 ---@param cursor integer

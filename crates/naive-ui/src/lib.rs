@@ -196,6 +196,7 @@ pub enum FloatNode {
     Field { placeholder: String },
 }
 
+#[derive(Clone)]
 pub struct Line {
     /// Image strips positioned in terminal columns relative to the line.
     pub graphics: Vec<(u16, std::sync::Arc<PixelRow>)>,
@@ -203,13 +204,14 @@ pub struct Line {
     pub background: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StyledText {
     pub lines: Vec<Line>,
     pub clickable: Vec<bool>,
     pub redraw_after: Option<std::time::Duration>,
 }
 
+#[derive(Clone)]
 pub struct Pane {
     pub text: Option<StyledText>,
     pub id: PanelId,
@@ -266,7 +268,10 @@ impl InputView {
     }
 }
 
+#[derive(Clone)]
 pub struct List {
+    /// Published document target for Enter, including the selection mode.
+    pub document: Option<i64>,
     pub heading: Option<String>,
     pub button: Option<String>,
     pub row_height: u16,
@@ -274,6 +279,7 @@ pub struct List {
     pub navigation: Option<Navigation>,
 }
 
+#[derive(Clone)]
 pub struct Row {
     pub key: ItemId,
     pub background: Option<String>,
@@ -292,6 +298,7 @@ pub struct Span {
 }
 
 /// These are keys in the displayed order, never indices into application data.
+#[derive(Clone)]
 pub struct Navigation {
     pub selected: ItemId,
     pub up: ItemId,
