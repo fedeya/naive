@@ -127,10 +127,10 @@ An epic survives a restart, with its notes, its tasks and an open `:epics` view.
 
 To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.
 
-The coordinator is told that tasks can run on any agent and model, and to add a review by another provider for changes that matter. Without your preferences it uses the default model of each agent, because agents know little about recent models. Tell it what works for you:
+The coordinator is told that tasks can run on any agent and model, and to add a review by another provider for changes that matter. Without your preferences it uses the default model of each agent, because agents know little about recent models. Tell it how you want work delegated, in your own words:
 
 ```lua
-require("epic").models = [[
+require("epic").preferences = [[
 - Implementation: codex with its default model on high reasoning
 - Interface work: claude with its default model
 - Reviews: claude for work by codex, codex for work by claude

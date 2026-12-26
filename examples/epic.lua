@@ -18,7 +18,7 @@ local M = {
   order = { "Open questions", "Plan" }, -- First in the view. The others keep the order of the file.
   folded = { Decisions = true }, -- Sections that start folded.
   item_chars = 240, -- Longest item that an agent can write.
-  models = nil, ---@type string? Which agents and models you prefer for each kind of task.
+  preferences = nil, ---@type string? How you want tasks delegated, such as the agent and model for each kind of work.
   context_bytes = 16000, -- Notes sent to each new task.
   poll_ms = 1000, -- How often a visible epic checks its tasks and file.
 }
@@ -53,13 +53,12 @@ An open question does not replace work. If you can find the answer or choose a s
 function M.staffing()
   local agents = naive.backends.list()
   table.sort(agents)
-  return ([[
+  local text = ([[
 You are not limited to your own agent and model for tasks. This workspace has %s, and list_agents returns their models and defaults. Without a choice, a task runs on your model.
-- %s
+- What you know about these models can be out of date, so do not rank them by name. Unless the user's preferences say otherwise, use the default model of an agent, and ask before you choose a weaker one.
 - For a change that matters, add a review by a strong model from another provider to your own. It finds partly different defects. A weaker model adds little.
-- When you propose tasks, name the agent and model of each one.]]):format(table.concat(agents, ", "), M.models
-    and "The user prefers these. Follow them:\n" .. M.models
-    or "The user has set no preferences. What you know about these models can be out of date, so do not rank them by name. Use the default model of an agent, and ask the user before you choose a weaker one.")
+- When you propose tasks, name the agent and model of each one.]]):format(table.concat(agents, ", "))
+  return M.preferences and text .. "\n\nThe user's preferences, which come first:\n" .. M.preferences or text
 end
 
 M.offer = [[

@@ -142,10 +142,9 @@ t.it("instructs the coordinator and offers an epic elsewhere", function()
   end
   assert(text({ ["epic:notes"] = "a" }):find(epic.coordinator, 1, true))
   assert(text({ ["epic:notes"] = "a" }):find("This workspace has " .. table.concat(agents, ", "), 1, true))
-  assert(text({ ["epic:notes"] = "a" }):find("no preferences", 1, true))
-  epic.models = "- Reviews: claude"
-  assert(text({ ["epic:notes"] = "a" }):find("The user prefers these.*\n%- Reviews: claude"))
-  assert(not text({ ["epic:notes"] = "a" }):find("no preferences", 1, true))
+  assert(not text({ ["epic:notes"] = "a" }):find("which come first", 1, true))
+  epic.preferences = "- Reviews: claude"
+  assert(text({ ["epic:notes"] = "a" }):find("which come first:\n- Reviews: claude", 1, true))
   assert(not text({}):find(epic.coordinator, 1, true) and text({}):find(epic.offer, 1, true))
   assert(not text({ ["naive:subagent"] = "spawn" }):find(epic.offer, 1, true))
 end)
