@@ -171,6 +171,8 @@ naive.on("session.signal", function(event)
 end)
 ```
 
+To report usage to plugins such as [Epic](projects.md#coordinate-an-epic), emit `run:signal { kind = "token_usage", tokens = count }` once before finishing a turn with known usage. Count input (including cache writes) and output across the turn, excluding cache reads. The context window shown by `run:context` measures a separate quantity.
+
 The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "prompt_suggestion", text = "Check the error path" }`. The bundled Codex and Claude adapters request predictions only when configured with `prompt_suggestions = true`. Claude Code sets this flag at process startup. While background commands are running, Naive keeps the existing process and its flag. Claude may still generate a prediction for an automated follow-up in that process. Naive discards it.
 
 - While waiting for confirmation, call `run:progress(key)` to report a delivery step for a prompt or follow-up. Use a nonempty string such as `"connecting"`, `"resuming"` or `"working"`, or define your own key. The default is `"sending"`. The [UI maps keys to labels](ui.md#colors-and-message-layout). Progress updates leave the saved draft intact and stop applying once the agent confirms delivery or the turn ends.
