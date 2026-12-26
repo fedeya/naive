@@ -35,6 +35,9 @@ jobs:
     env:
       # Hosted runners can be below mbx's free-space threshold on startup.
       MBX_GC_AUTO: '0'
+      # Test runners reuse compiled artifacts without transferring rustc's
+      # incremental state. Keep the default incremental cache for Clippy.
+      MBX_SHARED_INCREMENTAL: ${{ matrix.task != 'test' }}
       SAVE_TEST_BUILDS: >-
         ${{ matrix.task == 'test' &&
             (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -97,9 +100,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/mbx-tests
-          key: tests-v1-${{ runner.os }}-${{ runner.arch }}-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-${{ hashFiles('mise.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          key: tests-v2-${{ runner.os }}-${{ runner.arch }}-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-${{ hashFiles('mise.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
           restore-keys: |
-            tests-v1-${{ runner.os }}-${{ runner.arch }}-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-
+            tests-v2-${{ runner.os }}-${{ runner.arch }}-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-
+            tests-v2-${{ runner.os }}-${{ runner.arch }}-
             tests-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Import test build
         continue-on-error: true

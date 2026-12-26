@@ -34,7 +34,9 @@ GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull r
 
 CI skips optimization for workspace tests to speed up rebuilds. Dependencies keep their package-specific settings from `Cargo.toml`. To reproduce the CI profile locally, run `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_OPT_LEVEL=0 mise run test`.
 
-Clippy uses the Mr. Boxington action. For tests, CI restores an mbx bundle, compiles with `mise run test --no-run` and saves the build before running the suite. A failing test still fails the job and the next run can reuse the build. Each platform gets a cache keyed by the test optimization level, tool versions, workspace manifests and lockfile. Main and same-repository PRs can save builds. Fork PRs only restore them.
+Clippy uses the Mr. Boxington action with incremental compilation. Test jobs set `MBX_SHARED_INCREMENTAL=false` to keep compiled artifacts in the cache and leave out the extra state rustc uses to recompile edited crates. Local development keeps its incremental builds.
+
+CI restores an mbx bundle, compiles with `mise run test --no-run` and saves the build before running the suite. A failing test still fails the job and the next run can reuse the build. Each platform gets a cache keyed by the test optimization level, tool versions, workspace manifests and lockfile. Main and same-repository PRs can save builds. Fork PRs only restore them.
 
 Linux builds `libghostty-vt` from source with Zig. After compiling tests, CI saves the static library separately so both Clippy and tests can reuse it via `GHOSTTY_VT_LIB_DIR`. This cache requires an exact match on platform, architecture, Zig version and the `ghostty-vt-sys` checksum from `Cargo.lock`. On a miss, the crate builds the library as usual.
 
