@@ -1390,6 +1390,67 @@ fn codex_injects_the_session_server_on_start_and_resume() {
 }
 
 #[test]
+fn codex_diagnostics_hide_the_private_values_of_the_servers() {
+    let failed = |output: Vec<Output>| {
+        let [
+            Output::Event(AgentEvent::Turn {
+                change: Change::Finished(Outcome::Failed(reason)),
+                ..
+            }),
+        ] = &output[..]
+        else {
+            panic!("{output:?}")
+        };
+        reason.clone()
+    };
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let first = ws.open("/a".into());
+    ws.set_draft(first, "test".into()).unwrap();
+    let mut submission = ws.submit(first).unwrap();
+    submission.integration = Some(Box::new(json!({
+        "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"naive-token"}},
+        "servers":{
+            "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-key"}},
+            "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db"}},
+        },
+    })));
+    p.command(Action::Submit(submission));
+    let refused = p.receive(json!({"id":1,"error":{"message":
+        "docs refused Bearer header-key, header-key, naive-token and postgres://app:pw@db"}}));
+    assert_eq!(
+        failed(refused),
+        "docs refused [private], [private], [private] and [private]"
+    );
+
+    // One server runs every thread, so another session can hear about them too.
+    let second = ws.open("/b".into());
+    submit(&mut ws, second, &mut p);
+    p.receive(json!({"id":2,"result":{"thread":{"id":"a"}}}));
+    p.receive(json!({"id":3,"result":{"turn":{"id":"current"}}}));
+    let notice = p.receive(
+        json!({"method":"error","params":{"threadId":"a","turnId":"current",
+        "willRetry":false,"error":{"message":"retry with header-key"}}}),
+    );
+    assert!(
+        matches!(&notice[..], [Output::Event(AgentEvent::Turn { change: Change::Notice(text), .. })]
+            if text == "retry with [private]"),
+        "{notice:?}"
+    );
+    let tool = p.receive(item_event(
+        "item/completed",
+        &json!({"type":"mcpToolCall","id":"x","server":"docs","tool":"search","status":"failed",
+            "error":{"message":"sent header-key"},"result":null}),
+    ));
+    assert!(format!("{tool:?}").contains("sent [private]"), "{tool:?}");
+    let ended = p.receive(
+        json!({"method":"turn/completed","params":{"threadId":"a","turn":{
+        "id":"current","status":"failed","error":{"message":"stopped by naive-token"}}}}),
+    );
+    assert_eq!(failed(ended), "stopped by [private]");
+}
+
+#[test]
 fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
     let mut ws = Workspace::default();
     let mut p = Protocol::default();

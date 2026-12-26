@@ -223,7 +223,7 @@ naive.mcp.add("docs", {
 | `headers` | Optional headers sent with each HTTP request. |
 | `relay` | Whether the agent reaches a `url` server [through Naive](#keep-credentials-in-naive). Defaults to true for a server with headers. |
 
-A name has letters, digits, `_` or `-`. Adding an existing name replaces it in place, and `naive` is taken by the [built-in server](#transport). Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
+A name has letters, digits, `_` or `-`. It cannot contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
 
 Pass a function to decide per session. It receives the same context as an [instruction callback](#configure-the-agent-in-lua). Return nil to leave the server out.
 
@@ -238,7 +238,7 @@ end)
 - **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
 - **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines. Headers [stay in Naive](#keep-credentials-in-naive). The provider and the program receive `env`. Read them from the environment so they stay out of `init.lua`.
 - **Sign-in.** A server that needs an OAuth sign-in in the browser is not supported yet. Use a token in `headers`, or add that server in the provider.
-- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. `:mcp` also shows what a [relayed server](#keep-credentials-in-naive) last answered. A wrong field stops the turn with the name of the server and the field.
+- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. The bundled adapters replace the values of `env` and `headers` with `[private]` in the errors that they show, except values under four characters. `:mcp` also shows what a [relayed server](#keep-credentials-in-naive) last answered. A wrong field stops the turn with the name of the server and the field.
 - **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
 
 ### Keep credentials in Naive

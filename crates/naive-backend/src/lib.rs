@@ -287,6 +287,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/session.lua"),
             ),
             (
+                "naive.backends.private",
+                include_str!("../../../runtime/lua/naive/backends/private.lua"),
+            ),
+            (
                 "naive.backends.servers",
                 include_str!("../../../runtime/lua/naive/backends/servers.lua"),
             ),

@@ -6,10 +6,11 @@ local transcript = require("naive.backends.opencode.transcript")
 local history = require("naive.backends.opencode.history")
 local empty = worker.json.decode("[]")
 local ordered = require("naive.backends.servers")
+local private = require("naive.backends.private")
 
 local function problem(err)
-  if type(err.data) == "table" and type(err.data.message) == "string" then return err.data.message end
-  return err.message or "OpenCode request failed"
+  local reason = type(err.data) == "table" and type(err.data.message) == "string" and err.data.message
+  return private.hide(reason or err.message or "OpenCode request failed")
 end
 
 ---@param values? table<string, string>
@@ -330,6 +331,7 @@ local function connect()
     if chosen.permissions and chosen.permissions ~= "full" then
       return run:finish("failed", "OpenCode cannot enforce this permissions setting · " .. chosen.permissions)
     end
+    private.learn(integration)
     local state = { run = run, requests = {}, tools = {}, serial = 0 }
     runs[run] = state
 

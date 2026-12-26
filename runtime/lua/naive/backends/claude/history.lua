@@ -3,6 +3,7 @@
 local worker = naive --[[@as Naive.Worker]]
 local thinking = require("naive.backends.thinking")
 local compaction = require("naive.backends.compaction")
+local private = require("naive.backends.private")
 local tools = require("naive.backends.claude.tools")
 
 ---Never use io.popen here. A program that another thread starts meanwhile
@@ -133,7 +134,7 @@ local function decode(lines)
         if item then turn.items[#turn.items + 1] = item end
       elseif block.type == "text" and tools.str(block.text) then
         if entry.isApiErrorMessage == true then
-          turn.status, turn.error = "failed", block.text
+          turn.status, turn.error = "failed", private.hide(block.text)
         else
           local count = (counts[message.id] or 0) + 1
           counts[message.id] = count
