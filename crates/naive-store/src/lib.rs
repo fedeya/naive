@@ -19,6 +19,8 @@ pub use locks::{Locks, reserve_turn};
 #[cfg(test)]
 mod tests;
 
+pub use sessions::read_sessions;
+
 static MIGRATOR: Migrator = sqlx::migrate!();
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 

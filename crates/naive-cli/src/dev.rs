@@ -18,6 +18,9 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Replay a local Naive session by UUID in an isolated workspace.
+    #[arg(long)]
+    session: Option<naive_client::Uuid>,
     /// Load a trusted Lua extension before replaying or running a script.
     #[arg(long)]
     plugin: Option<PathBuf>,
@@ -27,7 +30,14 @@ pub struct Args {
     args: Vec<String>,
 }
 
+#[derive(Clone)]
+struct Recording {
+    uuid: naive_client::Uuid,
+    root: PathBuf,
+}
+
 struct Host {
+    recording: Option<Recording>,
     source: Source,
     plugin: Option<PathBuf>,
 }
@@ -43,12 +53,17 @@ impl Host {
         let script = self.plugin.as_deref().or(script).map(Path::to_owned);
         let lua = modules(script.as_deref())?;
         let source = self.source.clone();
+        let recording = self.recording.clone();
         let new = lua.create_async_function(move |_, opts: Table| {
             let source = source.clone();
             let script = script.clone();
-            async move { driver::Preview::new(source, opts, modules(script.as_deref())?).await }
+            let recording = recording.clone();
+            async move {
+                driver::Preview::new(source, opts, modules(script.as_deref())?, recording).await
+            }
         })?;
         let api = lua.create_table()?;
+        api.set("recording", self.recording.is_some())?;
         api.set("json", naive_backend::json_api(&lua)?)?;
         lua.globals().set("naive", api.clone())?;
         api.set(
@@ -65,9 +80,13 @@ impl Host {
     }
 }
 
-fn directory() -> io::Result<PathBuf> {
+fn directory(recording: Option<&Recording>) -> io::Result<PathBuf> {
     let mut key = DefaultHasher::new();
     env::current_dir()?.hash(&mut key);
+    if let Some(recording) = recording {
+        recording.uuid.hash(&mut key);
+        recording.root.hash(&mut key);
+    }
     let dir = naive_store::data_dir()?
         .join("previews")
         .join(format!("{:016x}", key.finish()));
@@ -81,7 +100,23 @@ pub async fn run(source: Source, args: Args) -> io::Result<()> {
         Source::Default(_) => Source::Bundled,
         explicit => explicit,
     };
+    let recording = if let Some(uuid) = args.session {
+        let root = env::var_os("NAIVE_PREVIEW_SOURCE")
+            .ok_or_else(|| io::Error::other("Use scripts/preview --session UUID"))?;
+        let root = PathBuf::from(root).canonicalize()?;
+        let private = naive_store::data_dir()?;
+        naive_store::private_dir(&private)?;
+        if root == private.canonicalize()? {
+            return Err(io::Error::other(
+                "Preview and source need separate data directories",
+            ));
+        }
+        Some(Recording { uuid, root })
+    } else {
+        None
+    };
     let host = Host {
+        recording,
         source,
         plugin: args.plugin,
     };
@@ -98,14 +133,14 @@ pub async fn run(source: Source, args: Args) -> io::Result<()> {
             .await
             .map_err(lua_error);
     }
-    let dir = directory()?;
+    let dir = directory(host.recording.as_ref())?;
     if args.command == "watch" {
         if !args.args.is_empty() {
             return Err(io::Error::other("Expected watch without arguments"));
         }
         return watch(&dir, &host).await;
     }
-    let (_, text) = apply(&dir, &host, &args.command, args.args, None)
+    let (_, text) = apply(&dir, &host, &args.command, args.args, None, None)
         .await
         .map_err(lua_error)?;
     println!("{text}");
@@ -129,6 +164,7 @@ async fn apply(
     command: &str,
     args: Vec<String>,
     input: Option<Event>,
+    controller: Option<&Lua>,
 ) -> mlua::Result<(Frame, String)> {
     let lock = naive_store::private_file(&dir.join("lock"))?;
     lock.lock()?;
@@ -138,7 +174,14 @@ async fn apply(
     } else {
         None
     };
-    let lua = host.controller(None)?;
+    let fresh;
+    let lua = match controller {
+        Some(controller) => controller,
+        None => {
+            fresh = host.controller(None)?;
+            &fresh
+        }
+    };
     let execute: Function = lua.load("return require('naive.preview').execute").eval()?;
     let input = input.map(|event| lua.to_value(&event)).transpose()?;
     let (app, text, state): (AnyUserData, String, Option<String>) =
@@ -162,11 +205,23 @@ async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
     #[cfg(unix)]
     let build = executable.metadata()?.modified()?;
     let (mut console, mut events) = Console::open()?;
-    let mut painter = Painter::new(Console::kitty_cell());
+    let cell = Console::kitty_cell();
+    let mut painter = Painter::new(cell);
+    // Keep the imported log and image cache alive while scrolling. Synthetic
+    // scenarios continue to reload their controller on every step.
+    let controller = if host.recording.is_some() {
+        let lua = host.controller(None).map_err(lua_error)?;
+        let api: Table = lua.globals().get("naive").map_err(lua_error)?;
+        api.set("viewer_cell", cell.map(|(w, h)| [w, h]))
+            .map_err(lua_error)?;
+        Some(lua)
+    } else {
+        None
+    };
     let path = dir.join("scenario.json");
     let mut cmd = ("reload", None);
     loop {
-        let (frame, _) = apply(dir, host, cmd.0, vec![], cmd.1)
+        let (frame, _) = apply(dir, host, cmd.0, vec![], cmd.1, controller.as_ref())
             .await
             .map_err(lua_error)?;
         console.write(&painter.paint(&frame.picture, Console::size()?)?)?;
@@ -201,6 +256,7 @@ async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
 #[tokio::test]
 async fn one_reply_can_be_painted_as_pixels_and_as_text() {
     let host = Host {
+        recording: None,
         source: Source::Bundled,
         plugin: None,
     };
@@ -262,6 +318,7 @@ async fn one_reply_can_be_painted_as_pixels_and_as_text() {
 #[tokio::test]
 async fn the_image_viewer_shows_original_pixels_and_zooms_without_sending_them_again() {
     let host = Host {
+        recording: None,
         source: Source::Bundled,
         plugin: None,
     };

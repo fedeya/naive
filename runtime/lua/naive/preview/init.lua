@@ -10,8 +10,9 @@ end
 
 local reserved = {
   run = true, watch = true, smoke = true, input = true, actions = true,
-  fixture = true, replay = true, inspect = true, screen = true, save = true,
-  reload = true, start = true, lua = true,
+  fixture = true, replay = true,
+    cell = cell, inspect = true, screen = true, save = true,
+  reload = true, start = true, lua = true, perf = true,
 }
 
 function M.register(name, fields, description, run)
@@ -65,6 +66,7 @@ for name, description in pairs({
 end
 
 function M.defaults()
+  if naive.recording then return { size = "160x45" } end
   return { size = "100x30", projects = { "/work/alpha", "/work/beta", "/work/gamma" } }
 end
 
@@ -88,12 +90,16 @@ function M.seed(app, session)
   if result then M.actions[result].run(app, { text = session[result] }) end
 end
 
-function M.replay(state)
+function M.replay(state, cell)
   local width, height = dimensions(state.size)
   local app = naive.headless.new({
     width = width, height = height, projects = state.projects, backend = M.backend, replay = true,
   })
-  if not state.sessions or #state.sessions == 0 then app:picker() end
+  if naive.recording then
+    assert(not state.sessions, "A session replay only accepts size and input steps")
+  elseif not state.sessions or #state.sessions == 0 then
+    app:picker()
+  end
   for _, session in ipairs(state.sessions or {}) do M.seed(app, session) end
   for _, step in ipairs(state.steps or {}) do
     local name, fields = next(step)
@@ -127,7 +133,9 @@ end
 
 local function help()
   local rows = { "start [--size WIDTHxHEIGHT]", "fixture JSON", "replay FILE", "save",
-    "screen [--svg]", "inspect", "reload", "watch", "run FILE", "lua CODE    Run once in the preview UI and print results and screen." }
+    "--session UUID    Read local history in a separate preview.",
+    "perf [--text] [--count N] [--budget MS] [ACTION ARGS...]",
+    "screen [--svg|--native]", "inspect", "reload", "watch", "run FILE", "lua CODE    Run once in the preview UI and print results and screen." }
   for name, action in pairs(M.actions) do
     rows[#rows + 1] = name .. " " .. table.concat(action.fields, " ") .. "    " .. action.description
   end
@@ -137,10 +145,14 @@ end
 
 M.svg = require("naive.preview.svg")
 
+-- Only a session viewer keeps its controller between events. Invalidate its
+-- in-memory client if a separate command replaced the saved steps.
+local previous, current
+
 function M.execute(command, args, saved, input)
   local json = naive.json
   local state = M.defaults()
-  local step
+  local step, benchmark
   if command == "start" then
     if #args == 1 and args[1]:match("^%-%-size=") then
       state.size = args[1]:sub(8)
@@ -157,7 +169,10 @@ function M.execute(command, args, saved, input)
     local file <close> = assert(io.open(args[1], "r"))
     saved = assert(file:read("a"))
   elseif command == "screen" then
-    assert(#args == 0 or (#args == 1 and args[1] == "--svg"), "expected screen [--svg]")
+    assert(#args == 0 or (#args == 1 and (args[1] == "--svg" or args[1] == "--native")),
+      "expected screen [--svg|--native]")
+  elseif command == "perf" then
+    benchmark = require("naive.preview.perf").options(args, parse)
   elseif command == "lua" then
     assert(#args == 1, "expected lua CODE")
   elseif command == "input" then
@@ -168,6 +183,7 @@ function M.execute(command, args, saved, input)
   else
     step = parse(command, args)
   end
+  local resume = command == "input" and current and saved == previous
   if saved then
     local data = assert(json.decode(saved))
     assert(type(data) == "table" and not json.is_array(data), "expected a scenario object")
@@ -183,7 +199,24 @@ function M.execute(command, args, saved, input)
     state.steps = state.steps or {}
     table.insert(state.steps, step)
   end
-  local app = M.replay(state)
+  local native = command == "screen" and args[1] == "--native" or benchmark and benchmark.native
+  local app
+  if resume then
+    app = current
+    app:input(input)
+  else
+    app = M.replay(state, native and { 9, 18 } or naive.viewer_cell)
+  end
+  if naive.recording then
+    current, previous = app, saved
+    if command == "input" or command == "reload" then
+      previous = json.encode(state)
+      return app, app:screen(), previous
+    end
+  end
+  if benchmark then
+    return app, json.encode(require("naive.preview.perf").run(app, benchmark, M.actions))
+  end
   if command == "lua" then
     local output = app:lua(args[1])
     return app, (output ~= "" and output .. "\n" or "") .. app:screen()
@@ -191,7 +224,7 @@ function M.execute(command, args, saved, input)
   if command == "inspect" then return app, json.encode(app:inspect()) end
   if command == "save" then return app, json.encode(state) end
   if command == "actions" then return app, help() end
-  if command == "screen" then return app, args[1] == "--svg" and M.svg(app) or app:screen() end
+  if command == "screen" then return app, args[1] and M.svg(app, native) or app:screen() end
   return app, app:screen(), json.encode(state)
 end
 

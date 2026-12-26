@@ -14,6 +14,7 @@ mod selection;
 mod terminal;
 mod transcript;
 pub use console::{Console, Events, copy};
+pub use graphics::NativeImage;
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
 pub use terminal::TerminalOutput;
 mod view;

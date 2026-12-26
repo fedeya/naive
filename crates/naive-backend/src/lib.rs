@@ -351,6 +351,10 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/video.lua"),
             ),
             (
+                "naive.backends.offline",
+                include_str!("../../../runtime/lua/naive/backends/offline.lua"),
+            ),
+            (
                 "naive.backends.images",
                 include_str!("../../../runtime/lua/naive/backends/images.lua"),
             ),

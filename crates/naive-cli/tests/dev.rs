@@ -179,6 +179,7 @@ fn scripts_drive_independent_clients_without_saving() {
         "runtime/tests/headless.lua",
         "runtime/tests/headless/activity.lua",
         "runtime/tests/headless/selection.lua",
+        "runtime/tests/headless/preview.lua",
         "runtime/tests/headless/sidebar.lua",
         "examples/headless.lua",
     ] {
@@ -302,4 +303,139 @@ fn shared_visual_and_operator_mappings_resolve_ranges_on_the_focused_surface() {
 #[test]
 fn any_list_can_be_selected_and_copied_without_plugin_code() {
     modal_scenario("lists");
+}
+
+#[tokio::test]
+async fn replay_local_logs_in_isolation_and_measure_native_frames() {
+    use naive_client::{App, ConversationRef, SavedState};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("source");
+    let logs = root.join("codex/sessions/2026/01/02");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(source.join("epics")).unwrap();
+    let epic = source.join("epics/demo.md");
+    fs::write(&epic, "# Preview\n\n## Plan\n\n- Check the lighting\n").unwrap();
+    let mut store = naive_store::Store::open(&source).await.unwrap();
+    let mut app = App::default();
+    app.open(root.into());
+    app.open(root.join("other"));
+    let mut state = app.saved_state();
+    let selected = &mut state.sessions[0];
+    let uuid = selected.uuid.to_string();
+    selected.conversation = Some(ConversationRef {
+        provider: "codex".into(),
+        native_id: "thread-a".into(),
+    });
+    selected.links.insert("epic:notes".into(), "demo".into());
+    state.sessions[1].conversation = Some(ConversationRef {
+        provider: "claude".into(),
+        native_id: "thread-b".into(),
+    });
+    let other = state.sessions[1].uuid.to_string();
+    store.save(&SavedState::default(), &state).await.unwrap();
+    let before = store.load().await.unwrap();
+    let mut rows = String::new();
+    for item in [
+        json!({"type":"task_started"}),
+        json!({"type":"item_completed","item":{"type":"UserMessage","id":"1","content":[{"text":"Old turn"}]}}),
+        json!({"type":"task_complete"}),
+        json!({"type":"task_started"}),
+        json!({"type":"item_completed","item":{"type":"UserMessage","id":"2","content":[{"text":"Check the preview"}]}}),
+        json!({"type":"item_completed","item":{"type":"CommandExecution","id":"3","status":"completed","command":["touch","leaked"]}}),
+        json!({"type":"item_completed","item":{"type":"AgentMessage","id":"4","content":[{"text":"Local answer\n\n![Frame](chart.png)"}]}}),
+        json!({"type":"task_complete"}),
+    ] {
+        rows.push_str(&json!({"type":"event_msg","payload":item}).to_string());
+        rows.push('\n');
+    }
+    fs::write(logs.join("rollout-stamp-thread-a.jsonl"), &rows).unwrap();
+    image::RgbImage::new(320, 180)
+        .save(root.join("chart.png"))
+        .unwrap();
+    let claude = root.join("claude/projects/example");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(claude.join("thread-b.jsonl"), concat!(
+        r#"{"type":"user","uuid":"q","message":{"role":"user","content":"Second session"}}"#, "\n",
+        r#"{"type":"assistant","uuid":"a","message":{"id":"reply-a","role":"assistant","content":[{"type":"text","text":"Other answer"}]}}"#, "\n"
+    )).unwrap();
+    let synthetic = dev(root, &["start"]);
+    let invoke = |id: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_naive"))
+            .args(["dev", "--session", id])
+            .args(args)
+            .current_dir(root)
+            .env("NAIVE_DATA_DIR", root.join("data"))
+            .env("NAIVE_PREVIEW_SOURCE", &source)
+            .env("CODEX_HOME", root.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .output()
+            .unwrap()
+    };
+    let run = |id: &str, args: &[&str]| {
+        let result = invoke(id, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let text = run(&uuid, &["start", "--size", "160x48"]);
+    assert!(
+        text.contains("Local answer") && text.contains("Check the lighting"),
+        "{text}"
+    );
+    let inspect: Value = serde_json::from_str(&run(&uuid, &["inspect"])).unwrap();
+    assert_eq!(inspect["session"], 1);
+    assert!(
+        inspect["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["resource"]["kind"] == "conversation" && w["id"] == inspect["focused"])
+    );
+    let saved = run(&uuid, &["save"]);
+    assert!(!saved.contains("Local answer"));
+    let svg = run(&uuid, &["screen", "--native"]);
+    assert!(svg.contains("data:image/png;base64,iVBOR") && !svg.contains('▀'));
+    let report: Value = serde_json::from_str(&run(&uuid, &["perf", "--count", "6"])).unwrap();
+    assert_eq!(report["samples"].as_array().unwrap().len(), 6);
+    assert!(report["image_frames"].as_u64().unwrap() > 0);
+    assert_eq!(run(&uuid, &["save"]), saved);
+    assert!(run(&other, &["screen"]).contains("Other answer"));
+    assert_eq!(run(&uuid, &["save"]), saved);
+    assert!(
+        !invoke(&uuid, &["fixture", r#"{"sessions":[]}"#])
+            .status
+            .success()
+    );
+    assert!(!invoke(&uuid, &["perf", "--count", "0"]).status.success());
+    assert!(
+        !invoke(&naive_client::Uuid::now_v7().to_string(), &["screen"])
+            .status
+            .success()
+    );
+    fs::write(
+        root.join("attempt.lua"),
+        "naive.headless.new():submit('Do not send')",
+    )
+    .unwrap();
+    let submit = invoke(&uuid, &["run", "attempt.lua"]);
+    assert!(
+        !submit.status.success()
+            && String::from_utf8_lossy(&submit.stderr).contains("cannot contact agents"),
+        "{submit:?}"
+    );
+    assert_eq!(dev(root, &["screen"]), synthetic);
+    assert_eq!(store.load().await.unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(logs.join("rollout-stamp-thread-a.jsonl")).unwrap(),
+        rows
+    );
+    assert_eq!(
+        fs::read_to_string(epic).unwrap(),
+        "# Preview\n\n## Plan\n\n- Check the lighting\n"
+    );
+    assert!(!root.join("leaked").exists());
 }

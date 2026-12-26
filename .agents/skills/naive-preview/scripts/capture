@@ -6,7 +6,12 @@ tmp=${TMPDIR:-/tmp}
 dir=$(mktemp -d "${tmp%/}/naive-preview.XXXXXXXX")
 svg="$dir/frame.svg"
 png="$dir/frame.png"
-scripts/preview "$@" screen --svg > "$svg"
+mode=--svg
+if [ "${1-}" = --native ]; then
+    mode=--native
+    shift
+fi
+scripts/preview "$@" screen "$mode" > "$svg"
 
 if command -v rsvg-convert >/dev/null && rsvg-convert -o "$png" "$svg"; then
     printf '%s\n' "$png"

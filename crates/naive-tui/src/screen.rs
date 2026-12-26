@@ -74,6 +74,20 @@ impl Picture {
         &self.buffer
     }
 
+    /// Headless capture with the same image placements as a graphics client.
+    pub fn native(&self, cell: (u16, u16)) -> (Self, Vec<crate::NativeImage>) {
+        let mut grid = Self {
+            buffer: self.buffer.clone(),
+            cursor: self.cursor,
+            ..Default::default()
+        };
+        if cell.0 == 0 || cell.1 == 0 {
+            return (grid, vec![]);
+        }
+        let images = crate::graphics::layers(&self.graphics, &mut grid.buffer, cell);
+        (grid, images)
+    }
+
     pub fn cursor(&self) -> Option<Position> {
         self.cursor
     }
@@ -294,6 +308,11 @@ impl Painter {
 
     pub fn set_cell(&mut self, kitty_cell: Option<(u16, u16)>) {
         self.graphics.set_cell(kitty_cell);
+    }
+
+    /// Distinct native images placed by the last paint, excluding cached uploads.
+    pub fn visible_images(&self) -> usize {
+        self.graphics.visible_images()
     }
 
     /// Bytes that turn the current contents into this picture, cropped to `size`.

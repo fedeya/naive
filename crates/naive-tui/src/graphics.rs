@@ -372,11 +372,91 @@ struct Upload {
     reusable: bool,
 }
 
+// The preview exporter and the terminal must agree on cropping, the byte
+// budget and which fallback cells disappear under a native image.
+fn placements<'a>(
+    strips: &'a [Strip],
+    buffer: &mut Buffer,
+    cell: (u16, u16),
+) -> BTreeMap<String, (&'a Strip, Vec<Placement>)> {
+    let mut wanted = BTreeMap::new();
+    let mut budget = 32 << 20;
+    for strip in strips {
+        let Some(place) = strip.place(buffer.area, cell) else {
+            continue;
+        };
+        let key = &strip.image.key;
+        if !wanted.contains_key(key) {
+            if strip.image.data.len() > budget {
+                continue;
+            }
+            budget -= strip.image.data.len();
+        }
+        // Replace the Unicode fallback for this client only. The cells of a
+        // program stay, since it can write over or under its images.
+        if !matches!(strip.layout, Layout::Embedded { .. }) {
+            for pos in strip.area.intersection(buffer.area).positions() {
+                buffer[pos].reset();
+            }
+        }
+        wanted
+            .entry(key.clone())
+            .or_insert_with(|| (strip, Vec::new()))
+            .1
+            .push(place);
+    }
+    wanted
+}
+
+pub struct NativeImage {
+    pub png: Arc<str>,
+    pub size: (u32, u32),
+    /// Source and destination rectangles in pixels, x, y, width, height.
+    pub source: [u32; 4],
+    pub destination: [u32; 4],
+}
+
+pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Vec<NativeImage> {
+    let mut layers = Vec::new();
+    let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
+    for (strip, places) in placements(strips, buffer, cell).into_values() {
+        // Headless previews never run embedded programs.
+        let image = &strip.image;
+        if !matches!(image.pixels, Pixels::Png) {
+            continue;
+        }
+        for place in places {
+            let cells = place.cells;
+            let (width, height) = if place.fit == Fit::Actual {
+                (place.width, place.height)
+            } else {
+                (u32::from(cells.width) * cw, u32::from(cells.height) * ch)
+            };
+            layers.push(NativeImage {
+                png: image.data.clone(),
+                size: (image.width, image.height),
+                source: [place.x, place.y, place.width, place.height],
+                destination: [
+                    u32::from(cells.x) * cw,
+                    u32::from(cells.y) * ch,
+                    width,
+                    height,
+                ],
+            });
+        }
+    }
+    layers
+}
+
 impl Graphics {
     pub fn new(cell: Option<(u16, u16)>) -> Self {
         let mut graphics = Self::default();
         graphics.set_cell(cell);
         graphics
+    }
+
+    pub fn visible_images(&self) -> usize {
+        self.visible.len()
     }
 
     pub fn set_cell(&mut self, cell: Option<(u16, u16)>) {
@@ -391,32 +471,7 @@ impl Graphics {
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
         let Some(cell) = self.cell else { return Ok(()) };
-        let mut wanted = BTreeMap::new();
-        let mut budget = 32 << 20;
-        for strip in strips {
-            let Some(place) = strip.place(buffer.area, cell) else {
-                continue;
-            };
-            let key = &strip.image.key;
-            if !wanted.contains_key(key) {
-                if strip.image.data.len() > budget {
-                    continue;
-                }
-                budget -= strip.image.data.len();
-            }
-            // Replace the Unicode fallback for this client only. The cells of a
-            // program stay, since it can write over or under its images.
-            if !matches!(strip.layout, Layout::Embedded { .. }) {
-                for pos in strip.area.intersection(buffer.area).positions() {
-                    buffer[pos].reset();
-                }
-            }
-            wanted
-                .entry(key.clone())
-                .or_insert_with(|| (strip, Vec::new()))
-                .1
-                .push(place);
-        }
+        let wanted = placements(strips, buffer, cell);
         let mut old = std::mem::take(&mut self.visible);
         if resized {
             let visible = old.values().map(|upload| upload.id);
@@ -548,6 +603,16 @@ mod tests {
             }
         }
         assert_eq!(strips.len(), 2);
+        let mut grid = Buffer::empty(Rect::new(0, 0, 20, 10));
+        grid[(3, 0)].set_symbol("▀");
+        grid[(2, 0)].set_symbol("A");
+        let images = layers(&strips, &mut grid, (8, 16));
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].source, [0, 16, 32, 48]);
+        assert_eq!(images[0].destination, [24, 0, 32, 48]);
+        assert_eq!(images[1].destination, [80, 0, 32, 48]);
+        assert_eq!(grid[(3, 0)].symbol(), " ");
+        assert_eq!(grid[(2, 0)].symbol(), "A");
         for (strip, x) in strips.iter().zip([3, 10]) {
             let placed = strip.place(Rect::new(0, 0, 20, 10), (8, 16)).unwrap();
             assert_eq!(placed.cells, Rect::new(x, 0, 4, 3));
