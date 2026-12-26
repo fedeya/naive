@@ -1262,6 +1262,11 @@ pub(crate) fn parse_thumbnail(
     if let (Ok(w @ 1..), Ok(h @ 1..)) = (source.get("width"), source.get("height")) {
         image.size = (w, h);
     }
+    image.graphic = thumbnail_graphic(source)?.map(std::sync::Arc::new);
+    Ok(image)
+}
+
+pub(crate) fn thumbnail_graphic(source: &Table) -> Result<Option<naive_ui::Graphic>> {
     let graphic = match source.get("graphic")? {
         Value::String(key) => {
             let key = key.to_string_lossy();
@@ -1270,16 +1275,13 @@ pub(crate) fn parse_thumbnail(
         Value::UserData(data) => data.borrow::<naive_backend::OriginalImage>()?.get(),
         _ => None,
     };
-    if let Some((key, data)) = graphic {
-        image.graphic = Some(std::sync::Arc::new(naive_ui::Graphic {
-            key,
-            width: data.width,
-            height: data.height,
-            pixels: naive_ui::Pixels::Png,
-            data: data.png,
-        }));
-    }
-    Ok(image)
+    Ok(graphic.map(|(key, data)| naive_ui::Graphic {
+        key,
+        width: data.width,
+        height: data.height,
+        pixels: naive_ui::Pixels::Png,
+        data: data.png,
+    }))
 }
 
 fn render_tool(

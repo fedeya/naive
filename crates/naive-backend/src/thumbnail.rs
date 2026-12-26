@@ -835,6 +835,10 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!(decoded.as_bytes(), pixels.as_bytes());
 
+        SOURCES.lock().unwrap().retain(|(key, _)| key != &entry.key);
+        assert!(original(&entry.key).is_none());
+        assert_eq!(graphic(&entry.key).unwrap().width, 1440);
+
         let (small, _) = png(30, 20);
         let entry = preview(&small).unwrap();
         let (key, image) = original(&entry.key).unwrap();

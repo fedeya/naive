@@ -170,6 +170,7 @@ function naive.image.original(thumbnail)
   outside("naive.image.original")
   return decoded(lent.original_image(thumbnail))
 end
+naive.image.resolution = lent.image_resolution
 
 naive.paths = require("naive.paths")
 function naive.fs.index(path)

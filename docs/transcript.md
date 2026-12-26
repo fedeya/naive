@@ -297,6 +297,8 @@ With native graphics the viewer requests the original pixels and shows the scale
 - Press `0` to center the image and resume automatic fitting.
 - When the image is larger than the view, drag it or use `h`, `j`, `k`, `l` or the arrows to move. Press `0` to browse again.
 
+After loading, the graphics viewer shows `Reduced to 1440×1080` in the footer when only a smaller PNG is available. The numbers give the actual PNG dimensions. A large original can exceed the [encoded size limit](terminal.md#images-and-the-kitty-graphics-protocol), or the workspace may have kept only the preview. `Samples only` means the viewer has just the color samples. Narrow windows can shorten either label to `Reduced` or `Low`. The title and zoom always use the file dimensions.
+
 Set `require("naive.images").presets` to a list of ascending scales or `wheel` to the factor of one scroll step to change them.
 
 When an assistant finishes a reply, Naive displays local images below their Markdown references. Both `![Screenshot](images/ui.png)` and `[Screenshot](images/ui.png)` work. Relative paths start in the session directory. Previews can read images anywhere the backend has access, including absolute paths such as `/tmp/screenshot.png` and `file://` links. References in code and remote URLs stay text. The bundled [Lua handler](../runtime/lua/naive/backends/images.lua) checks up to eight distinct paths and shows up to four previews per reply, including videos.

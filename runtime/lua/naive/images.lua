@@ -102,6 +102,13 @@ end
 M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
 M.wheel = 1.1
 
+local function quality(image, shown)
+  local w, h = naive.image.resolution(shown)
+  if not w then return "Samples only" end
+  if w >= image.width and h >= image.height then return end
+  return ("Reduced to %d×%d"):format(w, h)
+end
+
 function M.show(images, index)
   local spec
   local zoom, x, y = nil, 0.5, 0.5
@@ -255,6 +262,7 @@ function M.show(images, index)
         local percent = scale < 0.01 and ("%.1f"):format(scale * 100) or math.floor(scale * 100 + 0.5)
         size = ("%s · %s%%"):format(size, percent)
       end
+      local detail = cell and original_index == index and quality(image, original or image)
       local hints = {}
       if cell then hints[#hints + 1] = "scroll + - zoom   0 fit   1 100%   2 200%" end
       if overflows() then
@@ -264,7 +272,14 @@ function M.show(images, index)
       end
       hints[#hints + 1] = "Esc close"
       local function footer() return " " .. table.concat(hints, "   ") .. " " end
-      while #hints > 1 and utf8.len(footer()) > ctx.width - 2 do table.remove(hints, 1) end
+      if detail then table.insert(hints, 1, detail) end
+      local first_key = detail and 2 or 1
+      while #hints > first_key and utf8.len(footer()) > columns do table.remove(hints, first_key) end
+      if detail and utf8.len(footer()) > columns then hints[2] = "Esc" end
+      if detail and utf8.len(footer()) > columns then
+        hints[1] = "Reduced"
+        if utf8.len(footer()) > columns then hints[1] = "Low" end
+      end
       return {
         width = ctx.width, height = ctx.height,
         view = ui.frame {

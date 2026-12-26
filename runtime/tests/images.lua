@@ -243,6 +243,20 @@ strip:feed("1j")
 assert(layer(strip).source[2] == 1940)
 strip:feed("0")
 assert(layer(strip).source[2] == 0)
+assert(not strip:screen():find("Reduced"))
+
+strip:feed("q")
+strip:lua("naive.image.original = function() return nil end")
+strip:feed(":images<CR>")
+for _ = 1, 100 do
+  if strip:screen():find("Reduced") then break end
+  strip:wait(10)
+end
+strip:feed("1")
+local pixels = layer(strip).size
+assert(pixels[2] < 4000)
+assert(strip:screen():find(("Reduced to %d×%d"):format(pixels[1], pixels[2]), 1, true), strip:screen())
+assert(strip:screen():find("80×4000 · 100%%"), strip:screen())
 
 local pair = naive.headless.new({ width = 40, height = 8 })
 pair:open("/work/example")
