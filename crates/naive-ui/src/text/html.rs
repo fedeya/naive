@@ -23,14 +23,14 @@ pub struct HtmlRows {
 
 /// A fragment without visible content has no rows.
 pub fn html_rows(html: &str, width: usize) -> HtmlRows {
-    html_rows_with_tables(html, width, |_, _| Ok::<_, std::convert::Infallible>(false)).unwrap()
+    html_rows_with_tables(html, width, |_, _| Ok::<_, std::convert::Infallible>(None)).unwrap()
 }
 
-/// Let callers request the stacked layout for individual tables.
+/// Let callers request equal columns with a minimum width for individual tables.
 pub fn html_rows_with_tables<E>(
     html: &str,
     width: usize,
-    records: impl FnMut(usize, &[TextAction]) -> Result<bool, E>,
+    column_width: impl FnMut(usize, &[TextAction]) -> Result<Option<u16>, E>,
 ) -> Result<HtmlRows, E> {
     let options = ParseOpts {
         tree_builder: TreeBuilderOpts {
@@ -41,7 +41,7 @@ pub fn html_rows_with_tables<E>(
     };
     let dom = parse_document(RcDom::default(), options).one(html);
     let mut reader = Reader::default();
-    let layouts = reader.read(&dom.document, records)?;
+    let layouts = reader.read(&dom.document, column_width)?;
     let rows = markdown::layout(reader.events, width.max(1), &reader.images, false, &layouts);
     let mut images = BTreeMap::<usize, Vec<String>>::new();
     for (index, row) in rows.iter().enumerate() {
@@ -93,8 +93,8 @@ impl Reader {
     fn read<E>(
         &mut self,
         document: &Handle,
-        mut records: impl FnMut(usize, &[TextAction]) -> Result<bool, E>,
-    ) -> Result<Vec<bool>, E> {
+        mut column_width: impl FnMut(usize, &[TextAction]) -> Result<Option<u16>, E>,
+    ) -> Result<Vec<Option<u16>>, E> {
         let mut layouts = Vec::new();
         let mut steps = vec![Step::Node(document.clone())];
         self.blank = true;
@@ -106,7 +106,7 @@ impl Reader {
                     columns,
                     first_image,
                 } => {
-                    layouts.push(records(columns, &self.images[first_image..])?);
+                    layouts.push(column_width(columns, &self.images[first_image..])?);
                     self.end(TagEnd::Table);
                 }
                 Step::StartCell => {
@@ -653,7 +653,7 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
                 .map(|i| i.value.to_string())
                 .collect::<Vec<_>>();
             tables.push((columns, sources));
-            Ok::<_, ()>(!images.is_empty())
+            Ok::<_, ()>((!images.is_empty()).then_some(40))
         })
         .unwrap();
         assert_eq!(
@@ -668,10 +668,28 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
     }
 
     #[test]
+    fn equal_columns_include_borders_in_the_stacking_threshold() {
+        let html = r#"<table><tr><th>A</th><th>B</th></tr>
+            <tr><td><img src="a" alt="one"></td><td><img src="b" alt="two"></td></tr></table>"#;
+        let layout =
+            |width| html_rows_with_tables(html, width, |_, _| Ok::<_, ()>(Some(20))).unwrap();
+        assert_eq!(texts(&layout(46).rows), ["A: one", "B: two"]);
+        for width in [47, 48] {
+            let result = layout(width);
+            let row = &result.rows[3];
+            assert_eq!(row.text.width(), width);
+            let cells = &row.cells.as_ref().unwrap().columns;
+            assert_eq!(cells[0].len(), width - 27);
+            assert_eq!(cells[1].len(), 20);
+            assert_eq!(row.actions[1].range.start, cells[1].start);
+        }
+    }
+
+    #[test]
     fn records_keep_a_header_image_once() {
         let html = r#"<table><tr><th><img src="icon" alt="key"></th></tr>
             <tr><td>one</td></tr><tr><td>two</td></tr></table>"#;
-        let result = html_rows_with_tables(html, 10, |_, _| Ok::<_, ()>(true)).unwrap();
+        let result = html_rows_with_tables(html, 10, |_, _| Ok::<_, ()>(Some(10))).unwrap();
         assert_eq!(result.images[&0], ["icon"]);
         assert_eq!(
             texts(&result.rows),

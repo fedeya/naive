@@ -245,7 +245,14 @@ pub fn command(
                 .targets
                 .iter()
                 .find(|(rect, _)| rect.contains(Position::new(mouse.column, mouse.row)))
-                .map(|(_, command)| command.clone())
+                .map(|(rect, command)| match command {
+                    Command::Activate(panel, Some(key))
+                        if app.panels.get(*panel).is_some_and(|p| p.list.is_some()) =>
+                    {
+                        Command::ClickItem(*panel, key.clone(), mouse.column - rect.x)
+                    }
+                    _ => command.clone(),
+                })
                 .or_else(|| {
                     let point = Position::new(mouse.column, mouse.row);
                     hits.panel_at(point).map(Command::FocusPanel)

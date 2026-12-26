@@ -345,7 +345,32 @@ t.it("keeps each table preview under its own heading even when the captions wrap
   for _, item in ipairs(rows(pr, 64)) do
     if item.line.images then gallery.load(item) end
   end
-  for _, width in ipairs({ 64, 26 }) do
+  local wide = rows(pr, 64)
+  local height = 0
+  for i, item in ipairs(wide) do
+    if item.line.graphics then
+      height = height + 1
+      local pair = item.line.graphics
+      t.eq(2, #pair)
+      assert(pair[1].column < pair[2].column)
+      assert(item.line[1].text:match("│ +│ +│$"))
+      if height == 1 then
+        local caption = wide[i - 1]
+        assert(caption.line.cells and caption.open_image)
+        caption.open_image(pair[2].column)
+        t.eq(2, opened)
+        opened = nil
+        item.open_image()
+        t.eq(2, opened)
+      end
+      for n, image in ipairs(pair) do
+        item.open_image(image.column)
+        t.eq(n, opened)
+      end
+    end
+  end
+  assert(height > 0)
+  for _, width in ipairs({ 50, 26 }) do
     local items, count, labels = rows(pr, width), 0, {}
     for i, item in ipairs(items) do
       for _, part in ipairs(item.line) do labels[#labels + 1] = part.text end

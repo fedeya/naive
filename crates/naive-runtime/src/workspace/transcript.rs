@@ -310,7 +310,7 @@ fn parse(
                         ));
                     }
                     let lines = list::lines(text, u16::MAX)?;
-                    if lines.is_empty() || lines.iter().any(|line| line.pixels.is_some()) {
+                    if lines.is_empty() || lines.iter().any(|line| !line.graphics.is_empty()) {
                         return Err(Error::runtime("Expected one or more transcript text lines"));
                     }
                     TranscriptBlock::Lines {

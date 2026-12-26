@@ -539,8 +539,8 @@ function M.view(pr, width, height)
         if item.line.images then pr.gallery.load(item) end
         return { item.line }
       end,
-      on_activate = function(item)
-        if item.open_image then item.open_image() return item.id end
+      on_activate = function(item, column)
+        if item.open_image then item.open_image(column) return item.id end
         if item.url then require("naive.links").open(item.url) return item.id end
         if item.reply then write(pr, "reply", item) end
         if item.fold then toggle(pr, buffer, item.fold) end

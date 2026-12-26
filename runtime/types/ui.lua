@@ -23,6 +23,9 @@
 ---@field images? string[] Image source URLs reported by ui.html.
 ---@field heading? integer Level of the Markdown or HTML heading on this row, from 1 to 6.
 ---@field pixels? userdata Opaque pixel row from ui.image_rows.
+---@field width? integer Width in cells of a row from ui.image_rows.
+---@field graphics? {column: integer, pixels: userdata}[] Image strips at zero-based columns.
+---@field cells? {column: integer, width: integer, images: string[]}[] Shared by wrapped lines of an HTML table row with images.
 ---@field [integer] Naive.Span
 ---@field background? Naive.Background
 
@@ -184,7 +187,7 @@
 ---@field follow_active? boolean
 ---@field items T[] Each item needs a unique string or integer id.
 ---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
----@field on_activate fun(item: T): Naive.Id? Return an item ID to focus the list and select that row.
+---@field on_activate fun(item: T, column?: integer): Naive.Id? Return an item ID to focus the list and select that row.
 ---@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
 ---@field copy? fun(items: T[]): string? Text for a yank. Defaults to the rendered rows.
 
@@ -393,7 +396,7 @@
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
 ---@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
----@field html fun(html: string, width: integer, opts?: {records?: fun(info: {columns: integer, images: string[]}): boolean}): Naive.StyledLine[] Render local HTML without fetching resources.
+---@field html fun(html: string, width: integer, opts?: {column_width?: fun(info: {columns: integer, images: string[]}): integer?}): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
 ---@field markdown fun(text: string, width: integer, opts?: {bold?: boolean, styles?: table<string, Naive.Style>}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]

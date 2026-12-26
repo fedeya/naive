@@ -252,13 +252,13 @@ impl Runtime {
         ui.set(
             "html",
             lua.create_function(|lua, (html, width, opts): (String, usize, Option<Table>)| {
-                let records: Option<Function> = match opts {
-                    Some(opts) => opts.get("records")?,
+                let column_width: Option<Function> = match opts {
+                    Some(opts) => opts.get("column_width")?,
                     None => None,
                 };
                 let rows = naive_ui::html_rows_with_tables(&html, width, |columns, images| {
-                    let Some(records) = &records else {
-                        return Ok(false);
+                    let Some(column_width) = &column_width else {
+                        return Ok(None);
                     };
                     let info = lua.create_table()?;
                     info.set("columns", columns)?;
@@ -266,9 +266,9 @@ impl Runtime {
                         "images",
                         lua.create_sequence_from(images.iter().map(|i| i.value.as_ref()))?,
                     )?;
-                    records.call::<bool>(info)
+                    column_width.call::<Option<u16>>(info)
                 })?;
-                let lines = styled_rows(lua, rows.rows, width)?;
+                let lines = crate::workspace::html_lines(lua, rows.rows, width)?;
                 for (index, images) in rows.images {
                     lines.raw_get::<Table>(index + 1)?.set("images", images)?;
                 }
@@ -282,6 +282,7 @@ impl Runtime {
                 let lines = lua.create_table()?;
                 for pixels in image.fit(columns, rows) {
                     let line = lua.create_table()?;
+                    line.set("width", pixels.cells.len())?;
                     line.set(
                         "pixels",
                         lua.create_any_userdata(std::sync::Arc::new(pixels))?,
@@ -1277,12 +1278,12 @@ impl Runtime {
                 };
                 self.list_action(app, panel, callback, item)
             }
-            UiEvent::Activate(panel, key) => {
+            UiEvent::Activate(panel, key, column) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };
                 if item.is_some() {
-                    self.list_action(app, panel, callback, item)
+                    self.list_action(app, panel, callback, (item, column))
                 } else {
                     self.call(app, callback, item)
                 }
@@ -1457,9 +1458,9 @@ impl Runtime {
         app: &mut App,
         panel: naive_client::PanelId,
         callback: Function,
-        item: Option<Table>,
+        args: impl IntoLuaMulti,
     ) -> mlua::Result<Effect> {
-        let pending = self.invoke(app, callback, false, item)?;
+        let pending = self.invoke(app, callback, false, args)?;
         let target = pending
             .get::<Option<Value>>("value")?
             .map(crate::workspace::item_key)

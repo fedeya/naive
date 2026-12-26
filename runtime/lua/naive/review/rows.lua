@@ -53,7 +53,7 @@ end
 local function body_rows(item, cells)
   local html = text(item.bodyHTML)
   if html:find("%S") then
-    local lines, seen = ui.html(html, cells, { records = gallery.records }), {}
+    local lines, seen = ui.html(html, cells, { column_width = gallery.column_width }), {}
     -- A wrapped label repeats its image. Keep the last row, where the preview goes.
     for i = #lines, 1, -1 do
       local images = lines[i].images or {}
@@ -83,7 +83,7 @@ local function message(item, cells, emit, guide, label, report)
     for _, line in ipairs(ui.markdown(report.links, available)) do table.insert(lines, line) end
   end
   for i, line in ipairs(lines) do
-    if line.images then line.indent = prefix end
+    if line.images or line.cells then line.indent = prefix end
     table.insert(line, 1, span(prefix, "muted"))
     emit(line, i)
   end

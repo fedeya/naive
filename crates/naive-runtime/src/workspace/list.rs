@@ -180,29 +180,39 @@ pub(crate) fn line(value: Value) -> Result<Vec<Span>> {
     }
 }
 
-pub(super) fn pixels(row: &Value) -> Result<Option<std::sync::Arc<naive_ui::PixelRow>>> {
-    let Value::Table(line) = row else {
-        return Ok(None);
-    };
-    let Some(data) = line.get::<Option<mlua::AnyUserData>>("pixels")? else {
-        return Ok(None);
-    };
-    let pixels = data.borrow::<std::sync::Arc<naive_ui::PixelRow>>()?;
-    Ok(Some(std::sync::Arc::clone(&pixels)))
+/// Parse image placements once for both list items and workspace text.
+pub(super) fn styled(row: Value) -> Result<Line> {
+    use std::sync::Arc;
+    use unicode_width::UnicodeWidthStr;
+    let spans = line(row.clone())?;
+    let mut graphics = Vec::new();
+    let mut background = None;
+    if let Value::Table(parts) = row {
+        background = parts.get("background")?;
+        let mut place = |column, data: mlua::AnyUserData| -> Result<()> {
+            let pixels = data.borrow::<Arc<naive_ui::PixelRow>>()?;
+            graphics.push((column, Arc::clone(&pixels)));
+            Ok(())
+        };
+        if let Some(data) = parts.get::<Option<mlua::AnyUserData>>("pixels")? {
+            let prefix: usize = spans.iter().map(|s| s.text.width()).sum();
+            place(prefix.min(u16::MAX as usize) as u16, data)?;
+        }
+        if let Some(images) = parts.get::<Option<Table>>("graphics")? {
+            for image in images.sequence_values::<Table>() {
+                let image = image?;
+                place(image.get("column")?, image.get("pixels")?)?;
+            }
+        }
+    }
+    Ok(Line {
+        spans,
+        background,
+        graphics,
+    })
 }
 
 pub(crate) fn lines(value: Value, height: u16) -> Result<Vec<Line>> {
-    let styled = |row: Value| {
-        let background = match &row {
-            Value::Table(parts) => parts.get("background")?,
-            _ => None,
-        };
-        Ok(Line {
-            pixels: pixels(&row)?,
-            spans: line(row)?,
-            background,
-        })
-    };
     match value {
         Value::String(_) => Ok(vec![styled(value)?]),
         Value::Table(rows) => rows
