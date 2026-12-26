@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
-/// carry. Version 4 adds an optional handoff for planned restarts.
-pub const VERSION: u32 = 4;
+/// carry. Version 5 sends image cache entries before their handles.
+pub const VERSION: u32 = 5;
 
-/// Version 3 still speaks the original attach, action and stop protocol.
+/// Older hosts can still finish their turns without sending images.
 pub fn compatible(version: u32) -> bool {
-    version == VERSION || (VERSION == 4 && version == 3)
+    version == VERSION || (VERSION == 5 && matches!(version, 3 | 4))
 }
 
 /// Capture this at startup, before an update can replace the file.
@@ -87,6 +87,8 @@ pub enum Reply {
     Handoff(Handoff),
     /// Everything that happened so far in a turn nobody has settled.
     Turn(Uuid, Box<LiveTurn>),
+    /// Followed by exactly the PNG and source bytes declared in the header.
+    Image(Box<naive_backend::ImageHeader>),
     /// The state is complete. Events follow.
     Ready,
     Capabilities(String, Capabilities),
@@ -168,8 +170,15 @@ mod tests {
             Request::Park,
             Request::Retire,
         ]);
+        let image = || {
+            json!({
+                "key": "k", "original": [2, 1], "size": [2, 1], "rgba": "samples",
+                "dimensions": [2, 1], "png": 40, "source": 0,
+            })
+        };
         let received = json!([
             Reply::Welcome(VERSION),
+            Reply::Image(serde_json::from_value(image()).unwrap()),
             Reply::Handoff(Handoff {
                 executable: Some(Executable(1, 2, 3, 4)),
                 providers: vec![],
@@ -197,7 +206,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 4);
+        assert_eq!(VERSION, 5);
         assert_eq!(
             sent,
             json!([
@@ -214,7 +223,8 @@ mod tests {
         assert_eq!(
             received,
             json!([
-                { "Welcome": 4 },
+                { "Welcome": 5 },
+                { "Image": image() },
                 { "Handoff": { "executable": [1,2,3,4], "providers": [], "next": 5 } },
                 { "Turn": [zero, {
                     "activity":0,"provider": "p", "conversation": thread, "outcome": null,

@@ -163,10 +163,16 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
     }))
 }
 
-async fn receive(stream: &mut UnixStream) -> io::Result<Reply> {
-    protocol::receive(stream, protocol::AGENTS)
-        .await?
-        .ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+async fn receive(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Reply> {
+    // Populate the workspace cache before dispatching the corresponding
+    // event, including when adopting live turns after a restart.
+    while let Some(reply) = protocol::receive(stream, protocol::AGENTS).await? {
+        match reply {
+            Reply::Image(header) => header.receive(stream).await?,
+            other => return Ok(other),
+        }
+    }
+    Err(io::ErrorKind::UnexpectedEof.into())
 }
 
 fn spawn(socket: &Path) -> io::Result<Child> {
@@ -618,7 +624,7 @@ async fn pump(
             }
         }
     });
-    while let Ok(Some(reply)) = protocol::receive(&mut input, protocol::AGENTS).await {
+    while let Ok(reply) = receive(&mut input).await {
         reader.reply(reply).await;
     }
     // Refuse further requests before reporting those already sent.
@@ -971,20 +977,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_version_three_host_can_finish_its_turns_during_the_upgrade() {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let path = dir.path().join("a-1.agents");
-        let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            protocol::send(&mut stream, &Reply::Welcome(3))
-                .await
-                .unwrap();
-            assert!(matches!(request(&mut stream).await, Request::Attach));
-            protocol::send(&mut stream, &Reply::Ready).await.unwrap();
-        });
-        assert!(find(&path).await.unwrap().unwrap().handoff.is_none());
-        server.await.unwrap();
+    async fn hosts_without_image_transfers_can_finish_their_turns_during_the_upgrade() {
+        for version in [3, 4] {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let path = dir.path().join("a-1.agents");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                protocol::send(&mut stream, &Reply::Welcome(version))
+                    .await
+                    .unwrap();
+                assert!(matches!(request(&mut stream).await, Request::Attach));
+                protocol::send(&mut stream, &Reply::Ready).await.unwrap();
+            });
+            assert!(find(&path).await.unwrap().unwrap().handoff.is_none());
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

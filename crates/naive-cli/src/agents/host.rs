@@ -2,7 +2,7 @@
 //! records every turn until a workspace has seen how it ended. It serves one
 //! workspace at a time and outlives it while turns are running.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     future::pending,
     io,
     path::{Path, PathBuf},
@@ -16,6 +16,7 @@ use naive_core::Slots;
 use naive_mcp::Call;
 use serde_json::Value;
 use tokio::{
+    io::AsyncWriteExt,
     net::{
         UnixListener, UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
@@ -74,7 +75,7 @@ impl Drop for Socket<'_> {
 
 struct Client {
     /// Encoded replies.
-    out: mpsc::Sender<Vec<u8>>,
+    out: mpsc::Sender<Encoded>,
     requests: mpsc::Receiver<Request>,
 }
 
@@ -201,9 +202,13 @@ impl Agents {
         for (name, options) in self.options.clone() {
             self.send(Reply::Options(name, options)).await;
         }
+        // A single attachment can replay many turns sharing the same image.
+        let mut sent = HashSet::new();
         for (run, turn) in std::mem::take(&mut self.live) {
             let reply = Reply::Turn(self.slots.uuid(run.session), Box::new(turn));
-            self.write(encode(&reply)).await;
+            let mut encoded = encode(&reply);
+            encoded.images.retain(|key| sent.insert(key.clone()));
+            self.write(encoded).await;
             if let Reply::Turn(_, turn) = reply {
                 self.live.insert(run, *turn);
             }
@@ -242,7 +247,7 @@ impl Agents {
         }
     }
 
-    async fn write(&self, reply: Vec<u8>) {
+    async fn write(&self, reply: Encoded) {
         if let Some(client) = &self.client {
             // The end of its requests reports a lost workspace.
             let _ = client.out.send(reply).await;
@@ -394,13 +399,83 @@ async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
     Ok((stream, request))
 }
 
-fn encode(reply: &Reply) -> Vec<u8> {
-    serde_json::to_vec(reply).expect("replies only have string keys")
+// Queue only handles. A slow workspace must not pin hundreds of full
+// images in addition to the bounded cache.
+struct Encoded {
+    json: Vec<u8>,
+    images: Vec<String>,
 }
 
-async fn write(mut out: OwnedWriteHalf, mut replies: mpsc::Receiver<Vec<u8>>) {
+fn encode(reply: &Reply) -> Encoded {
+    // Plugins can nest thumbnails anywhere in item data.
+    fn collect(value: &Value, keys: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(key)) = map.get("graphic")
+                    && !keys.contains(key)
+                    && naive_backend::graphic(key).is_some()
+                {
+                    keys.push(key.clone());
+                }
+                for child in map.values() {
+                    collect(child, keys);
+                }
+            }
+            Value::Array(array) => {
+                for child in array {
+                    collect(child, keys);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut images = Vec::new();
+    match reply {
+        Reply::Turn(_, turn) => {
+            for data in turn.data() {
+                collect(data, &mut images);
+            }
+        }
+        Reply::Agent(_, event) => match event {
+            AgentEvent::Turn { change, .. } => match change {
+                Change::Item(item) => collect(&item.info.data, &mut images),
+                Change::Requested(request) => collect(&request.data, &mut images),
+                _ => {}
+            },
+            AgentEvent::History {
+                result: Ok(turns), ..
+            } => {
+                for item in turns.iter().flat_map(|turn| &turn.items) {
+                    collect(&item.info.data, &mut images);
+                }
+            }
+            AgentEvent::Signal { data, .. } => collect(data, &mut images),
+            _ => {}
+        },
+        _ => {}
+    }
+    Encoded {
+        json: serde_json::to_vec(reply).expect("replies only have string keys"),
+        images,
+    }
+}
+
+async fn send_reply(out: &mut OwnedWriteHalf, reply: Encoded) -> io::Result<()> {
+    for key in reply.images {
+        if let Some(image) = naive_backend::export_image(&key) {
+            protocol::send(out, &Reply::Image(Box::new(image.header))).await?;
+            out.write_all(image.png.as_bytes()).await?;
+            if let Some(source) = image.source {
+                out.write_all(&source).await?;
+            }
+        }
+    }
+    protocol::send_encoded(out, &reply.json).await
+}
+
+async fn write(mut out: OwnedWriteHalf, mut replies: mpsc::Receiver<Encoded>) {
     while let Some(reply) = replies.recv().await {
-        if protocol::send_encoded(&mut out, &reply).await.is_err() {
+        if send_reply(&mut out, reply).await.is_err() {
             return;
         }
     }

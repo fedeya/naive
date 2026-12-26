@@ -68,6 +68,15 @@ impl LiveTurn {
         }
     }
 
+    /// Plugin data that can refer to resources outside the turn snapshot.
+    pub fn data(&self) -> impl Iterator<Item = &serde_json::Value> {
+        self.turn
+            .items
+            .iter()
+            .map(|item| &item.info.data)
+            .chain(self.turn.requests.iter().map(|request| &request.data))
+    }
+
     pub fn run(&self) -> RunId {
         self.turn.id
     }

@@ -170,14 +170,22 @@ mod attached {
         }
 
         fn with_args(dir: &Path, cols: u16, args: &[&str]) -> Self {
+            Self::start(dir, cols, args, false)
+        }
+
+        fn start(dir: &Path, cols: u16, args: &[&str], graphics: bool) -> Self {
             let size = PtySize {
                 rows: 24,
                 cols,
-                ..Default::default()
+                pixel_width: if graphics { cols * 9 } else { 0 },
+                pixel_height: if graphics { 24 * 18 } else { 0 },
             };
             let pty = native_pty_system().openpty(size).unwrap();
             let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_naive"));
             command.args(args);
+            if graphics {
+                command.env("NAIVE_GRAPHICS", "kitty");
+            }
             command.cwd(dir);
             command.env("NAIVE_DATA_DIR", dir.join("data"));
             command.env("NAIVE_PROJECTS", dir.join("projects"));
@@ -547,6 +555,98 @@ exec /bin/sh -c "$4"
         fn drop(&mut self) {
             self.stop(true);
         }
+    }
+
+    impl Agent {
+        fn images(&self, provider: &str) -> Terminal {
+            fs::write(self.dir().join("lua/shell.lua"), provider).unwrap();
+            let mut terminal = Terminal::start(self.dir(), 110, &["--config", "config.lua"], true);
+            terminal.wait("alpha");
+            terminal.send("\r");
+            terminal.wait("INSERT");
+            terminal.paste("show images");
+            terminal.send("\r");
+            terminal
+        }
+    }
+
+    impl Terminal {
+        fn wait_png(&self, width: u32, height: u32) {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            // Signature and IHDR through height are exactly 24 bytes.
+            let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            header.extend(width.to_be_bytes());
+            header.extend(height.to_be_bytes());
+            self.wait(&STANDARD.encode(header));
+        }
+
+        fn restart(&mut self) {
+            self.send("\x1b");
+            std::thread::sleep(Duration::from_millis(200));
+            self.send(":restart\r");
+        }
+    }
+
+    #[test]
+    fn shared_images_survive_adoption_and_keep_the_original_for_zoom() {
+        let agent = Agent::new();
+        let path = agent.dir().join("projects/alpha/large.png");
+        image::RgbImage::new(1600, 200).save(&path).unwrap();
+        let mut terminal = agent.images(
+            r#"
+            return { capabilities = { history = true }, connect = function() return {
+              submit = function(run)
+                run:started("thread")
+                run:final("reply", "![demo](large.png)")
+              end,
+              history = function(_, done) done({}) end,
+            } end }
+        "#,
+        );
+        terminal.wait_png(1440, 180);
+        fs::remove_file(path).unwrap();
+        terminal.restart();
+        terminal.wait_png(1440, 180);
+        terminal.send(":images\r");
+        terminal.wait_png(1600, 200);
+    }
+
+    #[test]
+    fn shared_tool_bytes_and_restored_file_placeholders_reach_the_terminal() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let agent = Agent::new();
+        let path = agent.dir().join("projects/alpha/history.png");
+        image::RgbImage::new(128, 48).save(&path).unwrap();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(64, 32)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let mut terminal = agent.images(
+            &r#"
+            return { capabilities = { history = true }, connect = function() return {
+              submit = function(run)
+                run:started("thread")
+                run:item { id = "tool", kind = "tool", title = "Chart", status = "completed",
+                  data = { thumbnail = naive.thumbnail { base64 = "PNG" } } }
+                run:final("done", "ChartReady")
+                run:finish("completed")
+              end,
+              history = function(_, done)
+                done({ { prompt = "show images", status = "completed",
+                  messages = { { id = "reply", text = "![restored](history.png)" } } } })
+              end,
+            } end }
+        "#
+            .replace("PNG", &STANDARD.encode(bytes.into_inner())),
+        );
+        terminal.wait("ChartReady");
+        terminal.send("\x1b");
+        std::thread::sleep(Duration::from_millis(200));
+        terminal.send(":images\r");
+        terminal.wait_png(64, 32);
+        terminal.send("q");
+        terminal.restart();
+        terminal.wait_png(128, 48);
     }
 
     #[test]
