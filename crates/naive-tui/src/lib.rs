@@ -360,6 +360,7 @@ impl Tui {
         let cell = self.screen.cell();
         workspace.set_cell(cell);
         let shared = self.screen.shares_cells();
+        let has_graphics = self.screen.has_graphics();
         for child in self.children.values_mut() {
             child.set_cell(cell, shared);
         }
@@ -401,7 +402,7 @@ impl Tui {
                 }
             }
             let keys = app.mode() == Mode::Terminal && app.float().is_none();
-            let graphics = if self.hits.completion.is_none() {
+            let mut graphics = if self.hits.completion.is_none() {
                 if let Some(dialog) = &mut self.hits.dialog {
                     std::mem::take(&mut dialog.graphics)
                 } else {
@@ -410,6 +411,9 @@ impl Tui {
             } else {
                 Vec::new()
             };
+            graphics::resolve(&mut graphics, has_graphics, |visible| {
+                workspace.resolve_graphics(app, visible);
+            });
             let shape = self.hits.cursor_shape.filter(|_| keys);
             screen::Extras {
                 terminal_keys: keys,

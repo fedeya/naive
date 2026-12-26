@@ -197,6 +197,10 @@ impl Screen {
         self.latest()?.cell.filter(|&(w, h)| w > 1 && h > 2)
     }
 
+    pub fn has_graphics(&self) -> bool {
+        self.views.iter().any(|(_, view)| view.cell.is_some())
+    }
+
     /// Whether every terminal that draws images has the cells of the layout.
     /// Pixels then land in the same place on all of them.
     pub fn shares_cells(&self) -> bool {

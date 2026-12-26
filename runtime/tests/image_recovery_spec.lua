@@ -1,26 +1,30 @@
 local t = require("test")
 local images = require("naive.images")
 
-local pending, idle
+local pending
 naive.defer = function(ms, run)
-  if ms == 0 then
-    pending[#pending + 1] = run
-  else
-    t.eq(100, ms)
-    idle = run
-  end
+  t.eq(0, ms)
+  pending[#pending + 1] = run
 end
 
 local function finish()
   table.remove(pending, 1)()
 end
 
-t.it("repairs a measured file once, preserves its click target and stops on replacement", function()
+local function reset()
   pending = {}
+  naive.image.on_missing({})
+end
+
+t.it("repairs a visible measured file without relayout and stops on replacement", function()
+  reset()
   local source = { path = "/work/chart.png", key = "measured" }
   local placeholder = { width = 40, height = 20, source = source }
   local image = { width = 40, height = 20, graphic = "pixels" }
-  local calls, present, replaced = 0, false, false
+  local calls, present, replaced, invalidations = 0, false, false, 0
+  naive.transcript.invalidate = function()
+    invalidations = invalidations + 1
+  end
   naive.image.cached = function(key)
     t.eq(image.graphic, key)
     return present, false
@@ -37,31 +41,62 @@ t.it("repairs a measured file once, preserves its click target and stops on repl
 
   t.eq(placeholder, images.resolve(placeholder))
   finish()
+  t.eq(1, invalidations)
   t.eq(image, images.resolve(placeholder))
   present = false
-  local waiting = images.resolve(placeholder)
-  t.eq("image:pixels", images.action(waiting))
-  t.eq(source, images.resolve(image).source)
+  t.eq("image:pixels", images.action(images.resolve(placeholder)))
+  t.eq(image, images.resolve(image))
+  t.eq(0, #pending)
+  naive.image.on_missing({ pixels = true })
   t.eq(1, calls)
   t.eq(1, #pending)
   finish()
   t.eq(image, images.resolve(placeholder))
   t.eq(2, calls)
-  idle()
+  t.eq(1, invalidations)
 
   present, replaced = false, true
-  images.resolve(image)
+  naive.image.on_missing({})
+  naive.image.on_missing({ pixels = true })
   finish()
-  idle()
   for _ = 1, 5 do
+    naive.image.on_missing({ pixels = true })
     t.eq(image, images.resolve(placeholder))
   end
   t.eq(3, calls)
   t.eq(0, #pending)
+  t.eq(1, invalidations)
 end)
 
-t.it("keeps occurrences distinct and stops when the working set exceeds cache capacity", function()
-  pending = {}
+t.it("does not decode offscreen rows or invalidate the transcript under pressure", function()
+  reset()
+  local calls = 0
+  naive.image.cached = function()
+    return false, true
+  end
+  naive.image.decode = function(input)
+    calls = calls + 1
+    return input
+  end
+  naive.transcript.invalidate = function()
+    error("repair must not change layout")
+  end
+  for i = 1, 129 do
+    local item = { graphic = tostring(i) }
+    assert(rawequal(item, images.resolve(item)))
+  end
+  t.eq(0, #pending)
+  naive.image.on_missing({ ["1"] = true })
+  naive.image.on_missing({})
+  finish()
+  t.eq(0, calls)
+  naive.image.on_missing({ ["129"] = true })
+  finish()
+  t.eq(1, calls)
+end)
+
+t.it("retries only after leaving the viewport when visible pixels exceed cache capacity", function()
+  reset()
   local resident, calls = nil, 0
   naive.image.cached = function(key)
     return resident == key, key ~= "gone"
@@ -71,12 +106,12 @@ t.it("keeps occurrences distinct and stops when the working set exceeds cache ca
     calls = calls + 1
     return input
   end
-  local a, b = { graphic = "same" }, { graphic = "same" }
-  local items = { a, b, { graphic = "second" }, { graphic = "third" }, { graphic = "gone" } }
   local function layout()
-    for _, image in ipairs(items) do
-      assert(rawequal(image, images.resolve(image)))
+    local rows = {}
+    for _, key in ipairs({ "same", "same", "second", "third", "gone" }) do
+      rows[key] = resident ~= key
     end
+    naive.image.on_missing(rows)
     assert(#pending <= 2)
   end
   layout()
@@ -86,45 +121,15 @@ t.it("keeps occurrences distinct and stops when the working set exceeds cache ca
     finish()
     layout()
   end
-  t.eq(0, #pending)
-  t.eq(3, calls)
-  idle()
-  images.resolve(a)
-  t.eq(1, #pending)
-end)
-
-t.it("only reopens recovery after the last load has been idle for 100 ms", function()
-  pending = {}
-  local a, b = { graphic = "a" }, { graphic = "b" }
-  local calls = 0
-  naive.image.cached = function()
-    return false, true
-  end
-  naive.image.decode = function(image)
-    calls = calls + 1
-    return image
-  end
-
-  images.resolve(a)
-  finish()
-  local first = idle
-  images.resolve(b)
-  finish()
-  local last = idle
-  first()
   for _ = 1, 256 do
-    images.resolve(a)
-    images.resolve(b)
+    layout()
   end
   t.eq(0, #pending)
-  t.eq(2, calls)
-
-  last()
-  images.resolve(b)
-  images.resolve(b)
-  t.eq(1, #pending)
-  finish()
   t.eq(3, calls)
-  images.resolve(b)
-  t.eq(0, #pending)
+  naive.image.on_missing({})
+  layout()
+  t.eq(2, #pending)
+  finish()
+  finish()
+  t.eq(5, calls)
 end)

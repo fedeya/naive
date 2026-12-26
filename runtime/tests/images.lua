@@ -6,6 +6,31 @@ local function reply(markdown)
   return app
 end
 
+local reader = naive.headless.new({ width = 100, height = 24, cwd = ".", cell = { 9, 18 } })
+reader:open("screens")
+reader:lua([[
+  missing = {}
+  naive.image.on_missing = function(rows) missing = rows end
+  naive.transcript.bodies.message = function()
+    local entries = {}
+    for index = 1, 129 do
+      local image = {
+        graphic = tostring(index), width = 1500, height = 4,
+        columns = 1, rows = 1, rgba = "AAAA/w==",
+      }
+      entries[index] = { offset = index, thumbnail = image }
+    end
+    return { format = "markdown", images = entries, columns = 88, rows = 22 }
+  end
+]])
+reader:submit("Inspect")
+reader:notify("reply", { session = 1, text = ("a"):rep(129) .. " ![Before](one%20shot.png)" })
+reader:lua('assert(missing["129"] and missing["1"] == nil)')
+reader:feed("<Esc>gg")
+reader:lua('assert(missing["1"] and missing["129"] == nil)')
+reader:feed("G")
+reader:lua('assert(missing["129"] and missing["1"] == nil)')
+
 local app = reply("![Before](one%20shot.png)\n\n[After](two.PNG)\n\nDone")
 local screen = app:screen()
 local first = assert(screen:find("Before"))

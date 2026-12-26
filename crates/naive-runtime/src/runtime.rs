@@ -111,6 +111,7 @@ pub struct Runtime {
     pub(crate) float: Option<FloatSpec>,
     /// Pixels per cell of the terminal in use.
     pub(crate) cell: Option<(u16, u16)>,
+    pub(crate) had_pending_graphics: bool,
     discovery: Option<Function>,
     /// Creation callbacks for conversations waiting for their directory.
     launching: HashMap<u64, Function>,
@@ -582,6 +583,7 @@ impl Runtime {
             next_callback: 0,
             float: None,
             cell: None,
+            had_pending_graphics: false,
             discovery: None,
             launching: HashMap::new(),
             moving: HashMap::new(),
