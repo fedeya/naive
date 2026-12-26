@@ -1,5 +1,3 @@
--- scripts/preview --config examples/inbox.lua replay examples/preview.json
--- scripts/preview --config examples/inbox.lua keys '<Esc><leader>D'
 local ui, map = require("naive.ui"), naive.keymap.set
 local inbox = naive.resources.create {
   title = "Decisions",

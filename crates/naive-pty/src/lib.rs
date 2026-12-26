@@ -115,8 +115,6 @@ struct Stream {
 }
 
 impl Stream {
-    // The reader waits for the sink to preserve backpressure. A resize
-    // can come from the UI draining output, so it must never wait for it.
     fn reader(&self) -> MutexGuard<'_, Replay> {
         self.idle
             .wait_while(self.replay.lock().unwrap(), |r| r.sink.is_none())
@@ -212,7 +210,6 @@ impl PtyHost {
             .map(|(pid, name)| (pid as i32, name));
         drop(pair.slave);
 
-        // Neither a long paste nor a busy background command should block the UI.
         let (tx, rx) = sync::sync_channel::<Vec<u8>>(256);
         let (status, exit) = sync::channel();
         let host = Self {
@@ -250,7 +247,7 @@ impl PtyHost {
                 loop {
                     let len = match reader.read(&mut buffer) {
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(_) => 0, // A closed slave commonly reports EIO.
+                        Err(_) => 0,
                         Ok(len) => len,
                     };
                     if len == 0 {
@@ -348,7 +345,6 @@ impl Drop for PtyHost {
     }
 }
 
-// EOF and explicit shutdown can race. Only one path may signal and reap.
 fn shutdown(process: &Mutex<Option<Process>>, force: bool) -> io::Result<()> {
     let mut guard = process.lock().unwrap();
     let Some(Process { child, status }) = guard.as_mut() else {
@@ -375,7 +371,6 @@ fn shutdown(process: &Mutex<Option<Process>>, force: bool) -> io::Result<()> {
         let _ = force;
         child.kill()?;
     }
-    // A killed program can wait for its output to drain or the PTY to close.
     let Process { mut child, status } = guard.take().unwrap();
     thread::Builder::new()
         .name("naive-pty-exit".into())

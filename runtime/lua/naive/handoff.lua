@@ -28,7 +28,6 @@ local function recent_turns(session, count)
       more = remaining
       limit = limit + missing
     else
-      -- Some loaded turns may have failed before acknowledgement.
       limit = math.min(limit * 2, turns[#turns].index)
     end
   end

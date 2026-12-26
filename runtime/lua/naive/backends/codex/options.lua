@@ -1,4 +1,3 @@
--- Session options offered by Codex, and how they map to its protocol.
 local worker = naive --[[@as Naive.Worker]]
 local M = {}
 
@@ -73,13 +72,11 @@ function M.describe(rpc, state, publish)
     local models, default, seen = {}, nil, {}
     local function finish()
       if wanted and not seen[wanted] then
-        -- A custom provider can serve models that the catalog does not list.
         table.insert(models, 1, {
           id = wanted, detail = "From your Codex config",
           options = effort and reasoning({ supportedReasoningEfforts = { { reasoningEffort = effort } } }, effort),
         })
       end
-      -- Permissions do not depend on the catalog, so an error there keeps them usable.
       if #models == 0 then return publish({ permission_spec() }) end
       publish({
         { id = "model", name = "Model", default = wanted or default, choices = models },
@@ -143,7 +140,6 @@ function M.turn(options, state)
   local policy = { type = level.policy }
   local extra = state.workspace
   if level.policy == "workspaceWrite" and extra then
-    -- An explicit policy replaces the one from config.toml. Keep its details.
     policy.networkAccess = extra.network_access == true
     policy.excludeSlashTmp = extra.exclude_slash_tmp == true
     policy.excludeTmpdirEnvVar = extra.exclude_tmpdir_env_var == true

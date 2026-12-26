@@ -1,4 +1,3 @@
--- Source from Neovim after smart-splits.nvim v3 is available.
 if not vim.env.NAIVE_SOCKET then return end
 
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")

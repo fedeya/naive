@@ -12,7 +12,6 @@ naive.keymap.set("n", "T", function()
   end
 end)
 
--- A one-pixel GIF. Drive the real decoder with synthetic timer ticks.
 local gif = "GIF89a\1\0\1\0\128\0\0\0\0\0\255\255\255,\0\0\0\0\1\0\1\0\0\2\2D\1\0;"
 
 t.it("finishes concurrent previews and originals after cancellation and bad input", function(app)

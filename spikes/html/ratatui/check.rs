@@ -1,5 +1,3 @@
-// Run on a frame captured by pty_test.py. This exercises the Ratatui buffer,
-// independently of the browser and without writing escape codes to the user's TTY.
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 use ratatui_image::{
     picker::{Picker, ProtocolType},
@@ -8,7 +6,6 @@ use ratatui_image::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).ok_or("Missing test PNG")?;
-    // A known cell size for a headless test. A real client would query the terminal.
     let mut picker = Picker::halfblocks();
     picker.set_protocol_type(ProtocolType::Kitty);
     let sliced = SlicedProtocol::new(&picker, image::open(path)?, None)?;

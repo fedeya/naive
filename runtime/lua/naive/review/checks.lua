@@ -50,8 +50,6 @@ function M.collect(data)
         }
         groups[run.id], items[#items + 1] = group, group
       end
-      -- updatedAt can change long after a run finishes. Measure wall time
-      -- across the jobs, including any overlap between parallel jobs.
       if job.start and (not group.start or job.start < group.start) then group.start = job.start end
       if suite.status == "COMPLETED" and job.finish and (not group.finish or job.finish > group.finish) then
         group.finish = job.finish

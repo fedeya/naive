@@ -1,5 +1,3 @@
--- Render short struck tones as WAV audio. Bundled Lua lives inside the binary,
--- so generating tones avoids shipping audio files next to it.
 local M = {}
 local rate = 44100
 
@@ -17,7 +15,6 @@ function M.wav(tone)
   for _, note in ipairs(tone.notes) do
     local hz, start, gain = note[1], math.floor(note[2] * rate), note[3]
     for _, partial in ipairs(tone.partials) do
-      -- A damped resonator needs no sine or exponential for each sample.
       local count = math.floor(partial[3] * rate)
       local decay = 10 ^ (-3 / count)
       local angle = 2 * math.pi * hz * partial[1] / rate

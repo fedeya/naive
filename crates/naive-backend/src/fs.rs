@@ -294,9 +294,7 @@ fn write(path: &Path, data: &[u8], mode: Option<u32>, exclusive: bool) -> io::Re
     absolute(path)?;
     let old = if exclusive { None } else { existing(path)? };
     let target = if old.is_some() {
-        // A rename would ignore that the file is read only.
         OpenOptions::new().write(true).open(path)?;
-        // Keep a symlink, such as one from a dotfiles repository.
         fs::canonicalize(path)?
     } else {
         path.to_owned()
@@ -357,7 +355,6 @@ fn remove(path: &Path, recursive: bool) -> io::Result<()> {
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     both(from, to)?;
     regular(&fs::metadata(from)?)?;
-    // Opening the same file for writing would empty it first.
     if existing(to)?.is_some() && fs::canonicalize(from)? == fs::canonicalize(to)? {
         return Ok(());
     }

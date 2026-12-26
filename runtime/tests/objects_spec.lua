@@ -104,7 +104,7 @@ naive.keymap.set("x", "y", function() error("draft only") end, { scope = "draft"
 t.it("accepts x as a visual mapping and keeps draft overrides local", function(app)
   source(app)
   app:feed("v")
-  app:feed("x") -- Never interrupt a running turn from a read-only selection.
+  app:feed("x")
   app:feed("Rx")
   t.eq("visual only", app:notice())
   app:feed("y")

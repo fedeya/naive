@@ -156,8 +156,6 @@ struct Frame {
     modified: Option<std::time::SystemTime>,
 }
 
-// Serialize changes from viewers and tools. Lua owns the format of the saved
-// scenario and returns a replacement only after the entire replay succeeded.
 async fn apply(
     dir: &Path,
     host: &Host,
@@ -207,8 +205,6 @@ async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
     let (mut console, mut events) = Console::open()?;
     let cell = Console::kitty_cell();
     let mut painter = Painter::new(cell);
-    // Keep the imported log and image cache alive while scrolling. Synthetic
-    // scenarios continue to reload their controller on every step.
     let controller = if host.recording.is_some() {
         let lua = host.controller(None).map_err(lua_error)?;
         let api: Table = lua.globals().get("naive").map_err(lua_error)?;
@@ -228,7 +224,6 @@ async fn watch(dir: &Path, host: &Host) -> io::Result<()> {
         cmd = loop {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    // scripts/build-dev atomically replaces this checkout's binary.
                     #[cfg(unix)]
                     if executable.metadata()?.modified()? != build {
                         use std::os::unix::process::CommandExt;
@@ -324,7 +319,6 @@ async fn the_image_viewer_shows_original_pixels_and_zooms_without_sending_them_a
     };
     let lua = host.controller(None).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    // Wider than any preview.
     image::RgbImage::from_fn(2000, 1000, |x, _| image::Rgb([(x / 8) as u8, 0, 255]))
         .save(dir.path().join("wide.png"))
         .unwrap();
@@ -352,7 +346,6 @@ async fn the_image_viewer_shows_original_pixels_and_zooms_without_sending_them_a
     };
     let run = async |code: &str| lua.load(code).exec_async().await.unwrap();
 
-    // The preview covers the same cells until the original replaces it.
     let preview = paint();
     assert!(preview.contains("x=0,y=0,w=1440,h=720,c=100,r=25"));
     let mut original = String::new();
@@ -366,14 +359,12 @@ async fn the_image_viewer_shows_original_pixels_and_zooms_without_sending_them_a
     assert!(original.contains("a=t,") && original.contains("x=0,y=0,w=2000,h=1000,c=100,r=25"));
     run("assert(app:screen():find('2000×1000 · 50%', 1, true), app:screen())").await;
 
-    // Actual size needs no scaling. Only the placement changes from here on.
     run("app:feed('1')").await;
     let actual = paint();
     assert!(actual.contains("x=500,y=100,w=1000,h=800\x1b") && !actual.contains("a=t,"));
     run("app:feed('0') app:feed('2') app:drag(50, 20, 60, 15)").await;
     let moved = paint();
     assert!(moved.contains("x=700,y=350,w=500,h=400,c=100,r=40"));
-    // The point under the pointer stays in the corner.
     run("app:feed('0') for _ = 1, 8 do app:scroll(1, 1, 'up') end").await;
     run("assert(app:screen():find('· 100%%'), app:screen())").await;
     let corner = paint();

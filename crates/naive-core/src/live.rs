@@ -209,7 +209,6 @@ impl Session {
             && self.segment == self.previous_conversations.len()
             && self.segment_read == 0
             && page.last().is_some_and(|last| {
-                // An earlier completed answer can have the exact same prompt.
                 let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
                 live.status == Status::Running
                     && last.outcome == Outcome::Interrupted
@@ -227,9 +226,6 @@ impl Session {
     }
 
     fn adopt(&mut self, live: LiveTurn, recover_draft: bool) -> Option<RunId> {
-        // Recovery starts with an empty slot. Subscribers can already have
-        // completed turns loaded when a new one begins.
-        // SQLite may already have committed this turn before the host received Forget.
         if (recover_draft && !self.turns.is_empty())
             || self.active_turn().is_some()
             || self.queued()
@@ -252,7 +248,6 @@ impl Session {
         if let Some(before) = live.activity {
             self.activity = before;
         }
-        // Text in transit was saved as a draft in case it never arrived.
         if recover_draft {
             let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
             if (turn.draft_revision.is_some() && self.draft == turn.prompt)
@@ -274,7 +269,6 @@ impl Session {
         self.turns.push(turn);
         self.revision += 1;
         if let Some(reference) = conversation {
-            // The previous client may have stopped before saving this.
             let known = self.conversation.as_ref() == Some(&reference);
             let updated_at = self.updated_at;
             self.apply(run, Change::Started(reference));
@@ -359,7 +353,6 @@ mod tests {
         ] {
             live.apply(change);
         }
-        // What reaches the next client crossed a socket.
         let live = serde_json::from_slice(&serde_json::to_vec(&live).unwrap()).unwrap();
         (ws, live)
     }
@@ -386,7 +379,6 @@ mod tests {
             id,
             vec![
                 past("Before", Outcome::Completed),
-                // Providers save a running turn as soon as it starts.
                 past("Fix it", Outcome::Interrupted),
             ],
         );
@@ -502,7 +494,6 @@ mod tests {
         });
         assert_eq!(ws.get(id).unwrap().draft, "Hello");
 
-        // The same applies to a follow-up while the agent works.
         let (_, mut live) = running();
         live.request(&Action::Steer {
             run: live.run(),
@@ -548,7 +539,6 @@ mod tests {
         let turn = ws.get(id).unwrap().active_turn().unwrap();
         assert!(turn.requests[0].responding);
         assert_eq!(turn.items[1].info.status, ItemStatus::Completed);
-        // Item positions survive, so later chunks reach the right one.
         ws.apply(AgentEvent::Turn {
             run,
             change: Change::Delta {

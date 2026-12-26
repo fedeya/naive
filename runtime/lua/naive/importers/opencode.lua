@@ -1,4 +1,3 @@
--- The same private API that reads OpenCode's history also lists its sessions.
 local json = naive.json
 
 local function encode(value)

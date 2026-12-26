@@ -7,8 +7,6 @@ local images = { first, second }
 local tick, admit, shared
 local started, cancelled, decoded, released = {}, 0, 0, 0
 
--- Keep the real dialog key and close dispatch. Supply a graphics-capable
--- first frame and control when the loader wakes and gets a decoder slot.
 local float = ui.float
 ui.float = function(spec)
   spec.render { width = 100, height = 30, cell = { width = 9, height = 18 } }
@@ -62,7 +60,7 @@ for _, key in ipairs { "q", "<Esc>", "external" } do
       app:feed(key)
     end
     t.eq(1, cancelled)
-    app:feed("A") -- A stale wakeup cannot admit the closed viewer.
+    app:feed("A")
     t.eq(0, decoded)
 
     app:feed("P")

@@ -1,5 +1,3 @@
--- A resource owns snapshots and mappings. A slot owns reading positions,
--- including the last position in each projection it has shown.
 return function(lent, entry_for)
   local api, ui = {}, naive.ui
   local models = setmetatable({}, { __mode = "k" })
@@ -85,8 +83,6 @@ return function(lent, entry_for)
     if row then return { item = row.item, line = row.line, byte = row.byte } end
   end
 
-  -- A layout contains only data. Never retain the renderer or action
-  -- closures of an earlier scene. A fold changes just this reader's layout.
   local function layout(data, width, folds)
     local rows, by_id, lines = {}, {}, {}
     for _, item in ipairs(data.items) do
@@ -139,14 +135,12 @@ return function(lent, entry_for)
       view = layout(data, width, folds)
     end
     local rows = view.rows
-    -- Adopt pending motion only from this reader's last published rows.
     local old, mark = prior.cursor, prior.anchor
     if prior.layout and prior.layout.by_id[cursor] then
       if cursor ~= prior.selected then old = prior.layout.by_id[cursor] end
       if anchor ~= prior.marked then mark = prior.layout.by_id[anchor] end
     end
     local at, start = locate(view, old), locate(view, mark)
-    -- If an edit shortened a line, keep a valid grapheme boundary.
     local function clamp(pos, index)
       if not index then return end
       local row = rows[index]
@@ -173,7 +167,6 @@ return function(lent, entry_for)
     local scrolling = wheel and wheel ~= 0
     if scrolling then top = math.max(1, math.min(last_top, top + wheel)) end
     if start and (scrolling or (prior.scrolled and cursor == prior.selected)) then
-      -- The active end may be offscreen until the next keyboard motion.
       scrolling = true
     elseif scrolling and at > 0 then
       at = math.max(top, math.min(top + height - 1, at))
@@ -181,8 +174,6 @@ return function(lent, entry_for)
     else
       top = math.max(1, math.min(top, at), at - height + 1)
     end
-    -- A wider row can start before the original viewport byte. Keep
-    -- that byte so narrowing again restores the same portion of the line.
     local origin = top == previous_top and clamp(prior.top, top) or rows[top]
     local reader = {
       cursor = position(old), anchor = start and position(mark), top = position(origin), index = at,
@@ -271,8 +262,6 @@ return function(lent, entry_for)
     return spec
   end
 
-  -- Commit only mounts from the last successful pass. A hidden host still
-  -- owns its slots, but no action can use its old presentation.
   local function publish(live, drawn, frames, mounted, visible, composed)
     presented = {}
     for _, frame in ipairs(frames) do
@@ -285,8 +274,6 @@ return function(lent, entry_for)
     end
     local pins = {}
     for key, slot in pairs(slots) do
-      -- No layout was published during cover or error recovery. Real window
-      -- closure still releases every slot even if the root keeps failing.
       local closed = slot.host and live[slot.host] ~= slot.resource
       local removed = composed and (not slot.host or drawn[slot.host]) and not presented[key]
       if closed or removed then

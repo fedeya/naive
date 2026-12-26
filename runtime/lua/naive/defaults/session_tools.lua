@@ -3,7 +3,6 @@ local conversation = require("naive.conversation")
 local scope = { type = "boolean", description = "Include other projects. Defaults to the calling session's project." }
 local offset = { type = "integer", minimum = 0, description = "Skip this many entries, newest first." }
 
--- Read the checkout's current branch, including Git's linked worktree layout.
 local function first_line(path)
   local file <close> = io.open(path, "rb")
   if file then return (file:read(4096) or ""):match("^[^\r\n]+") end
@@ -24,7 +23,8 @@ end
 
 local function select_sessions(ctx, args)
   assert(not (args.project and args.all_projects), "Choose project or all_projects")
-  local sessions = naive.sessions.list()
+  local filter = args.session_id and not args.project and { uuid = args.session_id } or nil
+  local sessions = naive.sessions.list(filter)
   local root = ctx.root
   if args.project then
     if args.project:sub(1, 1) == "/" then
@@ -109,8 +109,6 @@ register("list_sessions", "List Naive sessions by latest activity. Pass session_
   return { sessions = rows, next_offset = last < #sessions and last or nil }
 end)
 
--- Offsets count from the newest turn. Loading earlier pages prepends turns
--- and changes their in-memory indices.
 local function page(s, skip, count, done)
   local function read(more)
     s.has_older = more
@@ -129,9 +127,8 @@ local function page(s, skip, count, done)
   end
   if naive.sessions.turns(s.id, { last = 0 }) then return read(s.has_older) end
   return naive.sessions.load(s.id, function()
-    for _, live in ipairs(naive.sessions.list()) do
-      if live.uuid == s.uuid then return read(live.has_older) end
-    end
+    local live = naive.sessions.list({ uuid = s.uuid })[1]
+    if live then return read(live.has_older) end
     return done(nil, "Session unavailable")
   end)
 end
@@ -193,7 +190,6 @@ register("search_sessions", "Find other Naive sessions by literal text in titles
     skip = tonumber(n)
     assert(sessions[index] and math.type(skip) == "integer", "Invalid or expired cursor")
   end
-  -- Bound provider work even when nothing matches.
   local remaining = 8
   local function scan()
     local s = sessions[index]
