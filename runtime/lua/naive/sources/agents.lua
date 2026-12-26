@@ -1,3 +1,4 @@
+local mentions = require("naive.mentions")
 local M = { name = "agents", trigger = "@" }
 
 local function models(agent)
@@ -28,13 +29,43 @@ function M.complete(ctx)
   return items
 end
 
+local function matches(choice, query)
+  return naive.str.lower(choice.id .. " " .. choice.label):find(query, 1, true)
+end
+
+---Search loaded catalogs without starting providers when typing a file name.
+function M.mentions(ctx)
+  if ctx.query == "" then return {} end
+  local query = naive.str.lower(ctx.query)
+  local name, provider = query:match("^(.+):([^:]*)$")
+  local items = {}
+  local space = ctx.cursor == #ctx.text and " " or ""
+  for _, agent in ipairs(naive.backends.list()) do
+    -- A colon can also belong to the model ID, e.g. vendor/model:latest.
+    local term = provider and naive.str.lower(agent):sub(1, #provider) == provider and name or query
+    for _, choice in ipairs(models(agent)) do
+      if matches(choice, term) then
+        local target = "model:" .. agent .. ":" .. choice.id
+        local item = {
+          label = "@" .. choice.label, detail = agent .. " · " .. choice.id,
+          insert = mentions.reference(choice.label, target) .. space,
+        }
+        if naive.str.lower(choice.id) == term then table.insert(items, 1, item)
+        else items[#items + 1] = item end
+      end
+    end
+  end
+  return items
+end
+
 ---Complete `/spawn agent`, or `/spawn agent:model` after a colon.
 function M.spawn(ctx)
   local agent, query = ctx.query:match("^@?([^%s:]+):(%S*)$")
   if not agent then return M.complete(ctx) end
   local items = {}
+  query = naive.str.lower(query)
   for _, choice in ipairs(models(agent)) do
-    if naive.str.lower(choice.id .. " " .. choice.label):find(naive.str.lower(query), 1, true) then
+    if matches(choice, query) then
       local label = ctx.trigger .. agent .. ":" .. choice.id
       items[#items + 1] = { insert = label .. " ", label = label, detail = choice.label }
     end

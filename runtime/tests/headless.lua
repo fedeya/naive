@@ -1264,10 +1264,24 @@ mentions:feed("<Esc>u")
 assert(mentions:screen():find("Compare src/main.lua with @picker", 1, true), mentions:screen())
 mentions:feed("<C-r>A")
 check_mention()
+mentions:lua([[
+  local options = naive.sessions.options
+  naive.sessions.options = function(agent, ...)
+    if agent == "opencode" then
+      return { { id = "model", choices = { { id = "vendor/opus:latest", label = "Opus" } } } }
+    end
+    return options(agent, ...)
+  end
+]])
+mentions:type("using @opus:open")
+mentions:feed("<Tab>")
+check_mention()
+assert(mentions:screen():find("using @Opus", 1, true), mentions:screen())
+assert(not mentions:screen():find("model:", 1, true), mentions:screen())
 mentions:feed("<CR>")
 mentions:lua([[
   local source, caller = table.unpack(naive.sessions.list())
-  assert(naive.sessions.turns(caller.id)[1].prompt == "Compare src/main.lua with @[Review the picker](session:" .. source.uuid .. ") ")
+  assert(naive.sessions.turns(caller.id)[1].prompt == "Compare src/main.lua with @[Review the picker](session:" .. source.uuid .. ") using @[Opus](model:opencode:vendor/opus:latest) ")
   local result = naive.tools.call(caller, nil, "read_session", { session_id = source.uuid, all_projects = true })
   assert(result.turns[1].text == "User: Review the picker\nAssistant: Looks good", result.turns[1].text)
 ]])

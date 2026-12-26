@@ -68,7 +68,7 @@ return function(ctx)
     background = "composer",
     footer = footer,
     complete = complete,
-    conceal = require("naive.sources.sessions").conceal,
+    conceal = require("naive.mentions").conceal,
     max_rows = math.max(1, math.min(6, ctx.height // 4)),
     ---@param text string
     on_submit = function(text)
