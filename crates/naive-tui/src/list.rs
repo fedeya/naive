@@ -5,7 +5,7 @@ use ratatui::{Frame, layout::Rect, style::Stylize, widgets::Block};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    input::{Hits, Scroll},
+    input::{Hits, Scroll, WHEEL, wheel_steps},
     palette::Palette,
 };
 
@@ -52,14 +52,21 @@ pub fn draw(
     ] {
         hits.bindings.push((panel, binding, select(target)));
     }
+    let wheel = |direction: isize| {
+        let height = area.bottom() - top.y;
+        let items = (WHEEL / usize::from(list.row_height)).max(1);
+        wheel_steps(height)
+            .map(|n| Command::ScrollList(panel, direction * (n * items) as isize))
+            .collect()
+    };
     hits.scrolls.push((
         panel,
         Scroll {
             area: Rect::new(area.x, top.y, area.width, area.bottom() - top.y),
             up: select(&nav.up),
             down: select(&nav.down),
-            wheel_up: vec![select(&nav.up)],
-            wheel_down: vec![select(&nav.down)],
+            wheel_up: wheel(-1),
+            wheel_down: wheel(1),
             end: select(&nav.last),
         },
     ));

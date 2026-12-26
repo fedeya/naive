@@ -157,9 +157,9 @@ impl Scene {
             | Msg::Command(Command::ScrollPanel { .. } | Command::SetField(..))
             | Msg::Terminal(_)
             | Msg::StorageFailed => {}
-            Msg::Command(Command::SelectItem(..) | Command::FocusPanel(_)) => {
-                self.rows_dirty = true
-            }
+            Msg::Command(
+                Command::SelectItem(..) | Command::ScrollList(..) | Command::FocusPanel(_),
+            ) => self.rows_dirty = true,
             _ => self.size = None,
         }
     }

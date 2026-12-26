@@ -145,7 +145,7 @@ Return an array in display order. Leaving out a source hides it. An empty array 
 
 Use a unique, stable, nonempty string key for every text block and fold within the turn. When a group grows, keep its key unchanged so it stays open. A callback error, duplicate key or invalid item reference shows a diagnostic and the original turn.
 
-Keep the function stable across layout renders. Naive only runs it for turns near the screen and caches completed ones per window and width. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
+Keep the function stable across layout renders. Naive only runs it for turns near the screen and caches completed ones per window and width. When switching sessions, Naive keeps one formatted viewport from the previous session for a quick return at the same width. It releases expanded tool output and checks the history and projection versions on return. Streaming updates rerun the callback for the active turn. Opening a fold uses the cached children. Assigning another render function switches projections automatically. If a keybinding changes a value captured by the same function, call `naive.transcript.invalidate()` in the keybinding to refresh cached turns.
 
 ## What the clients do
 

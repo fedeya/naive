@@ -305,20 +305,19 @@ pub struct Navigation {
 impl Navigation {
     pub fn window(
         keys: &[ItemId],
-        selected: Option<&ItemId>,
+        index: usize,
         capacity: usize,
+        cursor_row: Option<usize>,
     ) -> Option<(Self, std::ops::Range<usize>)> {
         if capacity == 0 || keys.is_empty() {
             return None;
         }
-        let index = selected
-            .and_then(|key| keys.iter().position(|k| k == key))
-            .unwrap_or(0);
+        let index = index.min(keys.len() - 1);
         let up = |step| keys[index.saturating_sub(step)].clone();
         let down = |step| keys[index.saturating_add(step).min(keys.len() - 1)].clone();
         let half = (capacity / 2).max(1);
         let start = index
-            .saturating_sub(capacity / 2)
+            .saturating_sub(cursor_row.unwrap_or(capacity / 2).min(capacity - 1))
             .min(keys.len().saturating_sub(capacity));
         Some((
             Self {
@@ -372,7 +371,7 @@ mod tests {
     #[test]
     fn list_jumps_use_display_order_and_clamp_to_the_ends() {
         let keys = ["z", "a", "y", "b", "x", "c"].map(|s| ItemId::Text(s.into()));
-        let (nav, visible) = Navigation::window(&keys, Some(&keys[2]), 4).unwrap();
+        let (nav, visible) = Navigation::window(&keys, 2, 4, None).unwrap();
         assert_eq!(visible, 0..4);
         assert_eq!(nav.first, keys[0]);
         assert_eq!(nav.last, keys[5]);
@@ -381,10 +380,10 @@ mod tests {
         assert_eq!(nav.page_up, keys[0]);
         assert_eq!(nav.page_down, keys[5]);
 
-        let (nav, _) = Navigation::window(&keys, Some(&keys[2]), 1).unwrap();
+        let (nav, _) = Navigation::window(&keys, 2, 1, None).unwrap();
         assert_eq!(nav.half_page_up, nav.up);
         assert_eq!(nav.half_page_down, nav.down);
-        assert!(Navigation::window(&keys, None, 0).is_none());
-        assert!(Navigation::window(&[], None, 4).is_none());
+        assert!(Navigation::window(&keys, 0, 0, None).is_none());
+        assert!(Navigation::window(&[], 0, 4, None).is_none());
     }
 }
