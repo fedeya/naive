@@ -87,6 +87,6 @@ The background workspace requires Unix sockets. On other systems `naive` behaves
 
 ## Verification
 
-The [binary tests](../crates/naive-cli/tests/cli.rs) open real terminals on one workspace, kill one, detach, attach again to the same shell and stop it. Others restart or crash the workspace during a turn and check that the same process answers a pending approval. Tests next to the code cover stalled terminals, different sizes, stale sockets and rejected clients.
+The [binary tests](../crates/naive-cli/tests/integration/cli.rs) open real terminals on one workspace, kill one, detach, attach again to the same shell and stop it. Others restart or crash the workspace during a turn and check that the same process answers a pending approval. Tests next to the code cover stalled terminals, different sizes, stale sockets and rejected clients.
 
 Each terminal shows the same view today. Independent navigation per terminal, as well as a public protocol for other frontends, remain [open work](../roadmap.md#phase-2-directing-agents).

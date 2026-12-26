@@ -51,8 +51,8 @@ local activity = [[
     }
   }
   fragment check on StatusCheckRollupContext {
-    ... on CheckRun { name conclusion url: detailsUrl }
-    ... on StatusContext { name: context conclusion: state url: targetUrl }
+    ... on CheckRun { id name conclusion completedAt url: detailsUrl }
+    ... on StatusContext { id name: context conclusion: state completedAt: createdAt url: targetUrl }
   }
 ]]
 
