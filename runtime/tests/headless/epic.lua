@@ -1,13 +1,23 @@
--- Runs with require("naive.epic").setup() as its configuration.
+-- Runs with naive.pack.add("naive.epic") as its configuration.
 local app = naive.headless.new({ width = 130, height = 30 })
 local function shows(text) assert(app:screen():find(text, 1, true), app:screen()) end
+
+-- The command defers submission. On busy machines a single frame can take
+-- longer than the delay between setting the draft and submitting it.
+local function wait_turn(client, count)
+  for _ = 1, 40 do
+    if client:inspect().turns == count then return end
+    client:wait(25)
+  end
+  assert(client:inspect().turns == count, client:screen())
+end
 
 -- A new session becomes the coordinator, from the command line or the composer.
 for _, keys in ipairs({ "<Esc>:epic Move login<CR>", "i/epic Move login<CR>" }) do
   local new = naive.headless.new()
   new:open("/work/api")
   new:feed(keys)
-  new:wait(50)
+  wait_turn(new, 1)
   new:lua([[
     local sessions = naive.sessions.list()
     assert(#sessions == 1 and sessions[1].links["epic:notes"] and sessions[1].busy)
@@ -20,7 +30,7 @@ app:open("/work/api")
 app:submit("Explain the login")
 app:notify("reply", { session = 1, text = "It uses cookies" })
 app:feed("<Esc>:epic<CR>")
-app:wait(50)
+wait_turn(app, 2)
 app:lua([[
   local session = naive.sessions.list()[1]
   assert(#naive.sessions.list() == 1 and naive.sessions.turns(1)[2].prompt == "Turn this work into an epic.")

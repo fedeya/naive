@@ -113,10 +113,10 @@ naive.keymap.set("n", "<leader>al", require("naive.subagents").pick)
 
 ## Coordinate an epic
 
-Some work takes several tasks and days, such as a migration. The [epic plugin](../runtime/lua/naive/epic.lua) keeps it together. It comes with Naive and is off by default, because it adds tools and instructions to every session. To turn it on, add this line to `init.lua` and restart the workspace.
+Some work takes several tasks and days, such as a migration. The [epic plugin](../runtime/pack/opt/epic/init.lua) keeps it together. It comes with Naive and is off by default, because it adds tools and instructions to every session. To try it, type [`:plugins`](ui.md#optional-plugins), choose `epic` and press `e` before starting a conversation. To keep it on across restarts, add this line to `init.lua`.
 
 ```lua
-require("naive.epic").setup()
+naive.pack.add("naive.epic")
 ```
 
 Ask the agent to "turn this into an epic" at any point of a conversation. It writes down what you settled and what remains, proposes the first tasks and waits for your answer. The session keeps its history, and tasks that it already delegated become part of the epic. `:epic` sends the same request. In a new session, type `:epic Move login to the new API` to start from scratch. The agent can suggest an epic, but its instructions ask it to wait until you agree.
@@ -133,14 +133,14 @@ The coordinator and its tasks also hear what changed. Their next prompt includes
 
 A task that opens a pull request is told to [watch it](agent-tools.md#watch-a-pull-request) and fix its checks. The coordinator hears when they pass or when the task is stuck.
 
-An epic survives a restart, with its notes, its tasks and an open `:epics` view. Nothing runs while Naive is stopped.
+With the plugin enabled at startup, an epic survives a restart, with its notes, its tasks and an open `:epics` view. Nothing runs while Naive is stopped.
 
 To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.
 
-The coordinator is told that tasks can run on any agent and model, and to add a review by another provider for changes that matter. Without your preferences it uses the default model of each agent, because agents know little about recent models. Tell it how you want work delegated, in your own words:
+The coordinator is told that tasks can run on any agent and model, and to add a review by another provider for changes that matter. Without your preferences it uses the default model of each agent, because agents know little about recent models. To set preferences, replace the call above with one that describes how you want work delegated.
 
 ```lua
-require("naive.epic").setup({
+naive.pack.add("naive.epic", {
   preferences = [[
 - Implementation: codex with its default model on high reasoning
 - Interface work: claude with its default model
@@ -149,7 +149,7 @@ require("naive.epic").setup({
 })
 ```
 
-An epic covers one project. To try another way of working, pass `setup` other `sections`, `item_chars` or instructions for agents. The [top of the plugin](../runtime/lua/naive/epic.lua) has every option with its default. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
+An epic covers one project. To try another way of working, pass `naive.pack.add` other `sections`, `item_chars` or instructions for agents. The [top of the plugin](../runtime/pack/opt/epic/init.lua) has every option with its default. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
 
 ## The sidebar
 

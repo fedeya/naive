@@ -1,5 +1,6 @@
 -- What the host lends during a call.
 ---@class Naive.Lent
+---@field optional table<string, Naive.PluginSource>
 ---@field file_index fun(path: string): fun(query: string, limit: integer): fun(): string[]?
 ---@field pending fun(): Naive.Pending?
 ---@field hints table<Naive.Mapping, string>
@@ -138,6 +139,7 @@ end
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
 naive.skills = require("naive.skills")
+naive.pack = require("naive.pack")(lent.optional)
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = require("naive.commands")

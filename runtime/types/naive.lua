@@ -667,6 +667,7 @@
 ---@field tools Naive.Tools
 ---@field instructions Naive.Instructions
 ---@field skills Naive.Skills
+---@field pack Naive.Pack
 ---@field runtimepath Naive.RuntimePath
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
