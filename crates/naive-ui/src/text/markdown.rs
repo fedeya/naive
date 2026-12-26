@@ -55,8 +55,6 @@ struct Renderer<'a> {
     heading: Option<HeadingLevel>,
     code: Option<Code<'a>>,
     table: Option<Table<'a>>,
-    /// Per-table layout requests in document order.
-    column_widths: &'a [Option<u16>],
     /// Leave an empty row before the next block.
     gap: bool,
 }
@@ -86,7 +84,7 @@ pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<Text
         };
         (event, range)
     });
-    let rows = layout(events, width, actions, true, &[]);
+    let rows = layout(events, width, actions, true);
     if rows.is_empty() {
         return vec![TextRow::plain(1, String::new())];
     }
@@ -98,11 +96,9 @@ pub(super) fn layout<'a>(
     width: usize,
     actions: &'a [TextAction],
     urls: bool,
-    column_widths: &'a [Option<u16>],
 ) -> Vec<TextRow> {
     let mut renderer = Renderer {
         actions,
-        column_widths,
         urls,
         width,
         ..Default::default()
@@ -331,8 +327,7 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Table => {
                 if let Some(table) = self.table.take() {
-                    let minimum = self.column_widths.split_off_first().copied().flatten();
-                    self.draw_table(table, range.start, minimum);
+                    self.draw_table(table, range.start);
                 }
                 self.gap = true;
             }
@@ -525,11 +520,22 @@ impl<'a> Renderer<'a> {
         self.block(&code.runs, source, Some(&code.language));
     }
 
-    fn table_widths(rows: &[Vec<Vec<Glyph>>], columns: usize, room: usize) -> Option<Vec<usize>> {
+    fn draw_table(&mut self, table: Table, source: usize) {
+        let mut rows: Vec<Vec<Vec<Glyph>>> = Vec::new();
+        for row in &table.rows {
+            rows.push(row.iter().map(|cell| glyphs(cell)).collect());
+        }
+        for glyph in (rows.iter_mut().take(table.header.into()).flatten()).flatten() {
+            glyph.style.bold = true;
+        }
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if columns == 0 {
+            return;
+        }
         let size = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.cells).sum::<usize>();
         // What each column takes on one line, and its longest word.
         let (mut widths, mut words) = (vec![1; columns], vec![1; columns]);
-        for row in rows {
+        for row in &rows {
             for (column, cell) in row.iter().enumerate() {
                 for line in cell.split(|g| g.text == "\n") {
                     widths[column] = widths[column].max(size(line));
@@ -539,9 +545,12 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
+        // Every cell has a border and a space on each side.
+        let room = self.width.saturating_sub(self.indent() + 3 * columns + 1);
         if words.iter().sum::<usize>() > room {
-            return None;
+            return self.records(&table, source);
         }
+        let (first, rest) = self.prefixes();
         // Find the shortest table that fits. A column that wraps into that many
         // lines needs this much room, and never less than its longest word.
         let floors = |height: usize| {
@@ -567,38 +576,6 @@ impl<'a> Renderer<'a> {
             widths[column] = floors[column] + extra;
             spare -= extra;
         }
-        Some(widths)
-    }
-
-    fn draw_table(&mut self, table: Table, source: usize, minimum: Option<u16>) {
-        let mut rows: Vec<Vec<Vec<Glyph>>> = Vec::new();
-        for row in &table.rows {
-            rows.push(row.iter().map(|cell| glyphs(cell)).collect());
-        }
-        for glyph in (rows.iter_mut().take(table.header.into()).flatten()).flatten() {
-            glyph.style.bold = true;
-        }
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-        if columns == 0 {
-            return;
-        }
-        let size = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.cells).sum::<usize>();
-        // Every cell has a border and a space on each side.
-        let room = self.width.saturating_sub(self.indent() + 3 * columns + 1);
-        let widths = if let Some(minimum) = minimum {
-            let width = room / columns;
-            if width < usize::from(minimum.max(1)) {
-                return self.records(&table, source);
-            }
-            (0..columns)
-                .map(|i| width + usize::from(i < room % columns))
-                .collect()
-        } else if let Some(widths) = Self::table_widths(&rows, columns, room) {
-            widths
-        } else {
-            return self.records(&table, source);
-        };
-        let (first, rest) = self.prefixes();
         let lines: Vec<Vec<_>> = rows
             .iter()
             .map(|row| {
@@ -609,7 +586,7 @@ impl<'a> Renderer<'a> {
             })
             .collect();
         // Rows of several lines need a rule to stay apart.
-        let tall = minimum.is_some() || lines.iter().flatten().any(|cell| cell.len() > 1);
+        let tall = lines.iter().flatten().any(|cell| cell.len() > 1);
         let rule = |left: &str, middle: &str, right: &str| {
             let line: Vec<_> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
             format!("{left}{}{right}", line.join(middle))
@@ -679,7 +656,8 @@ impl<'a> Renderer<'a> {
         border(self, &rest, rule("└", "┴", "┘"), rows.len() - 1);
     }
 
-    /// List the cells of each row under the name of their column.
+    /// A table too narrow for its columns lists the cells of each row under the
+    /// name of their column.
     fn records(&mut self, table: &Table, source: usize) {
         // Repeated labels are synthetic and cannot carry an image target.
         let (labels, body) = match table.rows.split_first() {

@@ -331,7 +331,7 @@ t.it("keeps each table preview under its own heading even when the captions wrap
   local gallery = require("naive.review.images").new(function() end)
   local opened
   require("naive.images").show = function(_, index) opened = index end
-  naive.image.decode = function() return { columns = 1, rows = 2, width = 1, height = 2, rgba = "/wAA/wAA//8=" } end
+  naive.image.decode = function() return { columns = 2, rows = 1, width = 2, height = 1, rgba = "/wAA/wAA//8=" } end
   naive.defer = function(_, run) run() end
   naive.net.request = function(_, _, done) done({ status = 200, headers = {}, body = "test" }) end
   local pr = { gallery = gallery, tab = "Overview", data = {
@@ -345,47 +345,35 @@ t.it("keeps each table preview under its own heading even when the captions wrap
   for _, item in ipairs(rows(pr, 64)) do
     if item.line.images then gallery.load(item) end
   end
-  local wide = rows(pr, 64)
-  local height = 0
-  for i, item in ipairs(wide) do
-    if item.line.graphics then
-      height = height + 1
-      local pair = item.line.graphics
-      t.eq(2, #pair)
-      assert(pair[1].column < pair[2].column)
-      assert(item.line[1].text:match("│ +│ +│$"))
-      if height == 1 then
-        local caption = wide[i - 1]
-        assert(caption.line.cells and caption.open_image)
-        caption.open_image(pair[2].column)
-        t.eq(2, opened)
-        opened = nil
-        item.open_image()
-        t.eq(2, opened)
-      end
-      for n, image in ipairs(pair) do
-        item.open_image(image.column)
-        t.eq(n, opened)
-      end
-    end
-  end
-  assert(height > 0)
-  for _, width in ipairs({ 50, 26 }) do
-    local items, count, labels = rows(pr, width), 0, {}
+  for _, width in ipairs({ 64, 50, 36 }) do
+    local items = rows(pr, width)
+    local heights, columns = { 0, 0 }, nil
     for i, item in ipairs(items) do
-      for _, part in ipairs(item.line) do labels[#labels + 1] = part.text end
-      if item.open_image and not item.line.pixels then
-        count = count + 1
-        local label = table.concat(labels):gsub("%s+", " ")
-        assert(label:find(count == 1 and "Before: Expanded" or "After: Only show the unfinished tasks"), label)
-        labels = {}
-        assert(items[i + 1].line.pixels)
-        items[i + 1].open_image()
-        t.eq(count, opened)
+      local strips = item.line.graphics
+      if strips then
+        assert(item.line[1].text:match("│ +│ +│$"))
+        if not columns then
+          local caption = items[i - 1]
+          columns = caption.line.cells
+          t.eq(2, #strips)
+          t.eq(8, columns[1].width) -- As wide as "Expanded", even in the wide view.
+          assert(columns[2].width > columns[1].width)
+          caption.open_image(strips[2].column)
+          t.eq(2, opened)
+          opened = nil
+          item.open_image()
+          t.eq(2, opened)
+        end
+        for _, strip in ipairs(strips) do
+          local n = strip.column == columns[1].column + 1 and 1 or 2
+          t.eq(columns[n].column + 1, strip.column)
+          heights[n] = heights[n] + 1
+          item.open_image(strip.column)
+          t.eq(n, opened)
+        end
       end
     end
-    t.eq(2, count)
-    assert(table.concat(labels):find("│ Badge │"))
+    assert(heights[1] > 0 and heights[2] > heights[1])
   end
 end)
 

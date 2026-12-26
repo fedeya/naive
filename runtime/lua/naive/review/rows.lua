@@ -1,4 +1,3 @@
-local gallery = require("naive.review.images")
 local diff = require("naive.review.diff")
 local order = require("naive.review.order")
 local ui = require("naive.ui")
@@ -53,7 +52,7 @@ end
 local function body_rows(item, cells)
   local html = text(item.bodyHTML)
   if html:find("%S") then
-    local lines, seen = ui.html(html, cells, { column_width = gallery.column_width }), {}
+    local lines, seen = ui.html(html, cells), {}
     -- A wrapped label repeats its image. Keep the last row, where the preview goes.
     for i = #lines, 1, -1 do
       local images = lines[i].images or {}

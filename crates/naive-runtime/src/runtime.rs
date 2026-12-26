@@ -251,23 +251,8 @@ impl Runtime {
         )?;
         ui.set(
             "html",
-            lua.create_function(|lua, (html, width, opts): (String, usize, Option<Table>)| {
-                let column_width: Option<Function> = match opts {
-                    Some(opts) => opts.get("column_width")?,
-                    None => None,
-                };
-                let rows = naive_ui::html_rows_with_tables(&html, width, |columns, images| {
-                    let Some(column_width) = &column_width else {
-                        return Ok(None);
-                    };
-                    let info = lua.create_table()?;
-                    info.set("columns", columns)?;
-                    info.set(
-                        "images",
-                        lua.create_sequence_from(images.iter().map(|i| i.value.as_ref()))?,
-                    )?;
-                    column_width.call::<Option<u16>>(info)
-                })?;
+            lua.create_function(|lua, (html, width): (String, usize)| {
+                let rows = naive_ui::html_rows(&html, width);
                 let lines = crate::workspace::html_lines(lua, rows.rows, width)?;
                 for (index, images) in rows.images {
                     lines.raw_get::<Table>(index + 1)?.set("images", images)?;

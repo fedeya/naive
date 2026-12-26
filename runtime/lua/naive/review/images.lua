@@ -26,13 +26,6 @@ local function source(url)
   end
 end
 
--- Reserve the same space for each comparison before any downloads start.
-function M.column_width(info)
-  for _, url in ipairs(info.images) do
-    if source(url) then return 20 end
-  end
-end
-
 local function fetch(url, method, done)
   -- Naive must see each redirect before anything follows it.
   return naive.net.request(url, { method = method, redirect = false, timeout = 15000 }, done)
