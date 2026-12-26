@@ -23,6 +23,7 @@
 ---@field default_tab "agent"|"shell"
 ---@field prefix? string Global Ctrl chord for <prefix>, or nil to disable.
 ---@field backend string
+---@field recap? boolean Prepare a recap when away from a conversation.
 ---@field titles? boolean Let an agent replace the title taken from the first prompt.
 ---@field inactive_dim? number
 ---@field hide_sidebar? boolean
@@ -636,6 +637,7 @@
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.start", callback: fun(event: Naive.StartEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())

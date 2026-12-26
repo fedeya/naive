@@ -453,6 +453,21 @@ end, { desc = "Mark for review" })
 
 Call `set_stage(id)` without a name to clear it. A session has one stage at a time.
 
+### Session recaps
+
+The [recap plugin](../runtime/lua/naive/recap.lua) prepares a summary in the background when both conditions hold.
+
+- At least three minutes have passed since a successful turn ended in a session with at least three turns.
+- The terminal has lost focus or the conversation has disappeared from every visible split. Switching to another split while the conversation is still visible keeps it in view.
+
+This requires an attached client and a session you have visited. Terminals that do not report focus changes still support switching sessions. On return, the summary appears above the composer. It disappears on the next prompt or departure. It lives in memory and appears automatically only once per completed turn.
+
+Set `naive.g.recap = false` to disable automatic generation. Run `/recap` or `:recap` between turns even with that setting or in a shorter session. Both modes cap the summary at 400 characters.
+
+Naive [asks the session agent](#ask-an-agent) using up to 24,000 bytes of prompts and replies from the latest 12 turns. Tool output and reasoning are excluded. This can consume account quota. The agent needs an entry in `naive.agent.providers` (bundled for Codex and Claude Code). Naive skips automatic recaps when the provider is unavailable.
+
+A [custom conversation](#conversation-windows) can include the `recap` part or call `require("naive.recap").render(ctx)` on the draft owner.
+
 ### Session titles
 
 `naive.sessions.set_title(id, title)` renames a session from an action and saves the title. It accepts a single line of up to 80 characters, returns it without the spaces around it and raises an error for anything else. The bundled [titles plugin](persistence.md#session-titles) uses it with the answer of an agent, and agents call it through the [`rename_session` tool](agent-tools.md#session-titles). This command renames the current session.
@@ -571,6 +586,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 
 | Event | Fields | When it runs |
 |---|---|---|
+| `workspace.focus` | `attached`, `focused` | A client attaches or detaches, or the outer terminal gains or loses focus. Both booleans are false while detached. Typing or pasting restores focus if the terminal misses a focus event. |
 | `session.create` | `session` | A local action creates a session. Restoring saved sessions and syncing other clients do not count. |
 | `session.enter` | `session` | Focus changes to a different session. For new sessions this follows creation. |
 | `terminal.open_requested` | `session_id` | A Lua action requests a terminal or resumes one, including in a split. The ID is zero on Home. This precedes process startup. |
@@ -1772,7 +1788,7 @@ The lower-level equivalent of a live row is `ui.text(draw, { context = "turn", h
 
 ### Rearrange the bundled conversation
 
-Each visible conversation gets its own [column of named parts](../runtime/lua/naive/components/conversation.lua). The default order is `subagents`, `position`, `transcript`, `queued`, `requests`, `composer`. The first two can appear together. A plugin can change the order or add a row without taking over the window group.
+Each visible conversation gets its own [column of named parts](../runtime/lua/naive/components/conversation.lua). The default order is `subagents`, `position`, `transcript`, `queued`, `requests`, [`recap`](#session-recaps), `composer`. The first two can appear together. A plugin can change the order or add a row without taking over the window group.
 
 ```lua
 local conversation = require("naive.components.conversation")

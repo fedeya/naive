@@ -93,6 +93,9 @@ pub trait Workspace {
         title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
     ) -> &[Pane];
 
+    /// Focus of the active client, or None while no client is attached.
+    fn set_focus(&mut self, _app: &mut App, _focus: Option<bool>) {}
+
     /// Pixels per cell of the terminal in use, if it draws images.
     fn set_cell(&mut self, _cell: Option<(u16, u16)>) {}
 

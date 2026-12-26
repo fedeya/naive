@@ -1778,7 +1778,10 @@ fn pending_history_tools_expire_with_their_callers_turn() {
 /// Run the timers that are due, collecting what they ask the host to do.
 pub(super) fn settle(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
     let mut effects = vec![];
-    for _ in 0..12 {
+    while rt
+        .next_timer()
+        .is_some_and(|due| due <= std::time::Instant::now())
+    {
         let effect = rt.update(app, Msg::Timer).effect;
         if effect != Effect::None {
             effects.push(effect);

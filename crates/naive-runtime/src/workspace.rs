@@ -92,6 +92,7 @@ fn request_list(lua: &Lua, turn: &Turn, index: usize) -> Result<Table> {
 
 #[derive(Default)]
 pub(crate) struct Scene {
+    focus: Option<bool>,
     size: Option<(u16, u16)>,
     cursor: DraftCursor,
     terminal_revision: u64,
@@ -769,6 +770,24 @@ impl Workspace for Runtime {
             })
         };
         select().unwrap_or_else(|_| ToolBody::Text(self.transcript_format(kind)))
+    }
+
+    fn set_focus(&mut self, app: &mut App, focus: Option<bool>) {
+        if self.scene.focus == focus {
+            return;
+        }
+        self.scene.focus = focus;
+        let emit = || -> Result<()> {
+            let api: Table = self.lua.globals().get("naive")?;
+            let event = self.lua.create_table()?;
+            event.set("attached", focus.is_some())?;
+            event.set("focused", focus == Some(true))?;
+            api.get::<Function>("emit")?
+                .call(("workspace.focus", event))
+        };
+        if let Err(error) = emit() {
+            app.notify(format!("Lua · {error}"));
+        }
     }
 
     fn set_cell(&mut self, cell: Option<(u16, u16)>) {
