@@ -400,7 +400,7 @@
 ---@class Naive.Backends
 ---@field register fun(id: string, module: string)
 ---@field list fun(): string[] Registered IDs in alphabetical order.
----@field setup fun(id: string, options: table<string, string>) Default option values for every session. The ID "*" covers every backend.
+---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
 
 ---@class Naive.ProcessOptions
 ---@field cwd? string Defaults to the current project.

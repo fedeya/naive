@@ -26,6 +26,7 @@ pub struct Provider {
     module: String,
     path: String,
     dirs: Vec<PathBuf>,
+    flags: BTreeMap<String, bool>,
 }
 
 pub struct Registry {
@@ -41,7 +42,13 @@ const EVERY: &str = "*";
 
 /// Values passed to `naive.backends.setup` while init.lua runs.
 #[derive(Default)]
-struct Defaults(HashMap<String, Settings>);
+struct Defaults(HashMap<String, BTreeMap<String, Setting>>);
+
+#[derive(Clone)]
+enum Setting {
+    Choice(String),
+    Flag(bool),
+}
 
 /// Every registered ID, once init.lua has run.
 struct Names(Vec<String>);
@@ -92,12 +99,21 @@ impl Registry {
             "setup",
             lua.create_function(|lua, (name, options): (String, Table)| {
                 let options = options
-                    .pairs::<String, mlua::LuaString>()
-                    .map(|pair| pair.and_then(|(id, value)| Ok((id, value.to_str()?.to_owned()))))
-                    .collect::<Result<Settings>>()
-                    .map_err(|_| {
-                        mlua::Error::runtime("Expected a table of option names and string values")
-                    })?;
+                    .pairs::<String, Value>()
+                    .map(|pair| {
+                        let (id, value) = pair?;
+                        let setting = match value {
+                            Value::String(text) => Setting::Choice(text.to_str()?.to_owned()),
+                            Value::Boolean(flag) => Setting::Flag(flag),
+                            _ => {
+                                return Err(mlua::Error::runtime(format!(
+                                    "Expected a string or boolean for backend setting {id}"
+                                )));
+                            }
+                        };
+                        Ok((id, setting))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 lua.app_data_mut::<Defaults>()
                     .ok_or_else(|| mlua::Error::runtime("Set up backends in init.lua"))?
                     .0
@@ -126,7 +142,7 @@ impl Registry {
             .get::<Table>("package")?
             .get::<String>("path")?;
         let dirs = runtimepath::dirs(lua);
-        let providers = lua
+        let mut providers = lua
             .remove_app_data::<HashMap<String, String>>()
             .ok_or_else(|| mlua::Error::runtime("Missing backend registry"))?
             .into_iter()
@@ -138,6 +154,7 @@ impl Registry {
                         module,
                         path: path.clone(),
                         dirs: dirs.clone(),
+                        flags: BTreeMap::new(),
                     },
                 )
             })
@@ -150,16 +167,25 @@ impl Registry {
         let mut names: Vec<_> = providers.keys().cloned().collect();
         names.sort();
         lua.set_app_data(Names(names));
-        let mut options = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
-        let shared = options.remove(EVERY).unwrap_or_default();
-        if let Some(name) = options.keys().find(|name| !providers.contains_key(*name)) {
+        let mut defaults = lua.remove_app_data::<Defaults>().unwrap_or_default().0;
+        let shared = defaults.remove(EVERY).unwrap_or_default();
+        if let Some(name) = defaults.keys().find(|name| !providers.contains_key(*name)) {
             return Err(mlua::Error::runtime(format!("Unknown backend · {name}")));
         }
-        // A backend's own values win, whichever call came first.
-        for name in providers.keys().filter(|_| !shared.is_empty()) {
-            let own = options.entry(name.clone()).or_default();
-            for (id, value) in &shared {
-                own.entry(id.clone()).or_insert_with(|| value.clone());
+        let mut options = HashMap::<String, Settings>::new();
+        for (name, provider) in &mut providers {
+            // Resolve precedence before separating connection flags from session choices.
+            let mut settings = shared.clone();
+            settings.extend(defaults.remove(name).unwrap_or_default());
+            for (id, setting) in settings {
+                match setting {
+                    Setting::Choice(value) => {
+                        options.entry(name.clone()).or_default().insert(id, value);
+                    }
+                    Setting::Flag(value) => {
+                        provider.flags.insert(id, value);
+                    }
+                }
             }
         }
         Ok(Self {

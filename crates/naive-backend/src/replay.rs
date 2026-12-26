@@ -11,8 +11,15 @@ struct Protocol(Connection);
 
 impl Default for Protocol {
     fn default() -> Self {
+        Self::with_suggestions(false)
+    }
+}
+
+impl Protocol {
+    fn with_suggestions(enabled: bool) -> Self {
         let mut conn = Connection::new(&Provider {
             name: "codex".into(),
+            flags: [("prompt_suggestions".into(), enabled)].into(),
             module: "naive.backends.codex".into(),
             path: String::new(),
             dirs: Vec::new(),
@@ -21,7 +28,7 @@ impl Default for Protocol {
         assert!(!conn.ready());
         assert!(
             matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0
-                && req["params"]["capabilities"]["experimentalApi"] == true)
+                && req["params"]["capabilities"]["experimentalApi"].as_bool().unwrap_or(false) == enabled)
         );
         let init = conn.receive(json!({"id":0, "result":{}})).unwrap();
         assert!(
@@ -30,15 +37,60 @@ impl Default for Protocol {
         assert!(conn.ready());
         Self(conn)
     }
-}
 
-impl Protocol {
     fn command(&mut self, action: Action) -> Vec<Output> {
         self.0.command(action).unwrap()
     }
     fn receive(&mut self, message: Value) -> Vec<Output> {
         self.0.receive(message).unwrap()
     }
+}
+
+#[test]
+fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("demo.lua"),
+        r#"
+        return { connect = function(rpc, flags)
+            assert(flags.streaming == true and flags.prompt_suggestions == false)
+            assert(flags.model == nil and flags.unset == nil)
+            return { submit = function() end }
+        end }
+    "#,
+    )
+    .unwrap();
+    let lua = mlua::Lua::new();
+    lua.load("naive = { g = {} }").exec().unwrap();
+    crate::Registry::install(&lua).unwrap();
+    lua.globals()
+        .get::<mlua::Table>("package")
+        .unwrap()
+        .set("path", dir.path().join("?.lua"))
+        .unwrap();
+    lua.load(
+        r#"
+        naive.backends.register("demo", "demo")
+        naive.backends.setup("demo", { prompt_suggestions = false, model = "small" })
+        naive.backends.setup("*", { prompt_suggestions = true, streaming = true })
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let registry = crate::Registry::finish(&lua).unwrap();
+    assert_eq!(
+        registry.options["demo"],
+        [("model".into(), "small".into())].into()
+    );
+    assert!(!registry.options.contains_key("codex"));
+    assert!(
+        Connection::new(registry.get("demo").unwrap())
+            .unwrap()
+            .ready()
+    );
+    let mut codex = Connection::new(registry.get("codex").unwrap()).unwrap();
+    assert!(matches!(&codex.drain()[..], [Output::Send(req)]
+        if req["params"]["capabilities"]["experimentalApi"] == true));
 }
 
 fn submit(ws: &mut Workspace, session: SessionId, protocol: &mut Protocol) -> (RunId, Value) {
@@ -153,7 +205,7 @@ fn sample_only_after_an_opted_in_draft_completes() {
         (true, false, "completed"),
         (true, true, "interrupted"),
     ] {
-        let mut p = Protocol::default();
+        let mut p = Protocol::with_suggestions(enabled);
         let mut ws = Workspace::default();
         let id = ws.open("/a".into());
         ws.set_draft(id, "Review".into()).unwrap();
@@ -161,11 +213,6 @@ fn sample_only_after_an_opted_in_draft_completes() {
         let run = submission.run;
         assert!(submission.from_draft);
         submission.from_draft = draft;
-        if enabled {
-            submission
-                .options
-                .insert("prompt_suggestions".into(), "on".into());
-        }
         p.command(Action::Submit(submission));
         p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
         p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
@@ -764,6 +811,7 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
     let mut protocol = Protocol(
         Connection::new(&Provider {
             name: "example".into(),
+            flags: Default::default(),
             module: "example".into(),
             path: dir.path().join("?.lua").to_str().unwrap().into(),
             dirs: Vec::new(),

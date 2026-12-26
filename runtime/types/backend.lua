@@ -131,4 +131,4 @@
 ---@field program? string What `naive doctor` looks for. Defaults to the first word of `command`.
 ---@field command? string[]
 ---@field capabilities? {history?: boolean, interrupt?: boolean, steer?: boolean, respond?: boolean, decline?: boolean}
----@field connect fun(rpc: Naive.Rpc): Naive.Handlers
+---@field connect fun(rpc: Naive.Rpc, flags: table<string, boolean>): Naive.Handlers

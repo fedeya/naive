@@ -73,14 +73,14 @@ Set `event.resume = true` to reuse this session's most recent thread for the sel
 
 ## Module contract
 
-Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed. The worker finds modules in the same [plugin directories](ui.md#plugin-directories) as the UI.
+Each provider gets a separate worker thread and Lua state on first use. Sessions on the same provider share its connection. The worker loads the module, calls `connect(rpc, flags)` once, and dispatches actions to the returned functions. UI globals, picker callbacks and user configuration variables stay in the UI state. Import shared settings from a separate module when needed. The worker finds modules in the same [plugin directories](ui.md#plugin-directories) as the UI.
 
 | Module field | Meaning |
 |---|---|
 | `command` | Optional array of program and arguments. Rust launches it directly, without a shell. |
 | `program` | Optional executable for `naive doctor` to look for when there is no `command`. |
 | `capabilities` | Set `history`, `steer`, `interrupt` or `respond` to true for each implemented optional handler. The host checks these against the functions and the TUI hides unsupported actions. |
-| `connect(rpc)` | Return a table of handlers. Register incoming notifications here. |
+| `connect(rpc, flags)` | Return a table of handlers. Register incoming notifications here. `flags` contains the boolean settings from [backend setup](#session-options). |
 
 | Handler | Responsibility |
 |---|---|
@@ -109,6 +109,15 @@ History is an ordered list of `{ prompt, items, status, error }` records. Each e
 `naive.backends.list()` returns the registered IDs. `naive.sessions.create({ cwd = path, backend = "claude" })` starts a session with one of them, and `naive.sessions.set_backend("claude")` changes the active session. Both keep the choice in SQLite. It is final once a prompt is accepted, because the conversation lives in that agent. Changing it earlier clears the session's options.
 
 ### Session options
+
+In `init.lua`, pass strings for session choice IDs and booleans for connection flags. A backend-specific setting overrides the shared value, including an explicit `false`.
+
+```lua
+naive.backends.setup("*", { prompt_suggestions = true })
+naive.backends.setup("claude", { prompt_suggestions = false, permissions = "plan" })
+```
+
+A plugin can read `flags.prompt_suggestions` in `connect(rpc, flags)` before the handshake. Unset flags are nil. Flags stay out of the session picker and saved choices. Use a string such as `"off"` when it is the ID of a choice the backend publishes.
 
 A backend can offer settings such as a model or a permission level. Naive shows them in the composer and the pickers, saves the choices and sends them with each prompt. It gives no option ID a special meaning.
 
@@ -157,7 +166,7 @@ naive.on("session.signal", function(event)
 end)
 ```
 
-The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "prompt_suggestion", text = "Check the error path" }`. The bundled Codex and Claude adapters request predictions only when configured with `prompt_suggestions = "on"`. Claude Code sets this flag at process startup. While background commands are running, Naive keeps the existing process and its flag. Claude may still generate a prediction for an automated follow-up in that process. Naive discards it.
+The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "prompt_suggestion", text = "Check the error path" }`. The bundled Codex and Claude adapters request predictions only when configured with `prompt_suggestions = true`. Claude Code sets this flag at process startup. While background commands are running, Naive keeps the existing process and its flag. Claude may still generate a prediction for an automated follow-up in that process. Naive discards it.
 
 - While waiting for confirmation, call `run:progress(key)` to report a delivery step for a prompt or follow-up. Use a nonempty string such as `"connecting"`, `"resuming"` or `"working"`, or define your own key. The default is `"sending"`. The [UI maps keys to labels](ui.md#colors-and-message-layout). Progress updates leave the saved draft intact and stop applying once the agent confirms delivery or the turn ends.
 - Call `run:started(native_id)` after the agent accepts the prompt. This acknowledgment clears the progress label from the activity row. The editor is already available for the next draft.

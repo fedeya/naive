@@ -1530,7 +1530,7 @@ Try `/si` followed by `Tab` to start a side question or `/set model=` to browse 
 To suggest the next message after a reply, add this to `init.lua` and restart the workspace.
 
 ```lua
-naive.backends.setup("*", { prompt_suggestions = "on" })
+naive.backends.setup("*", { prompt_suggestions = true })
 ```
 
 Replace `"*"` with `"codex"` or `"claude"` to enable just one agent. Suggestions are off by default and can use additional model quota. Codex needs App Server with `thread/sample`. Claude Code needs `--prompt-suggestions`. OpenCode has no built-in predictions.

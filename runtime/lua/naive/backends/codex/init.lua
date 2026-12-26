@@ -77,7 +77,6 @@
 ---@field params Naive.CodexEvent
 
 ---@class Naive.CodexTurnState: Naive.CodexOpening
----@field suggest? boolean
 ---@field turn? string
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
@@ -171,8 +170,9 @@ local function error_message(err, fallback)
 end
 
 ---@param rpc Naive.Rpc
+---@param flags table<string, boolean>
 ---@return Naive.Handlers
-local function connect(rpc)
+local function connect(rpc, flags)
   ---@type table<integer, string>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
   local threads, pending, active = {}, {}, {}
   ---@type Naive.CodexConfig
@@ -182,7 +182,7 @@ local function connect(rpc)
   ---@param ready fun()
   function api.initialize(ready)
     rpc:request("initialize", {
-      capabilities = { experimentalApi = true }, -- Required by thread/sample.
+      capabilities = flags.prompt_suggestions and { experimentalApi = true } or nil, -- Required by thread/sample.
       clientInfo = { name = "naive", title = "Naive", version = worker.version },
     }, function(result, err)
       if err or not result then error(error_message(err, "Failed to start Codex")) end
@@ -351,7 +351,7 @@ local function connect(rpc)
       active[thread] = nil
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status)
-        if a.suggest and turn.status == "completed" then
+        if flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
           rpc:request("thread/sample", {
             threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
             prompt = "Predict what the user would type next in their language and style. "
@@ -432,7 +432,6 @@ local function connect(rpc)
   local function start_turn(run, thread, text, chosen, cwd)
     ---@type Naive.CodexTurnState
     local a = { run = run, cwd = cwd, early = {}, requests = {}, edits = {}, thoughts = {} }
-    a.suggest = run.from_draft and chosen.prompt_suggestions == "on"
     active[thread] = a
     local params = options.turn(chosen, config)
     -- The session can move between turns, and the thread stays open.

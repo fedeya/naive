@@ -25,11 +25,16 @@ struct Agent {
 
 impl Agent {
     fn new() -> Self {
+        Self::with_suggestions(false)
+    }
+
+    fn with_suggestions(enabled: bool) -> Self {
         let protocol = Protocol::new(&Provider {
             name: "claude".into(),
             module: "naive.backends.claude".into(),
             path: String::new(),
             dirs: Vec::new(),
+            flags: [("prompt_suggestions".into(), enabled)].into(),
         })
         .unwrap();
         assert!(protocol.ready() && protocol.command.is_none());
@@ -188,14 +193,8 @@ fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
 
 #[test]
 fn claude_suggestion_follows_the_result_once() {
-    let mut agent = Agent::new();
-    agent.workspace.set_draft(agent.session, "Review".into());
-    let mut submission = agent.workspace.submit(agent.session).unwrap();
-    let run = submission.run;
-    submission
-        .options
-        .insert("prompt_suggestions".into(), "on".into());
-    agent.act(Action::Submit(submission));
+    let mut agent = Agent::with_suggestions(true);
+    let run = agent.submit("Review");
     assert_eq!(
         pair(&agent.started[0], "--prompt-suggestions"),
         Some("true")

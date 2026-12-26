@@ -146,8 +146,9 @@ local function session_rules(request)
   return #modes > 0 and modes or nil
 end
 
+---@param flags table<string, boolean>
 ---@return Naive.Handlers
-local function connect()
+local function connect(_, flags)
   ---@type table<integer, Naive.ClaudeConversation>, integer
   local conversations, clock = {}, 0
   local program = assert(backend.program)
@@ -742,7 +743,7 @@ local function connect()
       run = run, text = text, uuid = uuid(), sent = false, begun = false, interrupted = false, spoke = false,
       counts = {}, items = {}, requests = {}, thoughts = {}, moves = {},
     }
-    local suggest = run.from_draft and chosen.prompt_suggestions == "on"
+    local suggest = run.from_draft and flags.prompt_suggestions == true
     -- Changing this CLI flag restarts Claude. Keep its background commands alive.
     if conversation.process and #conversation.tasks > 0 then suggest = conversation.launch.suggest end
     conversation.suggest = run.from_draft and suggest

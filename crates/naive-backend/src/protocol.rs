@@ -506,6 +506,7 @@ impl InMemory {
             module,
             path,
             dirs: crate::runtimepath::dirs(&lua),
+            flags: Default::default(),
         };
         let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
         if backend.command.is_some() || !backend.ready() || !backend.drain().is_empty() {
@@ -581,7 +582,9 @@ impl Protocol {
             .call::<Function>("naive.rpc")?
             .call(send)?;
         let command = module.get("command")?;
-        let api = module.get::<Function>("connect")?.call::<Table>(rpc)?;
+        let api = module
+            .get::<Function>("connect")?
+            .call::<Table>((rpc, provider.flags.clone()))?;
         api.get::<Function>("submit")?;
         let declared = module.get::<Option<Table>>("capabilities")?;
         let check = |name: &str| {
