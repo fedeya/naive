@@ -196,7 +196,7 @@ fn rows_shared(
                 has_prior_rows: !prefix_rows.is_empty(),
                 writer: Writer {
                     rows: Vec::new(),
-                    last_offset: prefix_rows.last().map_or(0, |r| r.next_offset() - 1),
+                    above: prefix_rows.last().cloned(),
                 },
                 ..Default::default()
             };

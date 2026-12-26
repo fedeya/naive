@@ -32,9 +32,12 @@ impl ToolBody {
                     at -= 1;
                 }
                 end = at;
+                // It can also go above an empty line of the text.
+                let below = rows[at..].iter().find(|row| row.filler.is_none());
+                let place = below.map_or(offset + 1, |row| row.offset.min(offset + 1));
                 let mut image = image.lines("", width);
                 for row in &mut image {
-                    row.offset = offset + 1;
+                    row.offset = place;
                 }
                 rows.splice(at..at, image);
             }
@@ -394,15 +397,24 @@ mod tests {
 
     #[test]
     fn images_between_text_leave_its_offsets_alone() {
-        let text =
-            "Start\n\nSee ![](a.png)![b](b.png) for the rest of this line.\n\n![](c.png)\n\nEnd";
-        let end = |link: &str| text.find(link).unwrap() + link.len();
-        for width in 4..70 {
+        let texts = [
+            "Start\n\nSee ![](a.png)![b](b.png) for the rest of this line.\n\n![](c.png)\n\nEnd",
+            // Alone, and after the empty lines of a code block.
+            "![](a.png)",
+            "![](a.png)![](c.png)",
+            "![](a.png)\n\n```\ncode\n\n\n```\n\n![b](b.png)![](c.png)",
+        ];
+        for (text, width) in texts
+            .iter()
+            .flat_map(|text| (4..70).map(move |n| (*text, n)))
+        {
+            let end = |link: &str| text.find(link).unwrap() + link.len();
             let images = ["![](a.png)", "![b](b.png)", "![](c.png)"].map(|link| {
                 let image = crate::Thumbnail::new(b"/wAA/w==", 1, 1, 60, 30).unwrap();
-                (end(link), image)
+                text.contains(link).then(|| (end(link), image))
             });
-            let rows = ToolBody::Illustrated(images.into()).message_rows(text, width, &[]);
+            let images = images.into_iter().flatten().collect();
+            let rows = ToolBody::Illustrated(images).message_rows(text, width, &[]);
             ordered(&rows);
             let plain = TextFormat::Markdown.message_rows(text, width);
             let own = |rows: &[TextRow]| -> Vec<_> {

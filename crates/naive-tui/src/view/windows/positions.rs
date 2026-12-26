@@ -11,8 +11,12 @@ struct Pair {
 
 impl Pair {
     fn new(prompt: &str) -> Self {
-        let config = r#"require("naive.defaults").setup { sidebar = false }"#;
-        let mut screen = projected_screen(config);
+        Self::with(prompt, "")
+    }
+
+    fn with(prompt: &str, config: &str) -> Self {
+        let defaults = r#"require("naive.defaults").setup { sidebar = false }"#;
+        let mut screen = projected_screen(&format!("{defaults}\n{config}"));
         let run = screen.start(prompt);
         let left = screen.app.panel();
         screen.keys(" wv");
@@ -82,6 +86,7 @@ impl Pair {
     /// Go up one row at a time to the first block, and visit each position.
     fn climb(&mut self, width: u16, mut visit: impl FnMut(&mut Self, String)) -> usize {
         let mut seen = vec![];
+        let mut shown = self.rows(width).1;
         loop {
             self.key(width, KeyCode::Up);
             let Some(anchor) = self.anchor() else {
@@ -93,8 +98,10 @@ impl Pair {
             }
             assert!(seen.last().is_none_or(|last| anchor < *last));
             seen.push(anchor);
-            let top = self.top(width);
-            visit(self, top);
+            let rows = self.rows(width).1;
+            assert_eq!(rows[1..], shown[..shown.len() - 1], "one row for each key");
+            visit(self, rows[0].clone());
+            shown = rows;
             assert_eq!(self.anchor(), Some(anchor), "only the user moves it");
             assert!(self.follows());
         }
@@ -236,4 +243,49 @@ fn an_image_never_moves_the_place_of_the_text_below_it() {
         assert_eq!(pair.top(43), top);
     });
     assert!(lines > 60 && images == 24, "{lines} {images}");
+}
+
+/// The padding of a block, the border of a table and an image have no text.
+/// They can be together above the first byte or below the last one.
+#[test]
+fn every_row_without_text_is_one_step() {
+    use naive_client::{ItemInfo, ItemSnapshot, ItemStatus};
+    let table = "| A | B |\n|---|---|\n| first | second |";
+    let image = "![](a.png)";
+    for (before, top, bottom) in [(1, 0, 0), (0, 1, 1), (0, 2, 1), (3, 3, 2)] {
+        let config = format!(
+            "local style = naive.transcript.blocks.message
+            style.before, style.top, style.bottom = {before}, {top}, {bottom}"
+        );
+        let mut pair = Pair::with("Inspect", &config);
+        for (n, text) in [table, image].into_iter().enumerate() {
+            let mut info = ItemInfo::message(ItemStatus::Completed);
+            info.data = serde_json::json!({ "images": (n == 1).then(|| [serde_json::json!({
+                "offset": image.len(),
+                "thumbnail": {
+                    "columns": 1, "rows": 1, "rgba": "/wAA/w==", "width": 960, "height": 400,
+                },
+            })]) })
+            .into();
+            pair.change(Change::Item(ItemSnapshot {
+                id: format!("block-{n}"),
+                info,
+                text: Some(format!("{text}\n\nmiddle{n}\n\n{text}")),
+            }));
+        }
+        pair.say("done");
+        for (from, to) in [(24, 43), (43, 24)] {
+            let (mut borders, mut images) = (0, 0);
+            pair.climb(from, |pair, top| {
+                borders += usize::from(top.contains('┌') || top.contains('└'));
+                images += usize::from(top.contains('▀'));
+                let other = pair.top(to);
+                if top.contains("middle") {
+                    assert_eq!(other, top);
+                }
+                assert_eq!(pair.top(from), top);
+            });
+            assert!(borders == 4 && images >= 4, "{borders} {images}");
+        }
+    }
 }

@@ -119,12 +119,17 @@ impl Anchor {
     }
 
     // Saved as one number, so no text can reach this bit. The low bits count
-    // the rows that share a byte. An image has at most 1000.
+    // the rows that share a byte. An image has at most 1000. The bits between
+    // hold the byte, enough for 32 TiB of text on a 64-bit system.
     const FILLER: usize = 1 << (usize::BITS - 3);
     const FILLER_ROWS: u32 = 16;
 
+    /// The offset after everything in an item.
+    pub const END: usize = usize::MAX;
+
     /// The offset of a row without text. It comes before this byte and after
-    /// all the earlier ones, so it never takes the place of any text.
+    /// all the earlier ones, so it never takes the place of any text. Values
+    /// that do not fit stop at the last one.
     pub fn before(byte: usize, row: usize) -> usize {
         let byte = byte.min((Self::FILLER - 1) >> Self::FILLER_ROWS);
         let row = row.min((1 << Self::FILLER_ROWS) - 1);
@@ -133,7 +138,12 @@ impl Anchor {
 
     /// Whether this is the position of a row without text.
     pub fn is_filler(self) -> bool {
-        self.offset & Self::FILLER != 0
+        self.offset & !(Self::FILLER - 1) == Self::FILLER
+    }
+
+    /// Whether this is the heading or a byte of the text.
+    pub fn is_text(self) -> bool {
+        self.offset < Self::FILLER
     }
 
     /// Reading order.
@@ -2242,6 +2252,7 @@ mod tests {
             item,
             offset,
         };
+        let last_byte = (Anchor::FILLER - 1) >> Anchor::FILLER_ROWS;
         let sorted = [
             at(1, 0),
             at(1, Anchor::before(1, 0)),
@@ -2250,12 +2261,28 @@ mod tests {
             at(1, 34),
             at(1, Anchor::before(35, 0)),
             at(1, 35),
-            at(1, 1 << 40),
-            at(1, usize::MAX),
+            at(1, last_byte - 1),
+            at(1, Anchor::before(last_byte, 0)),
+            at(1, Anchor::before(usize::MAX, usize::MAX)),
+            at(1, last_byte),
+            at(1, Anchor::FILLER - 1),
+            // Nothing makes these two, but any number can be in the database.
+            at(1, Anchor::FILLER << 1),
+            at(1, Anchor::END - 1),
+            at(1, Anchor::END),
             at(2, 0),
+            at(2, Anchor::END),
         ];
-        assert!(sorted.is_sorted_by(|a, b| a < b));
-        assert!(!at(1, 1 << 40).is_filler() && at(1, Anchor::before(1, 0)).is_filler());
+        for (i, a) in sorted.iter().enumerate() {
+            for (j, b) in sorted.iter().enumerate() {
+                assert_eq!(a.cmp(b), i.cmp(&j), "{a:?} {b:?}");
+                assert_eq!(a.cmp(b).is_eq(), a == b);
+            }
+        }
+        let fillers = sorted.iter().filter(|at| at.is_filler());
+        assert_eq!(fillers.count(), 5);
+        assert!(at(1, 0).is_text() && at(1, last_byte).is_text());
+        assert!(!at(1, Anchor::END).is_text() && !at(1, Anchor::END).is_filler());
         // SQLite keeps it as a signed integer.
         assert!(i64::try_from(Anchor::before(usize::MAX, usize::MAX)).is_ok());
     }

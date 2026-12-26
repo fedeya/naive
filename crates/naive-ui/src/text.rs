@@ -1,6 +1,6 @@
 //! Turn text into styled rows. Each row remembers its byte in the source, so a
 //! reading position survives another width or another format.
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -403,7 +403,8 @@ fn tabs(line: &[Glyph], mut column: usize) -> Vec<usize> {
 #[derive(Default)]
 struct Writer {
     rows: Vec<TextRow>,
-    last_offset: usize,
+    /// The row above the first one, when another writer made it.
+    above: Option<Rc<TextRow>>,
 }
 
 impl Writer {
@@ -417,7 +418,8 @@ impl Writer {
         let next = self
             .rows
             .last()
-            .map_or(self.last_offset + 1, TextRow::next_offset);
+            .or(self.above.as_deref())
+            .map_or(1, TextRow::next_offset);
         let mut row = TextRow {
             offset: next.max(source + 1),
             background,
@@ -436,7 +438,7 @@ impl Writer {
     /// The last row is a decoration, without text of the source.
     fn fill(&mut self) {
         if let Some(row) = self.rows.pop() {
-            let row = row.fill(self.rows.last());
+            let row = row.fill(self.rows.last().or(self.above.as_deref()));
             self.rows.push(row);
         }
     }
