@@ -9,34 +9,71 @@ local function heading(plugin, open, cells)
   local state = plugin.enabled and "● Active" or "○ Inactive"
   local name = truncate(plugin.name, math.max(1, cells - width(state) - 4))
   local room = cells - width(name) - width(state) - 2
-  local desc = ""
-  if room >= 16 and (not open or room >= width(plugin.desc) + 5) then
-    desc = "   " .. truncate(plugin.desc, room - 5)
-  end
+  local desc = room >= 20 and not open and "   " .. truncate(plugin.desc, room - 5) or ""
   return {
-    span(open and " ▾ " or " ▸ ", "muted"),
-    span(name, "text", true), span(desc, "muted"),
+    span(open and "▾ " or "▸ ", "muted"), span(name, "text", true), span(desc, "muted"),
     span((" "):rep(math.max(1, room - width(desc)))),
     span(state, plugin.enabled and "accent" or "muted"),
   }
 end
 
+-- Align short lists of commands when they fit. Keep the Markdown wrapping
+-- and bullets on narrower screens.
+local function align_commands(lines, cells)
+  local commands, left, right = {}, 0, 0
+  for _, line in ipairs(lines) do
+    if #line == 3 and line[1].text == "• " and line[2].style == "markdown.code"
+        and line[2].text:sub(1, 1) == ":" then
+      left = math.max(left, width(line[2].text))
+      right = math.max(right, width(line[3].text))
+      commands[#commands + 1] = line
+    end
+  end
+  if left + 2 + right > cells then return end
+  for _, line in ipairs(commands) do
+    line[1], line[2] = line[2], span((" "):rep(left + 2 - width(line[2].text)))
+  end
+end
+
 local function details(plugin, cells)
   local text = plugin.readme ~= "" and plugin.readme or plugin.desc
-  return ui.markdown(text .. "\n\n## Startup · init.lua\n\n```lua\n" .. config(plugin.name) .. "\n```", cells)
+  local lines = ui.markdown(text, cells, { styles = { text = "muted", ["markdown.heading"] = "text" } })
+  -- The plugin name already heads the expanded section.
+  local title = lines[1]
+  if title and title.heading == 1 and #title == 1 and title[1].text:lower() == plugin.name:lower() then
+    table.remove(lines, 1)
+  end
+  align_commands(lines, cells)
+  if #lines > 0 then lines[#lines + 1] = {} end
+  lines[#lines + 1] = { span("Configuration", "text", true), span("  init.lua", "muted") }
+  for _, line in ipairs(naive.syntax.highlight(config(plugin.name), "lua", cells)) do
+    lines[#lines + 1] = line
+  end
+  return lines
+end
+
+local function header(cells, count, active)
+  local summary = cells < 32 and ("%d/%d active"):format(active, count)
+    or ("%d bundled   %d active"):format(count, active)
+  return {
+    span("Plugins", "text", true),
+    span((" "):rep(math.max(1, cells - 7 - width(summary))) .. summary, "muted"),
+  }
 end
 
 local function footer(cells, plugin, copied)
-  if not plugin then return " Esc close " end
-  local short = cells < 68
-  local line = {}
+  if not plugin then return { span("Esc close", "muted") } end
+  local line, used = {}, 0
   local function hint(key, label)
-    line[#line + 1] = span(" " .. key, "accent", true)
-    line[#line + 1] = span(" " .. label .. (short and " " or "  "), "muted")
+    local gap = used == 0 and 0 or cells < 60 and 2 or 4
+    if key == "q" then gap = math.max(gap, cells - used - 7) end
+    line[#line + 1] = span((" "):rep(gap) .. key, "accent", true)
+    line[#line + 1] = span(" " .. label, "muted")
+    used = used + gap + #key + 1 + #label
   end
   if cells >= 40 or plugin.enabled and cells >= 30 then hint("Enter", "fold") end
-  if not plugin.enabled then hint("e", short and "enable" or "enable until restart") end
-  hint("y", copied and "copied" or short and "copy" or "copy config")
+  if not plugin.enabled then hint("e", cells >= 68 and "enable until restart" or "enable") end
+  hint("y", copied and "copied" or cells >= 52 and "copy config" or "copy")
   if cells >= 28 then hint("q", "close") end
   return line
 end
@@ -75,8 +112,10 @@ return function()
   ui.float {
     mode = "normal", keys = { n = keys },
     render = function(ctx)
-      local columns = math.max(1, math.min(90, ctx.width - (ctx.width >= 48 and 6 or 2)))
-      local cells = math.max(1, columns - 4)
+      local columns = math.max(1, math.min(78, ctx.width - (ctx.width >= 60 and 8 or 2)))
+      local margin = columns >= 60 and 4 or 2
+      local cells = math.max(1, columns - 2 * margin)
+      local roomy = ctx.height >= 22
       local plugins, count = naive.pack.list(), 0
       local selected = rows[cursor]
       if last_width ~= cells then cache, last_width = {}, cells end
@@ -90,12 +129,12 @@ return function()
         end
         add(heading(plugin, expanded[name], cells))
         if expanded[name] then
-          cache[name] = cache[name] or details(plugin, math.max(1, cells - 5))
+          cache[name] = cache[name] or details(plugin, math.max(1, cells - 2))
           add({})
           for _, line in ipairs(cache[name]) do
-            add({ span("   │  ", "border"), table.unpack(line) })
+            add({ span("  "), table.unpack(line) })
           end
-          add({})
+          if plugin ~= plugins[#plugins] then add({}) end
         end
         -- Reflowing an earlier README must not move the cursor to another plugin.
         if selected and selected.plugin.name == name then
@@ -103,22 +142,29 @@ return function()
         end
       end
 
-      page = math.max(1, math.min(#rows, ctx.height - 4))
+      local bar_height = roomy and 3 or 2
+      page = math.max(1, math.min(#rows, ctx.height - 2 * bar_height - 2))
       top = math.max(1, cursor - page + 1, math.min(top, cursor, #rows - page + 1))
+      local pad = (" "):rep(margin)
       local lines = {}
       for i = top, math.min(#rows, top + page - 1) do
-        local line = rows[i].line
-        if i == cursor then line.background = "selected" end
-        lines[#lines + 1] = line
+        local marker = pad
+        if i == cursor then
+          if rows[i].header == i then
+            rows[i].line[1].style = "accent"
+          else
+            marker = (" "):rep(margin - 2) .. "› "
+          end
+        end
+        lines[#lines + 1] = { span(marker, "muted"), table.unpack(rows[i].line) }
       end
-      if #rows == 0 then lines[1] = { span(" No bundled plugins", "muted") } end
-      local summary = cells < 36 and ("%d/%d active"):format(count, #plugins)
-        or ("%d bundled   %d active"):format(#plugins, count)
+      if #rows == 0 then lines[1] = { span(pad .. "No bundled plugins", "muted") } end
+      local title = { span(pad), table.unpack(header(cells, #plugins, count)) }
+      local hints = { span(pad), table.unpack(footer(cells, rows[cursor] and rows[cursor].plugin, copied)) }
       return {
-        width = columns, height = page + 2,
-        view = ui.frame {
-          title = { span(" Plugins ", "info", true) }, status = { span(" " .. summary .. " ", "muted") },
-          style = "accent", footer = footer(cells, rows[cursor] and rows[cursor].plugin, copied),
+        width = columns, height = page + 2 * bar_height,
+        view = ui.column {
+          ui.text(roomy and { "", title, "" } or { title, "" }, { height = bar_height }),
           ui.text(lines, {
             on_scroll = function(step)
               top = math.max(1, math.min(#rows - page + 1, top + step))
@@ -131,6 +177,7 @@ return function()
               if rows[index].header == index then toggle() end
             end,
           }),
+          ui.text({ "", hints }, { height = bar_height }),
         },
       }
     end,

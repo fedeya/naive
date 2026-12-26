@@ -19,6 +19,17 @@ app:feed(":plugins<CR>")
 assert(app:inspect().dialog == "" and app:lua("=#naive.windows.list()") == windows)
 shows("○ Inactive")
 shows("Coordinate work across sessions")
+shows("Configuration  init.lua")
+assert(not app:screen():find("╭ Plugins", 1, true), app:screen())
+-- Short command lists line up in columns when there is room.
+local function column(text)
+  for line in app:screen():gmatch("[^\n]+") do
+    local at = line:find(text, 1, true)
+    if at then return utf8.len(line:sub(1, at - 1)) end
+  end
+  error(app:screen())
+end
+assert(column("Start a new epic") == column("Use the current conversation"))
 shows('naive.pack.add("epic")')
 local focused = app:inspect().focused
 app:feed("jj<CR>")
@@ -44,6 +55,7 @@ app:feed(":plugins<CR>")
 shows("● Active")
 app:resize(40, 16)
 shows("q close")
+shows("• :epic")
 app:scroll(15, 6, "down")
 assert(not app:screen():find("▾ epic", 1, true), app:screen())
 app:feed("G")

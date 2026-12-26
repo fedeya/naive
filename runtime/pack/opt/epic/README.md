@@ -4,8 +4,8 @@ Coordinate work across sessions. One agent delegates tasks and keeps a shared pl
 
 ## Commands
 
-- `:epic <goal>` starts a new epic.
-- `:epic` uses the current conversation.
-- `:epics` shows tasks and notes or lists your epics.
+- `:epic <goal>` Start a new epic
+- `:epic` Use the current conversation
+- `:epics` View tasks and notes or list your epics
 
-Enable Epic before starting a chat so the agent gets its tools.
+Start a new chat after enabling Epic to use its tools.
