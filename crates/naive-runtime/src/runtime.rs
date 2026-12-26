@@ -251,8 +251,23 @@ impl Runtime {
         )?;
         ui.set(
             "html",
-            lua.create_function(|lua, (html, width): (String, usize)| {
-                let rows = naive_ui::html_rows(&html, width);
+            lua.create_function(|lua, (html, width, opts): (String, usize, Option<Table>)| {
+                let records: Option<Function> = match opts {
+                    Some(opts) => opts.get("records")?,
+                    None => None,
+                };
+                let rows = naive_ui::html_rows_with_tables(&html, width, |columns, images| {
+                    let Some(records) = &records else {
+                        return Ok(false);
+                    };
+                    let info = lua.create_table()?;
+                    info.set("columns", columns)?;
+                    info.set(
+                        "images",
+                        lua.create_sequence_from(images.iter().map(|i| i.value.as_ref()))?,
+                    )?;
+                    records.call::<bool>(info)
+                })?;
                 let lines = styled_rows(lua, rows.rows, width)?;
                 for (index, images) in rows.images {
                     lines.raw_get::<Table>(index + 1)?.set("images", images)?;

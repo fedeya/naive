@@ -327,6 +327,43 @@ t.it("places previews after wrapped captions and browses images in document orde
   t.eq(2, count)
 end)
 
+t.it("keeps each table preview under its own heading even when the captions wrap differently", function()
+  local gallery = require("naive.review.images").new(function() end)
+  local opened
+  require("naive.images").show = function(_, index) opened = index end
+  naive.image.decode = function() return { columns = 1, rows = 2, width = 1, height = 2, rgba = "/wAA/wAA//8=" } end
+  naive.defer = function(_, run) run() end
+  naive.net.request = function(_, _, done) done({ status = 200, headers = {}, body = "test" }) end
+  local pr = { gallery = gallery, tab = "Overview", data = {
+    title = "Comparison", headRefName = "feature", baseRefName = "main", headRefOid = "abc",
+    additions = 1, deletions = 0, changedFiles = 1,
+    bodyHTML = [[<table><thead><tr><th>Before</th><th>After</th></tr></thead>
+      <tr><td><a href="x"><img src="https://github.com/user-attachments/assets/a" alt="Expanded"></a></td>
+      <td><img src="https://user-images.githubusercontent.com/1/b.png" alt="Only show the unfinished tasks"></td></tr></table>
+      <table><tr><td><img src="https://example.org/logo" alt="Badge"></td></tr></table>]],
+  } }
+  for _, item in ipairs(rows(pr, 64)) do
+    if item.line.images then gallery.load(item) end
+  end
+  for _, width in ipairs({ 64, 26 }) do
+    local items, count, labels = rows(pr, width), 0, {}
+    for i, item in ipairs(items) do
+      for _, part in ipairs(item.line) do labels[#labels + 1] = part.text end
+      if item.open_image and not item.line.pixels then
+        count = count + 1
+        local label = table.concat(labels):gsub("%s+", " ")
+        assert(label:find(count == 1 and "Before: Expanded" or "After: Only show the unfinished tasks"), label)
+        labels = {}
+        assert(items[i + 1].line.pixels)
+        items[i + 1].open_image()
+        t.eq(count, opened)
+      end
+    end
+    t.eq(2, count)
+    assert(table.concat(labels):find("│ Badge │"))
+  end
+end)
+
 local order = require("naive.review.order")
 
 t.it("limits the diff in a question without splitting characters", function()

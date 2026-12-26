@@ -26,6 +26,14 @@ local function source(url)
   end
 end
 
+-- Each preview needs its own list item, directly under its caption.
+function M.records(info)
+  for _, url in ipairs(info.images) do
+    if source(url) then return true end
+  end
+  return false
+end
+
 local function fetch(url, method, done)
   -- Naive must see each redirect before anything follows it.
   return naive.net.request(url, { method = method, redirect = false, timeout = 15000 }, done)

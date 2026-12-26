@@ -33,6 +33,7 @@ struct Table<'a> {
     alignments: Vec<Alignment>,
     /// The first row names the columns.
     header: bool,
+    header_image: bool,
     rows: Vec<Vec<Vec<Run<'a>>>>,
 }
 
@@ -54,6 +55,8 @@ struct Renderer<'a> {
     heading: Option<HeadingLevel>,
     code: Option<Code<'a>>,
     table: Option<Table<'a>>,
+    /// Per-table layout requests in document order.
+    record_tables: &'a [bool],
     /// Leave an empty row before the next block.
     gap: bool,
 }
@@ -83,7 +86,7 @@ pub(super) fn rows(text: &str, width: usize, actions: &[TextAction]) -> Vec<Text
         };
         (event, range)
     });
-    let rows = layout(events, width, actions, true);
+    let rows = layout(events, width, actions, true, &[]);
     if rows.is_empty() {
         return vec![TextRow::plain(1, String::new())];
     }
@@ -95,9 +98,11 @@ pub(super) fn layout<'a>(
     width: usize,
     actions: &'a [TextAction],
     urls: bool,
+    record_tables: &'a [bool],
 ) -> Vec<TextRow> {
     let mut renderer = Renderer {
         actions,
+        record_tables,
         urls,
         width,
         ..Default::default()
@@ -265,7 +270,16 @@ impl<'a> Renderer<'a> {
             Tag::Emphasis => self.italic += 1,
             Tag::Strong => self.bold += 1,
             Tag::Strikethrough => self.muted += 1,
-            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+            Tag::Link { dest_url, .. } => {
+                self.links.push((dest_url.into_string(), self.runs.len()));
+            }
+            Tag::Image { dest_url, .. } => {
+                if let Some(table) = &mut self.table
+                    && table.header
+                    && table.rows.len() == 1
+                {
+                    table.header_image = true;
+                }
                 self.links.push((dest_url.into_string(), self.runs.len()));
             }
             _ => {}
@@ -317,7 +331,11 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Table => {
                 if let Some(table) = self.table.take() {
-                    self.draw_table(table, range.start);
+                    if self.record_tables.split_off_first() == Some(&true) {
+                        self.records(&table, range.start);
+                    } else {
+                        self.draw_table(table, range.start);
+                    }
                 }
                 self.gap = true;
             }
@@ -646,11 +664,13 @@ impl<'a> Renderer<'a> {
         border(self, &rest, rule("└", "┴", "┘"), rows.len() - 1);
     }
 
-    /// A table too narrow for its columns lists the cells of each row under the
-    /// name of their column.
+    /// List the cells of each row under the name of their column.
     fn records(&mut self, table: &Table, source: usize) {
+        // Repeated labels are synthetic and cannot carry an image target.
         let (labels, body) = match table.rows.split_first() {
-            Some((labels, body)) if table.header && !body.is_empty() => (&labels[..], body),
+            Some((labels, body)) if table.header && !table.header_image && !body.is_empty() => {
+                (&labels[..], body)
+            }
             _ => (&[][..], &table.rows[..]),
         };
         let mut at = source;

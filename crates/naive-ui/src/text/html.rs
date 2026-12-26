@@ -23,6 +23,15 @@ pub struct HtmlRows {
 
 /// A fragment without visible content has no rows.
 pub fn html_rows(html: &str, width: usize) -> HtmlRows {
+    html_rows_with_tables(html, width, |_, _| Ok::<_, std::convert::Infallible>(false)).unwrap()
+}
+
+/// Let callers request the stacked layout for individual tables.
+pub fn html_rows_with_tables<E>(
+    html: &str,
+    width: usize,
+    records: impl FnMut(usize, &[TextAction]) -> Result<bool, E>,
+) -> Result<HtmlRows, E> {
     let options = ParseOpts {
         tree_builder: TreeBuilderOpts {
             scripting_enabled: false,
@@ -32,8 +41,8 @@ pub fn html_rows(html: &str, width: usize) -> HtmlRows {
     };
     let dom = parse_document(RcDom::default(), options).one(html);
     let mut reader = Reader::default();
-    reader.read(&dom.document);
-    let rows = markdown::layout(reader.events, width.max(1), &reader.images, false);
+    let layouts = reader.read(&dom.document, records)?;
+    let rows = markdown::layout(reader.events, width.max(1), &reader.images, false, &layouts);
     let mut images = BTreeMap::<usize, Vec<String>>::new();
     for (index, row) in rows.iter().enumerate() {
         for image in &row.actions {
@@ -43,7 +52,7 @@ pub fn html_rows(html: &str, width: usize) -> HtmlRows {
             }
         }
     }
-    HtmlRows { rows, images }
+    Ok(HtmlRows { rows, images })
 }
 
 /// Untrusted markup can nest deeper than the call stack, so the pending work is
@@ -51,6 +60,7 @@ pub fn html_rows(html: &str, width: usize) -> HtmlRows {
 enum Step {
     Node(Handle),
     Row { row: Handle, header: bool },
+    EndTable { columns: usize, first_image: usize },
     StartCell,
     EndCell { span: usize },
     End(TagEnd),
@@ -80,13 +90,25 @@ struct Reader {
 }
 
 impl Reader {
-    fn read(&mut self, document: &Handle) {
+    fn read<E>(
+        &mut self,
+        document: &Handle,
+        mut records: impl FnMut(usize, &[TextAction]) -> Result<bool, E>,
+    ) -> Result<Vec<bool>, E> {
+        let mut layouts = Vec::new();
         let mut steps = vec![Step::Node(document.clone())];
         self.blank = true;
         while let Some(step) = steps.pop() {
             match step {
                 Step::Node(node) => self.node(&node, &mut steps),
                 Step::Row { row, header } => self.row(&row, header, &mut steps),
+                Step::EndTable {
+                    columns,
+                    first_image,
+                } => {
+                    layouts.push(records(columns, &self.images[first_image..])?);
+                    self.end(TagEnd::Table);
+                }
                 Step::StartCell => {
                     self.cell = true;
                     self.push(Event::Start(Tag::TableCell));
@@ -103,6 +125,7 @@ impl Reader {
             }
         }
         self.close();
+        Ok(layouts)
     }
 
     fn node(&mut self, node: &Handle, steps: &mut Vec<Step>) {
@@ -231,10 +254,15 @@ impl Reader {
         };
         let first = cells(first);
         let header = *head || first.iter().all(|cell| element(cell) == "th");
-        let alignments = first
+        let alignments: Vec<_> = first
             .iter()
-            .flat_map(|cell| std::iter::repeat_n(alignment(cell), span(cell)));
-        self.open(steps, Tag::Table(alignments.collect()));
+            .flat_map(|cell| std::iter::repeat_n(alignment(cell), span(cell)))
+            .collect();
+        steps.push(Step::EndTable {
+            columns: alignments.len(),
+            first_image: self.images.len(),
+        });
+        self.push(Event::Start(Tag::Table(alignments)));
         for (index, (row, _)) in rows.into_iter().enumerate().rev() {
             let header = header && index == 0;
             steps.push(Step::Row { row, header });
@@ -611,6 +639,44 @@ y</pre></td></tr><tr><td colspan="2"><img src="a.png"></td></tr></table>"#;
             ]
         );
         assert_eq!(html.images[&7], ["a.png"]);
+    }
+
+    #[test]
+    fn records_only_stack_the_requested_table_and_keep_image_targets() {
+        let html = r#"<img src="outside"><table><tr><th>A</th><th>B</th></tr>
+            <tr><td><img src="a" alt="one"></td><td><img src="b" alt="two"></td></tr></table>
+            <table><tr><td colspan="3">next</td></tr></table>"#;
+        let mut tables = Vec::new();
+        let result = html_rows_with_tables(html, 80, |columns, images| {
+            let sources = images
+                .iter()
+                .map(|i| i.value.to_string())
+                .collect::<Vec<_>>();
+            tables.push((columns, sources));
+            Ok::<_, ()>(!images.is_empty())
+        })
+        .unwrap();
+        assert_eq!(
+            tables,
+            [(2, vec!["a".to_string(), "b".to_string()]), (3, vec![])]
+        );
+        let rows = texts(&result.rows);
+        assert_eq!(&rows[2..4], ["A: one", "B: two"]);
+        assert_eq!(result.images[&2], ["a"]);
+        assert_eq!(result.images[&3], ["b"]);
+        assert!(rows.last().unwrap().starts_with('└'));
+    }
+
+    #[test]
+    fn records_keep_a_header_image_once() {
+        let html = r#"<table><tr><th><img src="icon" alt="key"></th></tr>
+            <tr><td>one</td></tr><tr><td>two</td></tr></table>"#;
+        let result = html_rows_with_tables(html, 10, |_, _| Ok::<_, ()>(true)).unwrap();
+        assert_eq!(result.images[&0], ["icon"]);
+        assert_eq!(
+            texts(&result.rows),
+            ["key", "──────────", "one", "──────────", "two"]
+        );
     }
 
     #[test]
