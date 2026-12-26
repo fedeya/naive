@@ -501,6 +501,55 @@ async fn clients_importing_one_conversation_together_can_both_keep_saving() {
     assert_eq!(saved[1].draft, "still saved");
 }
 
+#[test]
+fn steering_only_probes_the_lock_for_a_running_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::default();
+    app.open("/work".into());
+    let session = app.current().unwrap().id;
+    let provider = app.backend(session).to_owned();
+    app.update(Msg::BackendCapabilities(
+        provider.clone(),
+        naive_client::Capabilities {
+            history: true,
+            interrupt: true,
+            respond: true,
+            steer: true,
+        },
+    ));
+    let locks = Locks::new(dir.path()).unwrap();
+    locks.reset(vec![Some(1)]);
+    app.locks = Some(Box::new(locks));
+    assert!(!app.steerable(session));
+    assert!(
+        dir.path()
+            .join("sessions")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
+
+    app.dispatch(Command::SetDraft {
+        session,
+        text: "start".into(),
+    });
+    let Effect::Agent(Action::Submit(submission)) = app.dispatch(Command::Submit) else {
+        panic!("expected a turn");
+    };
+    app.update(Msg::Agent(AgentEvent::Turn {
+        run: submission.run,
+        change: Change::Started(reference(&provider, "thread")),
+    }));
+    assert!(app.steerable(session));
+
+    // A second client observing the same turn cannot steer it.
+    let observer = Locks::new(dir.path()).unwrap();
+    observer.reset(vec![Some(1)]);
+    let _owner = app.locks.replace(Box::new(observer));
+    assert!(!app.steerable(session));
+}
+
 #[tokio::test]
 async fn one_client_writes_a_session_until_it_exits() {
     let dir = tempfile::tempdir().unwrap();

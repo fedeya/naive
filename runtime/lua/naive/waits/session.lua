@@ -63,9 +63,11 @@ end
 ---has another one.
 function M.check()
   if naive.g.schedules == false then return end
+  local waiting = schedules.waiting(kind)
+  if #waiting == 0 then return end
   local sessions = naive.sessions.list()
   local pending = idle.pending(sessions)
-  for _, entry in ipairs(schedules.waiting(kind)) do
+  for _, entry in ipairs(waiting) do
     local wait, target = entry.wait, nil
     for _, other in ipairs(sessions) do
       if other.uuid == wait.key then target = other end

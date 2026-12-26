@@ -1425,9 +1425,11 @@ impl App {
 
     /// Whether another message can join this session's running turn.
     pub fn steerable(&self, id: SessionId) -> bool {
-        self.capabilities(id).is_some_and(|c| c.steer)
+        // Building the Lua session list checks every session. Leave the
+        // filesystem lock probe until a turn can actually accept input.
+        self.workspace.get(id).is_some_and(Session::steerable)
+            && self.capabilities(id).is_some_and(|c| c.steer)
             && !self.read_only(id)
-            && self.workspace.get(id).is_some_and(Session::steerable)
     }
 
     /// Add to a running turn without focusing it or consuming its draft.
