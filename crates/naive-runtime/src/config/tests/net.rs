@@ -262,32 +262,9 @@ fn a_plugin_relays_http_and_hears_each_result() {
               url = "https://example.com/ended", session = 4, on_close = function() note("ended") end,
             }))
             note(relay.url .. " " .. relay.token)
-            assert(not pcall(naive.net.relay, { url = "https://example.com", max_bytes = "many" }))
-            assert(not pcall(naive.net.relay, { url = "https://example.com", timeout = 0 }))
-            assert(not pcall(naive.net.relay, { url = "https://example.com", on_result = "text" }))
-            assert(not pcall(naive.net.relay, { url = "https://example.com", paths = "all" }))
           end,
           function()
             note(tostring(relay:set({ url = "https://example.com/v2" })))
-            -- It ends with the session that it was opened for.
-            for reason, wrong in pairs({
-              ["A relay keeps its session"] = { session = 4 },
-              ["expected a table with a url"] = { url = 1 },
-              ["paths must be true or false"] = { paths = "all" },
-              ["headers must map names to text"] = { headers = { Authorization = false } },
-              ["forward must be a list of names"] = { forward = "accept" },
-              ["methods must be a list of names"] = { methods = { 1 } },
-              ["max_bytes must be a size in bytes"] = { max_bytes = "many" },
-              ["timeout must be in milliseconds"] = { timeout = 0 },
-              ["invalid utf-8"] = { headers = { Authorization = "Bearer key\255" } },
-            }) do
-              wrong.url = wrong.url or "https://example.com/v2"
-              local ok, why = relay:set(wrong)
-              -- The host words the last one. The others arrive as they are.
-              assert(ok == false and (why == reason or reason == "invalid utf-8" and why:find(reason, 1, true)), tostring(why))
-              assert(not why:find("key", 1, true) and not why:find("\n", 1, true), why)
-            end
-            assert(select(2, relay:set(nil)) == "expected a table with a url")
             assert(relay:set({ url = "https://example.com/v2", session = 3 }))
             note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
             relay:close()
@@ -374,6 +351,80 @@ fn a_plugin_relays_http_and_hears_each_result() {
     // A result that was already on its way reaches nobody.
     send(&mut rt, &mut app, 1, answered(Some(200), None));
     assert_eq!(notification(&rt).unwrap().lines().count(), 7);
+}
+
+#[test]
+fn a_relay_refuses_every_wrong_option_and_keeps_its_target() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        -- Each with the options that give it. `nil` cannot be a value in here.
+        local wrong = {
+          { "expected a table with a url", { url = false }, { url = 5 } },
+          { "paths must be true or false", { paths = "all" }, { paths = 0 } },
+          { "headers must map names to text", { headers = false }, { headers = "a" }, { headers = { "a" } },
+            { headers = { A = false } }, { headers = { A = 5 } } },
+          { "max_bytes must be a size in bytes", { max_bytes = false }, { max_bytes = "many" },
+            { max_bytes = -1 }, { max_bytes = 1.5 } },
+          { "timeout must be in milliseconds", { timeout = false }, { timeout = "5" }, { timeout = 0 }, { timeout = 1.5 } },
+          { "session must be the ID of a session", { session = false }, { session = "3" }, { session = 0 }, { session = 1.5 } },
+          { "on_result must be a function", { on_result = false }, { on_result = "text" } },
+          { "on_close must be a function", { on_close = {} } },
+        }
+        for _, field in ipairs({ "claim", "forward", "methods" }) do
+          local case = { field .. " must be a list of names" }
+          for _, value in ipairs({
+            false, "a", 5, { [2] = "a" }, { "a", nil, "b" }, { [0] = "a" }, { [1.5] = "a" }, { a = "b" }, { a = true },
+            { "a", b = "c" }, { "a", false }, { 1 }, { "a", { "b" } },
+          }) do case[#case + 1] = { [field] = value } end
+          wrong[#wrong + 1] = case
+        end
+        naive.keymap.set("n", "P", function()
+          local relay = assert(naive.net.relay({ url = "https://example.com/v1", session = 3 }))
+          local count = 0
+          local function refused(expected, value, reason)
+            assert(not value and reason == expected, expected .. " · " .. tostring(value) .. " · " .. tostring(reason))
+            count = count + 1
+          end
+          for _, case in ipairs(wrong) do
+            for i = 2, #case do
+              local options = case[i]
+              if options.url == nil then options.url = "https://example.com/v2" end
+              local none, reason = naive.net.relay(options)
+              refused(case[1], none, reason)
+              local ok, why = relay:set(options)
+              assert(ok == false)
+              refused(case[1], ok, why)
+            end
+          end
+          refused("expected a table with a url", naive.net.relay(nil))
+          refused("expected a table with a url", relay:set(nil))
+          refused("A relay keeps its session", relay:set({ url = "https://example.com/v2", session = 4 }))
+          -- The host words this one. It stays on one line and without the value.
+          local secret = { url = "https://example.com/v2", headers = { Authorization = "Bearer key\255" } }
+          for _, reason in ipairs({ select(2, naive.net.relay(secret)), (select(2, relay:set(secret))) }) do
+            assert(reason:find("invalid utf-8", 1, true) and not reason:find("[\n]") and not reason:find("key", 1, true), reason)
+            count = count + 1
+          end
+          -- An empty list is a choice and not a missing one.
+          assert(relay:set({ url = "https://example.com/v3", forward = {}, methods = {}, claim = {} }))
+          naive.notify(tostring(count))
+        end)"#,
+    );
+    let relay = RecordedRelay::default();
+    rt.set_relay(Box::new(relay.clone()));
+    run(&mut rt, &mut app, key);
+    // 63 wrong shapes for both calls, three more reasons and two of the host.
+    assert_eq!(notification(&rt).as_deref(), Some("131"));
+    // The host heard of nothing but the two that were right.
+    assert_eq!(
+        relay.calls(),
+        [
+            "open 1 https://example.com/v1",
+            "set 1 https://example.com/v3"
+        ]
+    );
+    let (_, _, spec) = relay.0.borrow()[1].clone();
+    assert!(spec.forward.is_empty() && spec.methods.is_empty());
 }
 
 fn answer(status: u16, body: &str) -> NetEvent {

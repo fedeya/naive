@@ -770,6 +770,62 @@ async fn another_upstream_never_receives_the_sessions_of_the_earlier_one() {
     assert_eq!(sent.await.unwrap(), 202);
 }
 
+#[tokio::test]
+async fn a_claim_that_is_no_list_never_sends_a_session_to_another_upstream() {
+    let (first, mut requests) = stub().await;
+    let (second, mut others) = stub().await;
+    let net = Net::new();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("init.lua");
+    // The instructions are only a way to call Lua. The first call opens the
+    // relay and the second one tries to replace what it forwards.
+    let source = format!(
+        r#"
+        naive.instructions.clear()
+        local relay
+        naive.instructions.add("relay", function()
+          if relay then
+            local ok, reason = relay:set({{ url = "{second}", claim = {{ [2] = "mcp-session-id" }} }})
+            return tostring(ok) .. " " .. tostring(reason)
+          end
+          relay = assert(naive.net.relay({{ url = "{first}", claim = {{ "mcp-session-id" }} }}))
+          return relay.url .. " " .. relay.token
+        end)
+        "#
+    );
+    std::fs::write(&config, source).unwrap();
+    let runtime = naive_runtime::config::Source::Explicit(config)
+        .load()
+        .unwrap()
+        .runtime;
+    runtime.set_relay(Box::new(net.relays()));
+    let mut app = naive_client::App::default();
+    app.open(dir.path().into());
+    let session = app.current().unwrap().id;
+    let call = || runtime.agent_config(&app, session).unwrap().instructions;
+    let opened = call().unwrap();
+    let (url, token) = opened.split_once(' ').unwrap();
+    let entry = RelayEntry {
+        url: url.into(),
+        token: token.into(),
+    };
+    let agent = agent();
+    issue(&agent, &entry, &mut requests, "of-the-first").await;
+
+    assert_eq!(
+        call().as_deref(),
+        Some("false claim must be a list of names")
+    );
+    // The relay goes on with the upstream that issued the session.
+    let request = agent.post(&entry.url).bearer_auth(&entry.token);
+    let sent = tokio::spawn(request.header("mcp-session-id", "of-the-first").send());
+    let seen = next(&mut requests).await;
+    assert_eq!(seen.header("mcp-session-id"), Some("of-the-first"));
+    seen.answer(202, &[], "").await;
+    assert_eq!(sent.await.unwrap().unwrap().status(), 202);
+    assert!(others.try_recv().is_err());
+}
+
 /// Start a request whose body never ends.
 async fn upload(entry: &RelayEntry) -> TcpStream {
     let address = entry.url.strip_prefix("http://").unwrap();

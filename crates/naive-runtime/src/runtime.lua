@@ -413,12 +413,29 @@ end
 local Relay = {}
 Relay.__index = Relay
 local relay_defaults = { forward = { "accept", "content-type" }, methods = { "POST" }, claim = {} }
+local relay_handlers = { on_result = true, on_close = true }
 
 -- The message is for whoever wrote the options, so it names no line of this file.
 local function expect(ok, problem)
   if not ok then error(problem, 0) end
 end
 
+---@param value any
+---@param problem string
+---@return string[]
+local function names(value, problem)
+  expect(type(value) == "table", problem)
+  local count, last = 0, 0
+  for key, name in pairs(value) do
+    expect(math.type(key) == "integer" and key >= 1 and type(name) == "string", problem)
+    count, last = count + 1, math.max(last, key)
+  end
+  -- `ipairs` would stop at a gap and drop the rest without a word.
+  expect(count == last, problem)
+  return value
+end
+
+---Only an option that is nil gets its default.
 ---@param spec Naive.RelayOptions
 local function relay_request(spec)
   expect(type(spec) == "table" and type(spec.url) == "string", "expected a table with a url")
@@ -427,21 +444,49 @@ local function relay_request(spec)
   for name, value in pairs(spec.headers or {}) do
     expect(type(name) == "string" and type(value) == "string", "headers must map names to text")
   end
-  local request = { url = spec.url, headers = spec.headers, paths = spec.paths == true }
-  for field, default in pairs(relay_defaults) do
-    local names = {}
-    expect(spec[field] == nil or type(spec[field]) == "table", field .. " must be a list of names")
-    for i, name in ipairs(spec[field] or default) do
-      expect(type(name) == "string", field .. " must be a list of names")
-      names[i] = field == "methods" and name:upper() or name:lower()
-    end
-    request[field] = names
+  for name in pairs(relay_handlers) do
+    expect(spec[name] == nil or type(spec[name]) == "function", name .. " must be a function")
   end
-  request.max_bytes = spec.max_bytes or 8 * 1024 * 1024
-  expect(math.type(request.max_bytes) == "integer" and request.max_bytes >= 0, "max_bytes must be a size in bytes")
-  request.timeout = spec.timeout or 30000
-  expect(math.type(request.timeout) == "integer" and request.timeout > 0, "timeout must be in milliseconds")
+  local request = { url = spec.url, headers = spec.headers, paths = spec.paths == true, session = spec.session }
+  for field, default in pairs(relay_defaults) do
+    local value, list = spec[field], {}
+    if value == nil then value = default end
+    for i, name in ipairs(names(value, field .. " must be a list of names")) do
+      list[i] = field == "methods" and name:upper() or name:lower()
+    end
+    request[field] = list
+  end
+  ---@param field "max_bytes"|"timeout"|"session"
+  ---@param default? integer
+  ---@param least integer
+  ---@param problem string
+  local function whole(field, default, least, problem)
+    local value = spec[field]
+    if value == nil then value = default end
+    expect(value == nil or math.type(value) == "integer" and value >= least, problem)
+    request[field] = value
+  end
+  whole("max_bytes", 8 * 1024 * 1024, 0, "max_bytes must be a size in bytes")
+  whole("timeout", 30000, 1, "timeout must be in milliseconds")
+  whole("session", nil, 1, "session must be the ID of a session")
   return request
+end
+
+---Every wrong option comes back as a reason and never reaches the host.
+---@param action "open"|"set"
+---@param id integer
+---@param spec Naive.RelayOptions
+---@param session? integer The one that an open relay keeps.
+---@return table? entry, string? reason
+local function relay_call(action, id, spec, session)
+  local ok, entry, reason = pcall(function()
+    local request = relay_request(spec)
+    expect(action == "open" or request.session == nil or request.session == session, "A relay keeps its session")
+    return lent.relay(action, id, request)
+  end)
+  if ok then return entry, reason end
+  -- An error of the host adds a traceback below its first line.
+  return nil, tostring(entry):match("^[^\n]*")
 end
 
 ---Replace what the relay forwards and adds. Its address, credential, session
@@ -451,13 +496,7 @@ end
 ---@return boolean ok, string? reason
 function Relay.set(self, spec)
   if self.closed then return false, "The relay is closed" end
-  local ok, entry, reason = pcall(function()
-    local request = relay_request(spec)
-    expect(spec.session == nil or spec.session == self.session, "A relay keeps its session")
-    return lent.relay("set", self.id, request)
-  end)
-  -- An error of the host adds a traceback below its first line.
-  if not ok then return false, tostring(entry):match("^[^\n]*") end
+  local entry, reason = relay_call("set", self.id, spec, self.session)
   return entry ~= nil, reason
 end
 
@@ -472,13 +511,10 @@ end
 ---@param spec Naive.RelayOptions
 ---@return Naive.Relay? relay, string? reason
 function naive.net.relay(spec)
-  local handlers = { on_result = true, on_close = true }
-  check_handlers(spec, handlers)
-  for name in pairs(handlers) do handlers[name] = spec[name] end
-  local request = relay_request(spec)
-  request.session = spec.session
-  local entry, reason = lent.relay("open", opened_sockets + 1, request)
+  local entry, reason = relay_call("open", opened_sockets + 1, spec)
   if not entry then return nil, reason end
+  local handlers = {}
+  for name in pairs(relay_handlers) do handlers[name] = spec[name] end
   opened_sockets = opened_sockets + 1
   local relay = setmetatable({ id = opened_sockets, url = entry.url, token = entry.token, session = spec.session }, Relay)
   sockets[relay.id] = { socket = relay, handlers = handlers }
