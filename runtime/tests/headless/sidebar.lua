@@ -62,6 +62,17 @@ assert(cursor() == "settled section", cursor())
 app:feed("<CR>")
 assert(app:screen():find("▾ Settled  1[^\n]*\n[^\n]*Fix the parser +alpha"), app:screen())
 
+-- The tab bar follows the divider, including its click targets.
+local tabs = naive.headless.new({ width = 100, height = 24 })
+tabs:open("/work/alpha")
+tabs:feed("<Esc><leader>c<prefix>[")
+tabs:drag(30, 0, 40, 0)
+assert(tabs:screen():match("^  Sessions [^\n]*│  1: Agent   2: shell"), tabs:screen())
+tabs:click(56, 0)
+assert(tabs:inspect().mode == "Terminal", tabs:screen())
+tabs:resize(65, 24)
+assert(tabs:screen():match("^  1: Agent   2: shell"), tabs:screen())
+
 -- The navigator is a window in the active tab.
 local layout = naive.headless.new({ width = 114, height = 24 })
 layout:open("/work/alpha")

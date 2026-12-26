@@ -37,8 +37,16 @@ pub struct Divider(WindowId, WindowId);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WindowLayout {
+    pub header: Option<Bounds>,
     pub windows: Vec<(WindowId, Bounds)>,
     pub separators: Vec<Bounds>,
+}
+
+#[derive(Default)]
+pub struct WindowOptions {
+    pub follow: Option<bool>,
+    pub left: Option<(ResourceId, u16)>,
+    pub header_height: u16,
 }
 
 pub struct WindowLeaf<'a> {
@@ -254,11 +262,25 @@ impl Tabpage {
         min
     }
 
-    fn mount(&mut self, area: Bounds, panels: &mut Panels, title: &str) -> WindowLayout {
+    fn mount(
+        &mut self,
+        mut area: Bounds,
+        panels: &mut Panels,
+        title: &str,
+        header_height: u16,
+    ) -> WindowLayout {
+        let mut out = WindowLayout::default();
+        if header_height > 0 {
+            out.header = Some(Bounds {
+                height: header_height,
+                ..area
+            });
+            area.y += header_height;
+            area.height -= header_height;
+        }
         self.area = area;
         self.dividers.clear();
         let (width, height) = self.tree.minimum();
-        let mut out = WindowLayout::default();
         if self.zoom
             || area.width < self.collapse_below(panels)
             || area.width < width
@@ -266,7 +288,8 @@ impl Tabpage {
         {
             out.windows.push((self.selected, area));
         } else {
-            self.tree.layout(area, &mut out, &mut self.dividers);
+            self.tree
+                .layout(area, &mut out, &mut self.dividers, self.companion);
         }
         for (id, _) in &out.windows {
             let label = if matches!(self.root, ResourceId::Conversation(_))
@@ -304,7 +327,8 @@ impl Tabpage {
         }
         self.zoom = false;
         let mut layout = WindowLayout::default();
-        self.tree.layout(self.area, &mut layout, &mut Vec::new());
+        self.tree
+            .layout(self.area, &mut layout, &mut Vec::new(), None);
         Ok(layout
             .windows
             .into_iter()
@@ -487,7 +511,13 @@ impl Tree {
         )
     }
 
-    fn layout(&self, area: Bounds, out: &mut WindowLayout, dividers: &mut Vec<(Divider, Bounds)>) {
+    fn layout(
+        &self,
+        area: Bounds,
+        out: &mut WindowLayout,
+        dividers: &mut Vec<(Divider, Bounds)>,
+        companion: Option<WindowId>,
+    ) {
         match self {
             Self::Leaf(id) => out.windows.push((*id, area)),
             Self::Split {
@@ -509,6 +539,22 @@ impl Tree {
                     divider.width = 1;
                     b.x = divider.x + 1;
                     b.width = length - cut;
+                    // Only a companion on one whole side of the root split
+                    // can extend beside the header. Include the drag target.
+                    if let Some(header) = &mut out.header
+                        && let Some(id) = companion
+                        && let Some(index) = children
+                            .iter()
+                            .position(|child| matches!(child, Tree::Leaf(leaf) if *leaf == id))
+                    {
+                        let (side, main) = if index == 0 { (&mut a, b) } else { (&mut b, a) };
+                        header.x = main.x;
+                        header.width = main.width;
+                        for rect in [side, &mut divider] {
+                            rect.y = header.y;
+                            rect.height += header.height;
+                        }
+                    }
                 } else {
                     a.height = cut;
                     divider.y += cut;
@@ -518,8 +564,8 @@ impl Tree {
                 }
                 out.separators.push(divider);
                 dividers.push((Divider(children[0].first(), children[1].first()), divider));
-                children[0].layout(a, out, dividers);
-                children[1].layout(b, out, dividers);
+                children[0].layout(a, out, dividers, None);
+                children[1].layout(b, out, dividers, None);
             }
         }
     }

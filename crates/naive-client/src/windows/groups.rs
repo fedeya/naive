@@ -155,18 +155,34 @@ impl App {
         follow: Option<bool>,
         area: Bounds,
     ) -> Result<WindowLayout, &'static str> {
-        self.mount_with_left(resource, key, title, follow, area, None)
+        self.mount_windows(
+            resource,
+            key,
+            title,
+            area,
+            WindowOptions {
+                follow,
+                ..Default::default()
+            },
+        )
     }
 
-    pub fn mount_with_left(
+    pub fn mount_windows(
         &mut self,
         resource: ResourceId,
         key: String,
         title: String,
-        follow: Option<bool>,
         area: Bounds,
-        left: Option<(ResourceId, u16)>,
+        options: WindowOptions,
     ) -> Result<WindowLayout, &'static str> {
+        let WindowOptions {
+            follow,
+            left,
+            header_height,
+        } = options;
+        if header_height > 0 && header_height >= area.height {
+            return Err("Window header leaves no room for content");
+        }
         self.validate_resource(resource)?;
         if let Some((side, _)) = left {
             self.validate_resource(side)?;
@@ -179,7 +195,7 @@ impl App {
         }
         let tab = self.windows.tabs.get_mut(&key).unwrap();
         tab.sync_companion(&mut self.panels, left, area);
-        Ok(tab.mount(area, &mut self.panels, &title))
+        Ok(tab.mount(area, &mut self.panels, &title, header_height))
     }
 
     pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) -> String {
@@ -526,6 +542,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn header_tracks_the_main_subtree_and_leaves_the_whole_divider_draggable() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let area = Bounds {
+            x: 3,
+            y: 2,
+            width: 101,
+            height: 20,
+        };
+        let mount = |app: &mut App| {
+            let layout = app
+                .mount_windows(
+                    root,
+                    "work".into(),
+                    "Work".into(),
+                    area,
+                    WindowOptions {
+                        left: Some((ResourceId::Plugin(42, None), 30)),
+                        header_height: 2,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
+            layout
+        };
+        let layout = mount(&mut app);
+        let (side, bounds) = layout.windows[0];
+        assert_eq!(bounds, Bounds { width: 30, ..area });
+        assert_eq!(
+            layout.header,
+            Some(Bounds {
+                x: 34,
+                y: 2,
+                width: 70,
+                height: 2
+            })
+        );
+        assert_eq!(
+            layout.separators[0],
+            Bounds {
+                x: 33,
+                width: 1,
+                ..area
+            }
+        );
+        assert!(app.divider_at(33, 2).is_some());
+        app.window_action(WindowAction::SplitRight).unwrap();
+        assert_eq!(mount(&mut app).header, layout.header);
+        app.focus_window(side.get()).unwrap();
+        app.window_action(WindowAction::Swap).unwrap();
+        let swapped = mount(&mut app);
+        assert_eq!(swapped.header.unwrap().x, area.x);
+        assert_eq!(
+            swapped.header.unwrap().width,
+            swapped.separators[0].x - area.x
+        );
+        assert_eq!(swapped.windows.last().unwrap().1.height, area.height);
+        app.window_action(WindowAction::Zoom).unwrap();
+        assert_eq!(mount(&mut app).header, Some(Bounds { height: 2, ..area }));
+    }
+
+    #[test]
     fn layout_window_shares_the_tree_and_can_be_replaced() {
         let mut app = App::default();
         app.open("/work".into());
@@ -538,7 +618,16 @@ mod tests {
         };
         let mount = |app: &mut App, left| {
             let layout = app
-                .mount_with_left(root, "work".into(), "Work".into(), None, area, left)
+                .mount_windows(
+                    root,
+                    "work".into(),
+                    "Work".into(),
+                    area,
+                    WindowOptions {
+                        left,
+                        ..Default::default()
+                    },
+                )
                 .unwrap();
             app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
             layout

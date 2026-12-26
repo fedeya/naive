@@ -280,6 +280,7 @@ impl Scene {
             let (id, list, actions) = match leaf {
                 Leaf::Windows {
                     left,
+                    header,
                     resource,
                     key,
                     title,
@@ -302,8 +303,17 @@ impl Scene {
                     } else {
                         None
                     };
+                    let options = naive_client::WindowOptions {
+                        follow,
+                        left: companion,
+                        header_height: header.as_ref().map_or(0, |node| {
+                            node.height
+                                .unwrap_or(Extent::Cells(1))
+                                .resolve(bounds.height)
+                        }),
+                    };
                     let group = app
-                        .mount_with_left(root, key.clone(), title, follow, bounds, companion)
+                        .mount_windows(root, key.clone(), title, bounds, options)
                         .map_err(Error::runtime)?;
                     if !group.separators.is_empty() {
                         let focused = app.panels.owner(app.panel());
@@ -365,6 +375,15 @@ impl Scene {
                                 .rev()
                                 .map(|(leaf, rect)| (leaf, rect, Some(id))),
                         );
+                    }
+                    if let (Some(node), Some(area)) = (header, group.header) {
+                        let children =
+                            layout_nodes(app, *node, area.width, area.height, self.cursor)?;
+                        for (leaf, mut rect) in children.into_iter().rev() {
+                            rect.x += area.x;
+                            rect.y += area.y;
+                            layout.push((leaf, rect, None));
+                        }
                     }
                     continue;
                 }
@@ -1556,6 +1575,7 @@ enum Leaf {
     Surface(u64, WindowView),
     Windows {
         left: Option<Table>,
+        header: Option<Box<Node<Leaf>>>,
         resource: AnyUserData,
         key: String,
         title: String,
@@ -1766,6 +1786,10 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                             title
                         },
                         left: node.get("left")?,
+                        header: node
+                            .get::<Option<Table>>("header")?
+                            .map(|child| parse_node(app, child, seen, depth + 1).map(Box::new))
+                            .transpose()?,
                         follow: node.get("follow")?,
                         reveal: node.get("reveal")?,
                         render: node.get("render")?,

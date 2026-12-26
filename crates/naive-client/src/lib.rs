@@ -23,7 +23,9 @@ pub use terminals::{
     TerminalSpec, TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
+pub use windows::{
+    Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf, WindowOptions,
+};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,

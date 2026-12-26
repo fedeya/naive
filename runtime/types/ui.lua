@@ -135,6 +135,7 @@
 ---@field title? string
 ---@field resource Naive.WindowResource
 ---@field follow? boolean
+---@field header? Naive.Node Above the group beside a full-height companion window.
 ---@field left? { resource: Naive.WindowResource, width?: number } Initial split with a plugin resource.
 ---@field reveal? boolean Select the resource on entry, reusing the selected leaf if needed.
 ---@field render? Naive.WindowRenderer

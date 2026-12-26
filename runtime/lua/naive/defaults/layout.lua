@@ -67,7 +67,11 @@ return function(ctx, components, window)
   end
   if content then
     local bar = components.tabs and components.tabs(ctx)
-    if bar then table.insert(main, 1, bar) end
+    if bar and key and content.left and not content.header then
+      content.header = bar
+    elseif bar then
+      table.insert(main, 1, bar)
+    end
     columns[#columns + 1] = ui.column(main)
   end
   if not window and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then

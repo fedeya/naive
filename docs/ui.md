@@ -1073,11 +1073,16 @@ local files = naive.resources.create {
 local function group(key, resource)
   local left
   if not hidden[key] then left = { resource = files, width = 30 } end
-  return ui.windows { key = key, resource = resource, left = left }
+  return ui.windows {
+    key = key, resource = resource, left = left,
+    header = ui.text({ "Search results" }, { height = 1 }),
+  }
 end
 ```
 
 `left.width` sets the initial width in cells or as a fraction (default half). The new window joins the same split tree, so resizing, swapping, zooming and splitting work across the whole group. Subsequent renders with the same resource preserve the user's layout. Omitting `left` retires the window. Showing it again creates a new window at the initial width. The layout window alone cannot keep a tab open after its last regular window closes.
+
+The optional `header` node spans the main windows once, even across several splits. It defaults to one row. When the companion occupies the full left or right side, the header ends at its divider. If the companion is hidden, zoomed or split into several windows, the header spans the group.
 
 `naive.windows.list()` includes these windows with `companion = true`. Explicitly closing or replacing one calls its resource's `on_dismiss(win)` so the layout can stop requesting it. Use `on_close(id, state)` for cleanup when any view retires.
 
@@ -1837,7 +1842,7 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines nativ
 
 Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Each tab starts with its own 30-cell window on the shared `sessions://all` resource. The tab bar spans the whole tree and Settled stays at the bottom of the sessions window. Use `<leader>b` to toggle it in the current tab. Set `naive.g.hide_sidebar = true` to hide it globally.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Each tab starts with its own 30-cell window on the shared `sessions://all` resource. The tab bar sits beside the sidebar, above the main windows. Settled stays at the bottom of the sessions window. Use `<leader>b` to toggle it in the current tab. Set `naive.g.hide_sidebar = true` to hide it globally.
 
 Plugins that count windows should include the extra window per group or filter by resource. List keys are now local to the window. Use `win.state.sessions` and `win.state.settled` to identify the two lists in a cursor snapshot.
 
