@@ -222,7 +222,7 @@ naive.mcp.add("docs", {
 | `url` | A remote server over streamable HTTP, instead of `command`. |
 | `headers` | Optional headers sent with each HTTP request. |
 
-A name has letters, digits, `_` or `-`. It cannot contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
+A name has letters, digits, `_` or `-`. It cannot start or end with `_` or contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
 
 Pass a function to decide per session. It receives the same context as an [instruction callback](#configure-the-agent-in-lua). Return nil to leave the server out.
 
