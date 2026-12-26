@@ -65,7 +65,14 @@ end
 ---@return table[] tools, string? instructions, table<string, Naive.McpServer>? servers
 function M.describe(session, model)
   local ctx = M.context(session, model)
-  return M.list(session.cwd), naive.instructions.resolve(ctx), naive.mcp.prepare(ctx)
+  local tools = M.list(session.cwd)
+  local ok, instructions = pcall(naive.instructions.resolve, ctx)
+  if not ok then
+    -- The turn stops here, but the servers that were removed still go.
+    naive.mcp.prune(ctx)
+    error(instructions, 0)
+  end
+  return tools, instructions, naive.mcp.prepare(ctx)
 end
 
 ---The servers whose private values a saved error of the provider can repeat.
