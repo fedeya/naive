@@ -136,7 +136,8 @@ async fn exchange(
     .await
 }
 
-async fn limit<T>(
+/// How a request and a relay give up on a server that does not answer.
+pub(super) async fn limit<T>(
     limit: Duration,
     work: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {

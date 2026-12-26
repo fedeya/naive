@@ -2181,6 +2181,7 @@ fn relay(
         return Ok((None, None));
     }
     let spec = spec.ok_or_else(|| mlua::Error::runtime("expected relay options"))?;
+    let session = spec.get("session")?;
     let spec = RelaySpec {
         url: spec.get("url")?,
         paths: spec.get("paths")?,
@@ -2193,7 +2194,7 @@ fn relay(
         methods: spec.get("methods")?,
         claim: spec.get("claim")?,
         max_bytes: spec.get("max_bytes")?,
-        session: spec.get("session")?,
+        timeout: Duration::from_millis(spec.get("timeout")?),
         report: spec.get("report")?,
         replace: spec
             .get::<Vec<Table>>("replace")?
@@ -2211,7 +2212,7 @@ fn relay(
     let result = if action == "set" {
         host.set(id, spec)
     } else {
-        host.open(id, spec).and_then(|opened| {
+        host.open(id, spec, session).and_then(|opened| {
             let fields = entry
                 .set("url", opened.url)
                 .and_then(|()| entry.set("token", opened.token));
@@ -2227,7 +2228,11 @@ fn relay(
 /// A host relay that records what Lua asked for.
 #[cfg(test)]
 #[derive(Clone, Default)]
-pub(crate) struct RecordedRelay(pub std::rc::Rc<std::cell::RefCell<Vec<(String, u64, RelaySpec)>>>);
+pub(crate) struct RecordedRelay(
+    pub std::rc::Rc<std::cell::RefCell<Vec<(String, u64, RelaySpec)>>>,
+    /// The session of each open relay.
+    pub std::rc::Rc<std::cell::RefCell<HashMap<u64, Option<usize>>>>,
+);
 
 #[cfg(test)]
 impl RecordedRelay {
@@ -2261,8 +2266,14 @@ impl RecordedRelay {
 
 #[cfg(test)]
 impl Relay for RecordedRelay {
-    fn open(&self, id: u64, spec: RelaySpec) -> Result<naive_client::RelayEntry, String> {
+    fn open(
+        &self,
+        id: u64,
+        spec: RelaySpec,
+        session: Option<usize>,
+    ) -> Result<naive_client::RelayEntry, String> {
         self.record("open", id, spec)?;
+        self.1.borrow_mut().insert(id, session);
         Ok(naive_client::RelayEntry {
             url: format!("http://127.0.0.1:9/{id}"),
             token: format!("token-{id}"),

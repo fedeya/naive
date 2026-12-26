@@ -224,7 +224,7 @@ naive.mcp.add("docs", {
 | `oauth` | Set to true or a table to [sign in](#sign-in-to-a-server) through Naive. Requires `url`. |
 | `relay` | Whether the agent reaches a `url` server [through Naive](#keep-credentials-in-naive). Defaults to true for a server with headers. |
 
-A name has letters, digits, `_` or `-`. Adding an existing name replaces it in place, and `naive` is taken by the [built-in server](#transport). Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
+A name has letters, digits, `_` or `-`. It cannot contain `__`, which separates a server from its tools. `naive` and names that start with `naive_` belong to the [built-in server](#transport). Adding an existing name replaces it in place. Use `remove(name)`, `clear()` and `list()` as with instructions. Type `:mcp` to see the servers of the current session. It shows the names of variables and headers, never their values.
 
 Pass a function to decide per session. It receives the same context as an [instruction callback](#configure-the-agent-in-lua). Return nil to leave the server out.
 
@@ -236,14 +236,14 @@ naive.mcp.add("database", function(ctx)
 end)
 ```
 
-- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
-- **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines. Headers [stay in Naive](#keep-credentials-in-naive). The provider and the program receive `env`. Read them from the environment so they stay out of `init.lua`.
-- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. `:mcp` also shows what a [relayed server](#keep-credentials-in-naive) last answered. A wrong field stops the turn with the name of the server and the field.
+- **When it applies.** With the next conversation that the provider starts or resumes, as for [instructions](#configure-the-agent-in-lua). New headers of a [relayed server](#keep-credentials-in-naive) apply with the next turn. If its `url` changes, a conversation that is already open cannot reach the server until the provider resumes it. `naive.g.mcp = false` only turns off Naive's own tools, so shared servers stay.
+- **Secrets.** Put credentials in `env` or `headers`, never in `args` or the URL. Naive keeps those values out of command lines. Headers [stay out of what the provider receives](#keep-credentials-in-naive). The provider and the program receive `env`. Read values with `os.getenv` so they stay out of `init.lua`. This does not hide them from the agent, because its provider inherits the environment of Naive.
+- **Failures.** Each provider starts the servers and reports the ones that fail in its own way. The bundled adapters replace the values of `env` and `headers` with `[private]` in the errors that they show, except values under four characters. `:mcp` also shows what a [relayed server](#keep-credentials-in-naive) last answered. A wrong field stops the turn with the name of the server and the field.
 - **Name clashes.** Choose a name that no provider already uses for another server. Codex replaces its own entry for that conversation, and the other providers decide by their own rules.
 
 ### Keep credentials in Naive
 
-A `url` server with `headers` goes through a relay in Naive. The agent's entry keeps the name of the server, but it holds a local address and a credential that only works for that session and that server. Naive forwards each request to the real address and adds your headers there. The provider never receives them in its configuration, its command line or its environment.
+A `url` server with `headers` goes through a relay in Naive. The agent's entry keeps the name of the server, but it holds a local address and a credential that only works for that session and that server. Naive forwards each request to the real address and adds your headers there.
 
 ```text
 agent ── http://127.0.0.1:<port>/<id> + session credential ──▶ Naive ── your url + your headers ──▶ server
@@ -263,10 +263,14 @@ naive.mcp.add("internal", {
 naive.mcp.add("search", { url = "https://mcp.example.com/search", relay = true })
 ```
 
+- **What this protects.** Your headers stay out of the configuration that Naive hands to the provider, out of command lines, out of the transcript and out of `:mcp`.
+- **What it cannot protect.** The agent runs as your user and can read whatever you can. That includes `init.lua`, the file or program that you load a token from, and the environment of Naive, which every provider inherits. A token that you read with `os.getenv("DOCS_TOKEN")` is still in the agent's own `DOCS_TOKEN`. Give the token only the access that the agent may have.
+- **Trust the server.** Responses pass unchanged. A server that repeats the credential it received, for example in an error, gives it to the agent and the transcript.
 - **Default.** Headers are where a credential goes, so a server with headers is relayed. A server without headers or OAuth connects directly, which also leaves the provider free to sign in to it by itself.
 - **Per session.** Return `relay` from a function to decide for each session, as with any other field.
-- **What passes.** Requests go only to the `url` you wrote. Naive forwards `Accept`, `Content-Type`, `Last-Event-ID` and the `Mcp-*` headers, and drops everything else that the agent sends, including its `Authorization`. A request body can have up to 8 MiB. Responses pass as they arrive, and a request that the agent cancels is cancelled at the server too. Change [`naive.mcp.transport`](../runtime/lua/naive/mcp.lua) to let another header through.
+- **What passes.** Requests go only to the `url` you wrote. Naive forwards `Accept`, `Content-Type`, `Last-Event-ID` and the `Mcp-*` headers, and drops everything else that the agent sends, including its `Authorization`. A request body can have up to 8 MiB. Responses pass as they arrive, and a request that the agent cancels is cancelled at the server too. A server has an hour to start its answer. An event stream can stay open for longer. Change [`naive.mcp.transport`](../runtime/lua/naive/mcp.lua) to let another header through or to wait less.
 - **Who can call it.** The relay listens on `127.0.0.1` only. A program without the session's credential gets `401`, and a web page gets `403`. Deleting a session ends its relays and the requests in flight.
+- **Changes.** New headers keep the local address and its credential, so a running agent goes on with a renewed token. A new `url` counts as another server. Its relay gets a new address and credential, and no MCP session or status of the earlier one carries over. Removing a server closes its relay with the next turn of each session.
 - **Redirects.** Naive does not follow one, since it would carry your headers to another address. `:mcp` shows `redirected`.
 - **No relay.** If the relay cannot open, the turn stops and names the server. Naive never falls back to handing the headers to the provider. Set `relay = false` to accept that.
 

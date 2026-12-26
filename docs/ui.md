@@ -983,7 +983,7 @@ Call `account:token()` only to authorize a request to the resource. Never print 
 
 ### Relay HTTP with private headers
 
-`naive.net.relay` gives a program a local address for one HTTP service and keeps the credential in Naive. The program calls the local address with the relay's own token. Naive forwards the request to the real address, adds your headers and passes the response back as it arrives. This action runs a script against a GraphQL API without giving it the key.
+`naive.net.relay` gives a program a local address for one HTTP service, so that you do not have to hand it the credential. The program calls the local address with the relay's own token. Naive forwards the request to the real address, adds your headers and passes the response back as it arrives. This action runs a script against a GraphQL API without the key in its arguments or its configuration.
 
 ```lua
 local relay, reason = naive.net.relay({
@@ -1000,16 +1000,19 @@ end)
 ```
 
 - The call returns at once with `url` and `token`, or with nil and a reason. It needs no action callback, so it also works while Naive works out the [MCP servers](agent-tools.md#keep-credentials-in-naive) of a session. In `init.lua`, wrap it in `naive.defer(0, callback)`. The caller sends the token as `Authorization: Bearer <token>`.
+- **What it protects.** The program does not receive the headers from you, so they stay out of its arguments and its configuration. A program that runs as your user can still read your files and the environment that it inherits from Naive. In this example that includes `TRACKER_KEY`.
+- **What it trusts.** Response bodies pass unchanged. A service that repeats the credential it received gives it to the program.
 - Requests go only to `url`, without the path or query of the caller. `headers` are added on the last hop and win over what the caller sent.
 - `paths = true` makes `url` the root of an API with many addresses. See [forward the paths of an API](#forward-the-paths-of-an-api).
 - `forward` lists the headers that pass in both directions, by default `accept` and `content-type`. A name that ends in `*` matches by prefix. The caller's `Authorization`, `Host` and the headers of the connection never pass.
-- `methods` defaults to `{ "POST" }`. `max_bytes` limits the request body and defaults to 8 MiB.
-- `claim` names headers whose values the service issues, such as a session ID. A request can only send a value that came back through the same relay.
-- `session` ties the relay to a session ID. Deleting the session closes it and runs `on_close()`.
+- `methods` defaults to `{ "POST" }`. `max_bytes` limits the request body and defaults to 8 MiB. The program has 30 seconds to send it.
+- `timeout` is how long the service has to start its answer, in milliseconds. It defaults to 30 seconds. An answer that has started can last for as long as it needs, such as a stream of events.
+- `claim` names headers whose values the service issues, such as a session ID. A request can only send a value that came back through the same relay. The headers that never pass cannot be claimed.
+- `session` ties the relay to a session ID. Deleting the session closes it and runs `on_close()`. The relay keeps its session until it closes.
+- `on_result(result)` runs after each forwarded request with `method` and either the `status` of the service or an `error`. The error never holds the address, a query or a header value. Naive answers `502` to the caller when the service cannot be reached, takes too long or answers with a redirect, which it does not follow. If more than 1024 results wait for Lua, the oldest ones are dropped.
+- `relay:set(options)` replaces what it forwards, such as a renewed key. The address, the token, the session and the handlers stay, so a running program keeps working. Another `url` forgets the claimed values, because they belong to the earlier service. It returns false and a reason if the options are wrong or the relay is closed. `relay:close()` stops it and ends its open requests.
 - `report = { "WWW-Authenticate", "Retry-After" }` selects response headers for `result.headers`. Keys are lowercase and repeated values join with a comma and space. Treat them as private. Reported response headers stay private even if a forwarding rule matches.
 - `replace = { [401] = "Sign in first", [429] = { body = "{}", content_type = "application/json" } }` keeps the status and substitutes a local response without upstream headers. Text defaults to UTF-8 plain text. Redirects still return 502.
-- `on_result(result)` runs after each forwarded request with `method` and either the `status` of the service or an `error`. The error never holds the address, a query or a header value. Naive answers `502` to the caller when the service cannot be reached or answers with a redirect, which it does not follow.
-- `relay:set(options)` replaces what it forwards, such as a renewed key. The address, the token and the handlers stay, so a running program keeps working. It returns false and a reason if the options are wrong or the relay is closed. `relay:close()` stops it and ends its open requests.
 - The relay listens on `127.0.0.1`. Without the token a caller gets `401`, and a request from a web page gets `403`. Relays end with the workspace, and [previews](preview.md) have none.
 
 #### Forward the paths of an API
@@ -1029,8 +1032,8 @@ local relay = assert(naive.net.relay({
 ```
 
 - The path that the caller adds always stays below the path of `url`, on the same scheme, host and port. Naive checks it before any server reads it.
-- Naive answers `400` and forwards nothing when a server could read the path as another one. That covers `.` and `..` names, also written as `%2e` or followed by `;`. It covers `/` and `\` written as `%2f` and `%5c`, a plain `\`, an empty name such as `//`, control characters, and escapes that are incomplete or not UTF-8. One slash at the end is allowed.
-- The query of the caller follows the query of `url`. A parameter that `url` already has stays as you wrote it, and the caller's copy is dropped.
+- Naive answers `400` and forwards nothing when a server could read the path as another one. That covers `.` and `..` names, also written as `%2e` or followed by `;`. It covers `/` and `\` written as `%2f` and `%5c`, a plain `\`, an empty name such as `//`, control characters, and escapes that are incomplete, not UTF-8 or that hide another escape, such as `%252e`. One slash at the end is allowed.
+- The query of the caller follows the query of `url`. A parameter that `url` already has stays as you wrote it, and the caller's copy is dropped. This assumes that the service splits parameters at `&` and reads `%` escapes and `+` as usual. If it also accepts `;` as a separator or ignores the case of names, a caller could still send its own copy, so prefer a header for a credential.
 - `result.path` holds what the caller added, without the query.
 - The headers, methods, size limit and token work as they do for one address. A redirect is still refused, so the headers never follow one to another host.
 

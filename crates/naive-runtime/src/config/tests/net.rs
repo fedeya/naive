@@ -1,5 +1,7 @@
 use super::*;
 use crate::runtime::RecordedRelay;
+use std::time::Duration;
+
 use naive_client::{HttpHead, HttpResult, NetAddress, NetEvent, NetRequest, RelayResult, UdpSpec};
 
 fn setup(source: &str) -> (Runtime, App, Command) {
@@ -249,7 +251,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
             relay = assert(naive.net.relay({
               url = "https://example.com/api", headers = { Authorization = "Bearer key" },
               forward = { "Accept", "MCP-*" }, methods = { "get", "post" }, claim = { "Mcp-Session-Id" },
-              max_bytes = 1024, session = 3, paths = true,
+              max_bytes = 1024, timeout = 5000, session = 3, paths = true,
               report = { "WWW-Authenticate" },
               replace = { [401] = "Sign in first", [403] = { body = "{}", content_type = "application/json" } },
               on_result = function(result)
@@ -263,6 +265,7 @@ fn a_plugin_relays_http_and_hears_each_result() {
             }))
             note(relay.url .. " " .. relay.token)
             assert(not pcall(naive.net.relay, { url = "https://example.com", max_bytes = "many" }))
+            assert(not pcall(naive.net.relay, { url = "https://example.com", timeout = 0 }))
             assert(not pcall(naive.net.relay, { url = "https://example.com", on_result = "text" }))
             assert(not pcall(naive.net.relay, { url = "https://example.com", paths = "all" }))
             assert(not pcall(naive.net.relay, { url = "https://example.com", replace = { unauthorized = "text" } }))
@@ -271,6 +274,9 @@ fn a_plugin_relays_http_and_hears_each_result() {
           end,
           function()
             note(tostring(relay:set({ url = "https://example.com/v2" })))
+            -- It ends with the session that it was opened for.
+            assert(not pcall(relay.set, relay, { url = "https://example.com/v2", session = 4 }))
+            assert(relay:set({ url = "https://example.com/v2", session = 3 }))
             note(table.concat({ relay:set({ url = "file:///etc/passwd" }) }, " ", 2))
             relay:close()
             relay:close()
@@ -308,7 +314,8 @@ fn a_plugin_relays_http_and_hears_each_result() {
     assert_eq!(spec.forward, ["accept", "mcp-*"]);
     assert_eq!(spec.methods, ["GET", "POST"]);
     assert_eq!(spec.claim, ["mcp-session-id"]);
-    assert_eq!((spec.max_bytes, spec.session), (1024, Some(3)));
+    assert_eq!(spec.max_bytes, 1024);
+    assert_eq!(spec.timeout, Duration::from_secs(5));
     assert!(spec.paths);
     assert_eq!(spec.report, ["www-authenticate"]);
     let mut replaced: Vec<_> = spec.replace.iter().collect();
@@ -367,12 +374,15 @@ fn a_plugin_relays_http_and_hears_each_result() {
         (spec.methods, spec.max_bytes),
         (vec!["POST".to_owned()], 8 << 20)
     );
-    assert!(spec.headers.is_empty() && spec.claim.is_empty() && spec.session.is_none());
+    assert!(spec.headers.is_empty() && spec.claim.is_empty());
+    assert_eq!(spec.timeout, Duration::from_secs(30));
+    assert_eq!(relay.1.borrow()[&1], Some(3));
     assert_eq!(
         relay.calls(),
         [
             "open 1 https://example.com/api",
             "open 2 https://example.com/ended",
+            "set 1 https://example.com/v2",
             "set 1 https://example.com/v2",
             "close 1 https://example.com/api"
         ]

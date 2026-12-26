@@ -799,6 +799,36 @@ fn same_directory_uses_separate_mcp_bridges_and_assistant_only_instructions() {
 }
 
 #[test]
+fn opencode_diagnostics_hide_the_private_values_of_the_servers() {
+    let mut p = Agent::new();
+    let mut ws = Workspace::default();
+    let id = ws.create("/app".into());
+    ws.set_draft(id, "work".into());
+    let mut submission = ws.submit(id).unwrap();
+    submission.integration = Some(Box::new(json!({
+        "server":{"command":"/bin/naive","args":["mcp"],"env":{"NAIVE_MCP_TOKEN":"naive-token"}},
+        "servers":{
+            "docs":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer header-key"}},
+            "db":{"command":"db-mcp","env":{"DATABASE_URL":"postgres://app:pw@db"}},
+        },
+    })));
+    let new = p.begin(Action::Submit(submission), true, &mut ws);
+    let output = p
+        .receive(
+            json!({"id":new["id"],"error":{"message":"Internal error","data":{"message":
+            "docs refused Bearer header-key, header-key, naive-token and postgres://app:pw@db"}}}),
+        )
+        .unwrap();
+    apply(&mut ws, output);
+    assert_eq!(
+        ws.get(id).unwrap().latest().unwrap().status,
+        Status::Finished(Outcome::Failed(
+            "docs refused [private], [private], [private] and [private]".into()
+        ))
+    );
+}
+
+#[test]
 fn native_title_is_bound_to_the_first_prompt_even_if_it_arrives_after_the_turn() {
     for late in [false, true] {
         let mut p = Agent::new();

@@ -8,13 +8,16 @@ end
 
 ---Stand in for the relay of the host, which previews and specs do not have.
 ---A plugin can replace `naive.net.relay` the same way.
-local function relays()
+---@param refused? table<string, string> Reasons to open none, by address.
+local function relays(refused)
   local opened = {}
   naive.net.relay = function(spec)
+    if refused and refused[spec.url] then return nil, refused[spec.url] end
     local id = #opened + 1
     local relay = { url = "http://127.0.0.1:4000/" .. id, token = "token" .. id, spec = spec, changes = 0 }
     function relay.set(self, changed)
       if self.closed then return false, "The relay is closed" end
+      changed.on_result, changed.on_close = self.spec.on_result, self.spec.on_close
       self.spec, self.changes = changed, self.changes + 1
       return true
     end
@@ -64,6 +67,10 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · headers need a url", problem("docs", { command = "x", headers = { A = "b" } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { 1 } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { a = "b" } }))
+    -- A missing entry would reach the provider as a null.
+    for _, args in ipairs({ { "a", nil, "c", "d" }, { [2] = "b" }, { nil, "b" }, { "a", [1.5] = "b" } }) do
+      t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = args }))
+    end
     t.eq("MCP server docs · env must map names to text", problem("docs", { command = "x", env = { PORT = 80 } }))
     t.eq("MCP server docs · relay must be true or false", problem("docs", { url = "https://x.dev", relay = "yes" }))
     t.eq("MCP server docs · relay needs a url", problem("docs", { command = "x", relay = false }))
@@ -78,6 +85,12 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · oauth · resource must be an HTTPS address, or HTTP on this machine",
       problem("docs", { url = "http://x.dev", oauth = true }))
     assert(problem("naive", { command = "x" }):find("built-in server", 1, true))
+    -- Claude Code separates the server and the tool with two underscores.
+    for _, name in ipairs({ "naive__docs", "my__docs", "docs___x" }) do
+      assert(problem(name, { command = "x" }):find("without __", 1, true))
+    end
+    -- OpenCode uses one.
+    assert(problem("naive_docs", { command = "x" }):find("prefix of the built-in server", 1, true))
     assert(problem("my.docs", { command = "x" }):find("letters, digits", 1, true))
     naive.mcp.add("late", function() return { command = "x", args = "y" } end)
     local ok, message = pcall(naive.mcp.resolve, context(app, "/one"))
@@ -140,12 +153,98 @@ t.describe("MCP servers", function()
     t.eq(8 * 1024 * 1024, docs.spec.max_bytes)
 
     -- A long-lived provider keeps its entry, so the next turn changes the relay in place.
-    naive.mcp.add("docs", { url = "https://example.com/v2", headers = { Authorization = "Bearer rotated" } })
+    naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer rotated" } })
     local _, _, again = naive.tools.describe(app:current())
     t.eq(servers.docs, again.docs)
     t.eq(2, #opened)
-    t.eq({ 1, "https://example.com/v2", "Bearer rotated" },
-      { docs.changes, docs.spec.url, docs.spec.headers.Authorization })
+    t.eq({ 1, "Bearer rotated" }, { docs.changes, docs.spec.headers.Authorization })
+  end)
+
+  t.it("starts over when the address of a server changes", function(app)
+    local opened = relays()
+    local function use(url)
+      naive.mcp.add("docs", { url = url, headers = { Authorization = "Bearer secret" } })
+      return select(3, naive.tools.describe(app:current())).docs
+    end
+    app:open("/work/shop")
+    local session = app:current().id
+    local first = use("https://example.com/v1")
+    opened[1].spec.on_result({ method = "POST", status = 200 })
+    t.eq(true, naive.mcp.status(session).docs.ok)
+
+    -- What the first server issued and what is known about it say nothing about the second.
+    local second = use("https://example.com/v2")
+    t.eq({ 2, true, nil }, { #opened, opened[1].closed, opened[2].closed })
+    assert(first.url ~= second.url and first.headers.Authorization ~= second.headers.Authorization)
+    t.eq({ docs = {} }, naive.mcp.status(session))
+    opened[1].spec.on_result({ method = "POST", status = 200 })
+    opened[1].spec.on_close()
+    t.eq({ docs = {} }, naive.mcp.status(session))
+    t.eq(second, use("https://example.com/v2"))
+  end)
+
+  t.it("closes what it should even if another server fails", function(app)
+    local refused = {}
+    local opened = relays(refused)
+    local function add(name, url)
+      naive.mcp.add(name, { url = url or "https://example.com/" .. name, headers = { ["X-Key"] = "k" } })
+    end
+    local function live()
+      local urls = {}
+      for _, relay in ipairs(opened) do
+        if not relay.closed then urls[#urls + 1] = relay.spec.url:match("[^/]+$") end
+      end
+      table.sort(urls)
+      return urls
+    end
+    local function fails(reason)
+      local ok, message = pcall(naive.tools.describe, app:current())
+      t.eq(false, ok)
+      assert(tostring(message):find(reason, 1, true), message)
+    end
+    app:open("/work/shop")
+    local session = app:current().id
+    add("kept")
+    add("removed")
+    add("moved")
+    naive.tools.describe(app:current())
+    t.eq({ "kept", "moved", "removed" }, live())
+
+    -- One relay cannot open. The new ones around it do not stay behind.
+    naive.mcp.remove("removed")
+    add("moved", "https://example.com/elsewhere")
+    add("before")
+    add("broken")
+    add("after")
+    refused["https://example.com/broken"] = "no more ports"
+    fails("MCP server broken · could not open its relay · no more ports")
+    t.eq({ "kept" }, live())
+    t.eq({ kept = {} }, naive.mcp.status(session))
+
+    -- The same goes for an error while it opens and for one in a function.
+    add("removed")
+    refused["https://example.com/broken"] = nil
+    naive.tools.describe(app:current())
+    t.eq({ "after", "before", "broken", "elsewhere", "kept", "removed" }, live())
+    naive.mcp.remove("removed")
+    naive.mcp.add("before", function() error("no token yet", 0) end)
+    fails("no token yet")
+    t.eq({ "after", "before", "broken", "elsewhere", "kept" }, live())
+    naive.mcp.remove("after")
+    add("before")
+    add("another")
+    local open = naive.net.relay
+    naive.net.relay = function() error("out of memory", 0) end
+    fails("out of memory")
+    t.eq({ "before", "broken", "elsewhere", "kept" }, live())
+
+    -- Once it works again, the ones that stayed keep their address.
+    naive.net.relay = open
+    local count = #opened
+    local _, _, servers = naive.tools.describe(app:current())
+    t.eq(count + 1, #opened)
+    t.eq(opened[1].spec.url, "https://example.com/kept")
+    t.eq(opened[1].url, servers.kept.url)
   end)
 
   t.it("gives each session its own relay and closes the ones no longer used", function(app)
@@ -248,6 +347,8 @@ t.describe("MCP servers", function()
     }) do
       t.eq({ false, problem[1], problem[2] }, { naive.mcp.judge(result) })
     end
+    -- "Not modified" sends nobody elsewhere.
+    t.eq({ true }, { naive.mcp.judge({ method = "GET", status = 304 }) })
 
     app:feed(":")
     app:filter("mcp")

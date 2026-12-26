@@ -4,6 +4,7 @@ use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
+    sync::mpsc,
     time::timeout,
 };
 
@@ -118,7 +119,7 @@ fn spec(url: &str) -> RelaySpec {
         methods: list(&["GET", "POST", "DELETE"]),
         claim: list(&["mcp-session-id"]),
         max_bytes: 64,
-        session: None,
+        timeout: WAIT,
         report: vec![],
         replace: vec![],
     }
@@ -145,7 +146,7 @@ async fn a_request_reaches_the_upstream_with_its_headers_and_without_the_relay_c
     let mut net = Net::new();
     let relays = net.relays();
     let entry = relays
-        .open(7, spec(&format!("{upstream}/mcp?team=a")))
+        .open(7, spec(&format!("{upstream}/mcp?team=a")), None)
         .unwrap();
     assert!(entry.url.starts_with("http://127.0.0.1:") && entry.url.ends_with("/7"));
     assert_eq!(entry.token.len(), 64);
@@ -210,8 +211,8 @@ async fn refused_requests_never_reach_the_upstream() {
     let (upstream, mut requests) = stub().await;
     let mut net = Net::new();
     let relays = net.relays();
-    let entry = relays.open(1, spec(&upstream)).unwrap();
-    let other = relays.open(2, spec(&upstream)).unwrap();
+    let entry = relays.open(1, spec(&upstream), None).unwrap();
+    let other = relays.open(2, spec(&upstream), None).unwrap();
     let agent = agent();
     let post = |url: &str, token: &str| agent.post(url).bearer_auth(token).body("{}");
     let status = |request: reqwest::RequestBuilder| async {
@@ -267,9 +268,9 @@ async fn refused_requests_never_reach_the_upstream() {
     // A closed relay and one whose session was deleted stop at once.
     relays.close(1);
     assert_eq!(status(post(&entry.url, &entry.token)).await, 401);
-    let mut bound = spec(&upstream);
-    bound.session = Some(4);
-    let entry = relays.open(3, bound).unwrap();
+    let entry = relays.open(3, spec(&upstream), Some(4)).unwrap();
+    // Changing what it forwards does not let it outlive the session.
+    relays.set(3, spec(&upstream)).unwrap();
     relays.retain(|session| session != 4);
     assert_eq!(status(post(&entry.url, &entry.token)).await, 401);
     // Its owner hears that it ended.
@@ -289,8 +290,8 @@ async fn a_session_belongs_to_the_relay_that_received_it() {
     let (upstream, mut requests) = stub().await;
     let net = Net::new();
     let relays = net.relays();
-    let first = relays.open(1, spec(&upstream)).unwrap();
-    let second = relays.open(2, spec(&upstream)).unwrap();
+    let first = relays.open(1, spec(&upstream), None).unwrap();
+    let second = relays.open(2, spec(&upstream), None).unwrap();
     let agent = agent();
     let post = |entry: &RelayEntry| agent.post(&entry.url).bearer_auth(&entry.token);
 
@@ -321,7 +322,7 @@ async fn a_stream_passes_as_it_arrives_and_ends_with_the_caller_or_the_relay() {
     let (upstream, mut requests) = stub().await;
     let net = Net::new();
     let relays = net.relays();
-    let entry = relays.open(1, spec(&upstream)).unwrap();
+    let entry = relays.open(1, spec(&upstream), None).unwrap();
     let agent = agent();
     let listen = || agent.get(&entry.url).bearer_auth(&entry.token).send();
 
@@ -363,7 +364,7 @@ async fn a_stream_passes_as_it_arrives_and_ends_with_the_caller_or_the_relay() {
     assert!(end.is_err(), "{end:?}");
 
     // So does a request that still waits for its answer.
-    let entry = relays.open(2, spec(&upstream)).unwrap();
+    let entry = relays.open(2, spec(&upstream), None).unwrap();
     let sent = tokio::spawn(agent.get(&entry.url).bearer_auth(&entry.token).send());
     let mut seen = next(&mut requests).await;
     relays.close(2);
@@ -392,7 +393,11 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     let address = gone.local_addr().unwrap();
     drop(gone);
     let entry = relays
-        .open(1, spec(&format!("http://{address}/mcp?key=in-the-address")))
+        .open(
+            1,
+            spec(&format!("http://{address}/mcp?key=in-the-address")),
+            None,
+        )
         .unwrap();
     let response = timeout(WAIT, post(&entry).send()).await.unwrap().unwrap();
     assert_eq!(response.status(), 502);
@@ -411,7 +416,7 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     }
 
     // A redirect would take the headers somewhere nobody chose.
-    let entry = relays.open(2, spec(&upstream)).unwrap();
+    let entry = relays.open(2, spec(&upstream), None).unwrap();
     let sent = tokio::spawn(post(&entry).send());
     let seen = next(&mut requests).await;
     let elsewhere = format!("{upstream}/elsewhere");
@@ -439,8 +444,14 @@ async fn failures_are_reported_without_the_address_or_the_headers() {
     // A wrong field is named, and its value stays out of the message.
     let mut wrong = spec(&upstream);
     wrong.headers = vec![("X-Key".into(), "line\nbreak".into())];
-    assert_eq!(relays.open(3, wrong).err().unwrap(), "Invalid header X-Key");
-    let file = relays.open(3, spec("file:///etc/passwd")).err().unwrap();
+    assert_eq!(
+        relays.open(3, wrong, None).err().unwrap(),
+        "Invalid header X-Key"
+    );
+    let file = relays
+        .open(3, spec("file:///etc/passwd"), None)
+        .err()
+        .unwrap();
     assert_eq!(file, "The address must start with http:// or https://");
 }
 
@@ -538,6 +549,12 @@ fn a_forwarded_path_stays_below_the_configured_address() {
         "/users%zz",
         "/%c0%af../admin",
         "/%ff",
+        // An escape left for whoever reads the path a second time.
+        "/%252e%252e/admin",
+        "/users%252f..%252fadmin",
+        "/users%255cadmin",
+        "/a%2541",
+        "/%25252e",
     ];
     for rest in refused {
         assert_eq!(at(base, rest, None), None, "{rest}");
@@ -545,7 +562,15 @@ fn a_forwarded_path_stays_below_the_configured_address() {
     }
     // Every address that passes keeps the scheme, the host, the port and the path.
     for rest in [
-        "/a", "/a/", "/a;b=c/d", "/a%25b", "/%7Euser", "/a:b@c", "/a&b=c",
+        "/a",
+        "/a/",
+        "/a;b=c/d",
+        "/a%25b",
+        "/100%25",
+        "/100%25/a",
+        "/%7Euser",
+        "/a:b@c",
+        "/a&b=c",
     ] {
         let url = below(
             &Url::parse("http://user@127.0.0.1:9/v1").unwrap(),
@@ -600,9 +625,9 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
     let agent = agent();
     let mut tree = spec(&format!("{upstream}/api?key=own"));
     tree.paths = true;
-    let entry = relays.open(1, tree).unwrap();
+    let entry = relays.open(1, tree, None).unwrap();
     let single = relays
-        .open(2, spec(&format!("{upstream}/api?key=own")))
+        .open(2, spec(&format!("{upstream}/api?key=own")), None)
         .unwrap();
     let address = entry.url.strip_prefix("http://").unwrap();
     let address = address.strip_suffix("/1").unwrap();
@@ -655,6 +680,7 @@ async fn a_relay_forwards_paths_only_when_its_owner_allows_them() {
         "/1/users%00",
         "/1/users%zz",
         "/1/%c0%af../admin",
+        "/1/%252e%252e/admin",
     ];
     for target in refused {
         let answer = raw(address, target, &entry.token).await;
@@ -715,7 +741,7 @@ async fn a_relay_reports_chosen_headers_and_words_an_answer_for_its_owner() {
         content_type: "text/plain; charset=utf-8".into(),
         body: "Sign in to docs in Naive".into(),
     }];
-    let entry = relays.open(1, signed.clone()).unwrap();
+    let entry = relays.open(1, signed.clone(), None).unwrap();
     let post = || agent.post(&entry.url).bearer_auth(&entry.token).body("{}");
 
     // The caller reads the owner's words. Lua reads the challenge.
@@ -767,20 +793,202 @@ async fn a_relay_reports_chosen_headers_and_words_an_answer_for_its_owner() {
     // A wrong status or content type is refused when the relay opens.
     signed.replace[0].status = 99;
     assert_eq!(
-        relays.open(2, signed.clone()).err().unwrap(),
+        relays.open(2, signed.clone(), None).err().unwrap(),
         "Invalid replacement"
     );
     signed.replace[0].status = 401;
     signed.replace[0].content_type = "text\nplain".into();
     assert_eq!(
-        relays.open(2, signed.clone()).err().unwrap(),
+        relays.open(2, signed.clone(), None).err().unwrap(),
         "Invalid replacement"
     );
     signed.replace.clear();
     signed.report = vec!["bad name".into()];
     assert_eq!(
-        relays.open(2, signed).err().unwrap(),
+        relays.open(2, signed, None).err().unwrap(),
         "Invalid header bad name"
     );
     assert!(requests.try_recv().is_err());
+}
+
+/// Send one request and answer it with the session `id`.
+async fn issue(
+    agent: &Client,
+    entry: &RelayEntry,
+    requests: &mut mpsc::UnboundedReceiver<Seen>,
+    id: &str,
+) {
+    let sent = tokio::spawn(agent.post(&entry.url).bearer_auth(&entry.token).send());
+    let seen = next(requests).await;
+    seen.answer(200, &[("mcp-session-id", id)], "").await;
+    sent.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn another_upstream_never_receives_the_sessions_of_the_earlier_one() {
+    let (first, mut requests) = stub().await;
+    let (second, mut others) = stub().await;
+    let net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(1, spec(&first), None).unwrap();
+    let agent = agent();
+    let status = |id: &str| {
+        let request = agent.post(&entry.url).bearer_auth(&entry.token);
+        let sent = request.header("mcp-session-id", id).send();
+        async { timeout(WAIT, sent).await.unwrap().unwrap().status() }
+    };
+    issue(&agent, &entry, &mut requests, "of-the-first").await;
+
+    // This request is still open when the address changes.
+    let late = tokio::spawn(agent.post(&entry.url).bearer_auth(&entry.token).send());
+    let seen = next(&mut requests).await;
+    relays.set(1, spec(&second)).unwrap();
+    assert_eq!(status("of-the-first").await, 404);
+    seen.answer(200, &[("mcp-session-id", "late")], "").await;
+    assert_eq!(late.await.unwrap().unwrap().status(), 200);
+    assert_eq!(status("late").await, 404);
+    assert!(others.try_recv().is_err());
+
+    // The same address, token and relay work with a session of the new one.
+    issue(&agent, &entry, &mut others, "of-the-second").await;
+    let sent = tokio::spawn(status("of-the-second"));
+    next(&mut others).await.answer(202, &[], "").await;
+    assert_eq!(sent.await.unwrap(), 202);
+}
+
+/// Start a request whose body never ends.
+async fn upload(entry: &RelayEntry) -> TcpStream {
+    let address = entry.url.strip_prefix("http://").unwrap();
+    let (address, path) = address.split_once('/').unwrap();
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let head = format!(
+        "POST /{path} HTTP/1.1\r\nhost: {address}\r\nauthorization: Bearer {}\r\n\
+         content-length: 20\r\n\r\nhalf",
+        entry.token
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+/// The whole answer, which only ends when the relay hangs up.
+async fn ending(mut stream: TcpStream) -> String {
+    let mut answer = vec![];
+    let _ = timeout(WAIT, stream.read_to_end(&mut answer))
+        .await
+        .expect("the relay kept the connection");
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+#[tokio::test]
+async fn an_unfinished_upload_ends_with_its_relay() {
+    let (upstream, mut requests) = stub().await;
+    let net = Net::new();
+    let relays = net.relays();
+    let entry = relays.open(1, spec(&upstream), None).unwrap();
+    let stream = upload(&entry).await;
+    // Give the relay time to start reading.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    relays.close(1);
+    let answer = ending(stream).await;
+    assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_caller_and_an_upstream_that_never_finish_run_into_a_deadline() {
+    let (upstream, mut requests) = stub().await;
+    let mut net = Net::new();
+    let relays = net.relays();
+    let mut hurried = spec(&upstream);
+    hurried.timeout = Duration::from_millis(300);
+    let entry = relays.open(1, hurried, None).unwrap();
+    let answer = ending(upload(&entry).await).await;
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    assert!(requests.try_recv().is_err());
+
+    let agent = agent();
+    let listen = || agent.get(&entry.url).bearer_auth(&entry.token).send();
+    let sent = tokio::spawn(listen());
+    let mut silent = next(&mut requests).await;
+    let response = timeout(WAIT, sent).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), 502);
+    assert!(silent.hung_up().await);
+    let error = result(&mut net).await.1.error;
+    assert_eq!(error.as_deref(), Some("The request timed out"));
+
+    // Once the answer started, it can be quiet for longer than that.
+    let sent = tokio::spawn(listen());
+    let mut seen = next(&mut requests).await;
+    seen.begin(200, &[("content-type", "text/event-stream")])
+        .await;
+    let mut response = timeout(WAIT, sent).await.unwrap().unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    seen.stream.write_all(b"data: late\n\n").await.unwrap();
+    let chunk = timeout(WAIT, response.chunk()).await.unwrap().unwrap();
+    assert_eq!(chunk.unwrap(), "data: late\n\n");
+}
+
+#[test]
+fn results_that_nobody_reads_stay_bounded_and_keep_the_latest() {
+    let events = Events::default();
+    let result = |status| {
+        NetEvent::Relayed(RelayResult {
+            status: Some(status),
+            ..Default::default()
+        })
+    };
+    events.push(1, result(401));
+    events.push(2, NetEvent::Closed(None));
+    for i in 0..5000 {
+        events.push(3, result(if i == 4999 { 200 } else { 500 }));
+    }
+    events.push(4, NetEvent::Closed(None));
+    let all: Vec<_> = std::iter::from_fn(|| events.pop()).collect();
+    assert_eq!(all.len(), EVENTS + 1);
+    // The quiet relay, both endings and the last answer are still there.
+    assert_eq!(all[0], (1, result(401)));
+    assert_eq!(all[1], (2, NetEvent::Closed(None)));
+    assert_eq!(all[EVENTS - 1], (3, result(200)));
+    assert_eq!(all[EVENTS], (4, NetEvent::Closed(None)));
+}
+
+#[tokio::test]
+async fn headers_of_the_connection_never_pass() {
+    let (upstream, _requests) = stub().await;
+    let net = Net::new();
+    let relays = net.relays();
+    for name in NEVER {
+        let mut claims = spec(&upstream);
+        claims.claim = vec![name.into()];
+        assert!(relays.open(1, claims, None).is_err(), "{name}");
+        // A rule for forwarding can be a prefix, so there the name is ignored.
+        let mut target = Target::parse(spec(&upstream)).unwrap();
+        target.forward = vec!["*".into()];
+        target.claim = vec![HeaderName::from_static(name)];
+        assert!(!target.passes(&HeaderName::from_static(name)), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_changes_is_no_redirect() {
+    let (upstream, mut requests) = stub().await;
+    let net = Net::new();
+    let relays = net.relays();
+    let mut cached = spec(&upstream);
+    cached.forward.push("etag".into());
+    let entry = relays.open(1, cached, None).unwrap();
+    let agent = agent();
+    let get = || agent.get(&entry.url).bearer_auth(&entry.token).send();
+    let sent = tokio::spawn(get());
+    let seen = next(&mut requests).await;
+    seen.answer(304, &[("etag", "v1")], "").await;
+    let response = sent.await.unwrap().unwrap();
+    assert_eq!(response.status(), 304);
+    assert_eq!(response.headers()["etag"], "v1");
+    for status in [300, 301, 302, 303, 305, 307, 308] {
+        let sent = tokio::spawn(get());
+        let seen = next(&mut requests).await;
+        seen.answer(status, &[("location", "/elsewhere")], "").await;
+        assert_eq!(sent.await.unwrap().unwrap().status(), 502, "{status}");
+    }
 }
