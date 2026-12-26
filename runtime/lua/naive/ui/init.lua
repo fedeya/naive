@@ -1,20 +1,21 @@
 ---@type Naive.UI
 local ui = naive.ui
 ui.color = require("naive.ui.color")
+ui.parts = require("naive.ui.parts")
 ui.highlight = require("naive.ui.theme")
 ---@type Naive.Root
 local root
 
--- Return the installed function so plugins can wrap an existing view.
 ---@overload fun(): Naive.Root
 ---@param render Naive.Root
 function ui.root(render)
   if render == nil then return root end
   assert(type(render) == "function", "ui.root expects a render function")
+  ui.redraw()
   root = render
 end
 
----@param kind "row"|"column"|"list"|"input"|"windows"|"frame"|"field"|"image"
+---@param kind "row"|"column"|"list"|"input"|"split"|"windows"|"frame"|"field"|"image"
 ---@return fun(spec: table): Naive.Node
 local function constructor(kind)
   return function(spec)
@@ -23,15 +24,38 @@ local function constructor(kind)
   end
 end
 
-ui.row = constructor("row")
-ui.column = constructor("column")
+local function container(kind)
+  return function(spec)
+    local count, last = 0, 0
+    for key in pairs(spec) do
+      if math.type(key) == "integer" and key > 0 then
+        count, last = count + 1, math.max(last, key)
+      end
+    end
+    if count ~= last then
+      local keys = {}
+      for key in pairs(spec) do
+        if math.type(key) == "integer" and key > 0 then keys[#keys + 1] = key end
+      end
+      table.sort(keys)
+      for i, key in ipairs(keys) do
+        if key ~= i then spec[i], spec[key] = spec[key], nil end
+      end
+    end
+    spec.kind = kind
+    return spec
+  end
+end
+
+ui.row = container("row")
+ui.column = container("column")
 ui.list = constructor("list")
 ui.buffer = require("naive.ui.buffer")
 ui.diff = require("naive.ui.diff")
 
 function ui.markdown(text, width, opts)
-  local lines = naive.markdown.layout(text, width)
-  if opts then
+  local lines = naive.markdown.layout(text, width, opts and opts.tail)
+  if opts and (opts.bold or opts.styles) then
     for _, line in ipairs(lines) do
       for _, part in ipairs(line) do
         if opts.bold then part.bold = true end
@@ -59,6 +83,7 @@ function ui.input(spec)
   return input(spec)
 end
 
+ui.split = constructor("split")
 ui.windows = constructor("windows")
 ui.window_separators = require("naive.ui.separators")
 ui.frame = constructor("frame")
@@ -71,9 +96,13 @@ end
 
 ---@param render? Naive.WindowRenderer
 ---@param visible Naive.WindowLeaf[]
-function ui._render_windows(render, visible)
+---@param ctx Naive.Context
+function ui._render_windows(render, visible, ctx)
   render = render or default_view
-  for _, win in ipairs(visible) do naive.resources._prepare(win) end
+  for _, win in ipairs(visible) do
+    win.context = ctx
+    naive.resources._prepare(win)
+  end
   local nodes = {}
   for i, win in ipairs(visible) do
     nodes[i] = render(win, visible)

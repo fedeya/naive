@@ -2,7 +2,6 @@ local pickers = require("naive.pickers")
 local projects = require("naive.projects")
 local M = {}
 
--- Keep the typed prefix intact, including commas and quoted paths.
 local function parse(name, tail)
   local values, start = {}, 1
   while true do
@@ -53,7 +52,6 @@ local function directories(ctx, query)
   return cache.projects
 end
 
--- A backend can publish its first catalog after the user has edited the line.
 local waiting = setmetatable({}, { __mode = "v" })
 naive.on("backend.options", function(event)
   local refresh = waiting[event.backend]
@@ -140,7 +138,6 @@ local function complete(name, tail, ctx)
       return pickers.agent(agent, settings)
     end
     if name == "scratch" then return projects.scratch(agent, settings) end
-    if name == "projects" then return naive.projects.open(cwd) end
     pickers[name](cwd)
   end
   if not key then
@@ -153,11 +150,25 @@ local function complete(name, tail, ctx)
     for _, agent in ipairs(agents) do
       offer(agent, "Agent", agent, function() apply(agent, path, values) end)
     end
+  elseif name == "projects" then
+    local list = projects.recent()
+    local counts = {}
+    for _, session in ipairs(list) do
+      counts[session.project] = (counts[session.project] or 0) + 1
+    end
+    for _, session in ipairs(list) do
+      local id = session.project
+      if query:find("/", 1, true) then id = session.root end
+      local ambiguous = (counts[id] or 0) > 1
+      local run
+      if not ambiguous then run = function() naive.sessions.focus(session.id) end end
+      offer(id, session.root, quote(ambiguous and session.root or id), run, session.active)
+    end
+    return items, "No matching open project · use :new"
   elseif key == "project" then
     local choices = directories(ctx, query)
     if not choices then return {}, "Loading projects…" end
     for _, choice in ipairs(choices) do
-      -- Require a visible path before opening one of several projects with the same name.
       local run
       if not choice.ambiguous then run = function() apply(backend, choice.path, values) end end
       offer(choice.id, choice.path, quote(choice.ambiguous and choice.path or choice.id), run)

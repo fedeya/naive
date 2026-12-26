@@ -39,10 +39,7 @@ struct ToolReader {
 
 impl ToolReader {
     fn expired(&self, app: &App) -> bool {
-        let caller = &app.sessions()[self.run.session.index()];
-        caller.deleted
-            || app.read_only(caller.id)
-            || caller.active_turn().is_none_or(|turn| turn.id != self.run)
+        crate::agent::tool_run(app, self.run.session) != Some(self.run)
             || Instant::now() >= self.deadline
     }
 }
@@ -59,6 +56,34 @@ struct HistoryLoad {
     done: Function,
     /// For pagination, only a new history page counts as progress.
     older_revision: Option<u64>,
+}
+
+#[derive(Default)]
+struct Render(Vec<(Function, Value, Value)>);
+
+pub(crate) fn rendering<T>(lua: &Lua, draw: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
+    if lua.app_data_ref::<Render>().is_some() {
+        return draw();
+    }
+    lua.set_app_data(Render::default());
+    let result = draw();
+    let requests = lua
+        .remove_app_data::<Render>()
+        .ok_or_else(|| mlua::Error::runtime("missing render state"))?;
+    let output = result?;
+    for (publish, key, value) in requests.0 {
+        publish.call::<()>((key, value))?;
+    }
+    Ok(output)
+}
+
+fn outside_render(lua: &Lua, operation: &str) -> mlua::Result<()> {
+    if lua.app_data_ref::<Render>().is_some() {
+        return Err(mlua::Error::runtime(format!(
+            "{operation} is unavailable during render. Use an action or a data loader"
+        )));
+    }
+    Ok(())
 }
 
 struct Timer {
@@ -110,16 +135,48 @@ pub fn install_modules(lua: &Lua) -> mlua::Result<()> {
     lua.load(include_str!("live.lua"))
         .call::<()>(concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/lua"))?;
     #[cfg(not(feature = "live-lua"))]
-    let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
-    #[cfg(not(feature = "live-lua"))]
-    for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
-        preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+    {
+        let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
+        for (name, source) in include!(concat!(env!("OUT_DIR"), "/modules.rs")) {
+            preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+        }
+        const OPTIONAL: &[(&str, &str)] =
+            &include!(concat!(env!("OUT_DIR"), "/optional_modules.rs"));
+        for &(name, source) in OPTIONAL {
+            preload.set(
+                name,
+                lua.create_function(move |lua, args: mlua::MultiValue| {
+                    lua.load(source)
+                        .set_name(name)
+                        .call::<mlua::MultiValue>(args)
+                })?,
+            )?;
+        }
     }
     Ok(())
 }
 
-// Check the live turn before the update consumes the message. Take the
-// session snapshot afterwards, before a subsequent turn can change it.
+fn optional_index(lua: &Lua) -> mlua::Result<Table> {
+    #[cfg(feature = "live-lua")]
+    let entries = crate::optional::entries(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../runtime"
+    )))?;
+    #[cfg(not(feature = "live-lua"))]
+    let entries = {
+        const INDEX: &[(&str, (&str, &str))] = &include!(concat!(env!("OUT_DIR"), "/optional.rs"));
+        INDEX.iter().copied()
+    };
+    let index = lua.create_table()?;
+    for (name, (line, readme)) in entries {
+        let entry = lua.create_table()?;
+        entry.set("line", line)?;
+        entry.set("readme", readme)?;
+        index.set(name, entry)?;
+    }
+    Ok(index)
+}
+
 fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
     use naive_client::{AgentEvent, Change, Outcome};
     let Msg::Agent(AgentEvent::Turn { run, change }) = msg else {
@@ -142,7 +199,6 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
             };
             Some(("session.finish", index, status.into()))
         }
-        // A provider can repeat it. Only the first one accepts the prompt.
         Change::Started(_) => {
             if active()?.status != naive_client::Status::Sending {
                 return None;
@@ -173,22 +229,30 @@ impl Runtime {
                 .ok()
                 .and_then(|p| p.into_os_string().into_string().ok()),
         )?;
+        api.set("keeps_agents", false)?;
         let strings = lua.create_table()?;
         strings.set(
             "lower",
-            lua.create_function(|_, text: String| Ok(text.to_lowercase()))?,
+            lua.create_function(|_, text: mlua::BorrowedStr| {
+                if text.is_ascii() && !text.bytes().any(|b| b.is_ascii_uppercase()) {
+                    return Ok(text.to_string());
+                }
+                Ok(text.to_lowercase())
+            })?,
         )?;
         strings.set(
             "width",
-            lua.create_function(|_, text: String| {
-                Ok(unicode_width::UnicodeWidthStr::width(text.as_str()))
+            lua.create_function(|_, text: mlua::BorrowedStr| {
+                Ok(unicode_width::UnicodeWidthStr::width(&*text))
             })?,
         )?;
         strings.set(
             "truncate",
-            lua.create_function(|_, (text, width, from): (String, usize, Option<String>)| {
-                Ok(truncate(&text, width, from.as_deref() == Some("start")))
-            })?,
+            lua.create_function(
+                |_, (text, width, from): (mlua::BorrowedStr, usize, Option<mlua::BorrowedStr>)| {
+                    Ok(truncate(&text, width, from.as_deref() == Some("start")))
+                },
+            )?,
         )?;
         api.set("str", strings)?;
         api.set("json", naive_backend::json_api(&lua)?)?;
@@ -203,6 +267,7 @@ impl Runtime {
             "defer",
             lua.create_function(
                 |lua, (ms, callback, keep_alive): (u32, Function, Option<bool>)| {
+                    outside_render(lua, "naive.defer")?;
                     let due = Instant::now() + Duration::from_millis(ms.into());
                     let mut timers = lua.app_data_mut::<Vec<Timer>>().unwrap();
                     timers.retain(|t| t.callback != callback);
@@ -218,6 +283,16 @@ impl Runtime {
                     Ok(())
                 },
             )?,
+        )?;
+        api.set(
+            "cancel_timer",
+            lua.create_function(|lua, callback: Function| {
+                outside_render(lua, "naive.cancel_timer")?;
+                lua.app_data_mut::<Vec<Timer>>()
+                    .unwrap()
+                    .retain(|t| t.callback != callback);
+                Ok(())
+            })?,
         )?;
         let ui = lua.create_table()?;
         ui.set(
@@ -253,7 +328,7 @@ impl Runtime {
             "html",
             lua.create_function(|lua, (html, width): (String, usize)| {
                 let rows = naive_ui::html_rows(&html, width);
-                let lines = styled_rows(lua, rows.rows, width)?;
+                let lines = crate::workspace::html_lines(lua, rows.rows, width)?;
                 for (index, images) in rows.images {
                     lines.raw_get::<Table>(index + 1)?.set("images", images)?;
                 }
@@ -267,6 +342,7 @@ impl Runtime {
                 let lines = lua.create_table()?;
                 for pixels in image.fit(columns, rows) {
                     let line = lua.create_table()?;
+                    line.set("width", pixels.cells.len())?;
                     line.set(
                         "pixels",
                         lua.create_any_userdata(std::sync::Arc::new(pixels))?,
@@ -312,9 +388,12 @@ impl Runtime {
         let markdown = lua.create_table()?;
         markdown.set(
             "layout",
-            lua.create_function(|lua, (text, width): (String, usize)| {
-                styled_rows(lua, TextFormat::Markdown.rows(&text, width), width)
-            })?,
+            lua.create_function(
+                |lua, (text, width, tail): (mlua::BorrowedStr, usize, Option<usize>)| {
+                    let rows = TextFormat::markdown_tail(&text, width, tail);
+                    styled_rows(lua, &rows, width)
+                },
+            )?,
         )?;
         api.set("markdown", markdown)?;
         ui.set(
@@ -378,16 +457,34 @@ impl Runtime {
             })?,
         )?;
         api.set("panels", panels)?;
-        // The host and runtime.lua populate the same namespaces before init.lua runs.
         for namespace in ["projects", "windows", "requests", "sessions"] {
             api.set(namespace, lua.create_table()?)?;
         }
         let lent = lua.create_table()?;
         lent.set(
+            "outside_render",
+            lua.create_function(|lua, name: String| outside_render(lua, &name))?,
+        )?;
+        lent.set(
+            "load",
+            lua.create_function(|lua, (publish, key, value): (Function, Value, Value)| {
+                if let Some(mut render) = lua.app_data_mut::<Render>() {
+                    render.0.push((publish, key, value));
+                    return Ok(());
+                }
+                publish.call::<()>((key, value))
+            })?,
+        )?;
+        lent.set("optional", optional_index(&lua)?)?;
+        lent.set(
             "list",
             lua.create_function(|lua, key: String| {
                 let lists = lua.app_data_ref::<Lists>();
-                Ok(lists.and_then(|lists| lists.0.get(&key).cloned()).unzip())
+                let Some(lists) = lists else {
+                    return Ok((None, None, None));
+                };
+                let (spec, width) = lists.by_key.get(&key).cloned().unzip();
+                Ok((spec, width, Some(lists.token.clone())))
             })?,
         )?;
         lent.set(
@@ -409,11 +506,40 @@ impl Runtime {
                 },
             )?,
         )?;
+        lent.set(
+            "source_byte",
+            lua.create_function(|_, (text, byte): (String, usize)| {
+                use unicode_segmentation::UnicodeSegmentation;
+                Ok(text
+                    .grapheme_indices(true)
+                    .map(|(offset, _)| offset)
+                    .take_while(|offset| *offset <= byte)
+                    .last()
+                    .unwrap_or(0))
+            })?,
+        )?;
+        lent.set(
+            "wrap_source",
+            lua.create_function(|lua, (text, width): (String, u16)| {
+                let rows = lua.create_table()?;
+                for (offset, row) in naive_ui::draft_rows(&text, width.saturating_add(1)) {
+                    let part = lua.create_table()?;
+                    part.set("byte", offset)?;
+                    part.set("text", row)?;
+                    rows.raw_push(part)?;
+                }
+                Ok(rows)
+            })?,
+        )?;
         lent.set("file_index", lua.create_function(crate::files::index)?)?;
         let (run, session_event, hooks) = lua
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
+        lua.set_named_registry_value(
+            "naive.option_snapshot",
+            lent.get::<Function>("option_snapshot")?,
+        )?;
         api.get::<Table>("projects")?.set(
             "current",
             lua.create_function(|lua, ()| {
@@ -463,6 +589,12 @@ impl Runtime {
             loads: vec![],
             submissions: vec![],
         })
+    }
+
+    /// Agents run in another process, so `naive.restart` leaves them working.
+    pub fn keep_agents(&self) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.set("keeps_agents", true)
     }
 
     /// Bundled UI modules that a file in the runtimepath replaces.
@@ -520,7 +652,7 @@ impl Runtime {
         let mut added = HashMap::new();
         let projects = self.pickers.get::<Function>("projects")?;
         let new_session = self.pickers.get::<Function>("new_session")?;
-        for edit in edits.clone().sequence_values::<Table>() {
+        for edit in edits.sequence_values::<Table>() {
             let edit = edit?;
             let keys = edit.get::<String>(1)?;
             let mode = edit.get::<String>("mode")?;
@@ -534,7 +666,6 @@ impl Runtime {
                     Some(Binding::Expression(id))
                 }
                 Value::Function(callback) => {
-                    // Stock pickers share their actions with mouse and startup events.
                     let binding = if callback == projects {
                         Binding::Pick
                     } else if callback == new_session {
@@ -563,14 +694,11 @@ impl Runtime {
                 _ => updated.set_binding(&keys, action),
             }
             .map_err(mlua::Error::runtime)?;
-            if mode == "n"
-                && let Some(desc) = edit.get::<Option<String>>(3)?
-            {
-                updated.describe(&keys, desc);
+            if mode == "n" {
+                updated.configure(&keys, edit.get(3)?, edit.get("repeat_ms")?);
             }
         }
 
-        // Keep only reachable closures. Never reuse an ID from a queued input event.
         let mut callbacks = HashMap::new();
         for id in updated.callback_ids() {
             let function = self
@@ -619,8 +747,6 @@ impl Runtime {
         Ok(())
     }
 
-    // Session changes and PTY exits can happen between runtime updates.
-    // Callbacks receive only values, never a borrowed client or renderer.
     pub fn bind_hooks(&self, app: &mut App) {
         app.keymap.modal.get_or_insert_with(|| self.modal.clone());
         app.keymap
@@ -743,7 +869,11 @@ impl Runtime {
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        self.scene.invalidate(app, &msg);
+        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
+        let revision = self.scene.revision;
+        if !background_callback {
+            self.scene.invalidate(app, &msg);
+        }
         let version = |app: &App| {
             let current = app.current().map(|s| {
                 (
@@ -756,8 +886,6 @@ impl Runtime {
             (current, app.organized())
         };
         let previous = version(app);
-        // Session slots are append-only. Rows arriving from storage already
-        // exist and should not run a plugin's new-session setup a second time.
         let created_from = (!matches!(msg, Msg::Synced(_))).then_some(app.sessions().len());
         if let Msg::Terminal(events) = &msg {
             for event in events {
@@ -790,7 +918,6 @@ impl Runtime {
                 Err(error) => app.notify(format!("Lua · {error}")),
             }
         }
-        // Only the latest run knows where the agent is.
         let reported = match &msg {
             Msg::Agent(naive_client::AgentEvent::Directory { run, path }) => app
                 .sessions()
@@ -808,6 +935,9 @@ impl Runtime {
             _ => None,
         };
         let mut update = app.update(msg);
+        if background_callback {
+            update.redraw = false;
+        }
         if let Some((index, before)) = background
             && app.sessions()[index].background() != before
         {
@@ -817,7 +947,6 @@ impl Runtime {
             self.emit_session(app, "session.directory", index, Some(path));
         }
         for (token, result) in app.take_moves() {
-            // Listeners hear about the move before its callback goes on.
             if let Ok(Some(moved)) = &result
                 && let Err(error) = self.emit_move(app, moved)
             {
@@ -857,7 +986,6 @@ impl Runtime {
                     Err(error) => app.notify(format!("Lua · {error}")),
                 }
             }
-            // Work in the background has no claim on the dialog in use.
             let (result, background) = match update.effect {
                 Effect::Ui(event) => {
                     let background = matches!(
@@ -877,7 +1005,6 @@ impl Runtime {
                         Err(error) => return self.finish_locally(app, update, run, Some(error)),
                     }
                 }
-                // One at a time, because each callback can request an effect.
                 Effect::None => match self.tool_ready(app) {
                     Some(result) => (result, true),
                     None => match self.deferred.pop_front() {
@@ -891,6 +1018,7 @@ impl Runtime {
                 _ => break,
             };
             update.effect = result.unwrap_or_else(|err| {
+                update.redraw = true;
                 if !background {
                     app.close_float();
                 }
@@ -913,6 +1041,14 @@ impl Runtime {
         }
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
+        if background_callback {
+            update.redraw |= update.persist || update.effect != Effect::None;
+            if self.scene.revision != revision {
+                update.redraw = true;
+            } else if update.redraw {
+                self.scene.refresh();
+            }
+        }
         update
     }
 
@@ -993,7 +1129,6 @@ impl Runtime {
 
     fn tool_step(&mut self, app: &mut App, step: ToolStep, tool: ToolReader) {
         match step {
-            // The same provider path as a session preview.
             ToolStep::History {
                 session,
                 older,
@@ -1059,7 +1194,6 @@ impl Runtime {
             return Some(Ok(Effect::None));
         }
         let result = self.create_child(app, &open).and_then(|(result, effect)| {
-            // The child exists from here on, whatever its callback does.
             self.deferred.push_back(effect);
             let pending = self.invoke(app, open.get("done")?, true, result)?;
             self.tool_value(pending)
@@ -1069,7 +1203,10 @@ impl Runtime {
     }
 
     /// Returns the arguments for the creation callback.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "The tuple matches the Lua session creation callback"
+    )]
     fn create_child(
         &self,
         app: &mut App,
@@ -1225,7 +1362,6 @@ impl Runtime {
                     return Ok(Effect::None);
                 };
                 let pending = self.invoke(app, handler, false, session.draft.clone())?;
-                // Clear only after the callback succeeds, before its action can change focus.
                 if action == naive_client::InputAction::Submit
                     && let mlua::Value::String(result) = pending.get("value")?
                     && result == "consume"
@@ -1262,12 +1398,12 @@ impl Runtime {
                 };
                 self.list_action(app, panel, callback, item)
             }
-            UiEvent::Activate(panel, key) => {
+            UiEvent::Activate(panel, key, column) => {
                 let Some((callback, item)) = self.scene.action(panel, key.as_ref()) else {
                     return Ok(Effect::None);
                 };
                 if item.is_some() {
-                    self.list_action(app, panel, callback, item)
+                    self.list_action(app, panel, callback, (item, column))
                 } else {
                     self.call(app, callback, item)
                 }
@@ -1302,7 +1438,6 @@ impl Runtime {
             UiEvent::Timer if self.submissions.iter().any(submission::Pending::ready) => {
                 Ok(Effect::None)
             }
-            // This tick belongs to a tool. Lua's next timer may not be due yet.
             UiEvent::Timer if self.wait_due() => Ok(Effect::None),
             UiEvent::Timer => {
                 let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
@@ -1421,7 +1556,6 @@ impl Runtime {
         }
     }
 
-    // Lend the registry only to action callbacks. Building rows is read-only.
     pub(crate) fn invoke(
         &self,
         app: &mut App,
@@ -1442,9 +1576,9 @@ impl Runtime {
         app: &mut App,
         panel: naive_client::PanelId,
         callback: Function,
-        item: Option<Table>,
+        args: impl IntoLuaMulti,
     ) -> mlua::Result<Effect> {
-        let pending = self.invoke(app, callback, false, item)?;
+        let pending = self.invoke(app, callback, false, args)?;
         let target = pending
             .get::<Option<Value>>("value")?
             .map(crate::workspace::item_key)
@@ -1502,6 +1636,7 @@ impl Runtime {
             .map(parse_net)
             .collect::<mlua::Result<Vec<_>>>()?;
         if let Some(setup) = pending.get::<Option<Table>>("setup")? {
+            self.scene.refresh();
             let id = session_id(app, setup.get("id")?)?;
             match setup.get::<Option<String>>("reason")? {
                 Some(reason) => app.fail_setup(id, reason),
@@ -1548,6 +1683,7 @@ impl Runtime {
         }
         let mut acted = true;
         if pending.contains_key("close")? {
+            self.scene.refresh();
             app.close_float();
         }
         if let Some(opts) = pending.get::<Option<Table>>("restart")? {
@@ -1563,11 +1699,6 @@ impl Runtime {
             return Ok(app.dispatch(Command::Quit));
         }
         let promote = pending.get::<Option<usize>>("promote")?;
-        if let Some(id) = promote
-            && !app.promote(session_id(app, id)?)
-        {
-            return Ok(Effect::None);
-        }
         let organized = promote.is_some()
             || !links.is_empty()
             || !stages.is_empty()
@@ -1576,8 +1707,11 @@ impl Runtime {
         if organized {
             self.scene.refresh();
         }
-        // The rest of the callback assumes that these worked. A refusal has
-        // already explained itself.
+        if let Some(id) = promote
+            && !app.promote(session_id(app, id)?)
+        {
+            return Ok(Effect::None);
+        }
         for (id, key, state) in links {
             if !app.set_link(id, key, state) {
                 return Ok(Effect::None);
@@ -1613,12 +1747,13 @@ impl Runtime {
         }
         if let Some(key) = pending.get::<Option<String>>("release")? {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
+            self.scene.refresh();
         }
-        // First, so that a split, a zoom or a new terminal uses the new focus.
         if let Some(name) = pending.get::<Option<String>>("panel")?
             && let Some(command) = app.navigate(direction(&name)?)
         {
             app.dispatch(command);
+            self.scene.refresh();
         }
         let effect = if pending.get::<bool>("edit")? {
             app.edit_session()
@@ -1660,7 +1795,6 @@ impl Runtime {
                 .iter()
                 .map(|spec| Ok((spec.get("id")?, spec.get("value")?)))
                 .collect::<mlua::Result<Vec<_>>>()?;
-            // In order, because a new model can bring other reasoning levels.
             for (option, value) in choices {
                 app.dispatch(Command::SetOption {
                     session,
@@ -1719,6 +1853,7 @@ impl Runtime {
                         spec.get("right")?,
                         spec.get("collapse_below")?,
                         spec.get("replace")?,
+                        spec.get::<Option<String>>("placement")?.as_deref(),
                     )
                 }
                 .map_err(mlua::Error::runtime)?;
@@ -1730,6 +1865,10 @@ impl Runtime {
                 } else {
                     Effect::None
                 }
+            } else if action == "place_window" {
+                app.place_window(spec.get("id")?, &spec.get::<String>("placement")?)
+                    .map_err(mlua::Error::runtime)?;
+                Effect::None
             } else if action == "focus_window" {
                 app.focus_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;
@@ -1738,36 +1877,39 @@ impl Runtime {
                 app.close_window(spec.get("id")?)
                     .map_err(mlua::Error::runtime)?;
                 Effect::None
+            } else if action == "follow" {
+                let target = spec.get::<mlua::AnyUserData>("target")?;
+                let (window, session) = *target.borrow::<(naive_client::PanelId, SessionId)>()?;
+                if self.scene.visible_panels().any(|id| id == window) {
+                    app.dispatch(Command::Read {
+                        window,
+                        session,
+                        anchor: None,
+                    })
+                } else {
+                    Effect::None
+                }
             } else {
-                let command = match action.as_str() {
-                    "follow" => {
-                        let target = spec.get::<mlua::AnyUserData>("target")?;
-                        let (window, session) =
-                            *target.borrow::<(naive_client::PanelId, SessionId)>()?;
-                        Command::Read {
-                            window,
-                            session,
-                            anchor: None,
-                        }
-                    }
-                    action => Command::Window(match action {
-                        "right" => WindowAction::SplitRight,
-                        "down" => WindowAction::SplitDown,
-                        "close" => WindowAction::Close,
-                        "zoom" => WindowAction::Zoom,
-                        "swap" => WindowAction::Swap,
-                        "resize" => WindowAction::Resize(spec.get("amount")?),
-                        "previous_turn" => WindowAction::PreviousTurn,
-                        "next_turn" => WindowAction::NextTurn,
-                        "select_turn" => WindowAction::SelectTurn,
-                        "set_turn" => WindowAction::SetTurn {
-                            cursor: spec.get("cursor")?,
-                            selection: spec.get("selection")?,
-                        },
-                        _ => return Err(mlua::Error::runtime("Unknown window action")),
-                    }),
-                };
-                app.dispatch(command)
+                app.dispatch(Command::Window(match action.as_str() {
+                    "right" => WindowAction::SplitRight,
+                    "down" => WindowAction::SplitDown,
+                    "close" => WindowAction::Close,
+                    "zoom" => WindowAction::Zoom,
+                    "swap" => WindowAction::Swap,
+                    "resize" => WindowAction::Resize(spec.get("amount")?),
+                    "resize_cells" => WindowAction::ResizeCells(
+                        direction(&spec.get::<String>("direction")?)?,
+                        spec.get("amount")?,
+                    ),
+                    "previous_turn" => WindowAction::PreviousTurn,
+                    "next_turn" => WindowAction::NextTurn,
+                    "select_turn" => WindowAction::SelectTurn,
+                    "set_turn" => WindowAction::SetTurn {
+                        cursor: spec.get("cursor")?,
+                        selection: spec.get("selection")?,
+                    },
+                    _ => return Err(mlua::Error::runtime("Unknown window action")),
+                }))
             }
         } else if let Some(draft) = draft {
             if focus.is_some() || open.is_some() || float.is_some() || discover.is_some() {
@@ -1891,7 +2033,6 @@ impl Runtime {
                 let (result, effect) = self.create_child(app, &open)?;
                 match open.get::<Option<Function>>("done")? {
                     Some(done) => {
-                        // A failing callback must not lose the child's first prompt.
                         self.deferred.push_back(effect);
                         self.call(app, done, result)?
                     }
@@ -1927,7 +2068,7 @@ impl Runtime {
                             TerminalPlacement::Split(split)
                         }
                     } else {
-                        TerminalPlacement::Fullscreen
+                        TerminalPlacement::Reuse
                     };
                     OpenIntent::Terminal(argv, placement)
                 } else {
@@ -1936,7 +2077,7 @@ impl Runtime {
                 app.resolve(open.get("path")?, intent)
             }
         } else {
-            acted = organized || pending.contains_key("commit")?;
+            acted = false;
             Effect::None
         };
         if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
@@ -1951,7 +2092,7 @@ impl Runtime {
             app.panels.set_anchor(panel, anchor);
             acted = true;
         }
-        if acted || pending.contains_key("redraw")? {
+        if acted || float.is_some() || pending.contains_key("redraw")? {
             self.scene.refresh();
         }
         if let Some((spec, float)) = float {
@@ -1968,7 +2109,6 @@ impl Runtime {
         if let Some(name) = pending.get::<Option<String>>("connect")? {
             self.deferred.push_back(Effect::Connect(name));
         }
-        // After the dialog, so that opening one keeps its own discovery alive.
         let effect = match discover {
             Some(done) => {
                 self.discovery = Some(done);
@@ -2131,7 +2271,9 @@ fn parse_process(spec: &Table) -> mlua::Result<(ProcessRequest, ProcessCallbacks
         cwd: spec.get("cwd")?,
         env: env.unwrap_or_default().into_iter().collect(),
         stdin: match spec.get::<Value>("stdin")? {
-            Value::Nil => None,
+            Value::Nil => spec
+                .get::<Option<PathBuf>>("stdin_path")?
+                .map(ProcessInput::File),
             Value::Boolean(true) => Some(ProcessInput::Pipe),
             Value::String(text) => Some(ProcessInput::Text(text.to_str()?.to_owned())),
             _ => return Err(mlua::Error::runtime("expected stdin to be text or true")),

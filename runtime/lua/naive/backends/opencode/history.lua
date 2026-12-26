@@ -1,7 +1,5 @@
--- OpenCode v2 exposes the session API through the CLI. Let it select the
--- local database and handle authentication without opening a listening port.
 local worker = naive --[[@as Naive.Worker]]
-local transcript = require("naive.backends.opencode.transcript")
+local transcript = require("naive.backends.acp.transcript")
 local private = require("naive.backends.private")
 local json = worker.json
 
@@ -32,9 +30,8 @@ local function tool(part)
   }
 end
 
--- Feed the same transcript builder as ACP to retain block IDs and folding.
 local function decode(messages)
-  local state = { turns = {} }
+  local state = { turns = {}, program = "opencode" }
   for i = #messages, 1, -1 do
     local message = messages[i]
     if message.type == "user" then
@@ -78,8 +75,6 @@ return function(id, done, before, limit, cwd, fallback)
   local boundary = before and json.decode(before) or {}
   local skip = boundary.after
   local messages, seen, prompts = {}, {}, 0
-  -- A typical turn contains a prompt, an assistant message and an idle event.
-  -- Increase the batch for longer turns with multiple tool calls.
   local size = limit == 0 and 64 or math.min(32, 3 * limit)
 
   local function finish(older)
@@ -100,8 +95,6 @@ return function(id, done, before, limit, cwd, fallback)
       on_exit = function(exit)
         if exit.code ~= 0 or not response or not json.is_array(response.data)
             or type(response.cursor) ~= "table" then
-          -- Older CLIs only support ACP. Never prepend a full replay to a
-          -- partial history if a later page fails.
           if not before and not cursor then return fallback() end
           return done(nil, exit.error or "Could not read OpenCode history")
         end
@@ -119,8 +112,6 @@ return function(id, done, before, limit, cwd, fallback)
             if message.type == "user" then
               prompts = prompts + 1
               if prompts == limit then
-                -- Cursors point past whole pages. When a prompt falls inside a
-                -- page, reread that page up to its stable ID on the next scroll.
                 if index < #response.data then return finish({ cursor = cursor, after = message.id }) end
                 return finish(next_cursor and { cursor = next_cursor })
               end

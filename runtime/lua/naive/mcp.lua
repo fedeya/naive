@@ -12,7 +12,9 @@ local fields = { command = true, args = true, env = true, url = true, headers = 
 ---@return Naive.McpServer
 local function check(name, spec)
   local function expect(ok, problem)
-    if not ok then error(("MCP server %s · %s"):format(name, problem), 0) end
+    if not ok then
+      error(("MCP server %s · %s"):format(name, problem), 0)
+    end
   end
   expect(type(spec) == "table", "expected a table with command or url")
   for key in pairs(spec) do
@@ -42,7 +44,6 @@ local function check(name, spec)
     args = args or {}
     args[key], count, last = value, count + 1, math.max(last, key)
   end
-  -- The length of a list with a missing entry is not reliable.
   expect(count == last, "args must be a list of text")
   return { command = spec.command, args = args, env = map("env") }
 end
@@ -50,14 +51,17 @@ end
 ---@param name string
 ---@param source Naive.McpServer|fun(ctx: Naive.AgentContext): Naive.McpServer?
 function M.add(name, source)
-  assert(type(name) == "string" and #name <= 64 and name:match("^[%w_-]+$"),
-    "expected a server name of letters, digits, _ or -")
+  assert(
+    type(name) == "string" and #name <= 64 and name:match("^[%w_-]+$"),
+    "expected a server name of letters, digits, _ or -"
+  )
   assert(name ~= "naive", "naive is the name of the built-in server")
-  -- Claude Code calls a tool mcp__server__tool and OpenCode server_tool.
   assert(not name:find("__", 1, true), "expected a server name without __, which separates it from its tools")
   assert(not name:find("^_") and not name:find("_$"), "expected a server name that does not start or end with _")
   assert(not name:find("^naive_"), "naive_ is the prefix of the built-in server")
-  if type(source) ~= "function" then check(name, source) end
+  if type(source) ~= "function" then
+    check(name, source)
+  end
   for _, entry in ipairs(entries) do
     if entry.name == name then
       entry.source = source
@@ -69,15 +73,21 @@ end
 
 function M.remove(name)
   for i, entry in ipairs(entries) do
-    if entry.name == name then return table.remove(entries, i) end
+    if entry.name == name then
+      return table.remove(entries, i)
+    end
   end
 end
 
-function M.clear() entries = {} end
+function M.clear()
+  entries = {}
+end
 
 function M.list()
   local names = {}
-  for i, entry in ipairs(entries) do names[i] = entry.name end
+  for i, entry in ipairs(entries) do
+    names[i] = entry.name
+  end
   return names
 end
 
@@ -87,7 +97,9 @@ function M.resolve(ctx)
   local servers
   for _, entry in ipairs(entries) do
     local spec = entry.source
-    if type(spec) == "function" then spec = spec(ctx) end
+    if type(spec) == "function" then
+      spec = spec(ctx)
+    end
     if spec then
       servers = servers or {}
       servers[entry.name] = check(entry.name, spec)
@@ -100,14 +112,20 @@ end
 ---@return string? names Never the values, which can be credentials.
 local function names(values)
   local list = {}
-  for name in pairs(values or {}) do list[#list + 1] = name end
+  for name in pairs(values or {}) do
+    list[#list + 1] = name
+  end
   table.sort(list)
-  if #list > 0 then return table.concat(list, ", ") end
+  if #list > 0 then
+    return table.concat(list, ", ")
+  end
 end
 
 function M.show()
   local ctx = naive.tools.active()
-  if not ctx then return naive.notify("Open a session first") end
+  if not ctx then
+    return naive.notify("Open a session first")
+  end
   local servers, items = M.resolve(ctx) or {}, {}
   for _, name in ipairs(M.list()) do
     local spec = servers[name]
@@ -115,15 +133,23 @@ function M.show()
       local target = spec.url or table.concat({ spec.command, table.unpack(spec.args or {}) }, " ")
       local private = names(spec.url and spec.headers or spec.env)
       items[#items + 1] = {
-        name = name, target = target,
-        detail = target .. (private and ("\n\n%s · %s"):format(spec.url and "Headers" or "Environment", private) or ""),
+        name = name,
+        target = target,
+        detail = target
+          .. (private and ("\n\n%s · %s"):format(spec.url and "Headers" or "Environment", private) or ""),
       }
     end
   end
   naive.ui.select(items, {
-    header = "MCP servers for this session", empty = "No servers · add one with naive.mcp.add", action = "close",
-    format_item = function(item) return item.name, item.target end,
-    preview = function(item) return item.detail end,
+    header = "MCP servers for this session",
+    empty = "No servers · add one with naive.mcp.add",
+    action = "close",
+    format_item = function(item)
+      return item.name, item.target
+    end,
+    preview = function(item)
+      return item.detail
+    end,
   }, function() end)
 end
 

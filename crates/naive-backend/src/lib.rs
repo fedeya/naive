@@ -8,9 +8,12 @@ mod thumbnail;
 mod transport;
 
 pub use fs::fs_api;
+pub use process::file_stdin;
 pub use protocol::InMemory;
-pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
-pub use transport::{Event, Host};
+pub use thumbnail::{
+    ImageHeader, OriginalImage, decode_image, export_image, graphic, original_image, reuse_image,
+};
+pub use transport::{Event, Host, failure};
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -18,9 +21,9 @@ use std::{
 };
 
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
-use naive_core::Settings;
+use naive_core::OptionDefaults;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Provider {
     pub name: String,
     module: String,
@@ -32,7 +35,7 @@ pub struct Provider {
 pub struct Registry {
     pub default: String,
     /// Option values from init.lua, by backend.
-    pub options: HashMap<String, Settings>,
+    pub options: HashMap<String, OptionDefaults>,
     providers: HashMap<String, Provider>,
 }
 
@@ -44,7 +47,6 @@ const EVERY: &str = "*";
 #[derive(Default)]
 struct Defaults(HashMap<String, BTreeMap<String, Setting>>);
 
-#[derive(Clone)]
 enum Setting {
     Choice(String),
     Flag(bool),
@@ -172,18 +174,21 @@ impl Registry {
         if let Some(name) = defaults.keys().find(|name| !providers.contains_key(*name)) {
             return Err(mlua::Error::runtime(format!("Unknown backend · {name}")));
         }
-        let mut options = HashMap::<String, Settings>::new();
+        let mut options = HashMap::<String, OptionDefaults>::new();
         for (name, provider) in &mut providers {
-            // Resolve precedence before separating connection flags from session choices.
-            let mut settings = shared.clone();
-            settings.extend(defaults.remove(name).unwrap_or_default());
-            for (id, setting) in settings {
+            let specific = defaults.remove(name).unwrap_or_default();
+            let fallback = shared.iter().filter(|(id, _)| !specific.contains_key(*id));
+            for (id, setting) in specific.iter().chain(fallback) {
                 match setting {
                     Setting::Choice(value) => {
-                        options.entry(name.clone()).or_default().insert(id, value);
+                        let choices = options.entry(name.clone()).or_default();
+                        if !specific.contains_key(id) {
+                            choices.inherited.insert(id.clone());
+                        }
+                        choices.values.insert(id.clone(), value.clone());
                     }
                     Setting::Flag(value) => {
-                        provider.flags.insert(id, value);
+                        provider.flags.insert(id.clone(), *value);
                     }
                 }
             }
@@ -204,6 +209,21 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
         self.providers.get(id)
+    }
+
+    pub fn providers(&self) -> Vec<Provider> {
+        self.providers.values().cloned().collect()
+    }
+}
+
+/// Another process ran init.lua. Defaults and options stay there.
+impl From<Vec<Provider>> for Registry {
+    fn from(providers: Vec<Provider>) -> Self {
+        Self {
+            default: String::new(),
+            options: HashMap::new(),
+            providers: providers.into_iter().map(|p| (p.name.clone(), p)).collect(),
+        }
     }
 }
 
@@ -319,8 +339,16 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/opencode/history.lua"),
             ),
             (
-                "naive.backends.opencode.transcript",
-                include_str!("../../../runtime/lua/naive/backends/opencode/transcript.lua"),
+                "naive.backends.acp",
+                include_str!("../../../runtime/lua/naive/backends/acp/init.lua"),
+            ),
+            (
+                "naive.backends.acp.transcript",
+                include_str!("../../../runtime/lua/naive/backends/acp/transcript.lua"),
+            ),
+            (
+                "naive.backends.antigravity",
+                include_str!("../../../runtime/lua/naive/backends/antigravity.lua"),
             ),
             (
                 "naive.backends.questions",
@@ -339,11 +367,28 @@ impl Provider {
                 include_str!("../../../runtime/lua/naive/backends/thinking.lua"),
             ),
             (
+                "naive.video",
+                include_str!("../../../runtime/lua/naive/video.lua"),
+            ),
+            (
+                "naive.backends.offline",
+                include_str!("../../../runtime/lua/naive/backends/offline.lua"),
+            ),
+            (
+                "naive.backends.images",
+                include_str!("../../../runtime/lua/naive/backends/images.lua"),
+            ),
+            (
                 "naive.backends.diff",
                 include_str!("../../../runtime/lua/naive/backends/diff.lua"),
             ),
         ] {
-            preload.set(name, lua.load(source).set_name(name).into_function()?)?;
+            preload.set(
+                name,
+                lua.create_function(move |lua, ()| {
+                    lua.load(source).set_name(name).eval::<mlua::MultiValue>()
+                })?,
+            )?;
         }
         let api = lua.create_table()?;
         api.set("json", json_api(&lua)?)?;
@@ -355,19 +400,34 @@ impl Provider {
         )?;
         api.set("version", env!("CARGO_PKG_VERSION"))?;
         lua.globals().set("naive", &api)?;
-        let images = lua
-            .load(include_str!(
-                "../../../runtime/lua/naive/backends/images.lua"
-            ))
-            .set_name("naive.backends.images")
-            .eval::<mlua::Function>()?;
-        api.set("message_data", images)?;
-        let module = lua
-            .globals()
-            .get::<mlua::Function>("require")?
-            .call::<Table>(self.module.clone())?;
+        let require = lua.globals().get::<mlua::Function>("require")?;
+        let images = require.call::<Table>("naive.backends.images")?;
+        api.set("message_data", images.get::<mlua::Function>("message")?)?;
+        let module = require.call::<Table>(self.module.clone())?;
         Ok((lua, module))
     }
+}
+
+/// Materialize any lazy proxy tables before serde walks raw table entries.
+fn materialize(value: &Value, depth: u8) -> Result<()> {
+    if depth > 32 {
+        return Ok(());
+    }
+    let Value::Table(table) = value else {
+        return Ok(());
+    };
+    if let Some(meta) = table.metatable()
+        && let Some(expand) = meta.raw_get::<Option<mlua::Function>>("__materialize")?
+    {
+        expand.call::<()>(table)?;
+    }
+    for pair in table.pairs::<Value, Value>() {
+        let (_, entry) = pair?;
+        if entry.is_table() {
+            materialize(&entry, depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 /// Shared JSON conversion for worker and controller scripts.
@@ -377,6 +437,7 @@ pub fn json_api(lua: &Lua) -> Result<Table> {
     json.set(
         "encode",
         lua.create_function(|lua, value: Value| {
+            materialize(&value, 0)?;
             let value: serde_json::Value = lua.from_value(value)?;
             Ok(value.to_string())
         })?,

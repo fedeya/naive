@@ -20,7 +20,6 @@ async fn serve(replies: Vec<String>) -> (String, mpsc::UnboundedReceiver<String>
             let reply = reply.replace("BASE", &base);
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
-        // Keep the address, but never answer again.
         std::future::pending::<()>().await;
         drop(listener);
     });

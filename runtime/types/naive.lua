@@ -1,6 +1,5 @@
 ---@meta
 
--- Editor declarations for the host. These files are never loaded by Naive.
 
 ---@alias Naive.Status "preparing"|"new"|"saved"|"loading"|"sending"|"working"|"needs_input"|"done"|"interrupted"|"error"
 ---@alias Naive.Split "right"|"down"
@@ -23,6 +22,7 @@
 ---@field default_tab "agent"|"shell"
 ---@field prefix? string Global Ctrl chord for <prefix>, or nil to disable.
 ---@field backend string
+---@field recap? boolean Prepare a recap when away from a conversation.
 ---@field titles? boolean Let an agent replace the title taken from the first prompt.
 ---@field inactive_dim? number
 ---@field hide_sidebar? boolean
@@ -81,8 +81,8 @@
 ---@alias Naive.Scope "draft"|"conversation"|"list"
 
 ---@class Naive.Keymap
----@field set (fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
----@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope})
+---@field set (fun(mode: "n"|"x"|("n"|"x")[], keys: string, action: fun(ctx: Naive.DocumentAction), opts: {buffer: Naive.Document, target?: "item", desc?: string}))|(fun(mode: "o"|Naive.MapMode[], keys: string, action: Naive.RangeReader, opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "n"|"t"|("n"|"t")[], keys: string, action: Naive.Mapping, opts?: {desc?: string, repeat_ms?: integer}))|(fun(mode: "t", keys: string, action: Naive.KeyExpression, opts: {desc?: string, expr: true}))|(fun(mode: "v"|"x", keys: string, action: fun(text?: string, kind?: string), opts?: {desc?: string, scope?: Naive.Scope}))|(fun(mode: "i", keys: string, action: "<Esc>"|fun()))
+---@field del fun(mode: Naive.MapMode|Naive.MapMode[], keys: string, opts?: {scope?: Naive.Scope, buffer?: Naive.Document})
 ---@field hint fun(action: Naive.Mapping): string?
 
 ---Directories that hold `lua/`, `doc/` and other plugin files. The directory of init.lua comes first.
@@ -95,7 +95,6 @@
 ---@field name string
 ---@field path string
 ---@field open? boolean
----@field terminal? Naive.Terminal
 
 ---@class Naive.Projects
 ---@field current fun(): string? Where the active session runs.
@@ -194,7 +193,7 @@
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
 ---@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()
----@field list fun(opts?: {writable?: boolean}): Naive.Session[] In creation order.
+---@field list fun(opts?: {writable?: boolean, link_prefix?: string, id?: Naive.SessionId, active?: boolean, uuid?: string}): Naive.Session[] In creation order.
 ---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
 ---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.
@@ -300,7 +299,7 @@
 ---@field on_toggle fun(callback: fun(id: integer)): function?
 ---@field title fun(resource: Naive.TerminalResource): string? Read the foreground title during text rendering.
 ---@field list fun(): Naive.Terminal[]
----@field current fun(): Naive.Terminal? The full-screen terminal, or the one in the focused window.
+---@field current fun(): Naive.Terminal? The terminal in the focused window.
 ---@field open fun(opts?: Naive.TerminalOptions)
 
 ---@class Naive.ResourceSpec
@@ -309,9 +308,49 @@
 ---@field setup? fun(resource: Naive.WindowResource)
 ---@field on_close? fun(id: integer, state: table) Runs once per retired window.
 
----@class Naive.OpenWindow
----@field tab? boolean
+---@class Naive.DocumentLine
+---@field id string
+---@field text string
+---@field style? Naive.Style
+
+---@class Naive.DocumentItem
+---@field id string
+---@field lines Naive.DocumentLine[]
+
+---@class Naive.Document
+---@field key string
+---@field resource Naive.WindowResource
+---@field revision integer
+---@field replace fun(self: Naive.Document, items: Naive.DocumentItem[]): integer
+
+---@class Naive.DocumentPosition
+---@field item string
+---@field line string
+---@field byte integer Zero-based source byte.
+
+---@class Naive.DocumentTarget: Naive.DocumentPosition
+---@field revision integer
+
+---@class Naive.DocumentAction
+---@field buffer Naive.Document
+---@field host integer|"root"
+---@field window? Naive.Window
+---@field mount string
+---@field target? Naive.DocumentTarget
+---@field cursor? Naive.DocumentPosition
+---@field anchor? Naive.DocumentPosition
+---@field top? Naive.DocumentPosition
+
+---@class Naive.Buffers
+---@field get_or_create fun(resource: Naive.WindowResource, key: string): Naive.Document
+
+---@class Naive.Placement
+---@field float? boolean
+---@field maximized? boolean
 ---@field split? Naive.Split
+
+---@class Naive.OpenWindow: Naive.Placement
+---@field tab? boolean
 ---@field replace? integer ID of a visible window.
 ---@field reuse? boolean Reveal an existing view before attempting placement.
 ---@field collapse_below? integer
@@ -342,6 +381,8 @@
 ---@field title fun(resource: Naive.Resource): string?
 
 ---@class Naive.Window
+---@field primary? Naive.Document
+---@field floating boolean
 ---@field id integer
 ---@field resource Naive.WindowResource
 ---@field focused boolean
@@ -374,11 +415,12 @@
 ---@field neighbor fun(direction: Naive.Direction): boolean Whether there is a panel on that side.
 
 ---@class Naive.Windows
----@field open fun(resource: Naive.WindowResource, opts?: Naive.OpenWindow)
----@field set_resource fun(id: integer, resource: Naive.WindowResource) Rebind a window without changing its ID or taking focus.
+---@field open fun(resource: Naive.WindowResource|Naive.Document, opts?: Naive.OpenWindow)
+---@field place fun(id: integer, opts: Naive.Placement)
+---@field set_resource fun(id: integer, resource: Naive.WindowResource|Naive.Document) Rebind a window without changing its ID or taking focus.
 ---@field list fun(): Naive.Window[] All leaves in this client, including hidden tabs.
 ---@field get fun(id: integer): Naive.Window?
----@field find fun(filter: {resource?: Naive.WindowResource, uri?: string, group?: string, visible?: boolean}): Naive.Window?
+---@field find fun(filter: {resource?: Naive.WindowResource, primary?: Naive.Document, uri?: string, group?: string, visible?: boolean}): Naive.Window?
 ---@field focus fun(id: integer)
 ---@field on_reveal fun(callback: fun(win: Naive.Window)): function?
 ---@field visible fun(id: integer): boolean
@@ -390,6 +432,8 @@
 ---@field current fun(): Naive.Window?
 ---@field split fun(direction: Naive.Split)
 ---@field resize fun(amount: integer)
+---@field in_layout_split fun(): boolean
+---@field resize_cells fun(direction: Naive.Direction, cells: integer) Move the nearest divider on this axis.
 ---@field close fun(id?: integer)
 ---@field swap fun()
 ---@field zoom fun()
@@ -406,6 +450,7 @@
 ---@class Naive.ProcessOptions
 ---@field cwd? string Defaults to the current project.
 ---@field env? table<string, string> Added to the inherited environment.
+---@field stdin_path? string Regular file relative to cwd or absolute. Mutually exclusive with stdin.
 ---@field stdin? string|true Write text once or use true with an exit callback to allow multiple writes.
 ---@field timeout? integer Milliseconds.
 ---@field binary? boolean Preserve raw stdout bytes. With on_stdout, receive them as they arrive.
@@ -642,6 +687,7 @@
 ---| (fun(name: "selection.finish", callback: fun(event: Naive.SelectionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.start", callback: fun(event: Naive.StartEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
@@ -672,10 +718,12 @@
 ---@field instructions Naive.Instructions
 ---@field mcp Naive.Mcp
 ---@field skills Naive.Skills
+---@field pack Naive.Pack
 ---@field runtimepath Naive.RuntimePath
 ---@field projects Naive.Projects
 ---@field sessions Naive.Sessions
 ---@field resources Naive.Resources
+---@field buffers Naive.Buffers
 ---@field windows Naive.Windows
 ---@field panels Naive.Panels
 ---@field terminals Naive.Terminals
@@ -696,9 +744,10 @@
 ---@field diff {parse: fun(patch: string): Naive.DiffLine[]}
 ---@field syntax {highlight: fun(text: string, language: string, width?: integer): Naive.StyledLine[]}
 ---@field markdown {layout: fun(text: string, width: integer): Naive.StyledLine[]}
----@field image {decode: (fun(bytes: string): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Suspends the calling action while decoding.
+---@field image {decode: (fun(source: string|Naive.ImageSource): Naive.Thumbnail?), original: (fun(thumbnail: Naive.Thumbnail): Naive.Thumbnail?)} Suspends the calling action while decoding.
 ---@field transcript Naive.Transcript
 ---@field executable? string Absolute path of the running workspace executable at startup.
+---@field keeps_agents boolean Whether running turns continue through naive.restart. Set after init.lua.
 ---@field on Naive.Listen Register a listener and return its unsubscribe function.
 ---@field group fun(name: string, opts?: {clear?: boolean}): Naive.EventGroup
 ---@field dispatch fun(name: string, event?: table): table Run listeners in order in the calling task and return the shared event.
@@ -707,10 +756,17 @@
 ---@field restart fun(opts?: {force?: boolean, data?: string}) Restart the workspace. Force ends active turns, programs and terminals.
 ---@field quit fun() Leave the workspace as with the normal quit key.
 ---@field notify fun(content: string|Naive.Node, opts?: Naive.NotificationOptions): Naive.Notification? Replaceable notification provider.
+---@field cancel_timer fun(callback: fun()) Cancel the pending timer for this callback.
 ---@field defer fun(ms: integer, callback: fun(), keep_alive?: boolean) Run once after a delay. Reusing a callback resets its timer. Optionally keep a detached server running.
 ---@field system (fun(command: string[], opts?: Naive.ProcessOptions): Naive.ProcessResult)|(fun(command: string[], opts: Naive.ProcessOptions?, on_exit: fun(result: Naive.ProcessResult)): Naive.Process) Wait for exit or pass a callback for a process handle.
 
+---@class Naive.ImageSource
+---@field video? boolean The bundled renderer extracts a frame before decoding.
+---@field path string
+---@field key string Identifies the file version measured by the worker.
+
 ---@class Naive.Thumbnail
+---@field source? Naive.ImageSource Decode this source to replace a placeholder.
 ---@field graphic? string|Naive.OriginalImage Opaque handle to the preview in the workspace cache, or to pixels from `naive.image.original`.
 ---@field width integer Original width.
 ---@field height integer Original height.
@@ -778,11 +834,11 @@
 
 ---Backend workers have their own Lua state with only these fields.
 ---@class Naive.Worker
----@field thumbnail fun(source: {path: string, root?: string}|{base64: string}|{bytes: string}): Naive.Thumbnail?
+---@field thumbnail fun(source: {path: string, root?: string, placeholder?: integer[]}|{base64: string}|{bytes: string}): Naive.Thumbnail?
 ---@field system? fun(command: string[], opts?: {stdin_path?: string, timeout?: integer}): Naive.ProcessResult Wait for a short command and capture binary stdout and stderr.
 ---@field fs Naive.Files
 ---@field markdown_links fun(text: string): {url: string, image: boolean, offset: integer}[]
----@field message_data? fun(text: string, cwd?: string): table? Metadata for final and restored assistant messages.
+---@field message_data? fun(text: string, cwd?: string, restored?: boolean): table? Metadata for final and restored assistant messages.
 ---@field version string
 ---@field json Naive.Json
 ---@field spawn fun(command: string[], opts: Naive.WorkerProcessOptions): Naive.WorkerProcess Start a program that speaks one JSON object per line.

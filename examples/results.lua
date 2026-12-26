@@ -1,5 +1,3 @@
--- A plugin can hold on to a resource and show it in several windows.
--- Replace the sample results with the output of a test runner.
 local ui = require("naive.ui")
 local tests = {
   { name = "Reopen a hidden window", status = "passed" },

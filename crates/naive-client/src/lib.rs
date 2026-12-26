@@ -23,13 +23,14 @@ pub use terminals::{
     TerminalSpec, TerminalSplit,
 };
 use windows::Windows;
-pub use windows::{Bounds, ViewState, WindowAction, WindowLayout, WindowLeaf};
+pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, WindowLeaf};
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
-    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec,
-    Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment, Session,
-    SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid, valid_title,
+    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice,
+    OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment,
+    Session, SessionId, Settings, Setup, SharedLiveTurn, SharedValue, Status, Submission, Summary,
+    Turn, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -100,12 +101,9 @@ pub struct Anchor {
 }
 
 impl Anchor {
-    // Leave the sign bit free for SQLite. Keyed display blocks live outside
-    // the range of source item indices and survive reordering and wrapping.
     const DISPLAY: usize = 1 << (usize::BITS - 2);
 
     pub fn display_item(key: &str) -> usize {
-        // Stable FNV-1a across launches. The parser rejects duplicate IDs.
         let hash = key.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
@@ -177,8 +175,10 @@ pub enum Command {
     },
     SetField(PanelId, String),
     SelectItem(PanelId, ItemId),
+    ClickItem(PanelId, ItemId, u16),
+    ScrollList(PanelId, isize),
     Activate(PanelId, Option<ItemId>),
-    ListKey(PanelId, String),
+    ListKey(PanelId, String, Option<i64>),
     Input(PanelId, InputAction),
     Alternate,
     Insert,
@@ -221,7 +221,7 @@ pub enum Command {
 pub enum UiEvent {
     Selected(String),
     TranscriptAction(std::sync::Arc<str>),
-    Activate(PanelId, Option<ItemId>),
+    Activate(PanelId, Option<ItemId>, Option<u16>),
     ListKey(PanelId, String),
     Input(PanelId, InputAction),
     Projects,
@@ -303,7 +303,6 @@ pub struct Update {
 
 pub const UNDO_LIMIT: usize = 100;
 
-// Plugin actions can run before the editor sees the next frame.
 struct DraftEdits {
     revision: u64,
     before: Vec<String>,
@@ -316,30 +315,60 @@ impl DraftEdits {
     }
 }
 
+/// This client's projection of the workspace and its provider catalog.
+/// Today the in-process Workspace also carries SessionLocal alongside each
+/// slot. Only shared metadata and submitted turns cross the daemon boundary.
 #[derive(Default)]
-pub struct App {
+struct WorkspaceProjection {
+    workspace: Workspace,
+    offline: HashMap<String, String>,
+    capabilities: HashMap<String, Capabilities>,
+    options: HashMap<String, Vec<OptionSpec>>,
+    /// Advances when a session changes stage or is deleted, even without focus.
+    organized: u64,
+}
+
+/// Owned by one frontend. Windows holds the split trees and tab groups.
+/// Draft undo history and anchors are indexed by this client's session slots.
+#[derive(Default)]
+struct ClientView {
     draft_edits: RefCell<HashMap<SessionId, DraftEdits>>,
-    pub keymap: Keymap,
-    /// Whether an agent may replace the title taken from the first prompt.
-    pub titles: bool,
     mode: Mode,
-    pub panels: Panels,
     float: Option<Float>,
     floats: u64,
     /// The latest project discovery still running.
     scan: Option<u64>,
     last_focused: HashMap<PathBuf, SessionId>,
     notice: Option<String>,
-    workspace: Workspace,
     active: Option<SessionId>,
     previous: Option<SessionId>,
     /// When each session last had focus, as a count of visits.
     visits: HashMap<SessionId, u64>,
+    visit_serial: u64,
     history_cache: Vec<SessionId>,
     picker_target: Option<SessionId>,
     prefetching: Option<SessionId>,
-    serial: u64,
     opening: Option<(u64, OpenIntent)>,
+    pending_terminal: Option<(SessionId, Vec<String>)>,
+    windows: Windows,
+    /// Focus targets in the last frame.
+    displayed: Vec<(PanelId, Bounds)>,
+    anchors: HashMap<SessionId, Anchor>,
+    pending_anchor_ids: HashMap<SessionId, String>,
+}
+
+/// Coordinates workspace effects and a single client's view. Public plugin
+/// handles (including panels and keymap) remain directly accessible here.
+/// Neither this facade nor the legacy SQLite SavedState is a wire snapshot.
+#[derive(Default)]
+pub struct App {
+    projection: WorkspaceProjection,
+    view: ClientView,
+    pub keymap: Keymap,
+    /// Whether an agent may replace the title taken from the first prompt.
+    pub titles: bool,
+    pub panels: Panels,
+    serial: u64,
     setup_events: Vec<SetupEvent>,
     /// Finished setups whose directory the host is resolving.
     placing: HashMap<u64, (SessionId, Option<PathBuf>)>,
@@ -351,32 +380,19 @@ pub struct App {
     moves: Vec<(u64, Result<Option<Move>, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
-    terminal_fullscreen: bool,
     pub on_enter: Option<Startup>,
     pub listener: Option<Listener>,
-    pending_terminal: Option<(SessionId, Vec<String>)>,
     pub default_backend: String,
-    offline: HashMap<String, String>,
-    capabilities: HashMap<String, Capabilities>,
-    options: HashMap<String, Vec<OptionSpec>>,
     /// Option values from init.lua, by backend.
-    pub option_defaults: HashMap<String, Settings>,
+    pub option_defaults: HashMap<String, naive_core::OptionDefaults>,
     storage_failed: bool,
     /// Absent when no other client can reach these sessions.
     pub locks: Option<Box<dyn SessionLocks>>,
-    windows: Windows,
-    /// Focus targets in the last frame.
-    displayed: Vec<(PanelId, Bounds)>,
-    // Last durable reading position, also used by the legacy transcript surface.
-    anchors: HashMap<SessionId, Anchor>,
-    pending_anchor_ids: HashMap<SessionId, String>,
-    /// Advances when a session changes stage or is deleted, even without focus.
-    organized: u64,
 }
 
 impl App {
     pub fn mode(&self) -> Mode {
-        self.mode
+        self.view.mode
     }
 
     pub fn visual_selection(&self) -> bool {
@@ -400,7 +416,7 @@ impl App {
     pub fn panel_available(&self, id: PanelId) -> bool {
         let owner = self.panels.owner(id);
         self.panels.get(id).is_some()
-            && (self.panels.window(owner).is_none() || self.windows.visible.contains(&owner))
+            && (self.panels.window(owner).is_none() || self.view.windows.visible.contains(&owner))
     }
 
     fn focus_panel(&mut self, panel: PanelId) {
@@ -414,13 +430,17 @@ impl App {
         let owner = self.panels.owner(panel);
         let target = match self.panels.get(panel).and_then(|p| p.input.as_ref()) {
             Some(InputBuffer::Draft(session)) => Some(*session),
-            _ => self.panels.window(owner).and_then(|v| v.resource.session()),
+            _ => self
+                .panels
+                .window(owner)
+                .and_then(|v| v.resource.session())
+                .or_else(|| self.view.windows.group_session(owner)),
         };
         if let Some(id) = target
-            && self.active != Some(id)
-            && self.workspace.get(id).is_some()
+            && self.view.active != Some(id)
+            && self.projection.workspace.get(id).is_some()
         {
-            self.active = Some(id);
+            self.view.active = Some(id);
             self.panels.select_draft(id);
             self.touch_history(id);
             self.visit(id);
@@ -432,36 +452,37 @@ impl App {
             view.child = Some(panel);
         }
         self.remember_window(owner);
-        self.mode = Mode::Normal;
+        self.view.mode = Mode::Normal;
     }
 
     /// Resolve focus before rendering so a hidden field cannot consume input.
     pub fn reconcile_focus(&mut self, visible: impl Iterator<Item = PanelId>) {
         self.remember_capture();
         let visible: Vec<_> = visible.collect();
-        self.windows.visible = visible
+        let previous = std::mem::take(&mut self.view.windows.visible);
+        self.view.windows.visible = visible
             .iter()
             .copied()
             .map(|id| self.panels.owner(id))
             .filter(|&id| self.panels.window(id).is_some())
             .collect();
-        self.windows.visible.dedup();
+        self.view.windows.visible.dedup();
         let preferred = self
             .last_conversation_window()
-            .filter(|id| self.windows.visible.contains(id))
+            .filter(|id| self.view.windows.visible.contains(id))
             .or_else(|| {
-                self.windows.visible.iter().copied().find(|&id| {
+                self.view.windows.visible.iter().copied().find(|&id| {
                     self.window_session(id)
-                        .is_some_and(|s| Some(s.id) == self.active)
+                        .is_some_and(|s| Some(s.id) == self.view.active)
                 })
             });
         self.panels.set_transcript(preferred);
-        if let (Some(session), Some(id)) = (self.active, preferred) {
-            self.windows.last.insert(session, id);
+        if let (Some(session), Some(id)) = (self.view.active, preferred) {
+            self.view.windows.last.insert(session, id);
         }
-        self.restore_focus(&visible);
+        self.restore_focus(&visible, &previous);
         let owner = self.panels.owner(self.panel());
-        if !visible.contains(&self.panel()) && self.windows.visible.contains(&owner) {
+        if !visible.contains(&self.panel()) && self.view.windows.visible.contains(&owner) {
             let saved = self.panels.window(owner).and_then(|view| view.child);
             if let Some(id) = visible
                 .iter()
@@ -485,17 +506,17 @@ impl App {
                 .min_by_key(|&id| {
                     (
                         id != self.panels.transcript(),
-                        !self.windows.visible.contains(&id),
+                        !self.view.windows.visible.contains(&id),
                     )
                 })
         {
             self.focus_panel(id);
         }
-        if self.mode == Mode::Insert
+        if self.view.mode == Mode::Insert
             && self.panel() != self.panels.prompt()
             && !self.field_focused()
         {
-            self.mode = Mode::Normal;
+            self.view.mode = Mode::Normal;
         }
     }
 
@@ -506,12 +527,12 @@ impl App {
     }
 
     pub fn float(&self) -> Option<&Float> {
-        self.float.as_ref()
+        self.view.float.as_ref()
     }
 
     pub fn anchor(&self, session: SessionId) -> Option<Anchor> {
-        self.windows.last.get(&session).map_or_else(
-            || self.anchors.get(&session).copied(),
+        self.view.windows.last.get(&session).map_or_else(
+            || self.view.anchors.get(&session).copied(),
             |&id| self.view_anchor(id, session),
         )
     }
@@ -524,7 +545,7 @@ impl App {
         if self.storage_failed {
             return Some("SQLite error · changes won't be saved");
         }
-        self.notice.as_deref()
+        self.view.notice.as_deref()
     }
 
     pub fn update(&mut self, msg: Msg) -> Update {
@@ -543,9 +564,8 @@ impl App {
             };
         }
         let mut redraw = true;
-        // Streaming chunks and cursor motion never trigger a database write.
         let persist = matches!(&msg, Msg::Command(Command::Read { window, session, .. } | Command::Block { window, session, .. })
-            if self.active == Some(*session) && *window == self.panels.transcript())
+            if self.view.active == Some(*session) && *window == self.panels.transcript())
             || matches!(
                 &msg,
                 Msg::Command(
@@ -566,8 +586,8 @@ impl App {
             );
         let effect = match msg {
             Msg::Command(command) => self.dispatch(command),
-            Msg::Discovered(id, paths) if self.scan == Some(id) => {
-                self.scan = None;
+            Msg::Discovered(id, paths) if self.view.scan == Some(id) => {
+                self.view.scan = None;
                 Effect::Ui(UiEvent::Discovered(paths))
             }
             Msg::Wake | Msg::Terminal(_) => Effect::None,
@@ -578,8 +598,8 @@ impl App {
                 let (session, project) = self.placing.remove(&id).unwrap();
                 match result {
                     Ok(directory) => {
-                        self.workspace.place(session, directory, project);
-                        if self.active == Some(session) && self.awaiting_terminal(session) {
+                        self.projection.workspace.place(session, directory, project);
+                        if self.view.active == Some(session) && self.awaiting_terminal(session) {
                             self.start_terminal(session)
                         } else {
                             self.send_queued(session)
@@ -606,7 +626,7 @@ impl App {
             Msg::Resolved(id, result) if self.moving.contains_key(&id) => {
                 let (session, followed) = self.moving.remove(&id).unwrap();
                 let result = result.map(|directory| {
-                    let from = self.workspace.relocate(session, directory)?;
+                    let from = self.projection.workspace.relocate(session, directory)?;
                     Some(Move {
                         session,
                         from,
@@ -618,11 +638,12 @@ impl App {
             }
             Msg::Resolved(id, result)
                 if self
+                    .view
                     .opening
                     .as_ref()
                     .is_some_and(|(pending, _)| *pending == id) =>
             {
-                let (_, intent) = self.opening.take().unwrap();
+                let (_, intent) = self.view.opening.take().unwrap();
                 match (result, intent) {
                     (Ok(cwd), OpenIntent::Terminal(argv, split)) => {
                         return Update {
@@ -634,13 +655,13 @@ impl App {
                     (Ok(path), OpenIntent::Create(new)) => match self.create_at(path, new) {
                         Ok((_, effect)) => effect,
                         Err(reason) => {
-                            self.notice = Some(reason);
+                            self.view.notice = Some(reason);
                             Effect::None
                         }
                     },
                     (Ok(path), OpenIntent::Resume) => self.open(path),
                     (Err(reason), _) => {
-                        self.notice = Some(format!("Could not open directory · {reason}"));
+                        self.view.notice = Some(format!("Could not open directory · {reason}"));
                         Effect::None
                     }
                 }
@@ -648,7 +669,7 @@ impl App {
             Msg::Agent(event) => {
                 let (session, content) = match &event {
                     AgentEvent::Title { .. } => {
-                        let changed = self.titles && self.workspace.apply(event);
+                        let changed = self.titles && self.projection.workspace.apply(event);
                         return Update {
                             effect: Effect::None,
                             redraw: changed,
@@ -664,7 +685,7 @@ impl App {
                     }
                     AgentEvent::Background { .. } | AgentEvent::Context { .. } => {
                         let saved = matches!(event, AgentEvent::Context { .. });
-                        let changed = self.workspace.apply(event);
+                        let changed = self.projection.workspace.apply(event);
                         return Update {
                             effect: Effect::None,
                             redraw: changed,
@@ -680,22 +701,35 @@ impl App {
                     ),
                     AgentEvent::History { session, .. } => (*session, false),
                 };
-                // A dialog can display any session.
-                let visible = self.float.is_some()
-                    || self.active == Some(session) && self.terminal().is_none()
+                let visible = self.view.float.is_some()
+                    || self.view.active == Some(session)
                     || self
+                        .view
                         .windows
                         .visible
                         .iter()
                         .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
-                let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
-                let before = self.workspace.get(session).map_or(0, |s| s.turns.len());
+                let older = self
+                    .projection
+                    .workspace
+                    .get(session)
+                    .is_some_and(|s| s.loading_older);
+                let before = self
+                    .projection
+                    .workspace
+                    .get(session)
+                    .map_or(0, |s| s.turns.len());
+                let empty = self
+                    .projection
+                    .workspace
+                    .get(session)
+                    .is_none_or(|s| s.turns.len() == usize::from(s.active_turn().is_some()));
                 if let AgentEvent::History { result, .. } = &event {
-                    if self.prefetching == Some(session) {
-                        self.prefetching = None;
+                    if self.view.prefetching == Some(session) {
+                        self.view.prefetching = None;
                     }
                     if older
-                        && self.active == Some(session)
+                        && self.view.active == Some(session)
                         && let Err(reason) = result
                     {
                         self.notify(format!("Could not load older turns · {reason}"))
@@ -709,13 +743,12 @@ impl App {
                     }
                 );
                 let history_event = matches!(&event, AgentEvent::History { .. });
-                // A reload keeps earlier items in place, so only the first load
-                // has a saved position to translate.
 
-                let applied = self.workspace.apply(event);
+                let applied = self.projection.workspace.apply(event);
                 if applied
                     && history_event
                     && let Some(action) = self
+                        .projection
                         .workspace
                         .get(session)
                         .and_then(Session::remaining_history)
@@ -727,17 +760,17 @@ impl App {
                     };
                 }
                 let loaded = history_event
-                    && self.workspace.get(session).is_some_and(|s| {
+                    && self.projection.workspace.get(session).is_some_and(|s| {
                         s.history == History::Ready && (!older || !s.older_failed)
                     });
                 if applied
                     && loaded
-                    && self.active == Some(session)
+                    && self.view.active == Some(session)
                     && self.current().is_some_and(|s| s.older_failed)
                 {
                     self.notify("Some earlier turns are unavailable".into());
                 }
-                if applied && self.active == Some(session) && (finished || loaded) {
+                if applied && self.view.active == Some(session) && (finished || loaded) {
                     self.mark_current_read();
                 }
                 if applied && loaded {
@@ -746,7 +779,7 @@ impl App {
                             session,
                             self.sessions()[session.index()].turns.len() - before,
                         );
-                    } else if before == 0 {
+                    } else if empty {
                         self.resolve_anchor(session);
                     }
                     self.prune_views(session);
@@ -756,16 +789,15 @@ impl App {
                 }
                 redraw = applied && (visible || !content);
                 if applied && loaded {
-                    // Another client may have finished a turn during the request.
                     self.refresh_history()
                 } else {
                     Effect::None
                 }
             }
             Msg::Synced(rows) => {
-                let had_focus = self.active.is_some();
+                let had_focus = self.view.active.is_some();
                 redraw = self.sync(rows);
-                if had_focus && self.active.is_none() {
+                if had_focus && self.view.active.is_none() {
                     let effect = self.focus_recent();
                     self.notify("Session deleted in another Naive window".into());
                     effect
@@ -778,33 +810,38 @@ impl App {
                 Effect::None
             }
             Msg::BackendCapabilities(provider, capabilities) => {
-                self.capabilities.insert(provider, capabilities);
+                self.projection.capabilities.insert(provider, capabilities);
                 Effect::None
             }
             Msg::BackendOptions(provider, options) => {
                 let unknown = self.option_defaults.get(&provider).and_then(|defaults| {
-                    defaults
-                        .iter()
-                        .find(|(id, value)| !naive_core::accepts(&options, id, value))
+                    defaults.values.iter().find(|(id, value)| {
+                        !naive_core::accepts(&options, id, value)
+                            && (!defaults.inherited.contains(*id)
+                                || naive_core::offers(&options, id))
+                    })
                 });
                 if let Some((id, _)) = unknown.filter(|(id, _)| !naive_core::offers(&options, id)) {
-                    self.notice = Some(format!("{provider} has no option \"{id}\""));
+                    self.view.notice = Some(format!("{provider} has no option \"{id}\""));
                 } else if let Some((id, value)) = unknown {
-                    self.notice = Some(format!(
-                        "{provider} has no {id} \"{value}\" · using default"
-                    ));
+                    self.view.notice = Some(format!("{provider} has no {id} \"{value}\""));
                 }
-                self.options.insert(provider, options);
+                self.projection.options.insert(provider, options);
                 Effect::None
             }
             Msg::Disconnected(provider, reason) => {
-                self.workspace
+                self.projection
+                    .workspace
                     .disconnected(&provider, &self.default_backend, &reason);
-                if self.active.is_some_and(|id| self.backend(id) == provider) {
-                    self.notice = Some(reason.clone());
+                if self
+                    .view
+                    .active
+                    .is_some_and(|id| self.backend(id) == provider)
+                {
+                    self.view.notice = Some(reason.clone());
                 }
                 self.mark_current_read();
-                self.offline.insert(provider, reason);
+                self.projection.offline.insert(provider, reason);
                 Effect::None
             }
             Msg::Discovered(..) | Msg::Resolved(..) => {
@@ -825,14 +862,42 @@ impl App {
     fn needs_title(&self, id: SessionId) -> bool {
         self.titles
             && self
+                .projection
                 .workspace
                 .get(id)
                 .is_some_and(|s| s.conversation.is_none() && s.title.is_none())
     }
 
+    /// Continue a turn that kept running while no client was attached.
+    pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
+        if !self.claim_row(id) {
+            return None;
+        }
+        self.projection.workspace.adopt(id, live)
+    }
+
+    /// Project a daemon turn without claiming the SQLite row or taking this
+    /// client's draft. Readdress subsequent agent events to the returned run.
+    pub fn observe_turn(&mut self, id: SessionId, live: SharedLiveTurn) -> Option<RunId> {
+        live.adopt(&mut self.projection.workspace, id)
+    }
+
+    /// Apply a broadcast follow-up to the local run returned by observe_turn.
+    /// The daemon already sent it, so no agent effect is dispatched.
+    pub fn observe_steer(&mut self, run: RunId, text: String, origin: Option<Origin>) -> bool {
+        let workspace = &mut self.projection.workspace;
+        if !workspace
+            .get(run.session)
+            .is_some_and(|s| s.is_latest_run(run))
+        {
+            return false;
+        }
+        workspace.steer(run.session, Some(text), origin).is_some()
+    }
+
     /// Every slot by index, including those of deleted sessions.
     pub fn sessions(&self) -> &[Session] {
-        self.workspace.sessions()
+        self.projection.workspace.sessions()
     }
 
     pub fn live_sessions(&self) -> impl DoubleEndedIterator<Item = &Session> {
@@ -842,7 +907,7 @@ impl App {
     fn focus_new(&mut self, id: SessionId) -> Effect {
         let effect = self.focus(id);
         self.focus_panel(self.panels.prompt());
-        self.mode = Mode::Insert;
+        self.view.mode = Mode::Insert;
         effect
     }
 
@@ -884,7 +949,6 @@ impl App {
         directory: PathBuf,
         new: NewSession,
     ) -> Result<(SessionId, Effect), String> {
-        // Another session can take the conversation while the path resolves.
         if let Some(reference) = &new.conversation {
             self.unowned(reference)?;
         }
@@ -894,12 +958,12 @@ impl App {
         }
         let draft = new.prompt.unwrap_or_default();
         if !draft.trim().is_empty()
-            && let Some(reason) = self.offline.get(backend)
+            && let Some(reason) = self.projection.offline.get(backend)
         {
             return Err(reason.clone());
         }
         let existing_thread = new.conversation.is_some();
-        let id = self.workspace.restore(
+        let id = self.projection.workspace.restore(
             directory.clone(),
             Record {
                 conversation: new.conversation,
@@ -927,7 +991,7 @@ impl App {
 
     /// Show a new session unless it belongs in the background, and send its prompt.
     fn start(&mut self, id: SessionId, background: bool) -> Effect {
-        let session = &self.workspace.sessions()[id.index()];
+        let session = &self.projection.workspace.sessions()[id.index()];
         let (send, prepare) = (!session.draft.trim().is_empty(), session.setup.is_some());
         if !background {
             let effect = self.focus_new(id);
@@ -943,7 +1007,7 @@ impl App {
         if !prepare {
             return self.send(id);
         }
-        if self.workspace.queue(id) {
+        if self.projection.workspace.queue(id) {
             self.setup_events.push(SetupEvent::Submitted(id));
         }
         Effect::None
@@ -956,7 +1020,11 @@ impl App {
         parent: SessionId,
         opts: ChildOptions,
     ) -> Result<(SessionId, Effect), String> {
-        let source = self.workspace.get(parent).ok_or("Unknown session")?;
+        let source = self
+            .projection
+            .workspace
+            .get(parent)
+            .ok_or("Unknown session")?;
         if source.setup.is_some() {
             return Err("Prepare the working directory first or use :here".into());
         }
@@ -976,7 +1044,7 @@ impl App {
         }
         let draft = opts.prompt.unwrap_or_default();
         if !draft.trim().is_empty()
-            && let Some(reason) = self.offline.get(backend)
+            && let Some(reason) = self.projection.offline.get(backend)
         {
             return Err(reason.clone());
         }
@@ -986,7 +1054,6 @@ impl App {
             Settings::default()
         };
         options.extend(opts.options.clone());
-        // Validate only the new choices. An inherited one can be outdated.
         let resolved = self.preview_options(backend, None, &options);
         if opts.options.iter().any(|(key, value)| {
             !resolved
@@ -1014,15 +1081,15 @@ impl App {
             ..Record::new()
         };
         if let Some(text) = opts.consume {
-            if self.active != Some(parent) || source.draft != text {
+            if self.view.active != Some(parent) || source.draft != text {
                 return Err("Session changed · draft preserved".into());
             }
             if !self.claim(parent) {
-                return Err(self.notice.clone().unwrap_or_default());
+                return Err(self.view.notice.clone().unwrap_or_default());
             }
-            self.workspace.set_draft(parent, String::new());
+            self.projection.workspace.set_draft(parent, String::new());
         }
-        let child = self.workspace.restore(directory, record);
+        let child = self.projection.workspace.restore(directory, record);
         if opts.prepare {
             self.setup_events.push(SetupEvent::Created(child));
         }
@@ -1040,7 +1107,7 @@ impl App {
 
     /// A live snapshot can replace only the history of a single writable thread.
     pub fn focus_live(&mut self, id: SessionId) -> Effect {
-        self.resume_thread(id, self.active != Some(id))
+        self.resume_thread(id, self.view.active != Some(id))
     }
 
     pub fn follow_history(&mut self, id: SessionId) -> Effect {
@@ -1048,7 +1115,7 @@ impl App {
     }
 
     fn resume_thread(&mut self, id: SessionId, focus: bool) -> Effect {
-        let Some(s) = self.workspace.get(id) else {
+        let Some(s) = self.projection.workspace.get(id) else {
             return Effect::None;
         };
         if s.busy()
@@ -1057,16 +1124,17 @@ impl App {
             || s.conversation
                 .as_ref()
                 .is_none_or(|r| r.provider != self.backend(id))
-            || self.offline.contains_key(self.backend(id))
+            || self.projection.offline.contains_key(self.backend(id))
             || !self.claim(id)
         {
             return if focus { self.focus(id) } else { Effect::None };
         }
-        self.workspace.unload_history(id, false);
+        self.projection.workspace.unload_history(id, false);
         let mut effect = if focus {
             self.focus(id)
         } else {
-            self.workspace
+            self.projection
+                .workspace
                 .load_history(id)
                 .map_or(Effect::None, Effect::Agent)
         };
@@ -1077,53 +1145,55 @@ impl App {
     }
 
     pub fn promote(&mut self, id: SessionId) -> bool {
-        if self.workspace.get(id).is_none() || !self.claim(id) {
+        if self.projection.workspace.get(id).is_none() || !self.claim(id) {
             return false;
         }
-        self.workspace.promote(id);
-        self.organized += 1;
+        self.projection.workspace.promote(id);
+        self.projection.organized += 1;
         true
     }
 
     pub fn read_only(&self, id: SessionId) -> bool {
-        self.locks
-            .as_ref()
-            .is_some_and(|locks| locks.busy(id.index()))
+        self.reserved(id)
+            || self
+                .locks
+                .as_ref()
+                .is_some_and(|locks| locks.busy(id.index()))
     }
 
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) -> bool {
-        if self.workspace.get(id).is_none() || !self.claim(id) {
+        if self.projection.workspace.get(id).is_none() || !self.claim(id) {
             return false;
         }
-        self.workspace.set_link(id, key, state);
-        self.organized += 1;
+        self.projection.workspace.set_link(id, key, state);
+        self.projection.organized += 1;
         true
     }
 
     /// Return false and explain why if another client owns the session.
     pub fn set_stage(&mut self, id: SessionId, stage: Option<String>) -> bool {
-        if self.workspace.get(id).is_none() || !self.claim(id) {
+        if self.projection.workspace.get(id).is_none() || !self.claim(id) {
             return false;
         }
-        self.workspace.set_stage(id, stage);
-        self.organized += 1;
+        self.projection.workspace.set_stage(id, stage);
+        self.projection.organized += 1;
         true
     }
 
     /// Rename a session. The caller checks the title first.
     pub fn set_title(&mut self, id: SessionId, title: String) -> bool {
-        if self.workspace.get(id).is_none() || !self.claim(id) {
+        if self.projection.workspace.get(id).is_none() || !self.claim(id) {
             return false;
         }
-        self.workspace.set_title(id, title);
-        self.organized += 1;
+        self.projection.workspace.set_title(id, title);
+        self.projection.organized += 1;
         true
     }
 
     /// Return false and explain why if the session has to stay. The caller
     /// decides where the focus goes next.
     pub fn delete(&mut self, id: SessionId) -> bool {
-        let Some(session) = self.workspace.get(id) else {
+        let Some(session) = self.projection.workspace.get(id) else {
             return false;
         };
         if session.busy() {
@@ -1134,27 +1204,27 @@ impl App {
             return false;
         }
         self.forget(id);
-        self.organized += 1;
+        self.projection.organized += 1;
         true
     }
 
     /// Changes with every stage, promotion or deletion that needs saving.
     pub fn organized(&self) -> u64 {
-        self.organized
+        self.projection.organized
     }
 
     fn forget(&mut self, id: SessionId) {
-        self.workspace.delete(id);
+        self.projection.workspace.delete(id);
         self.close_windows(id);
-        self.history_cache.retain(|&key| key != id);
-        self.anchors.remove(&id);
-        self.pending_anchor_ids.remove(&id);
-        self.visits.remove(&id);
-        self.last_focused.retain(|_, last| *last != id);
-        self.previous = self.previous.filter(|previous| *previous != id);
-        if self.active == Some(id) {
-            self.active = None;
-            self.mode = Mode::Normal;
+        self.view.history_cache.retain(|&key| key != id);
+        self.view.anchors.remove(&id);
+        self.view.pending_anchor_ids.remove(&id);
+        self.view.visits.remove(&id);
+        self.view.last_focused.retain(|_, last| *last != id);
+        self.view.previous = self.view.previous.filter(|previous| *previous != id);
+        if self.view.active == Some(id) {
+            self.view.active = None;
+            self.view.mode = Mode::Normal;
         }
     }
 
@@ -1170,17 +1240,17 @@ impl App {
     }
 
     pub fn capabilities(&self, id: SessionId) -> Option<&Capabilities> {
-        self.capabilities.get(self.backend(id))
+        self.projection.capabilities.get(self.backend(id))
     }
 
     /// The active turn available to interrupt through a key or a click.
     pub fn interrupt_target(&self) -> Option<RunId> {
-        self.interruptible(self.active?)
+        self.interruptible(self.view.active?)
     }
 
     /// The active turn of any session, unless its provider cannot stop it.
     pub fn interruptible(&self, id: SessionId) -> Option<RunId> {
-        let run = self.workspace.get(id)?.active_turn()?.id;
+        let run = self.projection.workspace.get(id)?.active_turn()?.id;
         self.capabilities(run.session)
             .is_none_or(|c| c.interrupt)
             .then_some(run)
@@ -1199,18 +1269,18 @@ impl App {
         id: Option<SessionId>,
         overrides: &Settings,
     ) -> Vec<(&OptionSpec, &OptionChoice)> {
-        let Some(specs) = self.options.get(backend) else {
+        let Some(specs) = self.projection.options.get(backend) else {
             return Vec::new();
         };
         let mut layers = vec![overrides];
-        if let Some(session) = id.and_then(|id| self.workspace.get(id)) {
+        if let Some(session) = id.and_then(|id| self.projection.workspace.get(id)) {
             if session.provider_or(&self.default_backend) == backend {
                 layers.push(&session.options);
             } else {
                 layers.extend(session.provider_options.get(backend));
             }
         }
-        layers.extend(self.option_defaults.get(backend));
+        layers.extend(self.option_defaults.get(backend).map(|d| &d.values));
         naive_core::resolve(specs, &layers)
     }
 
@@ -1231,32 +1301,49 @@ impl App {
     pub fn settings(&self, id: SessionId) -> Settings {
         let backend = self.backend(id);
         let defaults = self.option_defaults.get(backend);
-        let mut settings = defaults.cloned().unwrap_or_default();
-        if let Some(session) = self.workspace.get(id) {
+        let mut settings = defaults.map(|d| d.values.clone()).unwrap_or_default();
+        if let Some(session) = self.projection.workspace.get(id) {
             settings.extend(session.options.clone());
         }
-        if let Some(specs) = self.options.get(backend) {
-            settings.retain(|option, _| !naive_core::offers(specs, option));
+        if let Some(specs) = self.projection.options.get(backend) {
+            let listed = self.options(id);
+            settings.retain(|option, _| {
+                !naive_core::offers(specs, option)
+                    || listed
+                        .iter()
+                        .any(|(spec, _)| spec.strict && spec.id == *option)
+            });
+            for (spec, choice) in listed {
+                settings
+                    .entry(spec.id.clone())
+                    .or_insert_with(|| choice.id.clone());
+            }
         }
-        let listed = self.options(id).into_iter();
-        settings.extend(listed.map(|(spec, choice)| (spec.id.clone(), choice.id.clone())));
         settings
     }
 
     pub fn backend(&self, id: SessionId) -> &str {
-        self.workspace.get(id).map_or(&self.default_backend, |s| {
-            s.provider_or(&self.default_backend)
-        })
+        self.projection
+            .workspace
+            .get(id)
+            .map_or(&self.default_backend, |s| {
+                s.provider_or(&self.default_backend)
+            })
     }
 
     pub fn current(&self) -> Option<&Session> {
-        self.workspace.get(self.active?)
+        self.projection.workspace.get(self.view.active?)
+    }
+
+    /// The session that Alternate would return to.
+    pub fn previous_session(&self) -> Option<SessionId> {
+        self.view.previous
     }
 
     /// A second conversation can be mounted alongside the focused one.
     pub fn window_session(&self, id: PanelId) -> Option<&Session> {
         match self.panels.window(id).map(|view| view.resource) {
-            Some(ResourceId::Conversation(session)) => self.workspace.get(session),
+            Some(ResourceId::Conversation(session)) => self.projection.workspace.get(session),
             Some(_) => None,
             None => self.current(),
         }
@@ -1264,9 +1351,39 @@ impl App {
 
     pub fn adjacent_session(&self, step: isize) -> Option<SessionId> {
         let sessions: Vec<_> = self.live_sessions().map(|s| s.id).collect();
-        let index = sessions.iter().position(|id| Some(*id) == self.active)?;
+        let index = sessions
+            .iter()
+            .position(|id| Some(*id) == self.view.active)?;
         let offset = step.rem_euclid(sessions.len() as isize) as usize;
         Some(sessions[(index + offset) % sessions.len()])
+    }
+
+    /// Index suffixes once when naming an entire workspace. Repeated sessions
+    /// in one project must not make that project's own suffix ambiguous.
+    pub fn project_labels(&self) -> HashMap<&std::path::Path, std::borrow::Cow<'_, str>> {
+        let mut labels = HashMap::new();
+        let mut counts = HashMap::new();
+        for session in self.live_sessions() {
+            let path = session.project();
+            if labels.insert(path, path.to_string_lossy()).is_none() {
+                for base in path.ancestors().skip(1) {
+                    if let Ok(suffix) = path.strip_prefix(base) {
+                        *counts.entry(suffix).or_insert(0usize) += 1;
+                    }
+                }
+            }
+        }
+        for (&path, label) in &mut labels {
+            for base in path.ancestors().skip(1) {
+                if let Ok(suffix) = path.strip_prefix(base)
+                    && counts.get(suffix) == Some(&1)
+                {
+                    *label = suffix.to_string_lossy();
+                    break;
+                }
+            }
+        }
+        labels
     }
 
     /// Use the shortest distinct suffix, e.g. "client/app" and "server/app".
@@ -1285,34 +1402,32 @@ impl App {
     }
 
     pub fn close_float(&mut self) {
-        self.opening = None;
-        self.scan = None;
-        self.float = None;
-        self.picker_target = None;
+        self.view.opening = None;
+        self.view.scan = None;
+        self.view.float = None;
+        self.view.picker_target = None;
     }
 
     pub fn open_float(&mut self, mut float: Float) {
         self.close_float();
-        self.floats += 1;
-        float.id = FloatId(self.floats);
-        self.float = Some(float);
+        self.view.floats += 1;
+        float.id = FloatId(self.view.floats);
+        self.view.float = Some(float);
     }
 
     /// Only the latest discovery reports its projects.
     pub fn discover(&mut self) -> Effect {
         self.serial += 1;
-        self.scan = Some(self.serial);
+        self.view.scan = Some(self.serial);
         Effect::Discover(self.serial)
     }
 
     pub fn resolve(&mut self, path: PathBuf, intent: OpenIntent) -> Effect {
-        // The current worktree has already been resolved. Launch before
-        // subsequent keystrokes can reach the previous pane.
         if let OpenIntent::Terminal(argv, placement) = &intent
             && placement.fresh()
             && self
                 .current()
-                .is_some_and(|s| s.directory == path && s.setup.is_none())
+                .is_some_and(|s| s.host.is_none() && s.directory == path && s.setup.is_none())
         {
             return Effect::Terminal(
                 TerminalSpec {
@@ -1322,7 +1437,6 @@ impl App {
                 *placement,
             );
         }
-        // A running shell may have changed directories or lost its original path.
         if let OpenIntent::Terminal(argv, split) = &intent
             && !split.fresh()
             && let Some(live) = self
@@ -1333,7 +1447,7 @@ impl App {
             return Effect::Terminal(live.spec.clone(), *split);
         }
         self.serial += 1;
-        self.opening = Some((self.serial, intent));
+        self.view.opening = Some((self.serial, intent));
         Effect::Open(self.serial, path)
     }
 
@@ -1342,23 +1456,31 @@ impl App {
     }
 
     pub fn begin_setup(&mut self, id: SessionId) -> bool {
-        self.workspace.get(id).is_some_and(|s| s.setup.is_some())
+        self.projection
+            .workspace
+            .get(id)
+            .is_some_and(|s| s.setup.is_some())
             && self.claim(id)
-            && self.workspace.begin_setup(id)
+            && self.projection.workspace.begin_setup(id)
     }
 
     pub fn report_setup(&mut self, id: SessionId, step: String) {
-        self.workspace.report_setup(id, step);
+        self.projection.workspace.report_setup(id, step);
     }
 
     /// The session stays open, so its draft survives and the setup can run again.
     pub fn fail_setup(&mut self, id: SessionId, reason: String) {
-        self.workspace.fail_setup(id, reason);
+        self.projection.workspace.fail_setup(id, reason);
     }
 
     /// Give a session the directory it waits for. Late results change nothing.
     pub fn place(&mut self, id: SessionId, path: PathBuf, project: Option<PathBuf>) -> Effect {
-        if self.workspace.get(id).is_none_or(|s| s.setup.is_none()) {
+        if self
+            .projection
+            .workspace
+            .get(id)
+            .is_none_or(|s| s.setup.is_none())
+        {
             return Effect::None;
         }
         self.serial += 1;
@@ -1376,6 +1498,7 @@ impl App {
         followed: bool,
     ) -> Result<(u64, Effect), String> {
         if self
+            .projection
             .workspace
             .get(id)
             .is_none_or(|s| s.deleted || s.setup.is_some())
@@ -1396,12 +1519,17 @@ impl App {
     }
 
     fn send_queued(&mut self, id: SessionId) -> Effect {
-        if !self.workspace.get(id).is_some_and(Session::queued) {
+        if !self
+            .projection
+            .workspace
+            .get(id)
+            .is_some_and(Session::queued)
+        {
             return Effect::None;
         }
-        if let Some(error) = self.offline.get(self.backend(id)) {
-            self.workspace.restore_queued(id);
-            self.notice = Some(error.clone());
+        if let Some(error) = self.projection.offline.get(self.backend(id)) {
+            self.projection.workspace.restore_queued(id);
+            self.view.notice = Some(error.clone());
             return Effect::None;
         }
         self.send(id)
@@ -1409,14 +1537,14 @@ impl App {
 
     /// Send to an existing conversation without focusing it or consuming its draft.
     pub fn follow_up(&mut self, id: SessionId, text: String, origin: Option<Origin>) -> Effect {
-        if self.workspace.get(id).is_none_or(|s| {
+        if self.projection.workspace.get(id).is_none_or(|s| {
             s.deleted || s.conversation.is_none() || s.busy() || s.history != History::Ready
-        }) || self.offline.contains_key(self.backend(id))
+        }) || self.projection.offline.contains_key(self.backend(id))
             || !self.claim(id)
         {
             return Effect::None;
         }
-        let Some(mut submission) = self.workspace.follow_up(id, text, origin) else {
+        let Some(mut submission) = self.projection.workspace.follow_up(id, text, origin) else {
             return Effect::None;
         };
         submission.options = self.settings(id);
@@ -1425,9 +1553,12 @@ impl App {
 
     /// Whether another message can join this session's running turn.
     pub fn steerable(&self, id: SessionId) -> bool {
-        self.capabilities(id).is_some_and(|c| c.steer)
+        self.projection
+            .workspace
+            .get(id)
+            .is_some_and(Session::steerable)
+            && self.capabilities(id).is_some_and(|c| c.steer)
             && !self.read_only(id)
-            && self.workspace.get(id).is_some_and(Session::steerable)
     }
 
     /// Add to a running turn without focusing it or consuming its draft.
@@ -1435,27 +1566,28 @@ impl App {
         if !self.steerable(id) {
             return Effect::None;
         }
-        self.workspace
+        self.projection
+            .workspace
             .steer(id, Some(text), origin)
             .map_or(Effect::None, Effect::Agent)
     }
 
     pub fn load_older(&mut self, id: SessionId, limit: usize) -> Effect {
-        self.workspace
+        self.projection
+            .workspace
             .load_older_page(id, limit)
             .map_or(Effect::None, Effect::Agent)
     }
 
     fn send(&mut self, id: SessionId) -> Effect {
         if self.capabilities(id).is_some_and(|c| c.steer)
-            && let Some(action) = self.workspace.steer(id, None, None)
+            && let Some(action) = self.projection.workspace.steer(id, None, None)
         {
             return Effect::Agent(action);
         }
-        let Some(mut submission) = self.workspace.submit(id) else {
+        let Some(mut submission) = self.projection.workspace.submit(id) else {
             return Effect::None;
         };
-        // The first prompt can leave before the backend describes its capabilities.
         if self.needs_title(id) {
             submission.title_seed = naive_core::title_from_prompt(&submission.text);
         }
@@ -1464,39 +1596,40 @@ impl App {
     }
 
     pub fn notify(&mut self, message: String) {
-        self.notice = Some(message);
+        self.view.notice = Some(message);
     }
 
     /// Only resolved directories enter the workspace. Never change the process cwd.
     pub fn open(&mut self, directory: PathBuf) -> Effect {
         let id = self
+            .view
             .last_focused
             .get(&directory)
             .copied()
-            .unwrap_or_else(|| self.workspace.open(directory));
+            .unwrap_or_else(|| self.projection.workspace.open(directory));
         self.focus(id)
     }
 
     pub(crate) fn visit(&mut self, id: SessionId) {
-        let latest = self.visits.values().max().map_or(1, |n| n + 1);
-        self.visits.insert(id, latest);
+        self.view.visit_serial += 1;
+        self.view.visits.insert(id, self.view.visit_serial);
     }
 
     /// Higher for sessions used more recently. Zero before the first visit.
     pub fn visited(&self, id: SessionId) -> u64 {
-        self.visits.get(&id).copied().unwrap_or_default()
+        self.view.visits.get(&id).copied().unwrap_or_default()
     }
 
     pub fn set_picker_target(&mut self, session: Option<SessionId>) {
-        self.picker_target = session;
+        self.view.picker_target = session;
     }
 
     pub fn prefetch_target(&self) -> Option<SessionId> {
-        let id = if self.float.is_some() {
-            self.picker_target?
+        let id = if self.view.float.is_some() {
+            self.view.picker_target?
         } else {
             let panel = self.panels.get(self.panel())?;
-            if panel.key.as_deref() != Some("sessions") {
+            if panel.local_key() != Some("sessions") {
                 return None;
             }
             let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {
@@ -1506,13 +1639,14 @@ impl App {
                 .get(usize::try_from(*n).ok()?.checked_sub(1)?)?
                 .id
         };
-        let s = self.workspace.get(id)?;
-        (self.active != Some(id)
+        let s = self.projection.workspace.get(id)?;
+        (self.view.active != Some(id)
             && s.outdated()
-            && !self.offline.contains_key(self.backend(id))
+            && !self.projection.offline.contains_key(self.backend(id))
             && !self
+                .view
                 .prefetching
-                .and_then(|id| self.workspace.get(id))
+                .and_then(|id| self.projection.workspace.get(id))
                 .is_some_and(|s| s.history == History::Loading))
         .then_some(id)
     }
@@ -1520,27 +1654,30 @@ impl App {
     /// Keep recent conversations hot. Live sessions and the one on screen are pinned.
     fn touch_history(&mut self, id: SessionId) {
         const CAPACITY: usize = 8;
-        self.history_cache.retain(|&key| key != id);
-        self.history_cache.push(id);
-        while self.history_cache.len() > CAPACITY {
-            let Some(i) = self.history_cache.iter().position(|&key| {
-                Some(key) != self.active
+        self.view.history_cache.retain(|&key| key != id);
+        self.view.history_cache.push(id);
+        while self.view.history_cache.len() > CAPACITY {
+            let Some(i) = self.view.history_cache.iter().position(|&key| {
+                key != id
+                    && Some(key) != self.view.active
                     && !self
+                        .view
                         .windows
                         .visible
                         .iter()
                         .any(|&id| self.window_session(id).is_some_and(|s| s.id == key))
-                    && self.workspace.get(key).is_none_or(|s| {
+                    && self.projection.workspace.get(key).is_none_or(|s| {
                         !s.busy() && !s.loading_older && s.history != History::Loading
                     })
             }) else {
                 break;
             };
-            let key = self.history_cache.remove(i);
+            let key = self.view.history_cache.remove(i);
             let anchor = self.anchor(key);
             let item = anchor
                 .and_then(|a| {
-                    self.workspace
+                    self.projection
+                        .workspace
                         .get(key)?
                         .turns
                         .get(a.turn)?
@@ -1548,25 +1685,24 @@ impl App {
                         .get(a.item.checked_sub(1)?)
                 })
                 .map(|i| i.id.clone());
-            // A secondary split can be reading older turns while the primary follows output.
             let positioned = anchor.is_some()
                 || self.panels.views_mut().any(|v| {
                     v.resource == ResourceId::Conversation(key)
                         && (v.anchor.is_some() || !v.expanded.is_empty())
                 });
-            if self.workspace.unload_history(key, positioned)
+            if self.projection.workspace.unload_history(key, positioned)
                 && let Some(item) = item
             {
-                self.pending_anchor_ids.insert(key, item);
+                self.view.pending_anchor_ids.insert(key, item);
             }
         }
     }
 
     fn earlier(&mut self, id: SessionId, anchor: Option<Anchor>) -> Effect {
-        if self.active == Some(id)
+        if self.view.active == Some(id)
             && anchor.is_some_and(|a| a.turn < 3)
-            && !self.offline.contains_key(self.backend(id))
-            && let Some(action) = self.workspace.load_older(id)
+            && !self.projection.offline.contains_key(self.backend(id))
+            && let Some(action) = self.projection.workspace.load_older(id)
         {
             return Effect::Agent(action);
         }
@@ -1575,56 +1711,65 @@ impl App {
 
     /// Read a conversation without focusing its session.
     pub fn load_history(&mut self, id: SessionId) -> Effect {
-        if self.offline.contains_key(self.backend(id)) {
+        if self.projection.offline.contains_key(self.backend(id)) {
             return Effect::None;
         }
-        // The conversation picker previews the latest four turns.
-        self.workspace
+        self.projection
+            .workspace
             .load_recent(id, 4)
             .map_or(Effect::None, Effect::Agent)
     }
 
     fn mark_current_read(&mut self) {
         if let Some(s) = self.current() {
-            self.workspace.mark_read(s.id, s.summary.completed_at);
+            self.projection
+                .workspace
+                .mark_read(s.id, s.summary.completed_at);
         }
     }
 
     fn focus(&mut self, id: SessionId) -> Effect {
-        let Some(session) = self.workspace.get(id) else {
+        let Some(session) = self.projection.workspace.get(id) else {
             return Effect::None;
         };
-        self.terminal_fullscreen = false;
-        self.last_focused.insert(session.project().to_owned(), id);
+        if session.host.is_none() {
+            self.view
+                .last_focused
+                .insert(session.project().to_owned(), id);
+        }
         self.remember_capture();
         self.close_float();
         self.panels.select_draft(id);
-        if self.active != Some(id) {
-            // After a deletion, the earlier session is still the way back.
-            let left = self.active.replace(id).or(self.previous);
-            self.previous = left.filter(|left| *left != id);
+        if self.view.active != Some(id) {
+            let left = self.view.active.replace(id).or(self.view.previous);
+            self.view.previous = left.filter(|left| *left != id);
         }
         self.visit(id);
         self.touch_history(id);
         self.mark_current_read();
-        // Lua selects the layout on entry. Restore its selected leaf once
-        // the new tab has been measured, never a view from another tree.
-        self.windows.visible.clear();
-        self.windows.pending_prompt = false;
+        self.view.windows.visible.clear();
+        self.view.windows.pending_prompt = false;
         self.panels.set_transcript(None);
         self.focus_panel(self.panels.native_transcript());
-        self.mode = Mode::Normal;
-        self.notice = self.read_only(id).then(|| state::IN_USE.into());
+        self.view.mode = Mode::Normal;
+        self.view.notice = if self.reserved(id) {
+            Some("Agent in shared workspace · read only".into())
+        } else {
+            self.locks
+                .as_ref()
+                .is_some_and(|locks| locks.busy(id.index()))
+                .then(|| state::IN_USE.into())
+        };
         let start = self
             .on_enter
             .as_ref()
             .map(|enter| enter(self.current().unwrap()));
-        self.pending_terminal = None;
+        self.view.pending_terminal = None;
         match start {
             Some(Ok(SessionStart::Terminal(argv))) => {
-                self.pending_terminal = Some((id, argv));
+                self.view.pending_terminal = Some((id, argv));
                 self.focus_panel(self.panels.prompt());
-                self.mode = Mode::Insert;
+                self.view.mode = Mode::Insert;
                 self.start_terminal(id)
             }
             Some(Ok(SessionStart::Idle)) => Effect::None,
@@ -1651,28 +1796,28 @@ impl App {
     }
 
     pub fn edit_session(&mut self) -> Effect {
-        let Some(id) = self.active else {
+        let Some(id) = self.view.active else {
             return Effect::None;
         };
-        self.pending_terminal = None;
-        self.terminal_fullscreen = false;
+        self.view.pending_terminal = None;
         self.focus_panel(self.panels.prompt());
-        self.mode = Mode::Insert;
+        self.view.mode = Mode::Insert;
         self.connect_agent(id)
     }
 
     pub fn awaiting_terminal(&self, id: SessionId) -> bool {
-        self.pending_terminal
+        self.view
+            .pending_terminal
             .as_ref()
             .is_some_and(|(owner, _)| *owner == id)
     }
 
     fn start_terminal(&mut self, id: SessionId) -> Effect {
-        let session = self.workspace.get(id).unwrap();
+        let session = self.projection.workspace.get(id).unwrap();
         if session.setup.is_some() {
             return Effect::None;
         }
-        let (_, argv) = self.pending_terminal.take().unwrap();
+        let (_, argv) = self.view.pending_terminal.take().unwrap();
         Effect::Terminal(
             TerminalSpec {
                 cwd: session.directory.clone(),
@@ -1683,11 +1828,11 @@ impl App {
     }
 
     pub fn connect_agent(&mut self, id: SessionId) -> Effect {
-        if let Some(error) = self.offline.get(self.backend(id)) {
-            self.notice = Some(error.clone());
+        if let Some(error) = self.projection.offline.get(self.backend(id)) {
+            self.view.notice = Some(error.clone());
             return Effect::None;
         }
-        if let Some(action) = self.workspace.load_history(id) {
+        if let Some(action) = self.projection.workspace.load_history(id) {
             return Effect::Agent(action);
         }
         if self.capabilities(id).is_none() {
@@ -1698,13 +1843,13 @@ impl App {
 
     /// Keep undo boundaries for plugin edits without treating external replacements as typing.
     pub fn edit_draft(&mut self, session: SessionId, text: String) -> Effect {
-        let Some(current) = self.workspace.get(session) else {
+        let Some(current) = self.projection.workspace.get(session) else {
             return self.dispatch(Command::SetDraft { session, text });
         };
         let mut before = self.take_draft_edits(current);
         let previous = current.draft.clone();
         let effect = self.dispatch(Command::SetDraft { session, text });
-        let current = self.workspace.get(session).unwrap();
+        let current = self.projection.workspace.get(session).unwrap();
         if current.draft != previous {
             if before.len() == UNDO_LIMIT {
                 before.remove(0);
@@ -1712,7 +1857,7 @@ impl App {
             before.push(previous);
         }
         if !before.is_empty() {
-            self.draft_edits.get_mut().insert(
+            self.view.draft_edits.get_mut().insert(
                 session,
                 DraftEdits {
                     revision: current.draft_revision(),
@@ -1726,7 +1871,8 @@ impl App {
 
     /// Only the editor for this exact revision may consume the pending undo history.
     pub fn take_draft_edits(&self, session: &Session) -> Vec<String> {
-        self.draft_edits
+        self.view
+            .draft_edits
             .borrow_mut()
             .remove(&session.id)
             .filter(|edits| edits.matches(session))
@@ -1736,34 +1882,19 @@ impl App {
 
     pub fn dispatch(&mut self, command: Command) -> Effect {
         if !matches!(command, Command::Prefetch(_) | Command::FillHistory { .. }) {
-            self.notice = None;
+            self.view.notice = None;
         }
         match command {
             Command::EnterTerminal(id) => self.enter_terminal(id),
             Command::ScrollTerminal(..) => {}
-            Command::ToggleTerminal => {
-                if self.terminals.is_empty() {
-                    self.notify("No running terminal".into());
-                } else if !self.terminal_fullscreen && self.terminal_layout() {
-                    self.lifecycle(Event::TerminalToggle(self.active));
-                } else if self.terminal_fullscreen
-                    || self.resume_window(self.terminals[0].resource).is_none()
-                {
-                    self.close_float();
-                    self.terminal_fullscreen = !self.terminal_fullscreen;
-                    if self.mode == Mode::Terminal {
-                        self.mode = Mode::Normal;
-                    }
-                }
-            }
+            Command::ToggleTerminal => self.lifecycle(Event::TerminalToggle(self.view.active)),
             Command::Quit => return Effect::Quit,
             Command::Normal
-                if self.mode == Mode::Terminal
+                if self.view.mode == Mode::Terminal
                     || (self.panel() == self.panels.prompt() && self.field_focused()) =>
             {
-                self.mode = Mode::Normal
+                self.view.mode = Mode::Normal
             }
-            // Leaving a selection keeps the list focused, as in an editor.
             Command::Normal if self.focused_list().is_some() && self.visual_selection() => {
                 self.panels.set_anchor(self.panel(), None);
             }
@@ -1773,7 +1904,7 @@ impl App {
                     view.selection = None;
                     view.block = None;
                 }
-                self.mode = Mode::Normal;
+                self.view.mode = Mode::Normal;
                 self.focus_panel(self.panels.transcript());
             }
             Command::FocusPanel(panel) => self.focus_panel(panel),
@@ -1785,12 +1916,19 @@ impl App {
             Command::EditField(id) => {
                 if self.panels.get(id).is_some_and(|p| p.input.is_some()) {
                     self.focus_panel(id);
-                    self.mode = Mode::Insert;
+                    self.view.mode = Mode::Insert;
                 }
             }
             Command::SetField(id, text) => self.panels.edit(id, text),
+            Command::ScrollList(panel, step) => {
+                if let Some(list) = self.panels.list_mut(panel) {
+                    list.wheel = Some(list.wheel.unwrap_or_default().saturating_add(step));
+                }
+            }
             Command::SelectItem(panel, key) => {
-                self.panels.select(panel, Some(key));
+                if let Some(list) = self.panels.list_mut(panel) {
+                    list.cursor = Some(key);
+                }
             }
             Command::TranscriptAction(session, value) => {
                 if self.current().is_some_and(|s| s.id == session) {
@@ -1799,21 +1937,43 @@ impl App {
             }
             Command::SelectText(text) if text.trim().is_empty() => {}
             Command::SelectText(text) => return Effect::Ui(UiEvent::Selected(text)),
-            Command::ListKey(panel, keys) => {
-                if self.panel() == panel {
+            Command::ListKey(panel, keys, document) => {
+                if self.panel() == panel
+                    && self.focused_list().is_some_and(|list| {
+                        list.document == document
+                            && (document.is_none() || list.wheel.unwrap_or_default() == 0)
+                    })
+                {
                     return Effect::Ui(UiEvent::ListKey(panel, keys));
                 }
             }
             Command::Activate(panel, key) => {
-                self.panels.set_anchor(panel, None);
-                return Effect::Ui(UiEvent::Activate(panel, key));
+                if self
+                    .panels
+                    .get(panel)
+                    .and_then(|p| p.list.as_ref())
+                    .is_none_or(|l| l.document.is_none())
+                {
+                    self.panels.set_anchor(panel, None);
+                }
+                return Effect::Ui(UiEvent::Activate(panel, key, None));
+            }
+            Command::ClickItem(panel, key, column) => {
+                if self
+                    .panels
+                    .get(panel)
+                    .and_then(|p| p.list.as_ref())
+                    .is_none_or(|l| l.document.is_none())
+                {
+                    self.panels.set_anchor(panel, None);
+                }
+                return Effect::Ui(UiEvent::Activate(panel, Some(key), Some(column)));
             }
             Command::Float(id, action) => {
-                let Some(float) = self.float.as_mut().filter(|float| float.id == id) else {
+                let Some(float) = self.view.float.as_mut().filter(|float| float.id == id) else {
                     return Effect::None;
                 };
-                // Any further input cancels a directory that is still opening.
-                self.opening = None;
+                self.view.opening = None;
                 match &action {
                     FloatAction::Close => self.close_float(),
                     FloatAction::Edit { text, mode } => {
@@ -1830,7 +1990,7 @@ impl App {
             Command::Pick => return Effect::Ui(UiEvent::Projects),
             Command::NewSession => return Effect::Ui(UiEvent::NewSession),
             Command::Callback(id) => return Effect::Ui(UiEvent::Callback(id)),
-            Command::ModalError(error) => self.notice = Some(error),
+            Command::ModalError(error) => self.view.notice = Some(error),
             Command::Modal(cmd, text) => return Effect::Ui(UiEvent::Modal(cmd, text)),
             Command::Focus(id) => return self.focus(id),
             Command::FillHistory {
@@ -1840,29 +2000,29 @@ impl App {
             } => {
                 if self.current().is_some_and(|s| {
                     s.id == session && s.history_revision == revision && !s.older_failed
-                }) && !self.offline.contains_key(self.backend(session))
-                    && let Some(action) = self.workspace.load_older_page(session, limit)
+                }) && !self.projection.offline.contains_key(self.backend(session))
+                    && let Some(action) = self.projection.workspace.load_older_page(session, limit)
                 {
                     return Effect::Agent(action);
                 }
             }
             Command::Prefetch(id) => {
                 if self.prefetch_target() == Some(id) {
-                    self.prefetching = Some(id);
+                    self.view.prefetching = Some(id);
                     return self.load_history(id);
                 }
             }
             Command::Alternate => {
-                self.mode = Mode::Normal;
-                if let Some(id) = self.previous {
+                self.view.mode = Mode::Normal;
+                if let Some(id) = self.view.previous {
                     return self.focus(id);
                 } else {
-                    self.notice = Some("No previous session".into());
+                    self.view.notice = Some("No previous session".into());
                 }
             }
-            Command::Insert if self.active.is_some() => {
+            Command::Insert if self.view.active.is_some() => {
                 self.focus_panel(self.panels.prompt());
-                self.mode = Mode::Insert;
+                self.view.mode = Mode::Insert;
             }
             Command::Insert => return self.dispatch(Command::NewSession),
             Command::ChangeDraft {
@@ -1871,26 +2031,26 @@ impl App {
                 text,
             } => {
                 if self.panel() == panel
-                    && self.active == Some(session)
+                    && self.view.active == Some(session)
                     && matches!(self.panels.get(panel).and_then(|p| p.input.as_ref()), Some(InputBuffer::Draft(bound)) if *bound == session)
                     && self.claim(session)
                 {
-                    self.workspace.set_draft(session, text);
-                    self.mode = Mode::Insert;
+                    self.projection.workspace.set_draft(session, text);
+                    self.view.mode = Mode::Insert;
                 }
             }
             Command::SetDraft { session, text } => {
-                if self.workspace.get(session).is_none() {
-                    self.notice = Some("Unknown session".into());
+                if self.projection.workspace.get(session).is_none() {
+                    self.view.notice = Some("Unknown session".into());
                 } else if self.claim(session) {
-                    self.workspace.set_draft(session, text);
+                    self.projection.workspace.set_draft(session, text);
                 }
             }
             Command::Input(id, action) => {
-                if self.mode == Mode::Insert
+                if self.view.mode == Mode::Insert
                     && self.panel() == id
                     && self.field_focused()
-                    && self.float.is_none()
+                    && self.view.float.is_none()
                 {
                     return Effect::Ui(UiEvent::Input(id, action));
                 }
@@ -1904,15 +2064,16 @@ impl App {
                     spec.id == option && spec.choices.iter().any(|c| c.id == value)
                 });
                 if !offered {
-                    self.notice = Some("This option is no longer available".into());
+                    self.view.notice = Some("This option is no longer available".into());
                 } else if self.claim(session) {
-                    self.workspace.set_option(session, option, value);
+                    self.projection.workspace.set_option(session, option, value);
                     if self
+                        .projection
                         .workspace
                         .get(session)
                         .is_some_and(|s| s.active_turn().is_some())
                     {
-                        self.notice = Some("Applies to the next prompt".into());
+                        self.view.notice = Some("Applies to the next prompt".into());
                     }
                 }
             }
@@ -1928,22 +2089,27 @@ impl App {
                 }
                 let source = (remember || !switching).then_some(session);
                 if !self.valid_options(&backend, source, &options) {
-                    self.notice = Some("These options are no longer available".into());
+                    self.view.notice = Some("These options are no longer available".into());
                     return Effect::None;
                 }
-                if switching && !self.workspace.set_backend(session, backend, remember) {
-                    self.notice =
+                if switching
+                    && !self
+                        .projection
+                        .workspace
+                        .set_backend(session, backend, remember)
+                {
+                    self.view.notice =
                         Some("Wait for the current turn to finish before switching agents".into());
                     return Effect::None;
                 }
                 for (key, value) in options {
-                    self.workspace.set_option(session, key, value);
+                    self.projection.workspace.set_option(session, key, value);
                 }
                 if !switching {
                     return Effect::None;
                 }
-                if let Some(error) = self.offline.get(self.backend(session)) {
-                    self.notice = Some(error.clone());
+                if let Some(error) = self.projection.offline.get(self.backend(session)) {
+                    self.view.notice = Some(error.clone());
                 } else if self.capabilities(session).is_none() {
                     return Effect::Connect(self.backend(session).to_owned());
                 }
@@ -1951,25 +2117,26 @@ impl App {
             Command::Submit if self.field_focused() => {
                 return self.dispatch(Command::Input(self.panel(), InputAction::Submit));
             }
-            Command::SubmitDraft(id) if Some(id) != self.active => {
-                self.notice = Some("Session changed · draft preserved".into());
+            Command::SubmitDraft(id) if Some(id) != self.view.active => {
+                self.view.notice = Some("Session changed · draft preserved".into());
             }
             Command::Submit | Command::SubmitDraft(_) => {
                 if let Some(error) = self
+                    .view
                     .active
-                    .and_then(|id| self.offline.get(self.backend(id)))
+                    .and_then(|id| self.projection.offline.get(self.backend(id)))
                 {
-                    self.notice = Some(error.clone());
-                } else if let Some(id) = self.active {
-                    if let Some(action) = self.workspace.load_history(id) {
-                        self.notice = Some("Retrying history load · draft preserved".into());
+                    self.view.notice = Some(error.clone());
+                } else if let Some(id) = self.view.active {
+                    if let Some(action) = self.projection.workspace.load_history(id) {
+                        self.view.notice = Some("Retrying history load · draft preserved".into());
                         return Effect::Agent(action);
                     }
                     if self
                         .current()
                         .is_some_and(|s| s.history == History::Loading)
                     {
-                        self.notice = Some("Loading history · send again when ready".into());
+                        self.view.notice = Some("Loading history · send again when ready".into());
                         return Effect::None;
                     }
                     if self.current().is_some_and(|s| !s.draft.trim().is_empty()) && !self.claim(id)
@@ -1977,8 +2144,8 @@ impl App {
                         return Effect::None;
                     }
                     if self.current().is_some_and(|s| s.setup.is_some()) {
-                        if self.workspace.queue(id) {
-                            self.pending_terminal = None;
+                        if self.projection.workspace.queue(id) {
+                            self.view.pending_terminal = None;
                             self.setup_events.push(SetupEvent::Submitted(id));
                         }
                         return Effect::None;
@@ -1988,13 +2155,13 @@ impl App {
                         return effect;
                     }
                     if self.current().and_then(Session::active_turn).is_some() {
-                        self.notice = Some("Turn in progress · draft preserved".into());
+                        self.view.notice = Some("Turn in progress · draft preserved".into());
                     }
                 }
             }
             Command::Interrupt(run) => {
-                // The run names its session, so focus can move before this arrives.
                 if self
+                    .projection
                     .workspace
                     .get(run.session)
                     .and_then(Session::active_turn)
@@ -2006,8 +2173,9 @@ impl App {
             }
             Command::Respond(response) => {
                 let session = response.run.session;
-                let visible = self.active == Some(session)
+                let visible = self.view.active == Some(session)
                     || self
+                        .view
                         .windows
                         .visible
                         .iter()
@@ -2016,7 +2184,7 @@ impl App {
                     && self
                         .capabilities(response.run.session)
                         .is_none_or(|caps| caps.respond)
-                    && let Some(action) = self.workspace.respond(response)
+                    && let Some(action) = self.projection.workspace.respond(response)
                 {
                     return Effect::Agent(action);
                 }
@@ -2024,9 +2192,9 @@ impl App {
             }
             Command::Window(action) => {
                 if let Err(reason) = self.window_action(action) {
-                    self.notice = Some(reason.into());
+                    self.view.notice = Some(reason.into());
                 } else if action == WindowAction::PreviousTurn
-                    && let Some(id) = self.active
+                    && let Some(id) = self.view.active
                 {
                     return self.earlier(id, self.view_anchor(self.panel(), id));
                 }
@@ -2038,9 +2206,9 @@ impl App {
                 top,
                 toggle,
             } => {
-                if self.active == Some(session)
+                if self.view.active == Some(session)
                     && target.offset == 0
-                    && self.windows.visible.contains(&window)
+                    && self.view.windows.visible.contains(&window)
                     && self
                         .current()
                         .and_then(|s| s.turns.get(target.turn))
@@ -2133,6 +2301,18 @@ mod tests {
     }
 
     #[test]
+    fn bulk_labels_match_individual_labels_for_shared_suffixes() {
+        let mut app = App::default();
+        for path in ["/a/pkg/app", "/b/pkg/app", "/c/app", "/app", "/other", "/"] {
+            app.open(path.into());
+        }
+        let labels = app.project_labels();
+        for s in app.live_sessions() {
+            assert_eq!(labels[s.project()], app.label(s));
+        }
+    }
+
+    #[test]
     fn switching_focus_keeps_each_draft_and_reuses_the_original_session() {
         let mut app = App::default();
         for path in ["/a/app", "/b/app"] {
@@ -2205,6 +2385,96 @@ mod async_tests {
     fn event(app: &mut App, run: RunId, change: Change) -> bool {
         app.update(Msg::Agent(AgentEvent::Turn { run, change }))
             .redraw
+    }
+
+    #[test]
+    fn subscribers_keep_independent_drafts_undo_anchors_and_focus() {
+        let mut author = App::default();
+        author.open("/work".into());
+        let id = author.current().unwrap().id;
+        let (mut viewer, first) = App::restore(author.saved_state());
+        viewer.dispatch(first);
+        viewer.edit_draft(id, "private".into());
+        viewer.edit_draft(id, "same text".into());
+        let anchor = Anchor {
+            turn: 0,
+            item: 0,
+            offset: 1,
+        };
+        viewer.dispatch(Command::Read {
+            window: viewer.panels.native_transcript(),
+            session: id,
+            anchor: Some(anchor),
+        });
+        viewer.open("/other".into());
+        viewer.dispatch(Command::Insert);
+        let focused = viewer.current().unwrap().id;
+
+        edit(&mut author, "same text");
+        let Effect::Agent(Action::Submit(submission)) = author.dispatch(Command::Submit) else {
+            panic!()
+        };
+        let live = LiveTurn::submitted("p".into(), &submission);
+        let run = viewer.observe_turn(id, live.into()).unwrap();
+        assert_eq!(viewer.sessions()[id.index()].draft, "same text");
+        event(
+            &mut viewer,
+            run,
+            Change::Finished(Outcome::Failed("rejected".into())),
+        );
+        assert_eq!(viewer.current().unwrap().id, focused);
+        assert_eq!(viewer.mode(), Mode::Insert);
+        assert_eq!(viewer.anchor(id), Some(anchor));
+        assert_eq!(author.anchor(id), None);
+        assert_eq!(author.current().unwrap().draft, "");
+        assert!(!viewer.sessions()[id.index()].send_failed);
+        event(
+            &mut author,
+            submission.run,
+            Change::Finished(Outcome::Failed("rejected".into())),
+        );
+        assert!(author.current().unwrap().send_failed);
+        viewer.dispatch(Command::Alternate);
+        let session = viewer.current().unwrap();
+        assert_eq!(session.uuid, author.current().unwrap().uuid);
+        assert_eq!(session.draft, "same text");
+        assert_eq!(viewer.take_draft_edits(session), ["", "private"]);
+    }
+
+    #[test]
+    fn observing_a_finished_turn_and_a_follow_up_keeps_the_private_draft() {
+        let mut viewer = App::default();
+        viewer.open("/work".into());
+        let id = viewer.current().unwrap().id;
+        viewer.edit_draft(id, "private".into());
+        let joined = || {
+            LiveTurn::joined(
+                RunId::session(id),
+                ConversationRef {
+                    provider: "p".into(),
+                    native_id: "n".into(),
+                },
+                "hello".into(),
+            )
+        };
+        let mut finished = joined();
+        finished.apply(Change::Finished(Outcome::Completed));
+        let old = viewer.observe_turn(id, finished.into()).unwrap();
+        let session = viewer.current().unwrap();
+        assert!(session.active_turn().is_none());
+        assert_eq!(
+            session.latest().unwrap().status,
+            Status::Finished(Outcome::Completed)
+        );
+
+        let run = viewer.observe_turn(id, joined().into()).unwrap();
+        assert!(!viewer.observe_steer(old, "stale".into(), None));
+        assert!(viewer.observe_steer(run, "follow up".into(), None));
+        let session = viewer.current().unwrap();
+        assert_eq!(session.active_turn().unwrap().items[0].text, "follow up");
+        assert_eq!(session.draft_for_save(), "private");
+        event(&mut viewer, run, Change::Steered(Err("rejected".into())));
+        assert_eq!(viewer.current().unwrap().draft, "private");
     }
 
     #[test]
@@ -2300,7 +2570,6 @@ mod async_tests {
         assert_eq!(app.backend(sent.run.session), "agent");
         assert_eq!(app.take_launched(), [(now, Ok(sent.run.session))]);
 
-        // The prompt waits for the directory that Lua chooses.
         let update = app.update(Msg::Resolved(later, Ok("/b".into())));
         assert_eq!(update.effect, Effect::None);
         let queued = app.take_launched()[0].1.clone().unwrap();
@@ -2317,7 +2586,6 @@ mod async_tests {
         };
         assert_eq!(sent.directory, PathBuf::from("/tree"));
 
-        // A refusal creates nothing and says why.
         app.update(Msg::Disconnected("gone".into(), "not installed".into()));
         let mut outdated = task("agent", false);
         outdated.options.insert("model".into(), "old".into());
@@ -2343,7 +2611,8 @@ mod async_tests {
         let mut app = App::default();
         app.open("/work".into());
         let run = send(&mut app, "parent task");
-        app.workspace
+        app.projection
+            .workspace
             .set_option(run.session, "model".into(), "parent-only".into());
         edit(&mut app, "new draft");
         let launch = |app: &mut App, expected: &str| {
@@ -2526,7 +2795,7 @@ mod async_tests {
                 Some(expected)
             );
             assert!(app.current().unwrap().title.is_none());
-            assert!(app.workspace.replace_title(
+            assert!(app.projection.workspace.replace_title(
                 run.session,
                 &conversation,
                 expected,
@@ -2668,7 +2937,6 @@ mod async_tests {
         );
         let created = app.update(Msg::Resolved(2, Ok("/work/app".into())));
         assert!(created.persist);
-        // Learn what the backend offers before the first prompt.
         assert_eq!(created.effect, Effect::Connect("".into()));
         assert!(app.float().is_none());
         assert_eq!(app.mode(), Mode::Insert);

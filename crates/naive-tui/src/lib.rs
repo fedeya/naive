@@ -14,6 +14,7 @@ mod selection;
 mod terminal;
 mod transcript;
 pub use console::{Console, Events, copy};
+pub use graphics::NativeImage;
 pub use screen::{ClientId, Farewell, Input, Painter, Picture, View};
 pub use terminal::TerminalOutput;
 mod view;
@@ -53,7 +54,6 @@ pub struct Tui {
     pub appearance: Appearance,
     screen: screen::Screen,
     inputs: mpsc::Receiver<Input>,
-    // Input that arrived with a new layout waits until that layout is drawn.
     deferred: VecDeque<Event>,
     insert: Option<insert::Pending>,
     /// Read while looking for more steps of the wheel.
@@ -62,6 +62,7 @@ pub struct Tui {
     children: HashMap<ResourceId, terminal::Terminal>,
     /// The terminal where a mouse button went down.
     dragging: Option<naive_client::PanelId>,
+    divider: Option<naive_client::Divider>,
     /// A click or a selection in progress.
     press: Option<selection::Press>,
     /// Whether the window of whoever uses this workspace is active.
@@ -69,6 +70,7 @@ pub struct Tui {
     pending: PendingKeys,
     float_keys: float::Pending,
     preview_at: Option<Instant>,
+    repeat_until: Option<Instant>,
     last_fill: Option<(SessionId, u64)>,
     prefetch: Option<(naive_client::SessionId, Instant)>,
     editors: Editors,
@@ -87,11 +89,13 @@ impl Tui {
             hits: Hits::default(),
             children: HashMap::new(),
             dragging: None,
+            divider: None,
             press: None,
             focused: true,
             pending: PendingKeys::default(),
             float_keys: float::Pending::default(),
             preview_at: None,
+            repeat_until: None,
             last_fill: None,
             prefetch: None,
             editors: Editors::default(),
@@ -149,14 +153,6 @@ impl Tui {
         tx: mpsc::Sender<TerminalOutput>,
     ) {
         let size = self.screen.size();
-        let placement = app.promote_fullscreen(
-            placement,
-            naive_client::Bounds {
-                width: size.width,
-                height: size.height.saturating_sub(2),
-                ..Default::default()
-            },
-        );
         let bounds = match app.show_terminal(spec.clone(), placement) {
             Ok(bounds) => bounds,
             Err(message) => {
@@ -224,8 +220,6 @@ impl Tui {
     fn captured(app: &App) -> Option<ResourceId> {
         if app.float().is_some() {
             None
-        } else if let Some(live) = app.terminal() {
-            Some(live.resource)
         } else if app.mode() == Mode::Terminal {
             app.window_terminal(app.panel()).map(|t| t.resource)
         } else {
@@ -238,6 +232,14 @@ impl Tui {
         for (resource, child) in &mut self.children {
             child.focus(captured == Some(*resource));
         }
+    }
+
+    fn reset_input(&mut self) {
+        self.cancel_prefix();
+        self.repeat_until = None;
+        self.press = None;
+        self.divider = None;
+        self.dragging = None;
     }
 
     fn cancel_prefix(&mut self) {
@@ -255,6 +257,35 @@ impl Tui {
             self.preview_at = Some(Instant::now() + self.appearance.key_preview_delay);
         }
         current != previous && self.preview_at.is_none()
+    }
+
+    fn repeat_input(&mut self, app: &App, event: &Event) -> Option<Binding> {
+        match event {
+            Event::Key(k) if k.kind == KeyEventKind::Release => return None,
+            Event::Mouse(m) if m.kind == MouseEventKind::Moved => return None,
+            _ => {}
+        }
+        let repeating = self
+            .repeat_until
+            .take()
+            .is_some_and(|end| Instant::now() < end);
+        let first = self.pending.is_global() && self.pending.prefix().chars().count() == 1;
+        if !repeating && !first {
+            return None;
+        }
+        let Event::Key(key) = event else { return None };
+        let KeyCode::Char(ch) = key.code else {
+            return None;
+        };
+        if !(key.modifiers - KeyModifiers::SHIFT).is_empty()
+            && (key.modifiers != KeyModifiers::CONTROL || Some(ch) == app.keymap.prefix)
+        {
+            return None;
+        }
+        let (binding, ms) = app.keymap.repeatable(ch)?;
+        self.cancel_prefix();
+        self.repeat_until = Some(Instant::now() + Duration::from_millis(ms.into()));
+        Some(binding)
     }
 
     /// Resolve before dialogs, editors and terminals. The original recipient
@@ -292,7 +323,6 @@ impl Tui {
                 Consumed
             };
         } else if chord && self.pending.prefix().chars().count() == 1 {
-            // A doubled chord passes through exactly once.
             self.cancel_prefix();
             return Forward;
         } else if let KeyCode::Char(ch) = key.code
@@ -316,17 +346,14 @@ impl Tui {
 
     pub fn draw(&mut self, app: &mut App, workspace: &mut impl naive_ui::Workspace) {
         self.hits.redraw_at = None;
+        workspace.set_focus(app, self.is_attached().then_some(self.focused));
         if self.screen.is_empty() {
-            // A half-typed sequence belongs to whoever left.
-            self.cancel_prefix();
-            self.press = None;
+            self.reset_input();
             self.hits.prefix_visible = false;
             self.focus_terminals(app);
             return;
         }
-        if !self.pending.is_global()
-            && (app.mode() != Mode::Normal || app.float().is_some() || app.terminal().is_some())
-        {
+        if !self.pending.is_global() && (app.mode() != Mode::Normal || app.float().is_some()) {
             self.cancel_prefix();
             self.hits.prefix_visible = false;
         }
@@ -346,7 +373,6 @@ impl Tui {
                 workspace,
                 &mut self.children,
             );
-            // A layout change leaves the selection without its place on screen.
             self.press.take_if(|press| {
                 self.hits.text_region(press.region.as_position()) != Some(press.region)
             });
@@ -374,9 +400,7 @@ impl Tui {
                     graphics.extend(layer.graphics);
                 }
             }
-            // Rendering can move the focus away from a panel that disappeared.
-            let keys =
-                (app.terminal().is_some() || app.mode() == Mode::Terminal) && app.float().is_none();
+            let keys = app.mode() == Mode::Terminal && app.float().is_none();
             let graphics = if self.hits.completion.is_none() {
                 if let Some(dialog) = &mut self.hits.dialog {
                     std::mem::take(&mut dialog.graphics)
@@ -386,7 +410,6 @@ impl Tui {
             } else {
                 Vec::new()
             };
-            // Naive's own inputs keep the shape the user configured outside.
             let shape = self.hits.cursor_shape.filter(|_| keys);
             screen::Extras {
                 terminal_keys: keys,
@@ -419,7 +442,6 @@ impl Tui {
         let mut steps = 1;
         while steps < commands.len() && self.next_input.is_none() {
             match self.inputs.try_recv() {
-                // The same position also means the same view.
                 Ok(Input::Event(id, next)) if next == *event && self.screen.is_latest(id) => {
                     steps += 1;
                 }
@@ -441,19 +463,24 @@ impl Tui {
             return false;
         }
         let point = Position::new(mouse.column, mouse.row);
+        if app.float().is_none()
+            && !self.hits.over_window(point)
+            && let Some(divider) = app.divider_at(point.x, point.y)
+        {
+            self.divider = Some(divider);
+            return true;
+        }
         let Some(region) = self.hits.text_region(point) else {
             return false;
         };
         let dialog = self.hits.dialog.is_some();
-        // The program that has the keyboard also decides about the mouse.
-        let captured = Self::captured(app)
-            .filter(|_| app.terminal().is_some() || self.hits.panel_at(point) == Some(app.panel()));
+        let captured =
+            Self::captured(app).filter(|_| self.hits.panel_at(point) == Some(app.panel()));
         if let Some(child) = captured.and_then(|resource| self.children.get(&resource))
             && child.tracks_mouse()
         {
             return false;
         }
-        // Dialogs keep answering at once, because most clicks there choose a row.
         let click = if dialog || captured.is_some() {
             None
         } else {
@@ -475,7 +502,6 @@ impl Tui {
     /// None requests a redraw for a local change (another size or cursor movement).
     pub async fn next_command(&mut self, app: &mut App) -> Option<Command> {
         match self.next_input_command(app).await {
-            // The emulator lives here, so the client never learns its position.
             Some(Command::ScrollTerminal(id, scroll)) => {
                 if let Some(live) = app.window_terminal(id)
                     && let Some(child) = self.children.get_mut(&live.resource)
@@ -490,13 +516,9 @@ impl Tui {
 
     async fn next_input_command(&mut self, app: &mut App) -> Option<Command> {
         loop {
-            // Keep the deadline across iterations of the host's select loop.
-            // Streaming messages must neither postpone nor reveal a preview.
             if self.hits.prefix_visible && self.pending.prefix().is_empty() {
                 return None;
             }
-            // A failed page leaves the revision unchanged. Wait for an explicit
-            // scroll to retry instead of issuing another request every frame.
             if self.is_attached()
                 && let Some(
                     command @ Command::FillHistory {
@@ -526,7 +548,7 @@ impl Tui {
                         biased;
                         input = self.inputs.recv() => match input {
                             Some(input) => input,
-                            None => pending().await, // Nobody else can attach.
+                            None => pending().await,
                         },
                         _ = sleep_until(deadline.unwrap_or_else(Instant::now)),
                             if deadline.is_some() => return self.flush_insert(app),
@@ -556,8 +578,7 @@ impl Tui {
                 }
                 match input {
                     Input::Attach(id, mut view) => {
-                        self.cancel_prefix();
-                        self.press = None;
+                        self.reset_input();
                         if let Some(notice) = view.notice.take() {
                             app.notify(notice);
                         }
@@ -567,8 +588,7 @@ impl Tui {
                     }
                     Input::Detach(id) => {
                         if self.screen.is_latest(id) {
-                            self.cancel_prefix();
-                            self.press = None;
+                            self.reset_input();
                         }
                         self.screen.detach(id);
                         return None;
@@ -583,8 +603,7 @@ impl Tui {
                         let switched = !self.screen.is_latest(id);
                         let accepted = self.screen.accept(id, event);
                         if switched && self.screen.is_latest(id) {
-                            self.cancel_prefix();
-                            self.press = None;
+                            self.reset_input();
                         }
                         match accepted {
                             (event, true) => {
@@ -597,11 +616,27 @@ impl Tui {
                     }
                 }
             };
+            if let Some(divider) = self.divider.take()
+                && app.float().is_none()
+            {
+                match &event {
+                    Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => {
+                        self.divider = Some(divider);
+                        return Some(Command::Window(naive_client::WindowAction::DragDivider(
+                            divider, m.column, m.row,
+                        )));
+                    }
+                    Event::Mouse(m) if m.kind == MouseEventKind::Up(MouseButton::Left) => continue,
+                    Event::Key(k) if k.kind == KeyEventKind::Release => {
+                        self.divider = Some(divider)
+                    }
+                    _ => {}
+                }
+            }
             if let Some(mut press) = self.press.take() {
                 use selection::Follow;
                 match press.follow(&event) {
                     Follow::Forward => self.press = Some(press),
-                    // Remove the highlight even if the event changes nothing else.
                     Follow::Cancel => self.hits.redraw_after(Duration::ZERO),
                     Follow::Consumed => {
                         self.press = Some(press);
@@ -616,17 +651,20 @@ impl Tui {
             }
             match event {
                 Event::FocusGained | Event::FocusLost => {
+                    self.repeat_until = None;
                     self.focused = event == Event::FocusGained;
                     self.focus_terminals(app);
-                    continue;
+                    return None;
                 }
-                // Typing proves it, also after moving to another window or to
-                // a terminal that does not report its focus.
                 Event::Key(_) | Event::Paste(_) if !self.focused => {
                     self.focused = true;
                     self.focus_terminals(app);
+                    self.hits.redraw_after(Duration::ZERO);
                 }
                 _ => {}
+            }
+            if let Some(binding) = self.repeat_input(app, &event) {
+                return input::binding_command(app, &self.hits, binding);
             }
             match self.insert_input(app, &mut event) {
                 PrefixInput::Forward => {}
@@ -646,7 +684,6 @@ impl Tui {
                 }
                 return Some(Command::ToggleTerminal);
             }
-            // Never pass a covered click through to a dialog, control or PTY.
             if let Event::Mouse(mouse) = &event
                 && self
                     .hits
@@ -698,12 +735,11 @@ impl Tui {
                         text,
                     });
                 }
-                // Do not pass mouse events through to the covered pane.
                 if menu.contains(&event) {
                     continue;
                 }
             }
-            if (app.mode() == Mode::Terminal || app.terminal().is_some())
+            if app.mode() == Mode::Terminal
                 && let Event::Key(key) = &event
                 && key.modifiers == KeyModifiers::CONTROL
                 && let KeyCode::Char(ch) = key.code
@@ -718,33 +754,27 @@ impl Tui {
                             return command;
                         }
                     }
-                    // Sending the key instead would hide a broken mapping.
                     Err(error) => {
                         app.notify(format!("Lua · {error}"));
                         return None;
                     }
                 }
             }
-            let target = if let Some(live) = app.terminal() {
-                Some((live, Command::ToggleTerminal))
-            } else {
-                self.hits
-                    .terminal_event(app, &mut event, &mut self.dragging)
-                    .and_then(|id| app.window_terminal(id))
-                    .map(|live| (live, Command::Normal))
-            };
-            if let Some((live, leave)) = target {
+            if let Some(live) = self
+                .hits
+                .terminal_event(app, &mut event, &mut self.dragging)
+                .and_then(|id| app.window_terminal(id))
+            {
                 self.cancel_prefix();
                 let Some(child) = self.children.get_mut(&live.resource) else {
-                    return Some(leave);
+                    return Some(Command::Normal);
                 };
                 match child.input(&event) {
-                    terminal::Action::Hide => return Some(leave),
+                    terminal::Action::Hide => return Some(Command::Normal),
                     terminal::Action::Redraw => return None,
                     _ => continue,
                 }
             }
-            // Completion menus get first refusal on Tab. Leave Ctrl-c as an escape hatch.
             if let Event::Key(key) = &event
                 && key.kind != KeyEventKind::Release
                 && key.modifiers.is_empty()
@@ -761,7 +791,6 @@ impl Tui {
                     naive_client::InputAction::Control(ch),
                 ));
             }
-            // Cancel local editing or a partial sequence before normal mappings run.
             if let Event::Key(key) = &mut event
                 && key.code == KeyCode::Char('c')
                 && key.modifiers == KeyModifiers::CONTROL

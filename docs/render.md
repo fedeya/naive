@@ -1,6 +1,6 @@
 # Streaming and interruptions
 
-The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local [Codex App Server](https://developers.openai.com/codex/app-server/) over stdio. Try the [two-project walkthrough](../README.md#first-walkthrough) with a signed-in Codex CLI. The [application state notes](state.md) explain why the client, adapter, and TUI own different parts of the interaction.
+The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local [Codex App Server](https://developers.openai.com/codex/app-server/) over stdio. Try the [two-project walkthrough](guide.md#first-walkthrough) with a signed-in Codex CLI. The [application state notes](state.md) explain why the client, adapter, and TUI own different parts of the interaction.
 
 ## From Enter to a reply
 
@@ -12,7 +12,7 @@ The [first Codex spike](../roadmap.md#phase-1-first-codex-spike) runs one local 
 
 ## Reading while agents run
 
-The host handles input, directory searches, adapter events, and frame deadlines in the same loop. An output update that needs a redraw sets a deadline 16 ms ahead. Further updates can share that frame. Local input can bring the deadline forward. The loop checks the deadline between events, including while the queue is busy. Actual latency also depends on layout, rendering, and terminal throughput.
+The host handles input, directory searches, adapter events, and frame deadlines in the same loop. An output update that needs a redraw sets a deadline 7 ms ahead. Further updates can share that frame. Local input can bring the deadline forward. The loop checks the deadline between events, including while the queue is busy. Actual latency also depends on layout, rendering, and terminal throughput.
 
 A hidden thread's text updates the workspace without redrawing the visible conversation. Status changes and approval requests still update the sidebar. The [transcript renderer](../crates/naive-tui/src/transcript.rs) only plans and wraps the turns near the screen, and keeps finished rows for each [conversation window](ui.md#conversation-windows) and width. Active items carry revisions so a changed command only rebuilds its own rows. The renderer drops unused widths after each workspace frame. Scrolling captures the turn, item, and byte position at the top of the viewport. Switching projects and resizing preserve that anchor. Scroll to the bottom or press `G` in normal mode to follow output again.
 
@@ -21,7 +21,7 @@ The [tool call design note](transcript.md) compares four clients and records wha
 ## Control and recovery
 
 - **Interrupt.** Press `<prefix>x` (default `Ctrl-a x`) from any mode, including while typing. In normal mode, use `<leader>x` or `:interrupt`. You can also click the interrupt label or press `x` in the transcript. In the modal composer, `x` deletes a character. The command targets the turn shown on screen. During startup the adapter can cancel before sending the prompt, or wait for the turn ID to issue `turn/interrupt`. Other threads stay active.
-- **Review.** Every turn carries the [chosen permissions](../README.md#model-reasoning-and-permissions) and a human reviewer. Press `<leader>ay` or `n` in normal mode, or click an action in the [Lua request list](ui.md#interactive-requests), to answer the first request. Naive never approves a request on its own. Command, file, permission, and MCP elicitation requests use their own response formats. Unsupported requests receive an RPC error.
+- **Review.** Every turn carries the [chosen permissions](guide.md#model-reasoning-and-permissions) and a human reviewer. Press `<leader>ay` or `n` in normal mode, or click an action in the [Lua request list](ui.md#interactive-requests), to answer the first request. Naive never approves a request on its own. Command, file, permission, and MCP elicitation requests use their own response formats. Unsupported requests receive an RPC error.
 - **Failure.** An unsuccessful turn preserves the draft or restores the submitted text if there have been no further edits. There is no automatic resend. A fatal connection error ends that provider’s active turns and leaves the transcript and drafts visible. Run `naive stop` and open Naive again to reconnect on demand.
 
 ## What we verified
@@ -38,18 +38,28 @@ Run the offline suite with `cargo test --locked --workspace`. The following opt-
 cargo test --locked -p naive-backend --test live codex -- --ignored --nocapture
 ```
 
-The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws six times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency in a real terminal remains open.
+The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw requests spaced 1 ms apart, including immediate input at 21 ms. It draws 12 times within the interval and leaves one frame pending. Drawing on every request would draw 100 times. The simulation checks deadlines only. Measuring keypress-to-display latency in a real terminal remains open.
 
 ## Keeping frames short
 
-Every command draws a frame, so a slow frame makes input wait in line. Three rules keep that line short.
+Input waits for the current frame to finish. These rules keep that line short.
 
+- **Session entry skips unrelated locks.** Steering only checks ownership for a running turn that accepts input. Schedule listeners use [a link prefix](ui.md#session-links-and-timers) to filter sessions before checking ownership.
+- **Background callbacks are quiet by default.** Timer, process and network events request a frame when they change the UI. Lua calls [`naive.ui.redraw()`](ui.md#session-links-and-timers) for changes to its own displayed state. Git checks can finish without rebuilding the workspace. The host spawns external programs on a blocking worker.
+- **Session lists share option templates.** Sessions with the same backend and settings share a template within a snapshot. Only sessions whose options a plugin reads allocate their own choice tables.
 - **Wheel events share a frame.** The [TUI](../crates/naive-tui/src/lib.rs) takes the steps that are already waiting and moves up to a page at once.
 - **The session picker formats a conversation once.** It reads the turns again when their [revision](ui.md#lua-pickers) changes. While an agent writes, only the reply that changed is formatted again.
 - **Development builds optimize what runs in every frame.** The [workspace manifest](../Cargo.toml) lists those dependencies. Add a new one there if it takes part in drawing.
 
-The [latency benchmark](../crates/naive-tui/examples/latency.rs) times scrolling, the session picker and streaming with 20 long synthetic conversations. It does not start an agent.
+The [latency benchmark](../crates/naive-tui/examples/latency.rs) times scrolling, switching between loaded conversations, the session picker and streaming with 20 synthetic conversations. Switching includes deferred session entry callbacks. The benchmark runs without a session store, filesystem locks or a live agent.
 
 ```sh
 cargo run --locked -p naive-tui --example latency
+```
+
+Pass a session count to measure 40 keystrokes in the prompt with a synthetic 24-choice model catalog. This mode leaves histories unloaded and checks that every key reached the draft.
+
+```sh
+cargo run --locked -p naive-tui --example latency -- 500
+cargo run --locked -p naive-tui --example latency -- 1000
 ```

@@ -1,4 +1,3 @@
--- One transcript item per patch, with the diff as its foldable output.
 local diffs = require("naive.backends.diff")
 
 ---@type table<string, Naive.ItemStatus>
@@ -21,7 +20,6 @@ return function(item)
     if type(change.path) == "string" and type(change.diff) == "string" then
       local kind = type(change.kind) == "table" and change.kind.type or "update"
       local diff = change.diff:gsub("\n$", "")
-      -- New and deleted files arrive as plain content instead of a diff.
       if kind == "add" then
         diff = diffs.whole(change.diff, "add")
       elseif kind == "delete" then

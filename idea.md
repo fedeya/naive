@@ -204,7 +204,7 @@ We can test this separation before building a desktop app. Running `aih` on the 
 
 **Decided**
 
-- The [monorepo](./README.md#development) uses a Cargo workspace and produces one binary. The core owns sessions and the client manages modes and navigation. Both work without Ratatui, Crossterm, or Tokio.
+- The [monorepo](./docs/guide.md#development) uses a Cargo workspace and produces one binary. The core owns sessions and the client manages modes and navigation. Both work without Ratatui, Crossterm, or Tokio.
 - For the first Codex spike, use an [Elm-style loop for commands and asynchronous results](./docs/state.md). Each subsystem manages its own mutable state. Navigation belongs to the client and reading position to each view. The host runs I/O with Tokio and can combine several redraw requests into one frame while preserving every session event in order.
 - The [plugin UI](./docs/ui.md) accepts plain text and views with stable identities. Each row can return a string while retaining a reference to the object that keyboard commands, mouse actions, and operators act on.
 - Start Naive once and switch projects from within it. The launch directory places no limits on which projects you can open.

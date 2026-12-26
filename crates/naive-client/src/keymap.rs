@@ -110,6 +110,7 @@ struct Mapping {
     hint: String,
     action: Binding,
     description: Option<String>,
+    repeat_ms: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +180,6 @@ impl Keymap {
             return Keys::Enter;
         }
         if let Some(rest) = keys.strip_prefix("<prefix>") {
-            // Keep the preview API's normalized first character in both maps.
             return Keys::Global(format!("{}{}", self.leader, self.expand(rest)));
         }
         Self::control_chord(keys).map_or_else(|| Keys::Text(self.expand(keys)), Keys::Ctrl)
@@ -199,14 +199,13 @@ impl Keymap {
             Keys::Text(_) if self.leader.is_whitespace() => label,
             Keys::Text(_) => self.expand(&label),
         };
-        // The last mapping wins, including conflicts between a single key
-        // and a longer mapping. No delay to disambiguate a complete command.
         self.bindings.retain(|m| !m.keys.conflicts(&keys));
         self.bindings.push(Mapping {
             keys,
             hint,
             action,
             description: None,
+            repeat_ms: None,
         });
     }
 
@@ -291,11 +290,20 @@ impl Keymap {
             .find_map(|(keys, action)| keys.strip_prefix(prefix).map(|rest| (rest, *action)))
     }
 
-    pub fn describe(&mut self, keys: &str, description: String) {
+    pub fn configure(&mut self, keys: &str, description: Option<String>, repeat_ms: Option<u16>) {
         let keys = self.keys(keys);
         if let Some(mapping) = self.bindings.iter_mut().find(|m| m.keys == keys) {
-            mapping.description = Some(description.replace(char::is_control, " "));
+            mapping.description = description.map(|s| s.replace(char::is_control, " "));
+            mapping.repeat_ms = repeat_ms;
         }
+    }
+
+    pub fn repeatable(&self, ch: char) -> Option<(Binding, u16)> {
+        self.bindings.iter().find_map(|m| {
+            let ms = m.repeat_ms?;
+            let suffix = m.keys.sequence(true)?.strip_prefix(self.leader)?;
+            suffix.chars().eq([ch]).then_some((m.action, ms))
+        })
     }
 
     /// Matches after leader expansion, conflicts and deletions. The caller
@@ -384,7 +392,7 @@ pub struct PendingKeys {
     sequence: String,
     global: bool,
     modal: bool,
-    list: Option<crate::PanelId>,
+    list: Option<(crate::PanelId, Option<i64>)>,
 }
 
 impl PendingKeys {
@@ -418,29 +426,31 @@ impl PendingKeys {
         binding: impl FnOnce(Binding) -> Option<Command>,
     ) -> Option<Command> {
         let map = &app.keymap;
-        // Local sequences can share a prefix with workspace mappings. A
-        // prefix started on one list must never run on a different panel.
         let panel = app.panel();
-        if self.list.is_some_and(|id| id != panel) {
+        let current = (panel, app.focused_list().and_then(|list| list.document));
+        if self.list.is_some_and(|origin| origin != current) {
             self.clear();
             return None;
         }
         let selecting = app.visual_selection();
-        // A shortcut acts on one item, so it would ignore the selection.
         if !self.global
-            && !selecting
             && (self.sequence.is_empty() || self.list.is_some())
             && let Some(list) = app.panels.get(panel).and_then(|p| p.list.as_ref())
-            && !list.shortcuts.is_empty()
+            && let shortcuts = if selecting {
+                &list.visual_keys
+            } else {
+                &list.shortcuts
+            }
+            && !shortcuts.is_empty()
         {
             self.sequence.push(ch);
-            if list.shortcuts.contains(&self.sequence) {
+            if shortcuts.contains(&self.sequence) {
                 let keys = std::mem::take(&mut self.sequence);
                 self.clear();
-                return Some(Command::ListKey(panel, keys));
+                return Some(Command::ListKey(panel, keys, list.document));
             }
-            if list.shortcuts.iter().any(|k| k.starts_with(&self.sequence)) {
-                self.list = Some(panel);
+            if shortcuts.iter().any(|k| k.starts_with(&self.sequence)) {
+                self.list = Some(current);
                 return None;
             }
             self.sequence.pop();

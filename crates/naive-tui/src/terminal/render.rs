@@ -8,7 +8,6 @@ use ghostty_vt::{
     style::{Palette, PaletteIndex, RgbColor, StyleColor, Underline},
     terminal::{Mode, Point, PointCoordinate},
 };
-use naive_client::TerminalSpec;
 use ratatui::{
     Frame,
     buffer::{Buffer, Cell},
@@ -34,7 +33,6 @@ fn cursor_shape(snapshot: &Snapshot) -> Result<Option<SetCursorStyle>> {
         (CursorVisualStyle::Underline, false) => SteadyUnderScore,
         (CursorVisualStyle::Bar, true) => BlinkingBar,
         (CursorVisualStyle::Bar, false) => SteadyBar,
-        // The default set by `emulator` in the parent module.
         _ => return Ok(None),
     }))
 }
@@ -133,7 +131,6 @@ impl Shot {
         for at in self.buffer.area.positions().filter(|at| inside(*at)) {
             let cell = &self.buffer[at];
             buffer[moved(at)] = cell.clone();
-            // Half of a wide character would spill into the next pane.
             if at.x + 1 == area.width && cell.symbol().width() > 1 {
                 buffer[moved(at)].set_symbol(" ");
             }
@@ -181,11 +178,8 @@ impl Renderer {
         let mut buffer = Buffer::filled(area, blank);
         let mut decorations = Vec::new();
         let mut joins = Vec::new();
-        // A wide character that did not fit leaves a cell that is not a space.
         let mut spacer = false;
         let mut last_link: Option<Arc<str>> = None;
-        // Ratatui starts with an empty back buffer even when Ghostty has no
-        // dirty rows (for example, when returning to a hidden editor).
         let snapshot = self.state.update(term)?;
         let mut rows = self.rows.update(&snapshot)?;
         for y in 0..area.height {
@@ -204,7 +198,6 @@ impl Renderer {
                 let raw = cell.raw_cell()?;
                 spacer = raw.wide()? == CellWide::SpacerHead;
                 let target = &mut buffer[(x, y)];
-                // An erased cell can carry a background without a style.
                 match raw.content_tag()? {
                     CellContentTag::BgColorPalette => {
                         target.bg = colors.indexed(raw.bg_color_palette()?);
@@ -222,7 +215,6 @@ impl Renderer {
                     }
                     self.symbol.clear();
                     cell.graphemes_utf8(&mut self.symbol)?;
-                    // This character only reserves a cell for part of an image.
                     if self.symbol.starts_with('\u{10EEEE}') {
                         continue;
                     }
@@ -255,10 +247,7 @@ impl Renderer {
                     };
                 }
                 if raw.has_hyperlink()? {
-                    let link = hyperlink(term, x, y)?;
-                    if last_link.as_deref() != link.as_deref() {
-                        last_link = link.map(Into::into);
-                    }
+                    update_hyperlink(term, x, y, &mut last_link)?;
                     decoration.link.clone_from(&last_link);
                 }
                 if decoration != Decoration::default() {
@@ -289,48 +278,39 @@ impl Renderer {
     }
 }
 
-fn hyperlink(term: &Terminal, x: u16, y: u16) -> Result<Option<String>> {
+fn update_hyperlink(
+    term: &Terminal,
+    x: u16,
+    y: u16,
+    last_link: &mut Option<Arc<str>>,
+) -> Result<()> {
     let cell = term.grid_ref(Point::Viewport(PointCoordinate { x, y: y.into() }))?;
-    // Longer addresses are data rather than something to click.
     let mut bytes = [0; 2048];
     let len = match cell.hyperlink_uri(&mut bytes) {
-        Err(Error::OutOfSpace { .. }) => return Ok(None),
+        Err(Error::OutOfSpace { .. }) => {
+            *last_link = None;
+            return Ok(());
+        }
         len => len?,
     };
-    // This text ends up inside a control sequence of the outer terminal.
-    let link = std::str::from_utf8(&bytes[..len]).ok();
-    Ok(link
-        .filter(|link| !link.is_empty() && !link.contains(char::is_control))
-        .map(Into::into))
+    let link = std::str::from_utf8(&bytes[..len])
+        .ok()
+        .filter(|link| !link.is_empty() && !link.contains(char::is_control));
+    if last_link.as_deref() != link {
+        *last_link = link.map(Arc::from);
+    }
+    Ok(())
 }
 
-pub(super) fn bar(
-    frame: &mut Frame,
-    area: Rect,
-    spec: &TerminalSpec,
-    warning: Option<&str>,
-    palette: &crate::palette::Palette,
-) {
+pub(super) fn bar(frame: &mut Frame, area: Rect, text: &str, palette: &crate::palette::Palette) {
     if area.is_empty() {
         return;
     }
     let height = area.height - 1;
     let bar = Rect::new(area.x, area.y + height, area.width, 1);
-    if let Some(text) = warning {
-        let line = Line::from(text.replace(char::is_control, " "))
-            .fg(palette.fg("text"))
-            .bg(palette.bg("panel"));
-        frame.render_widget(line, bar);
-        return;
-    }
-    let program = spec.argv.first().map_or("shell", String::as_str);
-    let detail = format!("{}   {}", program, spec.cwd.display()).replace(char::is_control, " ");
-    let line = Line::from(vec![
-        " F12  Naive ".fg(palette.fg("terminal")).bold(),
-        "  Ctrl-\\ Ctrl-n   ".fg(palette.fg("special")),
-        detail.fg(palette.fg("text")),
-    ])
-    .bg(palette.bg("panel"));
+    let line = Line::from(text.replace(char::is_control, " "))
+        .fg(palette.fg("text"))
+        .bg(palette.bg("panel"));
     frame.render_widget(line, bar);
 }
 
@@ -416,7 +396,6 @@ mod tests {
             term.vt_write(bytes.as_bytes());
             renderer.capture(&term).unwrap().buffer[(x, 0)].clone()
         };
-        // Bold text keeps the background of the empty cells around it.
         assert_eq!(cell("\x1b[1;31mX", 0).bg, rgb(black));
         assert_eq!(cell("", 0).fg, Color::Indexed(1));
         assert_eq!(cell("", 5).bg, rgb(black));

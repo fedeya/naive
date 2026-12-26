@@ -1,10 +1,10 @@
-//! The daemon serves MCP on authenticated Unix streams. The adapter process
+//! The process that hosts the agents serves MCP on authenticated Unix streams. The adapter process
 //! forwards stdio so it never has to load Lua, open SQLite or look up focus.
 #![cfg(unix)]
 
 use std::{
     collections::HashMap,
-    io::{self, Write},
+    io::{self, Read, Write},
     net::Shutdown,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -34,13 +34,24 @@ pub fn proxy() -> io::Result<()> {
     }
     let mut socket = std::os::unix::net::UnixStream::connect(path)?;
     socket.write_all(token.as_bytes())?;
-    let mut input = socket.try_clone()?;
+    let input = socket.try_clone()?;
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut input);
+        let _ = forward(io::stdin().lock(), &input);
         let _ = input.shutdown(Shutdown::Write);
     });
-    io::copy(&mut socket, &mut io::stdout().lock())?;
-    Ok(())
+    forward(socket, io::stdout().lock())
+}
+
+fn forward(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
+    let mut buf = [0; 8192];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buf[..n])?,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 pub struct Call {
@@ -60,13 +71,13 @@ type Grants = Arc<Mutex<HashMap<String, Grant>>>;
 
 pub struct Server {
     path: PathBuf,
+    executable: PathBuf,
     grants: Grants,
-    pub calls: mpsc::Receiver<Call>,
 }
 
 impl Server {
     /// The workspace owns the private directory and removes it on shutdown.
-    pub fn start(dir: &Path) -> io::Result<Self> {
+    pub fn start(dir: &Path) -> io::Result<(Self, mpsc::Receiver<Call>)> {
         let path = dir.join("mcp.sock");
         let listener = UnixListener::bind(&path)?;
         let (tx, calls) = mpsc::channel(32);
@@ -85,11 +96,12 @@ impl Server {
                 }
             }
         });
-        Ok(Self {
+        let server = Self {
             path,
+            executable: std::env::current_exe()?,
             grants,
-            calls,
-        })
+        };
+        Ok((server, calls))
     }
 
     /// Keep the same credential across turns of a long-lived provider process.
@@ -105,7 +117,7 @@ impl Server {
         };
         grants.insert(token.clone(), Grant { session, tools });
         Ok(json!({
-            "command":std::env::current_exe()?,
+            "command":self.executable,
             "args":["mcp"],
             "env":{(SOCKET):self.path,(TOKEN):token}
         }))

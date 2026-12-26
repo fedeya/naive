@@ -9,7 +9,15 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use naive_client::SessionLocks;
+use naive_client::{SessionLocks, Uuid};
+
+/// A running agent can outlive the workspace holding the row lock. Use the
+/// UUID because the agent can start before the row gets its database ID.
+pub fn reserve_turn(data: &Path, uuid: Uuid) -> io::Result<File> {
+    let file = crate::private_file(&data.join("sessions").join(format!("{uuid}.turn")))?;
+    file.lock_shared()?;
+    Ok(file)
+}
 
 /// Shared by the UI thread and the writer. Lock calls never wait.
 #[derive(Clone)]
@@ -17,9 +25,8 @@ pub struct Locks(Arc<Mutex<Inner>>);
 
 struct Inner {
     dir: PathBuf,
-    // Clients can create sessions at the same time. The position in this list
-    // is local to the process and the value is the durable row ID.
     keys: Vec<Option<i64>>,
+    by_key: HashMap<i64, usize>,
     held: HashMap<i64, File>,
 }
 
@@ -55,6 +62,7 @@ impl Locks {
         Ok(Self(Arc::new(Mutex::new(Inner {
             dir,
             keys: Vec::new(),
+            by_key: HashMap::new(),
             held: HashMap::new(),
         }))))
     }
@@ -64,7 +72,14 @@ impl Locks {
     }
 
     pub(crate) fn reset(&self, keys: Vec<Option<i64>>) {
-        self.inner().keys = keys;
+        let mut inner = self.inner();
+        inner.by_key.clear();
+        for (index, key) in keys.iter().enumerate() {
+            if let Some(key) = key {
+                inner.by_key.insert(*key, index);
+            }
+        }
+        inner.keys = keys;
     }
 
     pub(crate) fn key(&self, session: usize) -> Option<i64> {
@@ -77,9 +92,16 @@ impl Locks {
 }
 
 impl SessionLocks for Locks {
+    fn reserved(&self, uuid: Uuid) -> bool {
+        let path = self.inner().dir.join(format!("{uuid}.turn"));
+        match File::options().read(true).write(true).open(path) {
+            Ok(file) => file.try_lock().is_err(),
+            Err(err) => err.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
     fn acquire(&self, session: usize) -> bool {
         let mut inner = self.inner();
-        // No other client knows about a session that has not been saved yet.
         inner
             .key(session)
             .is_none_or(|key| inner.acquire(key).unwrap_or(false))
@@ -95,15 +117,20 @@ impl SessionLocks for Locks {
     fn busy(&self, session: usize) -> bool {
         let inner = self.inner();
         inner.key(session).is_some_and(|key| {
-            !inner.held.contains_key(&key)
-                && inner
-                    .file(key)
-                    .is_ok_and(|f| matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)))
+            if inner.held.contains_key(&key) {
+                return false;
+            }
+            let path = inner.dir.join(format!("{key}.lock"));
+            match File::open(path) {
+                Ok(file) => matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                Err(_) => false,
+            }
         })
     }
 
     fn find(&self, key: i64) -> Option<usize> {
-        self.inner().keys.iter().position(|k| *k == Some(key))
+        self.inner().by_key.get(&key).copied()
     }
 
     fn bind(&self, session: usize, key: i64) {
@@ -111,6 +138,10 @@ impl SessionLocks for Locks {
         if inner.keys.len() <= session {
             inner.keys.resize(session + 1, None);
         }
+        if let Some(old) = inner.keys[session] {
+            inner.by_key.remove(&old);
+        }
         inner.keys[session] = Some(key);
+        inner.by_key.insert(key, session);
     }
 }

@@ -5,7 +5,7 @@ naive.defer = function(_, fn) fn() end
 local function session()
   return {
     id = 1, provider = "demo", conversation_provider = "demo", status = "done",
-    updated_at = 3, background = 0, has_draft = false,
+    background = 0, has_draft = false,
   }
 end
 
@@ -32,7 +32,19 @@ t.describe("Prompt suggestions", function()
     t.eq("function", type(input.insert_keys["<Esc>"]))
   end)
 
-  t.it("accepts once as an undoable edit and never sends", function()
+  t.it("restores the suggestion when the last character is deleted", function(app)
+    app:open("/work")
+    app:turn("Check the parser", "It works")
+    t.eq("Add a test", offer(app:current(), "Add a test"))
+    app:draft("ñ")
+    t.eq(nil, suggestions.for_draft(app:current()))
+    app:draft("")
+    t.eq("Add a test", suggestions.for_draft(app:current()))
+    app:turn("Another prompt", "Done")
+    t.eq(nil, suggestions.for_draft(app:current()))
+  end)
+
+  t.it("can accept again after clearing an undoable insertion without sending", function()
     local s = session()
     local value, keys = offer(s, "  Probá con ñ  ")
     t.eq("Probá con ñ", value)
@@ -44,10 +56,16 @@ t.describe("Prompt suggestions", function()
     keys["<Tab>"]("")
     keys["<Tab>"]("")
     t.eq({ { 1, value, true } }, edits)
+    s.has_draft = true
     t.eq(nil, suggestions.for_draft(s))
+    s.has_draft = false
+    local restored, new_keys = suggestions.for_draft(s)
+    t.eq(value, restored)
+    new_keys["<Tab>"]("")
+    t.eq(2, #edits)
   end)
 
-  t.it("keeps dismissals local and invalidates old keys and edits", function()
+  t.it("keeps dismissals local and invalidates old keys", function()
     local s, other = session(), session()
     other.id = 2
     local _, keys = offer(s, "First")
@@ -58,20 +76,22 @@ t.describe("Prompt suggestions", function()
     offer(s, "Third")
     keys["<Esc>"]()
     t.eq("Third", suggestions.for_draft(s))
-    s.updated_at = 4
-    t.eq(nil, suggestions.for_draft(s))
   end)
 
-  t.it("ignores commands, empty responses, failed turns and existing drafts", function()
+  t.it("hides a prediction arriving during typing until the draft is cleared", function()
+    local s = session()
+    s.has_draft = true
+    t.eq(nil, offer(s, "Again"))
+    s.has_draft = false
+    t.eq("Again", suggestions.for_draft(s))
+  end)
+
+  t.it("ignores commands, empty responses and failed turns", function()
     local s = session()
     for _, text in ipairs { "...", "…", "   ", "/quit", "a\nb" } do
       t.eq(nil, offer(s, text))
     end
     s.status = "error"
     t.eq(nil, offer(s, "Again"))
-    s.status, s.has_draft = "done", true
-    offer(s, "Again")
-    s.has_draft = false
-    t.eq(nil, suggestions.for_draft(s))
   end)
 end)

@@ -1,19 +1,32 @@
 //! Choices a backend offers for a session, such as a model or a permission
 //! level. Only the backend knows what they mean.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
 
 /// Chosen values by option ID.
 pub type Settings = BTreeMap<String, String>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Resolved configuration for one provider. Track wildcard choices separately
+/// so missing options can skip the warning without changing submission.
+#[derive(Clone, Default)]
+pub struct OptionDefaults {
+    pub values: Settings,
+    pub inherited: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionSpec {
     pub id: String,
     pub name: String,
     pub default: String,
+    /// Pass unsupported values through to the backend for validation.
+    #[serde(default)]
+    pub strict: bool,
     pub choices: Vec<OptionChoice>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionChoice {
     pub id: String,
     pub label: String,
@@ -80,6 +93,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             default: default.into(),
+            strict: false,
             choices,
         }
     }
@@ -128,7 +142,6 @@ mod tests {
         assert_eq!(resolved(&none, &defaults), ["small", "medium"]);
         let session = layer(&[("effort", "ultra")]);
         assert_eq!(resolved(&session, &none), ["large", "ultra"]);
-        // The small model has no such level, so the next layer decides.
         assert_eq!(resolved(&session, &defaults), ["small", "medium"]);
         assert_eq!(resolved(&layer(&[("model", "gone")]), &none)[0], "large");
 

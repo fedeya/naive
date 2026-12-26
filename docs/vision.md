@@ -8,7 +8,7 @@ As more of the day goes into directing agents, the questions change. Which sessi
 
 The sign that we've succeeded is someone saying “I live in Naive now” while still editing code in the same Neovim setup they spent years perfecting.
 
-This is a product direction. The [walkthrough](../README.md#shell-and-neovim) covers what works today. The proposed mappings, plugin interfaces, and commands below are sketches to test.
+This is a product direction. The [walkthrough](guide.md#shell-and-neovim) covers what works today. The proposed mappings, plugin interfaces, and commands below are sketches to test.
 
 ## A day in Naive
 

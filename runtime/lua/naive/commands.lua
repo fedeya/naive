@@ -57,7 +57,6 @@ function M.description(run)
   end
 end
 
--- Keep a user projection reachable after switching to a bundled view.
 ---@type Naive.TranscriptProjection?
 local custom
 
@@ -89,7 +88,6 @@ end
 function M.complete(text, options, prompt, draft, ctx)
   ---@type Naive.Completion[]
   local items = {}
-  -- Prefer an exact match even when a longer name was registered first.
   ---@param prefix string
   ---@param item Naive.Completion
   local function offer(prefix, item)
@@ -138,7 +136,6 @@ function M.complete(text, options, prompt, draft, ctx)
   local session = options ~= nil or naive.projects.current() ~= nil
   options = options or (session and naive.sessions.options() or {})
 
-  -- Accept both set option=value and set option value.
   local key, value = args:match("^([^%s=]+)%s*=%s*(.*)$")
   if not key then key, value = args:match("^(%S+)%s+(.*)$") end
   if name == "setlocal" and args:sub(-1) == "<" then

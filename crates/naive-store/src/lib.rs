@@ -15,9 +15,11 @@ use tokio::time::{Duration, Instant, sleep};
 
 mod locks;
 mod sessions;
-pub use locks::Locks;
+pub use locks::{Locks, reserve_turn};
 #[cfg(test)]
 mod tests;
+
+pub use sessions::read_sessions;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -37,10 +39,7 @@ pub fn data_dir() -> io::Result<PathBuf> {
 pub struct Store {
     connection: SqliteConnection,
     locks: Locks,
-    // SQLite changes this number after another connection commits.
     data_version: i64,
-    // Every client shares this lock. A migration needs it exclusively, so the
-    // schema never changes under a running client.
     _lock: File,
 }
 
@@ -82,12 +81,13 @@ impl Store {
         let connection = loop {
             if granted(lock.try_lock_shared())? {
                 let mut connection = connect(&path).await?;
-                let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+                let (version, mode): (i64, String) = sqlx::query_as(
+                    "SELECT user_version, journal_mode FROM pragma_user_version, pragma_journal_mode",
+                )
                     .fetch_one(&mut connection)
                     .await
                     .map_err(io::Error::other)?;
-                if version >= latest {
-                    // Nothing to apply. This verifies the version and checksums.
+                if version >= latest && mode == "wal" {
                     migrate(&mut connection).await.map_err(io::Error::other)?;
                     break connection;
                 }
@@ -96,12 +96,18 @@ impl Store {
             }
             if granted(lock.try_lock())? {
                 let mut connection = connect(&path).await?;
+                let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
+                    .fetch_one(&mut connection)
+                    .await
+                    .map_err(io::Error::other)?;
+                if mode != "wal" {
+                    return Err(io::Error::other("SQLite could not enable WAL mode"));
+                }
                 migrate(&mut connection).await.map_err(io::Error::other)?;
                 connection.close().await.map_err(io::Error::other)?;
                 lock.unlock()?;
                 continue;
             }
-            // Another client may be migrating a new database right now.
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -124,9 +130,12 @@ impl Store {
 }
 
 async fn connect(path: &Path) -> io::Result<SqliteConnection> {
+    use sqlx::sqlite::SqliteSynchronous;
     SqliteConnectOptions::new()
         .filename(path)
         .foreign_keys(true)
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(Duration::from_secs(5))
         .connect()
         .await
         .map_err(io::Error::other)
@@ -143,8 +152,6 @@ async fn migrate(connection: &mut SqliteConnection) -> sqlx::Result<()> {
         )));
     }
 
-    // Older releases tracked only user_version. Adopt their schema once, without
-    // replaying DDL or filling gaps in an existing SQLx migration history.
     if matches!(version, 1 | 2) {
         let tracked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='_sqlx_migrations')",

@@ -1,4 +1,3 @@
--- Run with: naive --config examples/theme.lua
 local ui = naive.ui
 naive.colorscheme("naive", {
   overrides = {
@@ -9,13 +8,11 @@ naive.colorscheme("naive", {
   },
 })
 
--- Compact messages with a hanging indent for wrapped text.
 naive.transcript.blocks.prompt = {
   prefix = ui.span("You  ", "aqua", true),
   margin = 1, padding = 1, before = 1, after = 1,
 }
 
--- Keep the bundled draft, keybindings and submission behavior.
 local composer = require("naive.components.composer")
 require("naive.defaults").setup {
   composer = function(ctx)

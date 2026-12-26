@@ -23,13 +23,13 @@ pub(super) struct Projection {
 #[derive(Default)]
 pub(super) struct Plan {
     revision: Option<u64>,
+    structure: Option<u64>,
     finished: bool,
     blocks: Vec<TranscriptBlock>,
     composed: HashMap<usize, Composed>,
     opened: Vec<usize>,
     pub visible: Vec<Slot>,
     slots: HashMap<usize, usize>,
-    // A hidden child scrolls to its closest visible ancestor.
     hidden: HashMap<usize, usize>,
     tools: BTreeSet<usize>,
     /// Changes whenever `visible` is rebuilt.
@@ -67,19 +67,39 @@ impl Plan {
     fn refresh(&mut self, session: &Session, index: usize, view: View, ui: &impl Workspace) {
         let turn = &session.turns[index];
         let stale = !self.finished && self.revision != Some(session.revision);
+        let mut structural = false;
+        let mut revision_only = false;
         if stale {
             self.revision = Some(session.revision);
             self.finished = finished(turn);
-            self.blocks = if view.version.custom {
-                ui.transcript_blocks(view.window, turn, index, view.width)
-            } else {
-                (0..=turn.items.len()).map(TranscriptBlock::Item).collect()
-            };
-            // Text arrives in one item at a time. Keep what Lua made of the rest.
+            let structure_changed = self.structure != Some(turn.structure_revision);
+            if structure_changed {
+                self.structure = Some(turn.structure_revision);
+                self.blocks = if view.version.custom {
+                    ui.transcript_blocks(view.window, turn, index, view.width)
+                } else {
+                    (0..=turn.items.len()).map(TranscriptBlock::Item).collect()
+                };
+                structural = true;
+            }
             for source in 0..=turn.items.len() {
                 let revision = revision(turn, source);
                 if self.composed.get(&source).map(|c| c.revision) != Some(revision) {
                     let blocks = ui.transcript_item(turn, source, view.width);
+                    let had_blocks = self
+                        .composed
+                        .get(&source)
+                        .is_some_and(|c| c.blocks.is_some());
+                    if had_blocks || blocks.is_some() {
+                        structural = true;
+                    } else if let Some(&slot) = self.slots.get(&source)
+                        && let Some(entry) = self.visible.get_mut(slot)
+                    {
+                        entry.revision = Some(revision);
+                        revision_only = true;
+                    } else {
+                        structural = true;
+                    }
                     self.composed.insert(source, Composed { revision, blocks });
                 }
             }
@@ -93,9 +113,11 @@ impl Plan {
             let open = view.expanded.range(at(index)..at(index + 1));
             open.filter(|a| a.is_display()).map(|a| a.item)
         };
-        if stale || !opened().eq(self.opened.iter().copied()) {
+        if structural || !opened().eq(self.opened.iter().copied()) {
             self.opened = opened().collect();
             self.arrange(turn);
+        } else if revision_only {
+            self.serial += 1;
         }
     }
 
@@ -130,7 +152,6 @@ impl Plan {
                             blocks: Some(blocks),
                         }) = composed.get(source)
                     {
-                        // The item keeps a position where its first part is.
                         let first = closed.unwrap_or(self.visible.len());
                         self.hidden.insert(*source, first);
                         self.place(blocks, turn, composed, Some(*revision), closed);
@@ -192,6 +213,13 @@ impl Plan {
 }
 
 impl Projection {
+    pub fn prune(&mut self, keep: &BTreeMap<usize, Layout>) {
+        if self.turns.len() > keep.len().saturating_add(4) {
+            self.turns
+                .retain(|index, _| *index == 0 || keep.contains_key(index));
+        }
+    }
+
     pub fn turn(
         &mut self,
         session: &Session,
@@ -219,7 +247,6 @@ impl Projection {
                 self.turn(session, i, view, ui)
                     .gap(&session.turns[i], &theme)
             })
-            // No leading gap before the first block.
             .unwrap_or(usize::MAX)
     }
 

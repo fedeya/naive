@@ -1,4 +1,3 @@
--- Rows that the session lists share.
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 local organize = require("naive.sessions")
@@ -26,8 +25,12 @@ end
 ---@return Naive.Line
 function M.line(left, text, right, width)
   local room = width - cells(left) - 1
-  while #right > 0 and room - cells(right) - 1 < 8 do right[#right] = nil end
-  if #right > 0 then room = room - cells(right) - 1 end
+  local right_width = #right > 0 and cells(right) or 0
+  while #right > 0 and room - right_width - 1 < 8 do
+    right_width = right_width - naive.str.width(right[#right].text)
+    right[#right] = nil
+  end
+  if #right > 0 then room = room - right_width - 1 end
   text.text = naive.str.truncate(text.text, math.max(1, room))
   local spans = left
   spans[#spans + 1] = text
@@ -57,14 +60,13 @@ function M.heading(target, label, count, state, opts)
   }
 end
 
--- What plugins add to a row. Their details come first, because a short row
--- drops the last ones.
 ---@param session Naive.Session
 ---@param sessions Naive.Session[]
 ---@param left Naive.Span[]
 ---@param right Naive.Span[]
 ---@return Naive.Span[] right
 local function decorate(session, sessions, left, right)
+  if not next(organize.decorators) then return right end
   local names, details = {}, {}
   for name in pairs(organize.decorators) do names[#names + 1] = name end
   table.sort(names)

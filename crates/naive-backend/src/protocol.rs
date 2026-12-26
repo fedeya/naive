@@ -152,7 +152,6 @@ struct Run {
     from_draft: bool,
     respond: bool,
     legacy_decline: bool,
-    // Empty entries reserve answered IDs until the end of the run.
     requests: HashMap<String, Vec<String>>,
 }
 
@@ -228,6 +227,7 @@ fn options(specs: Table) -> Result<Vec<OptionSpec>> {
                 )));
             }
             Ok(OptionSpec {
+                strict: spec.get("strict")?,
                 name: required(&spec, "name")?,
                 default: spec
                     .get::<Option<_>>("default")?
@@ -328,9 +328,9 @@ impl UserData for Run {
             run.emit(lua, Change::Delta { item, text })
         });
         methods.add_method("final", |lua, run, (item, text): (String, String)| {
-            if let Some(data) = message_data(lua, &text, run.directory.to_str()) {
+            if let Some(data) = message_data(lua, &text, run.directory.to_str(), false) {
                 let mut info = ItemInfo::message(ItemStatus::Completed);
-                info.data = data;
+                info.data = data.into();
                 return run.emit(
                     lua,
                     Change::Item(ItemSnapshot {
@@ -351,7 +351,7 @@ impl UserData for Run {
             }
             let mut actions = Vec::<RequestAction>::new();
             let offered = spec.get::<Table>("actions")?;
-            for entry in offered.clone().sequence_values::<Table>() {
+            for entry in offered.sequence_values::<Table>() {
                 let entry = entry?;
                 let id = required(&entry, "id")?;
                 if actions.iter().any(|a| a.id == id) {
@@ -384,7 +384,6 @@ impl UserData for Run {
                 },
             )
         });
-        // Keep older adapters working at the Lua boundary.
         methods.add_method_mut("requested", |lua, run, (id, description)| {
             run.request(
                 lua,
@@ -442,10 +441,10 @@ impl UserData for Run {
     }
 }
 
-fn message_data(lua: &Lua, text: &str, cwd: Option<&str>) -> Option<Value> {
+fn message_data(lua: &Lua, text: &str, cwd: Option<&str>, restored: bool) -> Option<Value> {
     let api = lua.globals().get::<Table>("naive").ok()?;
     let render = api.get::<Function>("message_data").ok()?;
-    let data = render.call::<Option<Table>>((text, cwd)).ok()??;
+    let data = render.call::<Option<Table>>((text, cwd, restored)).ok()??;
     lua.from_value(mlua::Value::Table(data)).ok()
 }
 
@@ -469,7 +468,6 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                         .map(|item| snapshot(lua, item?))
                         .collect::<Result<_>>()?
                 } else {
-                    // Original backends only returned completed assistant messages.
                     turn.get::<Table>("messages")?
                         .sequence_values::<Table>()
                         .map(|m| {
@@ -486,9 +484,9 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                 if item.info.kind == "message"
                     && item.info.data.is_null()
                     && let Some(text) = &item.text
-                    && let Some(data) = message_data(lua, text, cwd)
+                    && let Some(data) = message_data(lua, text, cwd, true)
                 {
-                    item.info.data = data;
+                    item.info.data = data.into();
                 }
             }
             Ok(HistoricalTurn {
@@ -523,12 +521,28 @@ impl InMemory {
         Ok(Self(backend))
     }
 
+    /// A separate, bundled reader for explicitly selected local records. Never
+    /// use the preview plugin search path or start a provider for this import.
+    pub fn offline(threads: &std::collections::BTreeMap<String, String>) -> Result<Self> {
+        let provider = Provider {
+            name: "offline".into(),
+            module: "naive.backends.offline".into(),
+            path: String::new(),
+            dirs: vec![],
+            flags: Default::default(),
+        };
+        let (lua, module) = provider.load()?;
+        let api = lua.globals().get::<Table>("naive")?;
+        api.set("system", lua.create_function(system)?)?;
+        api.set("threads", lua.to_value(threads)?)?;
+        Ok(Self(Protocol::connect(&provider, (lua, module))?))
+    }
+
     pub fn capabilities(&self) -> Capabilities {
         self.0.capabilities
     }
 
     pub fn command(&mut self, provider: &str, action: Action) -> Result<Vec<AgentEvent>> {
-        // One simulator plays all providers. Each run keeps its own identity.
         self.0.provider = provider.to_owned();
         Self::events(self.0.command(action)?)
     }
@@ -562,8 +576,15 @@ pub(crate) struct Protocol {
 }
 
 impl Protocol {
+    #[cfg(test)]
     pub fn new(provider: &Provider) -> Result<Self> {
-        let (lua, module) = provider.load()?;
+        Self::tracked(provider, Default::default())
+    }
+
+    pub fn tracked(provider: &Provider, sources: crate::runtimepath::Sources) -> Result<Self> {
+        let lua = Lua::new();
+        lua.set_app_data(sources);
+        let (lua, module) = provider.load_in(lua)?;
         let api = lua.globals().get::<Table>("naive")?;
         api.set("system", lua.create_function(system)?)?;
         Self::connect(provider, (lua, module))
@@ -708,6 +729,13 @@ impl Protocol {
         Ok(self.drain())
     }
 
+    pub fn retire(&mut self) -> Result<Vec<Output>> {
+        if let Some(retire) = self.api.get::<Option<Function>>("retire")? {
+            retire.call::<()>(())?;
+        }
+        Ok(self.drain())
+    }
+
     pub fn command(&mut self, action: Action) -> Result<Vec<Output>> {
         match action {
             Action::Submit(s) => {
@@ -823,7 +851,6 @@ impl Protocol {
                 let Some(handle) = self.runs.get(&response.run) else {
                     return Ok(vec![]);
                 };
-                // The provider can resolve a request while the response is queued.
                 {
                     let mut run = handle.borrow_mut::<Run>()?;
                     let Some(actions) = run.requests.get_mut(&response.request) else {

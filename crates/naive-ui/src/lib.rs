@@ -60,6 +60,8 @@ pub struct TranscriptText {
 /// Which blocks a window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TranscriptView {
+    /// Pixel dimensions used to measure inline images.
+    pub cell: Option<(u16, u16)>,
     /// Changes with the function that chooses the blocks.
     pub version: u64,
     /// Whether to ask Lua. Otherwise every item shows in its original order.
@@ -67,7 +69,7 @@ pub struct TranscriptView {
 }
 
 /// A folded tool can preview the latest result while its turn is active.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolMode {
     Folded,
     LivePreview,
@@ -76,8 +78,8 @@ pub enum ToolMode {
 
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
-    /// A full-screen surface or a minimal viewport obscures the split tree.
-    fn cover(&mut self, app: &mut App, fullscreen: Option<naive_client::ResourceId>);
+    /// A minimal viewport obscures the split tree.
+    fn cover(&mut self, app: &mut App);
     fn theme(&self) -> std::rc::Rc<Theme>;
 
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
@@ -92,6 +94,9 @@ pub trait Workspace {
         cursor: DraftCursor,
         title: &mut dyn FnMut(naive_client::ResourceId) -> Option<String>,
     ) -> &[Pane];
+
+    /// Focus of the active client, or None while no client is attached.
+    fn set_focus(&mut self, _app: &mut App, _focus: Option<bool>) {}
 
     /// Pixels per cell of the terminal in use, if it draws images.
     fn set_cell(&mut self, _cell: Option<(u16, u16)>) {}
@@ -162,7 +167,7 @@ pub struct FloatView {
 
 pub enum FloatNode {
     Image {
-        thumbnail: Thumbnail,
+        thumbnail: std::sync::Arc<Thumbnail>,
         /// None fits the whole image in the view.
         viewport: Option<Viewport>,
         clickable: bool,
@@ -191,19 +196,22 @@ pub enum FloatNode {
     Field { placeholder: String },
 }
 
+#[derive(Clone)]
 pub struct Line {
-    pub pixels: Option<std::sync::Arc<PixelRow>>,
+    /// Image strips positioned in terminal columns relative to the line.
+    pub graphics: Vec<(u16, std::sync::Arc<PixelRow>)>,
     pub spans: Vec<Span>,
     pub background: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StyledText {
     pub lines: Vec<Line>,
     pub clickable: Vec<bool>,
     pub redraw_after: Option<std::time::Duration>,
 }
 
+#[derive(Clone)]
 pub struct Pane {
     pub text: Option<StyledText>,
     pub id: PanelId,
@@ -260,7 +268,10 @@ impl InputView {
     }
 }
 
+#[derive(Clone)]
 pub struct List {
+    /// Published document target for Enter, including the selection mode.
+    pub document: Option<i64>,
     pub heading: Option<String>,
     pub button: Option<String>,
     pub row_height: u16,
@@ -268,6 +279,7 @@ pub struct List {
     pub navigation: Option<Navigation>,
 }
 
+#[derive(Clone)]
 pub struct Row {
     pub key: ItemId,
     pub background: Option<String>,
@@ -286,6 +298,7 @@ pub struct Span {
 }
 
 /// These are keys in the displayed order, never indices into application data.
+#[derive(Clone)]
 pub struct Navigation {
     pub selected: ItemId,
     pub up: ItemId,
@@ -301,20 +314,19 @@ pub struct Navigation {
 impl Navigation {
     pub fn window(
         keys: &[ItemId],
-        selected: Option<&ItemId>,
+        index: usize,
         capacity: usize,
+        cursor_row: Option<usize>,
     ) -> Option<(Self, std::ops::Range<usize>)> {
         if capacity == 0 || keys.is_empty() {
             return None;
         }
-        let index = selected
-            .and_then(|key| keys.iter().position(|k| k == key))
-            .unwrap_or(0);
+        let index = index.min(keys.len() - 1);
         let up = |step| keys[index.saturating_sub(step)].clone();
         let down = |step| keys[index.saturating_add(step).min(keys.len() - 1)].clone();
         let half = (capacity / 2).max(1);
         let start = index
-            .saturating_sub(capacity / 2)
+            .saturating_sub(cursor_row.unwrap_or(capacity / 2).min(capacity - 1))
             .min(keys.len().saturating_sub(capacity));
         Some((
             Self {
@@ -368,7 +380,7 @@ mod tests {
     #[test]
     fn list_jumps_use_display_order_and_clamp_to_the_ends() {
         let keys = ["z", "a", "y", "b", "x", "c"].map(|s| ItemId::Text(s.into()));
-        let (nav, visible) = Navigation::window(&keys, Some(&keys[2]), 4).unwrap();
+        let (nav, visible) = Navigation::window(&keys, 2, 4, None).unwrap();
         assert_eq!(visible, 0..4);
         assert_eq!(nav.first, keys[0]);
         assert_eq!(nav.last, keys[5]);
@@ -377,10 +389,10 @@ mod tests {
         assert_eq!(nav.page_up, keys[0]);
         assert_eq!(nav.page_down, keys[5]);
 
-        let (nav, _) = Navigation::window(&keys, Some(&keys[2]), 1).unwrap();
+        let (nav, _) = Navigation::window(&keys, 2, 1, None).unwrap();
         assert_eq!(nav.half_page_up, nav.up);
         assert_eq!(nav.half_page_down, nav.down);
-        assert!(Navigation::window(&keys, None, 0).is_none());
-        assert!(Navigation::window(&[], None, 4).is_none());
+        assert!(Navigation::window(&keys, 0, 0, None).is_none());
+        assert!(Navigation::window(&[], 0, 4, None).is_none());
     }
 }

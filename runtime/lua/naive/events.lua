@@ -1,20 +1,37 @@
 local M = {}
 local listeners = {}
+local by_name = {}
 
 ---@class Naive.EventGroup
 ---@field name string
 local Group = {}
 Group.__index = Group
 
-local function remove(list, index)
+local function remove_from(list, entry)
+  for i, item in ipairs(list) do
+    if item == entry then
+      table.remove(list, i)
+      return
+    end
+  end
+end
+
+local function remove(list, index, index_map)
   local entry = table.remove(list, index)
-  -- Queued actions hold the entry until their timer runs.
+  if index_map then
+    local bucket = index_map[entry.name]
+    if bucket then
+      remove_from(bucket, entry)
+      if #bucket == 0 then index_map[entry.name] = nil end
+    end
+  end
   entry.callback = nil
 end
 
 function Group:clear()
+  M.outside_render("clearing listeners")
   for i = #listeners, 1, -1 do
-    if listeners[i].group == self.name then remove(listeners, i) end
+    if listeners[i].group == self.name then remove(listeners, i, by_name) end
   end
 end
 
@@ -28,8 +45,9 @@ function M.group(name, opts)
   return group
 end
 
-local function subscribe(list, group, name, callback, opts)
+local function subscribe(list, index_map, group, name, callback, opts)
   assert(type(name) == "string" and name ~= "", "expected an event name")
+  M.outside_render("listener registration")
   assert(type(callback) == "function", "expected an event callback")
   opts = opts or {}
   assert(opts.once == nil or type(opts.once) == "boolean", "expected a boolean for once")
@@ -38,9 +56,18 @@ local function subscribe(list, group, name, callback, opts)
     group = group, name = name, callback = callback, once = opts.once, desc = opts.desc,
   }
   table.insert(list, entry)
+  if index_map then
+    local bucket = index_map[name]
+    if not bucket then
+      bucket = {}
+      index_map[name] = bucket
+    end
+    bucket[#bucket + 1] = entry
+  end
   function entry.stop()
+    M.outside_render("removing a listener")
     for i, item in ipairs(list) do
-      if item == entry then return remove(list, i) end
+      if item == entry then return remove(list, i, index_map) end
     end
   end
   return entry.stop
@@ -51,7 +78,7 @@ end
 ---@param opts? Naive.ListenerOptions
 ---@return fun()
 function M.on(name, callback, opts)
-  return subscribe(listeners, nil, name, callback, opts)
+  return subscribe(listeners, by_name, nil, name, callback, opts)
 end
 
 ---@param name string
@@ -66,6 +93,7 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.request", callback: fun(event: Naive.RequestEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun()
+---@overload fun(self: Naive.EventGroup, name: "workspace.focus", callback: fun(event: {attached: boolean, focused: boolean}), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.finish", callback: fun(event: Naive.FinishEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.directory", callback: fun(event: Naive.DirectoryEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.signal", callback: fun(event: Naive.SignalEvent), opts?: Naive.ListenerOptions): fun()
@@ -78,7 +106,7 @@ end
 ---@overload fun(self: Naive.EventGroup, name: "session.backend_changed", callback: fun(event: Naive.BackendEvent), opts?: Naive.ListenerOptions): fun()
 ---@overload fun(self: Naive.EventGroup, name: "session.agent_label", callback: fun(event: Naive.AgentLabel), opts?: Naive.ListenerOptions): fun()
 function Group:on(name, callback, opts)
-  return subscribe(listeners, self.name, name, callback, opts)
+  return subscribe(listeners, by_name, self.name, name, callback, opts)
 end
 
 ---Each listener runs as a separate action so it can yield or fail independently.
@@ -87,10 +115,11 @@ end
 local function emit(list, name, event)
   assert(type(name) == "string" and name ~= "", "expected an event name")
   assert(event == nil or type(event) == "table", "expected an event table")
+  if not list then return end
+  M.outside_render("event delivery")
   event = event or {}
   for _, entry in ipairs(list) do
     if entry.name == name and not entry.queued then
-      -- Reserve the first emission even if more arrive before the callback runs.
       if entry.once then entry.queued = true end
       naive.defer(0, function()
         local callback = entry.callback
@@ -103,15 +132,14 @@ local function emit(list, name, event)
 end
 
 function M.emit(name, event)
-  emit(listeners, name, event)
+  emit(by_name[name], name, event)
 end
 
--- A resource owns its listeners. The workspace event list must not pin it.
 function M.local_events()
-  local list = {}
+  local list, indexed = {}, {}
   return {
-    on = function(name, callback, opts) return subscribe(list, nil, name, callback, opts) end,
-    emit = function(name, event) emit(list, name, event) end,
+    on = function(name, callback, opts) return subscribe(list, indexed, nil, name, callback, opts) end,
+    emit = function(name, event) emit(indexed[name], name, event) end,
   }
 end
 
@@ -123,10 +151,9 @@ function M.dispatch(name, event)
   assert(type(name) == "string" and name ~= "", "expected an event name")
   assert(event == nil or type(event) == "table", "expected an event table")
   event = event or {}
-  local snapshot = {}
-  for _, entry in ipairs(listeners) do
-    if entry.name == name then snapshot[#snapshot + 1] = entry end
-  end
+  local bucket = by_name[name]
+  if not bucket then return event end
+  local snapshot = { table.unpack(bucket) }
   for _, entry in ipairs(snapshot) do
     if event.cancelled then break end
     local callback = entry.callback

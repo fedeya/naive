@@ -46,15 +46,23 @@ fn a_plugin_connects_and_talks_in_bytes() {
         (250, to, &b"hello"[..])
     );
     let id = *id;
-    assert!(send(&mut rt, &mut app, id, NetEvent::Opened(address)).is_empty());
+    assert!(
+        !rt.update(&mut app, Msg::Net(id, NetEvent::Opened(address)))
+            .redraw
+    );
+    assert!(rt.net_requests().is_empty());
+    let data = Msg::Net(id, NetEvent::Data(vec![0, 255, 10]));
+    assert!(!rt.update(&mut app, data).redraw);
     assert_eq!(
-        send(&mut rt, &mut app, id, NetEvent::Data(vec![0, 255, 10])),
+        rt.net_requests(),
         [NetRequest::Write(id, vec![0, 255]), NetRequest::Close(id)]
     );
-    // Already on its way when the plugin closed the socket.
     assert!(send(&mut rt, &mut app, id, NetEvent::Data(vec![1])).is_empty());
     assert!(send(&mut rt, &mut app, id, NetEvent::Ended).is_empty());
-    send(&mut rt, &mut app, id, NetEvent::Closed(None));
+    assert!(
+        rt.update(&mut app, Msg::Net(id, NetEvent::Closed(None)))
+            .redraw
+    );
     assert_eq!(notification(&rt).as_deref(), Some("127.0.0.14711 3 nil"));
 }
 
@@ -85,14 +93,12 @@ fn a_listener_chooses_handlers_for_each_connection() {
     let mut accept = |child| send(&mut rt, &mut app, *id, NetEvent::Accepted(child));
     assert_eq!(accept(100), [NetRequest::Read(100)]);
     assert_eq!(accept(101), [NetRequest::Close(101)]);
-    // A broken handler must not leave the other side waiting.
     assert_eq!(accept(102), [NetRequest::Close(102)]);
     assert!(notification(&rt).unwrap().contains("broken"));
     assert_eq!(
         send(&mut rt, &mut app, 100, NetEvent::Data(b"hi".to_vec())),
         [NetRequest::Write(100, b"HI".to_vec())]
     );
-    // Without on_end the socket closes after its last answer.
     assert_eq!(
         send(&mut rt, &mut app, 100, NetEvent::Ended),
         [NetRequest::Close(100)]
@@ -154,7 +160,6 @@ fn a_plugin_exchanges_datagrams_with_any_peer() {
         send(&mut rt, &mut app, id, heard("bye")),
         [reply("BYE"), NetRequest::Close(id)]
     );
-    // Already on its way when the plugin closed the socket.
     assert!(send(&mut rt, &mut app, id, heard("late")).is_empty());
     send(&mut rt, &mut app, id, NetEvent::Closed(None));
     assert_eq!(notification(&rt).as_deref(), Some("4000 lost nil"));

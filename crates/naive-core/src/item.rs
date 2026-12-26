@@ -1,5 +1,87 @@
 //! The backend supplies presentation metadata separately from the streamed body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use std::{ops::Deref, sync::Arc};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Cheaply cloneable JSON payload. Avoids heap allocation when `Null`.
+#[derive(Clone, Debug, Default)]
+pub enum SharedValue {
+    #[default]
+    Null,
+    Shared(Arc<serde_json::Value>),
+}
+
+static NULL_VALUE: serde_json::Value = serde_json::Value::Null;
+
+impl SharedValue {
+    pub fn as_value(&self) -> &serde_json::Value {
+        match self {
+            Self::Null => &NULL_VALUE,
+            Self::Shared(arc) => arc,
+        }
+    }
+
+    pub fn share(&self) -> Option<Arc<serde_json::Value>> {
+        match self {
+            Self::Null => None,
+            Self::Shared(arc) => Some(Arc::clone(arc)),
+        }
+    }
+}
+
+impl Deref for SharedValue {
+    type Target = serde_json::Value;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_value()
+    }
+}
+
+impl From<serde_json::Value> for SharedValue {
+    fn from(value: serde_json::Value) -> Self {
+        if value.is_null() {
+            Self::Null
+        } else {
+            Self::Shared(Arc::new(value))
+        }
+    }
+}
+
+impl std::str::FromStr for SharedValue {
+    type Err = serde_json::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(serde_json::from_str::<serde_json::Value>(s)?.into())
+    }
+}
+
+impl PartialEq for SharedValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_value() == other.as_value()
+    }
+}
+
+impl Eq for SharedValue {}
+
+impl PartialEq<serde_json::Value> for SharedValue {
+    fn eq(&self, other: &serde_json::Value) -> bool {
+        self.as_value() == other
+    }
+}
+
+impl Serialize for SharedValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_value().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(serde_json::Value::deserialize(deserializer)?.into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemStatus {
     Running,
     Completed,
@@ -8,12 +90,12 @@ pub enum ItemStatus {
     Interrupted,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemInfo {
     pub kind: String,
     pub status: ItemStatus,
     pub title: String,
-    pub data: serde_json::Value,
+    pub data: SharedValue,
 }
 
 impl ItemInfo {
@@ -26,12 +108,12 @@ impl ItemInfo {
             kind: "message".into(),
             status,
             title: String::new(),
-            data: serde_json::Value::Null,
+            data: SharedValue::Null,
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemSnapshot {
     pub id: String,
     pub info: ItemInfo,
@@ -39,7 +121,7 @@ pub struct ItemSnapshot {
     pub text: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub info: ItemInfo,

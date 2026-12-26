@@ -46,14 +46,14 @@ impl TextStyle {
 const MUTED: TextStyle = TextStyle::tone("muted");
 
 /// Source bytes before layout, terminal columns on a rendered row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextAction {
     pub range: Range<usize>,
     pub value: std::sync::Arc<str>,
     pub underline: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TextRow {
     pub actions: Vec<TextAction>,
     /// One-based byte in the source. It grows with every row.
@@ -161,6 +161,14 @@ impl TextFormat {
         })
     }
 
+    pub fn markdown_tail(
+        text: &str,
+        width: usize,
+        tail: Option<usize>,
+    ) -> Vec<std::rc::Rc<TextRow>> {
+        markdown::rows_tail(text, width.max(1), tail)
+    }
+
     /// Prefer word boundaries in plain conversation text. Tool output
     /// keeps its fixed columns through the regular plain formatter.
     pub fn message_rows(self, text: &str, width: usize) -> Vec<TextRow> {
@@ -227,14 +235,12 @@ fn visible(glyph: &str) -> &str {
     }
 }
 
-// Wrap whole graphemes without collecting them. Output can be very long.
 fn plain(text: &str, width: usize) -> Vec<TextRow> {
     let mut rows = Vec::new();
     let mut line = String::new();
     let (mut cells, mut offset) = (0, 1);
     let mut join = None;
     let mut tabs = Vec::new();
-    // The source since the last glyph that was not blank.
     let mut blanks = String::new();
     let mut push = |offset, line: &mut String, tabs: &mut Vec<usize>, next| {
         let mut row = TextRow::plain(offset, std::mem::take(line));
@@ -297,7 +303,6 @@ struct Glyph<'a> {
 fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
     runs.iter()
         .flat_map(|run| {
-            // An escape or an entity has another length in the source.
             let exact = run.text.len() == run.source.len();
             run.text.grapheme_indices(true).map(move |(at, text)| {
                 let text = match text {
@@ -319,24 +324,26 @@ fn glyphs<'a>(runs: &'a [Run]) -> Vec<Glyph<'a>> {
 /// Break at spaces when possible, or anywhere for code.
 fn wrap(glyphs: &[Glyph], width: usize, words: bool) -> Vec<Range<usize>> {
     let mut lines = Vec::new();
-    let (mut start, mut cells, mut space) = (0, 0, None);
+    let (mut start, mut cells, mut space, mut cells_at_space) = (0, 0, None, 0);
     let mut i = 0;
     while let Some(glyph) = glyphs.get(i) {
         let full = i > start && cells + glyph.cells > width;
         if glyph.text == "\n" || (full && words && glyph.text == " ") {
             lines.push(start..i);
-            (start, cells, space) = (i + 1, 0, None);
+            (start, cells, space, cells_at_space) = (i + 1, 0, None, 0);
         } else if full {
             let at = space.filter(|_| words).unwrap_or(i);
             lines.push(start..at);
+            cells = if at == i { 0 } else { cells - cells_at_space };
             start = at;
-            cells = glyphs[start..i].iter().map(|g| g.cells).sum();
             space = None;
+            cells_at_space = 0;
             continue;
         } else {
             cells += glyph.cells;
             if glyph.text == " " && i > start {
                 space = Some(i + 1);
+                cells_at_space = cells;
             }
         }
         i += 1;
@@ -373,6 +380,7 @@ fn tabs(line: &[Glyph], mut column: usize) -> Vec<usize> {
 #[derive(Default)]
 struct Writer {
     rows: Vec<TextRow>,
+    last_offset: usize,
 }
 
 impl Writer {
@@ -384,7 +392,10 @@ impl Writer {
         parts: impl IntoIterator<Item = (&'a str, TextStyle)>,
         background: Option<&'static str>,
     ) {
-        let next = self.rows.last().map_or(1, |row| row.offset + 1);
+        let next = self
+            .rows
+            .last()
+            .map_or(self.last_offset + 1, |row| row.offset + 1);
         let mut row = TextRow {
             offset: next.max(source + 1),
             background,
@@ -439,7 +450,6 @@ mod tests {
             joins(TextFormat::Plain.rows("abc def\ng", 4))[1..],
             [(0, join(" ")), (0, None)]
         );
-        // Only wrapped rows hide the indent of a list. Code never shows its margin.
         let list = joins(TextFormat::Markdown.rows("- one two", 12));
         assert_eq!(list, [(0, None)]);
         let list = joins(TextFormat::Markdown.rows("- one two three", 12));
@@ -450,7 +460,6 @@ mod tests {
         assert_eq!(code, [(1, None), (1, join("  "))]);
         let quote = joins(TextFormat::Markdown.rows("> a\n>\n> - b", 12));
         assert_eq!(quote, [(2, None), (2, None), (2, None)]);
-        // The space moves to the next row unless words stay together.
         let text = "\ta\tb\t c";
         for (rows, blanks, rest) in [
             (TextFormat::Plain.rows(text, 14), "\t", " c"),

@@ -60,7 +60,6 @@ impl Console {
     }
 
     pub fn open() -> io::Result<(Self, Events)> {
-        // Build the guard first, so a partial setup is undone too.
         let console = Self {
             enhanced_keys: false,
         };
@@ -80,8 +79,6 @@ impl Console {
         out.flush()
     }
 
-    // Request unambiguous input only while a PTY has focus. Each child
-    // negotiates its own keyboard protocol with Ghostty independently.
     pub fn terminal_keys(&mut self, active: bool) -> io::Result<()> {
         if self.enhanced_keys != active {
             if active {

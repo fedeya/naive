@@ -1,6 +1,3 @@
--- Open files in the user's editor, in a terminal next to the conversation.
--- Each directory keeps one Neovim. Later files open there as buffers, so its
--- splits, undo history and unsaved changes survive.
 local M = {}
 
 ---@class Naive.FilePosition
@@ -18,11 +15,9 @@ local function environment(name)
   return value and value:find("%S") and value or nil
 end
 
--- Shell words, as in Git. Without a value, Neovim is used if it is installed.
 ---@type string?
 M.command = environment("VISUAL") or environment("EDITOR")
 
--- How to start each editor at a position. Others just receive the path.
 ---@type table<string, fun(path: string, line: integer, column?: integer): string[]>
 M.arguments = {}
 for name in pairs(set("vi vim nano emacs emacsclient kak micro")) do
@@ -41,8 +36,6 @@ end
 
 local rendered = set("htm html pdf rtf svg")
 
--- Replace it to choose which links open in the editor. `text` is false for
--- binary files. A page or a drawing is worth seeing unless the agent cites a line.
 ---@param path string
 ---@param position Naive.FilePosition
 ---@param text boolean
@@ -67,9 +60,7 @@ local function launch(command, args)
 end
 
 local directory = environment("XDG_RUNTIME_DIR") or environment("TMPDIR") or "/tmp"
--- Unix sockets have a limit of about 100 bytes.
 if #directory > 60 then directory = "/tmp" end
--- Other workspaces can edit the same directory at the same time.
 local prefix = ("%s/naive-nvim-%x-%x-"):format(directory:gsub("/+$", ""), os.time(), math.random(0, 0xffffff))
 local count = 0
 ---@type table<string, string>
@@ -108,7 +99,6 @@ end
 ---@param args string[]
 ---@param split? Naive.Split
 local function start(command, cwd, args, split)
-  -- A program that crashed can leave its socket behind.
   count = count + 1
   local socket = prefix .. count
   naive.after_action(function() sockets[normalize(cwd)] = socket end)
@@ -117,14 +107,12 @@ local function start(command, cwd, args, split)
   })
 end
 
--- Show the Neovim of a directory, or start one there.
 ---@param cwd? string Defaults to the current project.
----@param split? Naive.Split Without one, use its tab or the full screen.
+---@param split? Naive.Split Without one, reveal its window or open a tab.
 function M.project(cwd, split)
   cwd = cwd or naive.projects.current()
   local term = cwd and running(cwd)
   if term then return naive.terminals.open({ resource = term.resource, split = split }) end
-  -- Home has no directory to share an editor in.
   if not cwd then return naive.terminals.open({ command = { "nvim", "." }, split = split }) end
   start("nvim", cwd, { "." }, split)
 end
@@ -132,7 +120,6 @@ end
 ---@param term Naive.Terminal
 ---@return boolean Whether links and M.project share this Neovim.
 function M.shared(term)
-  -- The host resolves symbolic links in term.cwd, so compare the sockets.
   for _, socket in pairs(sockets) do
     if listens(term, socket) then return true end
   end
@@ -156,7 +143,6 @@ local function neovim(command, path, position)
     if position.line then table.insert(args, 1, "+" .. jump(position)) end
     return start(command, cwd, args, "right")
   end
-  -- Show it first, because Neovim could be waiting for an answer.
   naive.terminals.open({ resource = term.resource, split = "right" })
   local steps = { "'stopinsert'", ("'drop ' . fnameescape('%s')"):format((path:gsub("'", "''"))) }
   if position.line then steps[3] = "'" .. jump(position) .. "'" end
@@ -179,7 +165,6 @@ local function editor()
   return installed and "nvim" or nil
 end
 
--- Open an absolute path. Returns false when no editor is available.
 ---@param path string
 ---@param position? Naive.FilePosition
 ---@return boolean
@@ -200,7 +185,6 @@ function M.open(path, position)
   return true
 end
 
--- Never open the file here. A pipe or a slow disk would block the workspace.
 local inspect = [[
   test -e "$1" || exit 3
   test -f "$1" || exit 4

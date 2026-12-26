@@ -1,22 +1,51 @@
+local api = require("naive.github.api")
 local cache = require("naive.sources.cache")
 local references = require("naive.sources.references")
 
+local function slug(name)
+  return name:match("^github%.com/([%w_.-]+/[%w_.-]+)$") or name:match("^[%w_.-]+/[%w_.-]+$")
+end
+
+local function repository(cwd, done)
+  local override = os.getenv("GH_REPO")
+  if override and override ~= "" then return done(slug(override)) end
+  naive.system({ "git", "config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$" }, {
+    cwd = cwd, timeout = 15000,
+  }, function(result)
+    if result.error or result.code ~= 0 then return done(nil) end
+    local remotes, selected, first = {}
+    for line in result.stdout:gmatch("[^\r\n]+") do
+      local name, key, value = line:match("^remote%.(.+)%.([%w-]+) (.+)$")
+      if key == "url" then
+        remotes[name] = api.repository(value)
+        first = first or remotes[name]
+      elseif key == "gh-resolved" then
+        if value ~= "base" then return done(slug(value)) end
+        selected = name
+      end
+    end
+    if selected then return done(remotes[selected]) end
+    done(remotes.upstream or remotes.origin or first)
+  end)
+end
+
 local function github(kind, detail)
   local lookup = cache("◌ Loading " .. detail:lower() .. "…", 60000, function(cwd, done)
-    naive.system({
-      "gh", kind, "list", "--state", "open", "--limit", "100", "--json", "number,title,url",
-    }, { cwd = cwd, timeout = 15000, env = { GH_PROMPT_DISABLED = "1" } }, function(result)
-      local rows = result.code == 0 and not result.error and naive.json.decode(result.stdout)
-      if type(rows) ~= "table" then
-        return done(nil, "GitHub lookup failed · check gh and repository access")
-      end
-      local items = {}
-      for _, row in ipairs(rows) do
-        items[#items + 1] = {
-          label = "#" .. row.number, detail = row.title, text = row.url,
-        }
-      end
-      done(items)
+    repository(cwd, function(repo)
+      if not repo then return done(nil, "Expected a github.com repository") end
+      api.references(repo, kind, function(rows, err)
+        if err then return done(nil, "GitHub lookup failed · " .. err) end
+        local items = {}
+        for _, row in ipairs(rows) do
+          if type(row.number) ~= "number" or type(row.title) ~= "string" then
+            return done(nil, "Incomplete GitHub response")
+          end
+          items[#items + 1] = {
+            label = "#" .. row.number, detail = row.title, text = row.url,
+          }
+        end
+        done(items)
+      end)
     end)
   end)
   return {

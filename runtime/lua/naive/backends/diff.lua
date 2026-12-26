@@ -1,4 +1,3 @@
--- Unified diffs for adapters whose agent reports edits in other shapes.
 local M = {}
 
 local CONTEXT = 3

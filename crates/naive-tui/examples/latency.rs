@@ -32,7 +32,7 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
             kind: kind.into(),
             status: ItemStatus::Completed,
             title: "Shell   cargo test --workspace".into(),
-            data: serde_json::json!({ "command": "cargo test\n".repeat(20) }),
+            data: serde_json::json!({ "command": "cargo test\n".repeat(20) }).into(),
         },
         text: Some(text),
     };
@@ -46,12 +46,12 @@ fn history(session: usize) -> Vec<HistoricalTurn> {
                 "-old\n+new\n".repeat(40)
             );
             items.push(tool(format!("{n}-edit-{i}"), "edit", diff));
-            // A plugin tool can take a long document as its input.
             let mut plugin = tool(format!("{n}-tool-{i}"), "tool", "done".into());
             plugin.info.data = serde_json::json!({
                 "tool": "mcp__docs__write",
                 "input": { "blocks": vec![serde_json::json!({ "text": PROSE }); 40] },
-            });
+            })
+            .into();
             items.push(plugin);
             items.push(ItemSnapshot {
                 id: format!("{n}-message-{i}"),
@@ -78,8 +78,8 @@ struct Bench {
 }
 
 impl Bench {
-    fn new() -> Self {
-        let sessions = (0..SESSIONS).map(|n| SavedSession {
+    fn new(count: usize) -> Self {
+        let sessions = (0..count).map(|n| SavedSession {
             directory: format!("/work/project-{n}/app").into(),
             project: None,
             pending: false,
@@ -161,7 +161,6 @@ impl Bench {
     /// Handle everything already queued, like the host does.
     async fn settle(&mut self) {
         loop {
-            // Without yielding, Tokio would eventually report an empty queue.
             let next = tokio::task::unconstrained(self.tui.next_command(&mut self.app));
             match next.now_or_never() {
                 None => return,
@@ -260,7 +259,33 @@ macro_rules! measure {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let mut b = Bench::new();
+    if let Some(count) = std::env::args().nth(1) {
+        let mut b = Bench::new(count.parse().unwrap());
+        b.settle().await;
+        let choices = (0..24)
+            .map(|i| naive_client::OptionChoice {
+                id: i.to_string(),
+                label: format!("Model {i}"),
+                detail: String::new(),
+                options: vec![],
+            })
+            .collect();
+        let catalog = vec![naive_client::OptionSpec {
+            id: "model".into(),
+            name: "Model".into(),
+            default: "0".into(),
+            strict: false,
+            choices,
+        }];
+        b.runtime
+            .update(&mut b.app, Msg::BackendOptions("claude".into(), catalog));
+        b.app.dispatch(Command::Insert);
+        b.frame();
+        measure!("type in the prompt", 40, b.key(KeyCode::Char('x')).await);
+        assert!(b.app.current().unwrap().draft.ends_with(&"x".repeat(40)));
+        return;
+    }
+    let mut b = Bench::new(SESSIONS);
     b.settle().await;
     b.load(0);
     measure!("open a long conversation", 1, b.frame());
@@ -279,8 +304,24 @@ async fn main() {
         b.settle().await
     });
 
-    // The picker shows the newest ones first.
-    for n in 1..SESSIONS {
+    b.load(1);
+    let mut target = 0;
+    measure!("switch loaded conversations", 10, {
+        target = 1 - target;
+        let id = b.app.sessions()[target].id;
+        b.runtime
+            .update(&mut b.app, Msg::Command(Command::Focus(id)));
+        b.frame();
+        while b
+            .runtime
+            .next_timer()
+            .is_some_and(|due| due <= Instant::now())
+        {
+            b.runtime.update(&mut b.app, Msg::Timer);
+        }
+    });
+
+    for n in 2..SESSIONS {
         b.load(n);
     }
     b.key(KeyCode::Char(' ')).await;
@@ -318,12 +359,10 @@ async fn main() {
     b.frame();
     measure!("type in the prompt", 20, b.key(KeyCode::Char('x')).await);
 
-    // Typing in the current session moved it to the top of the picker.
     b.app.dispatch(Command::Normal);
     b.key(KeyCode::Char(' ')).await;
     b.key(KeyCode::Char('s')).await;
     assert!(b.app.float().is_some());
     measure!("stream behind its preview", 60, b.turn(run, delta()));
-    // Do not wait for the program in the split.
     std::process::exit(0);
 }

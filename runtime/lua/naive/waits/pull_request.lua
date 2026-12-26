@@ -1,11 +1,10 @@
--- Let a schedule wait until a pull request merges or closes. Any pull request
--- works, also one that no session has linked.
+local api = require("naive.github.api")
 local schedules = require("naive.schedules")
 local M = {
-  poll_seconds = 60, -- Between lookups of the pull requests that schedules wait for.
+  poll_seconds = 60,
 }
 local kind = "pull_request"
-local pattern = "^https://github%.com/[%w_.-]+/[%w_.-]+/pull/(%d+)$"
+local function number(url) return select(2, url:match(api.pull_url)) end
 
 local function same(url)
   return function(entry) return entry.wait.key:lower() == url:lower() end
@@ -19,7 +18,7 @@ end
 function M.resolved(url, merged)
   return schedules.happened(kind, same(url), {
     url = url, merged = merged, text = url .. (merged and " was merged." or " was closed without merging."),
-    label = "#" .. url:match(pattern) .. (merged and " merged" or " closed"),
+    label = "#" .. number(url) .. (merged and " merged" or " closed"),
   })
 end
 
@@ -36,12 +35,10 @@ function M.awaits(session, url)
 end
 
 local poll = require("naive.waits.poll").new(kind, function() return M.poll_seconds end, function(url, done)
-  naive.system({ "gh", "pr", "view", url, "--json", "state", "--jq", ".state" }, {
-    cwd = "/", timeout = 15000, env = { GH_PROMPT_DISABLED = "1" },
-  }, function(result)
-    local state = not result.error and result.code == 0 and result.stdout:match("%u+")
-    if state and state ~= "OPEN" then M.resolved(url, state == "MERGED") end
-    done(not state and (result.error or (result.stderr or ""):match("[^\r\n]+") or "PR lookup failed") or nil)
+  api.pull(url, function(pull, err)
+    if err then return done(err) end
+    if pull.state ~= "OPEN" then M.resolved(url, pull.state == "MERGED") end
+    done()
   end)
 end)
 
@@ -51,17 +48,14 @@ end)
 ---@return Naive.ScheduleWait
 function M.wait(url)
   assert(naive.g.github ~= false, "The user has disabled GitHub checks")
-  assert(type(url) == "string" and #url <= 512 and url:match(pattern),
+  assert(type(url) == "string" and #url <= 512 and number(url),
     "Expected https://github.com/owner/repo/pull/number")
-  poll.soon(0) -- It may have merged already.
-  return { on = kind, key = url, name = "#" .. url:match(pattern), when = "when " .. url .. " merges or closes" }
+  poll.soon(0)
+  return { on = kind, key = url, name = "#" .. number(url), when = "when " .. url .. " merges or closes" }
 end
 
--- The same group as the schedules, so that clearing it stops all of them.
 local group = naive.group("schedules")
--- Also picks up saved waits after a restart and those of a session that was paused.
 group:on("session.enter", function() poll.scan() end, { desc = "Check the pull requests that schedules wait for" })
--- The session that owns the pull request already knows. Do not wait for a lookup.
 group:on("github.merged", function(event)
   if naive.g.schedules == false then return end
   for _, url in ipairs(event.urls) do M.resolved(url, true) end

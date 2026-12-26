@@ -378,7 +378,7 @@ fn a_single_gap_separates_replies_from_consecutive_tools() {
                 kind: "command".into(),
                 status: ItemStatus::Completed,
                 title: format!("Read {name}"),
-                data: serde_json::json!({}),
+                data: serde_json::json!({}).into(),
             },
             text: None,
         })
@@ -724,7 +724,6 @@ fn progress_reaches_the_activity_row_and_custom_projection_without_persisting() 
     );
     assert_eq!(lines.join("").matches("Building index").count(), 1);
     screen.confirm(run);
-    // Late progress cannot reopen an acknowledged submission.
     screen.runtime.update(&mut screen.app, indexing());
     let text = screen.render(60).1.join("\n");
     assert!(
@@ -798,7 +797,6 @@ fn input_footer_spans_run_their_action_and_leave_the_rest_for_editing() {
         end)
     "#,
     );
-    // The right side ends at the edge and loses its start in a narrow input.
     for (width, cases) in [
         (40, [(1, "left"), (17, "long"), (31, "long"), (39, "wide")]),
         (24, [(1, "left"), (2, "long"), (15, "long"), (22, "wide")]),
@@ -882,7 +880,6 @@ fn narrow_splits_keep_the_spinner_and_stop_action_while_sending() {
     screen.start("Inspect");
     screen.keys(" wv");
     let (hits, lines) = screen.render(36);
-    // The primary view reserves room for the prompt, so the two footers differ in height.
     for start in [0, 18] {
         assert!(
             lines.iter().any(|row| row
@@ -953,7 +950,6 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
     };
     let top = |app: &App| app.anchor(session).unwrap().offset;
 
-    // One at a time.
     for _ in 0..4 {
         send(wheel.clone());
         next(&mut app);
@@ -966,7 +962,6 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
     });
     next(&mut app);
 
-    // Together, with a key right behind them.
     for _ in 0..4 {
         send(wheel.clone());
     }
@@ -975,7 +970,6 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
     assert_eq!(top(&app), expected);
     assert_eq!(next(&mut app), Some(Command::Insert));
 
-    // A frame never skips more than a page.
     for _ in 0..40 {
         send(wheel.clone());
     }
@@ -1044,7 +1038,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
         .app
         .show_terminal(
             TerminalSpec {
-                cwd: "/project".into(),
+                cwd: "/other/checkout".into(),
                 argv: vec![],
             },
             naive_client::TerminalPlacement::Split(split),
@@ -1064,6 +1058,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     assert!(update.redraw);
     let (hits, lines) = screen.render(120);
     assert!(lines.join("").contains("still streaming"));
+    assert!(lines.last().unwrap().contains("/other/checkout"));
     let rect = hits
         .panels
         .iter()
@@ -1113,8 +1108,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     assert_eq!(screen.app.panel(), terminal);
     assert!(hits.controls_window(&screen.app, source));
     screen.app.dispatch(Command::ToggleTerminal);
-    assert!(!hits.controls_window(&screen.app, source));
-    screen.app.dispatch(Command::ToggleTerminal);
+    assert!(hits.controls_window(&screen.app, source));
     screen.app.dispatch(Command::FocusPanel(transcript));
     screen.event(&hits, click(rect.x + 2, rect.y + 3));
     assert_eq!(screen.app.panel(), terminal);
@@ -1227,7 +1221,6 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
             run,
             change: Change::Delta {
                 item: "answer".into(),
-                // Keep the last line below the picker even when it spans both splits.
                 text: format!("{}Visible stream", "streaming\n".repeat(8)),
             },
         }),
@@ -1243,7 +1236,6 @@ fn floating_picker_keeps_streaming_splits_and_the_original_focus() {
     assert!(text.contains("Test the dialog"));
     assert!(hits.panels.is_empty() && hits.interrupt.is_none());
     assert!(hits.redraw_at.is_none());
-    // The query and borders are inert. Clicking the sidebar dismisses without focusing it.
     let click = |column, row| {
         Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -1357,7 +1349,6 @@ fn folding_by_keyboard_and_mouse_stays_local_to_the_target_window() {
     let right = screen.app.panel();
     screen.keys("[i");
     screen.keys("za");
-    // Crossing expanded output takes a single motion in either direction.
     screen.keys("j");
     assert_eq!(
         screen.app.panels.window(right).unwrap().block.unwrap().item,
@@ -1418,7 +1409,8 @@ fn expanded_search_shows_grouped_hits_and_collapses_to_one_header() {
             data: serde_json::json!({
                 "actions": [{"type": "search", "query":"send"}],
                 "command": "rg -n send src", "duration_ms": 42,
-            }),
+            })
+            .into(),
         },
         text: Some("src/lib.rs:4:fn send() {}\nsrc/lib.rs:15:send();\n".into()),
     });
@@ -1473,7 +1465,6 @@ fn add_call(screen: &mut Screen, run: naive_client::RunId, id: &str) {
 #[test]
 fn an_item_composed_by_lua_works_in_every_view_until_its_delivery_fails() {
     use naive_client::{Origin, Outcome};
-    // Two rows from one prompt, the way a plugin outside the runtime adds them.
     let source = "
         naive.transcript.origins.build = function(item, view)
           local ui, blocks = naive.ui, {}
@@ -1517,7 +1508,6 @@ fn an_item_composed_by_lua_works_in_every_view_until_its_delivery_fails() {
         assert!(folded.contains("▸ built app") && folded.contains("▸ built docs"));
         assert!(!folded.contains("app=") && !folded.contains("three"));
 
-        // Each row is a stop and opens by itself.
         screen.keys("G");
         screen.keys("k");
         screen.keys("za");
@@ -1525,7 +1515,6 @@ fn an_item_composed_by_lua_works_in_every_view_until_its_delivery_fails() {
         assert!(open.contains(" │ one") && open.contains(" ╰ two"), "{open}");
         assert!(open.contains("▾ built app") && !open.contains("three"));
 
-        // A prompt that never arrived must show what was lost.
         finish(&mut screen, run, Outcome::Failed("offline".into()));
         let failed = text(&mut screen);
         assert!(failed.contains("› app=one"), "{failed}");
@@ -1603,7 +1592,6 @@ fn tools_appear_and_remain_navigable_after_a_queued_prompt() {
         screen.keys("]i");
         screen.keys("za");
         if !config.is_empty() {
-            // The first key opened the group. Open the call inside it.
             screen.keys("j");
             screen.keys("za");
         }
@@ -1696,6 +1684,71 @@ fn compact_shows_a_pending_diff_until_the_request_is_resolved() {
         text.contains("▸ 1 edit") && !text.contains("after"),
         "{text}"
     );
+}
+
+#[test]
+fn custom_conversations_bind_projection_and_live_actions_to_each_split() {
+    let mut screen = projected_screen(
+        r#"
+        local ui = naive.ui
+        local function outline(turn)
+          return { ui.text("Summary", {key = "label"}), ui.item(turn.prompt) }
+        end
+        local function live(turn)
+          local _, _, bytes = turn.latest_item("message")
+          return { { { text = "Stop " .. (bytes or 0), on_click = turn.interrupt } } }, 100
+        end
+        require("naive.defaults").setup {
+          sidebar = false,
+          conversation = function(ctx)
+            return ui.column {
+              ctx.owns_draft and ctx.activity { render = live } or nil,
+              ctx.history { render = not ctx.owns_draft and outline or nil },
+              ctx.requests(),
+              ctx.composer(),
+            }
+          end,
+        }
+        "#,
+    );
+    let run = screen.start("Inspect");
+    screen.confirm(run);
+    add_call(&mut screen, run, "alpha");
+    screen.keys(" wv");
+    let (hits, lines) = screen.render(120);
+    let text = lines.join("\n");
+    assert!(hits.redraw_at.is_some());
+    assert_eq!(text.matches("Summary").count(), 1, "{text}");
+    assert_eq!(text.matches("Inspect").count(), 2, "{text}");
+    assert_eq!(text.matches("Read alpha").count(), 1, "{text}");
+    assert!(!text.contains("interrupt"), "{text}");
+    assert!(lines[0].contains("Stop 0"), "{text}");
+
+    screen.runtime.update(
+        &mut screen.app,
+        Msg::Agent(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "reply".into(),
+                text: "sí".into(),
+            },
+        }),
+    );
+    let (hits, lines) = screen.render(120);
+    let column = lines[0]
+        .split_once("Stop 3")
+        .map(|(left, _)| left.chars().count())
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(column >= 60);
+    let event = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    });
+    let click = input::command(&screen.app, &hits, &mut PendingKeys::default(), &event).unwrap();
+    let update = screen.runtime.update(&mut screen.app, Msg::Command(click));
+    assert_eq!(update.effect, Effect::Agent(Action::Interrupt(run)));
 }
 
 #[test]
@@ -2071,7 +2124,6 @@ fn moving_between_visible_blocks_keeps_following_the_end() {
     let panel = screen.app.panel();
     for key in ["k", "j", "k"] {
         screen.keys(key);
-        // Output can arrive before the next frame.
         assert_eq!(screen.app.view_anchor(panel, run.session), None, "{key}");
         add_call(&mut screen, run, &format!("later-{key}"));
     }
@@ -2094,14 +2146,12 @@ fn reaching_the_end_without_scrolling_resumes_following() {
     let panel = screen.app.panel();
     let anchor = |screen: &Screen| screen.app.view_anchor(panel, run.session);
 
-    // Everything fits, so there is nothing to miss after opening a body.
     screen.keys("za");
     assert!(screen.render(120).1.join("").contains("body-alpha"));
     assert_eq!(anchor(&screen), None);
     say(&mut screen, run, "More\n".into());
     assert!(!screen.render(120).1.join("").contains("New messages"));
 
-    // Text that wraps in a narrow terminal can fit in a wide one.
     say(&mut screen, run, "word ".repeat(150));
     screen.render(40);
     let (hits, _) = screen.render(40);
@@ -2116,7 +2166,6 @@ fn reaching_the_end_without_scrolling_resumes_following() {
     assert!(anchor(&screen).is_some());
     let (hits, _) = screen.render(160);
     assert_eq!(anchor(&screen), None);
-    // The footer goes first, so the stale notice needs another frame.
     assert!(hits.redraw_at.is_some());
     assert!(!screen.render(160).1.join("").contains("New messages"));
 }

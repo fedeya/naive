@@ -21,7 +21,6 @@ fn error(dir: &Path, init: &str) -> String {
 
 #[test]
 fn directories_are_searched_in_order_before_bundled_modules() {
-    // Separators of package.path must stay literal in a directory name.
     let tmp = tempfile::Builder::new().prefix("a;b?").tempdir().unwrap();
     let dir = tmp.path();
     write(dir, "config/lua/first.lua", "return 'config'");
@@ -29,7 +28,6 @@ fn directories_are_searched_in_order_before_bundled_modules() {
     write(dir, "one/lua/second.lua", "return 'one'");
     write(dir, "two/lua/second.lua", "return 'two'");
     write(dir, "two/lua/plugin/init.lua", "return { ... }");
-    // Loaded by the defaults before init.lua, and on first use.
     let stub = "return setmetatable({ mine = true }, { __index = function() return print end })";
     write(dir, "config/lua/naive/links.lua", stub);
     write(dir, "one/lua/naive/synth.lua", "return { mine = true }");

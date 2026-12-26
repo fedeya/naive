@@ -25,8 +25,10 @@ t.describe("MCP servers", function()
     }, servers)
     naive.mcp.remove("docs")
     naive.g.mcp = false
-    t.eq({ browser = { command = "npx", args = { "@playwright/mcp@latest" } } },
-      naive.mcp.resolve(context(app, "/work/blog")))
+    t.eq(
+      { browser = { command = "npx", args = { "@playwright/mcp@latest" } } },
+      naive.mcp.resolve(context(app, "/work/blog"))
+    )
     naive.mcp.clear()
     t.eq({}, naive.mcp.list())
   end)
@@ -44,34 +46,40 @@ t.describe("MCP servers", function()
     t.eq("MCP server docs · headers need a url", problem("docs", { command = "x", headers = { A = "b" } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { 1 } }))
     t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = { a = "b" } }))
-    -- A missing entry would reach the provider as a null.
-    for _, args in ipairs({ { "a", nil, "c", "d" }, { [2] = "b" }, { nil, "b" }, { "a", [1.5] = "b" } }) do
+    for _, args in ipairs { { "a", nil, "c", "d" }, { [2] = "b" }, { nil, "b" }, { "a", [1.5] = "b" } } do
       t.eq("MCP server docs · args must be a list of text", problem("docs", { command = "x", args = args }))
     end
     t.eq("MCP server docs · env must map names to text", problem("docs", { command = "x", env = { PORT = 80 } }))
     assert(problem("naive", { command = "x" }):find("built-in server", 1, true))
-    -- Claude Code separates the server and the tool with two underscores.
-    for _, name in ipairs({ "naive__docs", "my__docs", "docs___x" }) do
+    for _, name in ipairs { "naive__docs", "my__docs", "docs___x" } do
       assert(problem(name, { command = "x" }):find("without __", 1, true))
     end
-    -- OpenCode uses one.
     assert(problem("naive_docs", { command = "x" }):find("prefix of the built-in server", 1, true))
-    -- One at either end would join the two that separate a tool.
-    for _, name in ipairs({ "app_", "_app", "_" }) do
-      t.eq("expected a server name that does not start or end with _", (problem(name, { command = "x" }):gsub("^.-:%d+: ", "")))
+    for _, name in ipairs { "app_", "_app", "_" } do
+      t.eq(
+        "expected a server name that does not start or end with _",
+        (problem(name, { command = "x" }):gsub("^.-:%d+: ", ""))
+      )
     end
     assert(problem("my.docs", { command = "x" }):find("letters, digits", 1, true))
-    naive.mcp.add("late", function() return { command = "x", args = "y" } end)
+    naive.mcp.add("late", function()
+      return { command = "x", args = "y" }
+    end)
     local ok, message = pcall(naive.mcp.resolve, context(app, "/one"))
     t.eq(false, ok)
     t.eq("MCP server late · args must be a list of text", message)
   end)
 
   t.it("shows servers in the inspector without their private values", function(app)
-    naive.mcp.add("database", { command = "db-mcp", args = { "--read-only" }, env = { DATABASE_URL = "postgres://secret" } })
+    naive.mcp.add(
+      "database",
+      { command = "db-mcp", args = { "--read-only" }, env = { DATABASE_URL = "postgres://secret" } }
+    )
     naive.mcp.add("docs", { url = "https://example.com/mcp", headers = { Authorization = "Bearer secret" } })
     naive.mcp.add("elsewhere", function(ctx)
-      if ctx.project == "other" then return { command = "x" } end
+      if ctx.project == "other" then
+        return { command = "x" }
+      end
     end)
     app:open("/work/shop")
     app:feed(":")
