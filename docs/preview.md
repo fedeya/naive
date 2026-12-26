@@ -1,6 +1,6 @@
 # Review a change in Naive
 
-Run `scripts/preview` from a checkout with Git, Python 3 and the [usual build dependencies](guide.md#try-it). The script builds the checkout and runs `naive dev`. It needs no interactive terminal, agent account or tmux. Use `scripts/preview actions` to list the available commands.
+Follow the [checkout setup](../CONTRIBUTING.md#set-up-a-checkout) to install the pinned tools with mise, then run `scripts/preview`. The script builds the checkout and runs `naive dev`. It needs no interactive terminal, agent account or tmux. Use `scripts/preview actions` to list the available commands.
 
 ## Reproduce a screen
 
@@ -63,7 +63,7 @@ The JSON report gives nearest-rank p50, p95, p99 and maximum times in millisecon
 
 Edit a UI module, then run `scripts/preview reload`. The scripts use the `live-lua` feature to read UI modules under `runtime/lua/naive` and optional plugins under `runtime/pack/opt` from disk. Changes to Rust, embedded host code and bundled backend modules trigger a build. Ordinary builds still embed the UI. Run `scripts/preview replay /tmp/approval.json` to restore a saved case and `start` to reset.
 
-The [build helper](../scripts/build-dev) uses the common Git directory's `naive-target` cache, or `CARGO_TARGET_DIR` when set. Worktrees share third-party builds. A distinct workspace wrapper path separates local crates. The helper serializes builds and copies the executable into each worktree's private Git directory before releasing the lock. Share the cache only between trusted checkouts.
+The [build helper](../scripts/build-dev) runs `mise exec -- mbx build` for both launchers. It ignores inherited `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` so worktrees can build concurrently in separate managed targets. Within a worktree, a lock protects the build and the atomic copy of the executable into the private Git directory. That copy remains runnable when mbx reclaims build artifacts. Share the cache only between trusted checkouts.
 
 Each standalone command recreates the client, Lua runtime and TUI, feeds input through the same event handler as an attached terminal and reads the finished Ratatui frame. A file lock and atomic replacement protect the saved scenario. Each successful step replays all earlier steps with the current code. A changed mapping may therefore produce a different result. The script uses one synthetic scenario per worktree, shared by all callers. Direct `naive dev` commands use a separate scenario per current directory under the selected Naive data directory.
 

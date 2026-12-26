@@ -478,7 +478,7 @@ Run `scripts/preview run examples/headless.lua` to drive a fresh client and asse
 
 ### Try a worktree inside Naive
 
-Run `scripts/dev` from any worktree to build it and open the result. It also works in a terminal inside Naive, so you can try a branch without leaving your usual workspace. `F12` returns to the outer Naive. Every other key except `Ctrl-\` then `Ctrl-n` reaches the one you are trying.
+After [setting up mise](../CONTRIBUTING.md#set-up-a-checkout), run `scripts/dev` from any worktree to build it and open the result. It also works in a terminal inside Naive, so you can try a branch without leaving your usual workspace. `F12` returns to the outer Naive. Every other key except `Ctrl-\` then `Ctrl-n` reaches the one you are trying.
 
 Each worktree has its own sessions and database in its private Git directory, so a branch with a new migration never touches your usual data. Git deletes them with the worktree. Your `init.lua` still applies. Pass `--clean` if the branch does not support it yet, and `scripts/dev stop --force` to end agents or shells left running there.
 

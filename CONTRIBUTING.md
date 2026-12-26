@@ -26,7 +26,9 @@ With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewi
 | `mise run test` | Run the offline workspace tests, including the Lua suite. |
 | `mise run ci` | Run the three checks in order. |
 
-Tests and Clippy use [Mr. Boxington](https://github.com/jdx/mr-boxington) to reuse Cargo builds across worktrees. For a focused run, try `mise exec -- mbx test --locked -p naive-runtime lua_specs`. The [development launcher](scripts/build-dev) keeps its own shared build and pins a separate executable for each worktree.
+Tests, Clippy, `scripts/dev` and `scripts/preview` use [Mr. Boxington](https://github.com/jdx/mr-boxington) to reuse builds across worktrees. For a focused run, try `mise exec -- mbx test --locked -p naive-runtime lua_specs`.
+
+The [development launcher](scripts/build-dev) lets mbx manage a separate target for each checkout. Automatic garbage collection covers those targets and the shared build cache. Run `mise exec -- mbx gc --dry-run` to preview cleanup. The [private executable and sessions](docs/preview.md#iterate) stay with the worktree. The previous `.git/naive-target` directory is left untouched.
 
 GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull requests and pushes to `main`. Only pushes to `main` also run the test suite on macOS.
 
