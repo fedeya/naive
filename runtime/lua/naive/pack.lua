@@ -26,8 +26,9 @@ return function(entries)
   local plugins = {}
   local loading = {}
   for name, entry in pairs(entries) do
-    plugins[name] = {
-      name = name, module = "naive." .. name, enabled = false,
+    local module = "naive." .. name
+    plugins[module] = {
+      name = name, module = module, enabled = false,
       readme = entry.readme, desc = entry.line:match("^%-%- (.-)%s*$") or "",
     }
   end
@@ -35,9 +36,9 @@ return function(entries)
   ---@return Naive.Plugin[]
   function M.list()
     local items = {}
-    for name, plugin in pairs(plugins) do
+    for module, plugin in pairs(plugins) do
       items[#items + 1] = {
-        name = name, module = plugin.module, desc = plugin.desc, readme = plugin.readme, enabled = active(plugin),
+        name = plugin.name, module = module, desc = plugin.desc, readme = plugin.readme, enabled = active(plugin),
       }
     end
     table.sort(items, function(a, b) return a.name < b.name end)
@@ -45,22 +46,22 @@ return function(entries)
   end
 
   ---Run setup once per workspace. Leave a failed plugin available for retry.
-  ---@param name string
+  ---@param module string Full Lua module name, for example "naive.epic".
   ---@param opts? table
-  function M.add(name, opts)
-    local plugin = assert(plugins[name], "unknown plugin: " .. tostring(name))
-    assert(not loading[name], "recursive plugin activation: " .. name)
+  function M.add(module, opts)
+    local plugin = assert(plugins[module], "unknown plugin: " .. tostring(module))
+    assert(not loading[module], "recursive plugin activation: " .. module)
     if active(plugin) then
-      assert(opts == nil, "plugin already enabled: " .. name)
+      assert(opts == nil, "plugin already enabled: " .. module)
       return
     end
-    loading[name] = true
+    loading[module] = true
     local ok, err = pcall(function()
-      local mod = require(plugin.module)
-      assert(type(mod) == "table" and type(mod.setup) == "function", "expected setup() in " .. plugin.module)
+      local mod = require(module)
+      assert(type(mod) == "table" and type(mod.setup) == "function", "expected setup() in " .. module)
       mod.setup(opts)
     end)
-    loading[name] = nil
+    loading[module] = nil
     if not ok then error(err, 0) end
     plugin.enabled = true
   end

@@ -309,7 +309,7 @@ cargo run --locked -- --config examples/net.lua
 cargo run --locked -- --config examples/websocket.lua
 ```
 
-Open [`:plugins`](docs/ui.md#optional-plugins) to read the bundled plugin guides. Press `e` on `epic` to try it until restart. Add `naive.pack.add("epic")` to `init.lua` to keep it on. Epic lets you turn a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
+Open [`:plugins`](docs/ui.md#optional-plugins) to read the bundled plugin guides. Press `e` on `epic` to try it until restart. Add `naive.pack.add("naive.epic")` to `init.lua` to keep it on. Epic lets you turn a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
 
 ### Panel focus
 

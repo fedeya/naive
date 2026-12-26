@@ -1,8 +1,8 @@
 local ui = require("naive.ui")
 local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
 
-local function config(name)
-  return ('naive.pack.add(%q)'):format(name)
+local function config(module)
+  return ('naive.pack.add(%q)'):format(module)
 end
 
 local function heading(plugin, open, cells)
@@ -46,7 +46,7 @@ local function details(plugin, cells)
   align_commands(lines, cells)
   if #lines > 0 then lines[#lines + 1] = {} end
   lines[#lines + 1] = { span("Configuration", "text", true), span("  init.lua", "muted") }
-  for _, line in ipairs(naive.syntax.highlight(config(plugin.name), "lua", cells)) do
+  for _, line in ipairs(naive.syntax.highlight(config(plugin.module), "lua", cells)) do
     lines[#lines + 1] = line
   end
   return lines
@@ -89,7 +89,7 @@ return function()
     local row = rows[cursor]
     if not row then return end
     cursor, copied = row.header, false
-    expanded[row.plugin.name] = not expanded[row.plugin.name]
+    expanded[row.plugin.module] = not expanded[row.plugin.module]
   end
   local function down() move(1) end
   local function up() move(-1) end
@@ -100,11 +100,11 @@ return function()
     ["<C-d>"] = function() move(math.max(1, page // 2)) end,
     ["<C-u>"] = function() move(-math.max(1, page // 2)) end,
     e = function()
-      if rows[cursor] then naive.pack.add(rows[cursor].plugin.name) end
+      if rows[cursor] then naive.pack.add(rows[cursor].plugin.module) end
     end,
     y = function()
       if not rows[cursor] then return end
-      naive.clipboard.write(config(rows[cursor].plugin.name))
+      naive.clipboard.write(config(rows[cursor].plugin.module))
       copied = true
     end,
   }
@@ -122,22 +122,22 @@ return function()
       rows = {}
       for _, plugin in ipairs(plugins) do
         if plugin.enabled then count = count + 1 end
-        local name, header = plugin.name, #rows + 1
-        if expanded[name] == nil then expanded[name] = #plugins == 1 end
+        local module, header = plugin.module, #rows + 1
+        if expanded[module] == nil then expanded[module] = #plugins == 1 end
         local function add(line)
           rows[#rows + 1] = { plugin = plugin, header = header, line = line }
         end
-        add(heading(plugin, expanded[name], cells))
-        if expanded[name] then
-          cache[name] = cache[name] or details(plugin, math.max(1, cells - 2))
+        add(heading(plugin, expanded[module], cells))
+        if expanded[module] then
+          cache[module] = cache[module] or details(plugin, math.max(1, cells - 2))
           add({})
-          for _, line in ipairs(cache[name]) do
+          for _, line in ipairs(cache[module]) do
             add({ span("  "), table.unpack(line) })
           end
           if plugin ~= plugins[#plugins] then add({}) end
         end
         -- Reflowing an earlier README must not move the cursor to another plugin.
-        if selected and selected.plugin.name == name then
+        if selected and selected.plugin.module == module then
           cursor = math.min(#rows, header + cursor - selected.header)
         end
       end

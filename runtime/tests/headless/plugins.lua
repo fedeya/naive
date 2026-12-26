@@ -7,7 +7,7 @@ app:lua([[
   local list = naive.pack.list
   naive.pack.list = function()
     for _, plugin in ipairs(list()) do
-      if plugin.name == "epic" then return { plugin } end
+      if plugin.module == "naive.epic" then return { plugin } end
     end
     error("missing epic")
   end
@@ -30,13 +30,13 @@ local function column(text)
   error(app:screen())
 end
 assert(column("Start a new epic") == column("Use the current conversation"))
-shows('naive.pack.add("epic")')
+shows('naive.pack.add("naive.epic")')
 local focused = app:inspect().focused
 app:feed("jj<CR>")
 shows("▸ epic")
 assert(not app:screen():find("Commands"))
 app:feed("<CR>jjy")
-assert(app:inspect().clipboard == 'naive.pack.add("epic")')
+assert(app:inspect().clipboard == 'naive.pack.add("naive.epic")')
 app:lua("assert(not package.loaded['naive.epic'])")
 app:feed("e")
 shows("● Active")
@@ -59,7 +59,7 @@ shows("• :epic")
 app:scroll(15, 6, "down")
 assert(not app:screen():find("▾ epic", 1, true), app:screen())
 app:feed("G")
-shows('naive.pack.add("epic")')
+shows('naive.pack.add("naive.epic")')
 app:feed("q")
 assert(app:inspect().dialog == before.dialog and app:inspect().focused == before.focused)
 shows("Keep my draft")
@@ -69,8 +69,8 @@ app:resize(80, 24)
 app:lua([[
   naive.pack.list = function()
     return {
-      { name = "board", desc = "Shared notes", readme = "", enabled = false },
-      { name = "tasks", desc = "Local tasks", readme = "# Todo", enabled = false },
+      { name = "board", module = "naive.board", desc = "Shared notes", readme = "", enabled = false },
+      { name = "tasks", module = "naive.tasks", desc = "Local tasks", readme = "# Todo", enabled = false },
     }
   end
 ]])
@@ -79,6 +79,6 @@ shows("▸ board")
 shows("▸ tasks")
 app:feed("j<CR>jjy")
 shows("Todo")
-assert(app:inspect().clipboard == 'naive.pack.add("tasks")')
+assert(app:inspect().clipboard == 'naive.pack.add("naive.tasks")')
 app:feed("gg<CR>")
-shows('naive.pack.add("board")')
+shows('naive.pack.add("naive.board")')

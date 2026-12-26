@@ -38,10 +38,10 @@ These keys also work inside the plugin documentation. Agents already running may
 To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your windows, put this in `init.lua`. Remove the line and restart to turn it off. An existing `require("naive.epic").setup()` still works.
 
 ```lua
-naive.pack.add("epic")
+naive.pack.add("naive.epic")
 ```
 
-Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. Each directory supplies a module called `naive.<name>`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
+Naive discovers bundled plugins in `runtime/pack/opt/<name>/init.lua`. The catalog shows the short directory name, such as `epic`. Pass the full Lua module name (`naive.epic`) to `naive.pack.add`. Use letters, digits, underscores and hyphens and choose a name that is free under `runtime/lua/naive`. The first line can be a short comment for the catalog. For example, to bundle a second plugin, create `runtime/pack/opt/board/init.lua` with this content.
 
 ```lua
 -- Share notes across sessions
@@ -55,9 +55,9 @@ end
 return M
 ```
 
-Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`. A sibling `view.lua` is available as `require("naive.board.view")`. Put a [README.md](../runtime/pack/opt/epic/README.md) beside `init.lua` to show a Markdown guide when the plugin expands. Without a README, the view uses the short description. Naive includes both in the build so browsing runs no plugin code. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc`, `readme` and `enabled`.
+Rebuild Naive or run `scripts/preview reload` to see the new entry in `:plugins`. A sibling `view.lua` is available as `require("naive.board.view")`. Put a [README.md](../runtime/pack/opt/epic/README.md) beside `init.lua` to show a Markdown guide when the plugin expands. Without a README, the view uses the short description. Naive includes both in the build so browsing runs no plugin code. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc`, `readme` and `enabled`. A custom picker can display `entry.name` and call `naive.pack.add(entry.module)`.
 
-Pressing `e` on Board calls `naive.pack.add("board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the catalog recognizes it.
+Pressing `e` on Board calls `naive.pack.add("naive.board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, use `naive.pack.add("naive.board", { title = "Work" })` in `init.lua`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the catalog recognizes it.
 
 The catalog covers bundled plugins. Use [plugin directories](#plugin-directories) for trusted local modules. Naive does not download plugins.
 
