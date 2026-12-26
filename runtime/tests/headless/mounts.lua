@@ -153,3 +153,30 @@ failing([[
 app:lua("naive.ui.compose = restore")
 app:wait(25)
 app:lua("assert(closed == 2 and disposed == 1 and not pcall(naive.windows.open, resource))")
+
+-- Visual motions only need positions and IDs. Public snapshots still
+-- detach the items from the buffer that owns the local keymap.
+local motion = naive.headless.new()
+motion:open("/work/project")
+motion:feed("<Esc>")
+motion:lua([[
+  local ui = naive.ui
+  local items = ui.buffer {}
+  for i = 1, 10000 do items:line("Item " .. i) end
+  items:map("X", function() end)
+  local view = items:view { key = "report" }
+  ui.root(function() return view end)
+  local move = table.move
+  copies = 0
+  table.move = function(source, first, last, ...)
+    if source == items then copies = copies + last - first + 1 end
+    return move(source, first, last, ...)
+  end
+]])
+motion:feed("ggvjj")
+motion:lua([[
+  assert(copies == 0, copies)
+  local rows = naive.ui.selection()
+  assert(rows.cursor == 3 and rows.anchor == 1 and #rows.items == 3)
+  assert(#rows.all == 10000 and not rows.all.keys)
+]])

@@ -79,7 +79,8 @@ end
 function naive.ui.set_cursor(list, id, anchor)
   request("list_cursor", { list = list, id = id, anchor = anchor })
 end
-naive.ui.selection = require("naive.ui.selection").new(lent.list)
+local list_spec = naive.modal.list.spec
+naive.ui.selection, list_spec.position, list_spec.select = require("naive.ui.selection").new(lent.list)
 
 function naive.quit()
   request("quit", true)
