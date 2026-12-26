@@ -22,7 +22,6 @@ function M.handles(item)
   return item.kind == "question" or item.kind == "approval"
 end
 
--- A plugin can also offer a single question using ordinary request actions.
 local function pages(item)
   if item.kind == "approval" then
     local title = item.title
@@ -50,7 +49,6 @@ local function draft(session, item)
   return { turn = item.turn, index = 1, entries = {} }
 end
 
--- Render the paused page in the chat without taking focus.
 function M.current(session, item)
   local questions = pages(item)
   local index = draft(session, item).index
@@ -66,7 +64,6 @@ local function progress(index, count, width)
   return dots
 end
 
--- A command can contain Markdown punctuation. Render it literally on both surfaces.
 function M.lines(page, text, width)
   if not page.approval then return ui.markdown(text, width) end
   local literal = text:gsub("%c", function(c)
@@ -77,7 +74,6 @@ function M.lines(page, text, width)
   return lines
 end
 
--- Wrap the complete text, keeping all lines of an option clickable.
 local function rows(page, selected, width, available)
   local lines = {}
   local function append(text, prefix, index, detail)
@@ -150,7 +146,6 @@ function M.open(item, choice)
     state.index = index
     local page = questions[index]
     local options = page.options
-    -- Reopening a permission prompt must require a fresh selection.
     local entry = state.entries[index] or { text = "", selected = #options > 0 and 1 or nil }
     if page.approval then entry = { text = "" } end
     state.entries[index] = entry
@@ -188,7 +183,6 @@ function M.open(item, choice)
     end
     local function confirm() advance(false) end
     local function pause()
-      -- Refresh the inline question with the page we just left.
       state.dialog = nil
       naive.try_action(ui.close)
     end
@@ -210,13 +204,11 @@ function M.open(item, choice)
     state.dialog = {
       keys = { i = insert, n = normal }, text = entry.text, mode = page.write and "insert" or "normal",
       on_change = function(text)
-        -- A mode change also reports the field's unchanged text.
         if text ~= entry.text then entry.text, entry.selected = text, nil end
       end,
       render = function(ctx)
         local width = math.max(3, math.min(74, ctx.width - 2))
         local inner = width - 2
-        -- Frame, navigation and the optional answer field.
         local controls = page.write and 6 or 4
         local available = math.max(1, ctx.height - controls - (ctx.height >= 14 and 2 or 0))
         local lines = rows(page, entry.selected, inner - 2, available)
@@ -282,7 +274,6 @@ function M.open(item, choice)
         if overflow > 0 then
           footer = width >= 47 and " Ctrl-b/f scroll  " .. footer or " Ctrl-b/f scroll "
         end
-        -- Keep Next under the mouse while shorter pages come and go.
         local height = visible + controls
         local bottom = math.min(ctx.height - 1, (ctx.height + 16) // 2)
         return {

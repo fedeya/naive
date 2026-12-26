@@ -1,5 +1,3 @@
--- Codex reports reasoning activity even when the model supplies no summary.
--- For Claude, wait for visible text so signature-only blocks stay hidden.
 local M = {}
 
 ---@class Naive.Thought
@@ -49,7 +47,6 @@ end
 ---@param duration? number Milliseconds recorded by the backend.
 ---@return Naive.ItemSnapshot
 local function completed(id, text, thought, duration)
-  -- An absent final body preserves any text already streamed.
   if type(text) ~= "string" or not text:find("%S") then text = nil end
   if not duration and thought then duration = ((thought.stopped or os.time()) - thought.started) * 1000 end
   local title = "Thought"
@@ -68,7 +65,6 @@ function M.claude(id, text, thought)
   return completed(id, text, thought)
 end
 
--- Only the summary is intended for display. Ignore raw content and text deltas.
 ---@param item Naive.CodexItem
 ---@param thought? Naive.Thought
 ---@return Naive.ItemSnapshot?

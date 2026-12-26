@@ -69,8 +69,6 @@ pub struct SessionLocal {
     pub restore_limit: Option<usize>,
 }
 
-// Preserve field reads such as session.draft for existing plugin adapters.
-// Writes go through Workspace so revisions and failed-send recovery agree.
 impl std::ops::Deref for Session {
     type Target = SessionLocal;
 
@@ -100,14 +98,9 @@ pub struct Session {
     pub provider_options: std::collections::BTreeMap<String, Settings>,
     pub history: History,
     pub older: Option<String>,
-    // Index of the oldest loaded segment. The active one follows the previous ones.
     segment: usize,
     segment_read: usize,
-    // A resumed thread has older turns separated by other providers. Park its
-    // cursor at the boundary until we reach its previous segment. Full-replay
-    // backends have no cursor, so remember how many newest turns to skip.
     parked: std::collections::HashMap<usize, (Option<String>, usize)>,
-    // Hold newer pages until the entire saved reading window is available.
     newer: Vec<Turn>,
     pub loading_older: bool,
     /// Wait for manual scrolling before retrying an unavailable page.
@@ -118,12 +111,10 @@ pub struct Session {
     pub summary: Summary,
     /// Last session activity in Unix microseconds, or zero for legacy sessions.
     pub updated_at: i64,
-    // The latest local run and its unfinished background work.
     background: (Option<RunId>, usize),
     /// The last report about the active conversation, which can belong to another
     /// provider than the selected one until the next submission.
     pub context: Option<ContextWindow>,
-    // Activity covered by the current turns, or by the request in flight.
     seen_activity: usize,
     /// Advances when historical turns change or leave the cache.
     pub history_revision: u64,
@@ -243,8 +234,6 @@ impl Session {
             .or(self.conversation.as_ref())
     }
 
-    // Only repeated threads need a bound. The first segment may include turns
-    // older than the activity counter (e.g. an imported conversation).
     fn boundary(&self, index: usize) -> Option<(usize, usize)> {
         let thread = self.segment_ref(index)?;
         let prior = self.previous_conversations[..index]
@@ -307,7 +296,6 @@ impl Session {
             }
         }
         self.segment_read += page.len();
-        // Prepending history must keep the IDs of already visible runs stable.
         let mut turns: Vec<_> = page
             .into_iter()
             .enumerate()
@@ -319,7 +307,6 @@ impl Session {
                 Turn::historical(id, source)
             })
             .collect();
-        // Only the oldest page of a segment starts a new conversation.
         if older.is_none()
             && index > 0
             && let Some(first) = turns.first_mut()
@@ -344,13 +331,11 @@ impl Session {
 
     fn fail_window(&mut self, reason: String) {
         if self.newer.is_empty() && self.active_turn().is_some() {
-            // The running turn is here. Only what came before it is missing.
             self.older_failed = true;
             self.finish_window(Vec::new(), None);
         } else if self.newer.is_empty() {
             self.history = History::Failed(reason);
         } else {
-            // A missing older thread must not prevent work on the current one.
             self.segment += 1;
             self.older_failed = true;
             let newer = std::mem::take(&mut self.newer);
@@ -366,7 +351,6 @@ impl Session {
             && self.seen_activity == self.activity
             && let Some(Status::Finished(outcome)) = history.last().map(|turn| &turn.status)
         {
-            // Legacy sessions have no reliable unread marker.
             self.summary.result = Some(outcome.into());
         }
         let live = self.turns.pop().filter(Turn::active);
@@ -464,7 +448,6 @@ impl Record {
 
 #[derive(Default)]
 pub struct Workspace {
-    // Slots are only added. A deleted session leaves an empty one. The ID is independent of display order and client focus.
     sessions: Vec<Session>,
 }
 
@@ -891,7 +874,6 @@ impl Workspace {
     }
 
     pub fn load_history(&mut self, id: SessionId) -> Option<Action> {
-        // The frontend measures this turn before requesting more for the viewport.
         self.load_recent(id, 1)
     }
 
@@ -901,8 +883,6 @@ impl Workspace {
             return None;
         }
         session.conversation.as_ref()?;
-        // Keep the beginning of an existing window stable across a refresh.
-        // A cold session without a reading position only needs the newest page.
         let added = session.activity.saturating_sub(session.seen_activity);
         let limit = match session.restore_limit {
             Some(0) => 0,
@@ -935,7 +915,6 @@ impl Workspace {
                 .sessions
                 .get_mut(run.session.0)
                 .is_some_and(|s| s.apply(run, change)),
-            // Lua decides whether the session follows its agent.
             AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
             AgentEvent::Background { run, count } => self
                 .sessions
@@ -1278,7 +1257,6 @@ mod tests {
         assert_eq!(live.prompt, "Finished");
         assert_eq!(live.items[0].text, "Also this");
 
-        // The provider returns what it was sent, with the context on the inside.
         let steered = ItemSnapshot {
             id: "s".into(),
             info: ItemInfo {

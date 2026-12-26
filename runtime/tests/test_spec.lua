@@ -16,6 +16,5 @@ t.it("refreshes the sidebar when opening another project", function(app)
   app:open("/a")
   t.eq({ "project:/a", "section:/a:Idle", 1 }, app:list_ids("sessions"))
   app:open("/b")
-  -- The project that you left folds away.
   t.eq({ "project:/a", "project:/b", "section:/b:Idle", 2 }, app:list_ids("sessions"))
 end)

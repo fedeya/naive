@@ -1,4 +1,3 @@
--- Draw contiguous runs of background color behind the glyphs.
 return function(app, native)
   local frame = app:inspect()
   local width, height = frame.size[1], frame.size[2]

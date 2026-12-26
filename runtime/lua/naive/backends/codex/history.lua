@@ -6,7 +6,6 @@ local command = require("naive.backends.codex.command")
 local image = require("naive.backends.codex.image")
 local mcp = require("naive.backends.codex.mcp")
 local edit = require("naive.backends.codex.edit")
--- Reading saved messages must not acquire a live writer on a restored thread.
 ---@param turn Naive.CodexTurn
 ---@param cwd string?
 ---@param live? table

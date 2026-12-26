@@ -534,7 +534,9 @@ Use `naive.sessions.list({ link_prefix = "my-plugin:", writable = true })` to ch
 
 The session may have changed by the time a background lookup returns. Read `naive.sessions.list({ id = id, writable = true })[1]` before applying a change. The ID filter selects a single local slot before checking ownership or copying session data. The result is empty if the session is missing, deleted, held by another workspace or excluded by `link_prefix`. Each snapshot includes `busy` and `has_draft`.
 
-`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
+Use `naive.sessions.list({ active = true })[1]` for the current session or `naive.sessions.list({ uuid = uuid })[1]` for a persistent session ID. The host filters before copying snapshots. All supplied filters must match. An invalid UUID or a missing active session produces an empty list. Omitting `active` or setting it to false leaves the selection unrestricted by focus.
+
+`naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach. Call `naive.cancel_timer(callback)` with the same function to remove its pending timer. A callback that already started can still finish. Check the owner or request identity before applying late results. Stop subscriptions and cancel timers when the owner is disposed.
 
 Timer, process and network callbacks run without requesting a frame. This includes event listeners dispatched by a timer and actions resumed after I/O. Naive redraws for changes to sessions, windows and dialogs, for notifications and for callback errors.
 
@@ -547,6 +549,30 @@ naive.system({ "git", "branch", "--show-current" }, { cwd = cwd }, function(resu
   naive.ui.redraw()
 end)
 ```
+
+### Loading data for renderers
+
+**Migration for plugins** — Calling `naive.defer`, `naive.ui.redraw`, listener registration, filesystem I/O, image decoding, `naive.system` or network setup during rendering now raises a Lua error. This includes workspace and row renderers, floats, previews and transcript components. Use an action or a resource lifecycle callback when you know when to start work. For data discovered while drawing, create a loader during setup and return cached content while it runs.
+
+```lua
+local ui = naive.ui
+local cache = {}
+local request = ui.loader(function(path)
+  if cache[path] then return end
+  cache[path] = naive.fs.read(path) or "Unavailable"
+  ui.redraw()
+end)
+
+local function preview(path)
+  if cache[path] then return cache[path] end
+  request(path)
+  return "Loading…"
+end
+```
+
+`local request, pending = ui.loader(load, limit)` creates a queue for one loader. A successful render callback publishes its requests. If the callback fails, its requests are discarded. Outside rendering, requests enter the queue immediately. Each key schedules a separate action. Calling `request(key, value)` again before that action starts replaces its value. Keys can be strings or integers. The optional positive integer limit drops additional distinct keys when the queue is full. Retry on the next redraw.
+
+`pending(key)` reports queued work until the action starts. It excludes requests still inside the current render and work already running. Track in-flight I/O separately, check that the owner is still live, and request a redraw when the result changes. Scope caches to their owner or bound their size. The render checks cover common APIs and leave ordinary Lua state under plugin control.
 
 ### Schedules
 
@@ -1808,7 +1834,7 @@ table.insert(require("naive.references").sources, {
 })
 ```
 
-The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and use `naive.defer` to schedule any I/O. An optional `enabled()` callback can hide a source.
+The composer matches a label prefix or text anywhere in the detail. It replaces the last word with the chosen `text` and a space. The `items` callback runs during rendering. Return cached rows and an optional empty-list hint, and request missing data with a [loader](#loading-data-for-renderers). An optional `enabled()` callback can hide a source.
 
 ### Search files from Lua
 
@@ -1873,7 +1899,7 @@ display(engine:complete(ctx, display))
 
 The first call immediately returns `items`, `range`, `pending` and an optional `hint`. When a pending source refreshes its cache, the engine repeats the query and passes the new result to the callback. A newer query on the same engine supersedes earlier callbacks. Use a fresh context for each edit.
 
-A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
+A source waiting on I/O can return `{}, "Loading…", true`. Request work with a [loader](#loading-data-for-renderers), store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
 
 ## Lua workspace
 

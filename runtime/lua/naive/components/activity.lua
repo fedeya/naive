@@ -23,8 +23,6 @@ local function interrupt_label(ctx)
   return hint .. " " .. label
 end
 
--- Remember the message visible when this view stopped following. Tool updates
--- and a status-only transition to completed should not light up the footer.
 local paused = {}
 
 ---@param ctx Naive.TranscriptFooterContext
@@ -115,7 +113,6 @@ return function(ctx)
     if notice and ctx.height > 1 then return { notice } end
     return
   end
-  -- Reuse the gap above the activity row and keep room for history.
   if ctx.height < 3 then return { line }, delay end
   return { notice or "", line }, delay
 end

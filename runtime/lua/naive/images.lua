@@ -1,13 +1,9 @@
 local ui = require("naive.ui")
 local M = {}
 
--- The worker measured restored files without decoding them. Only request
--- pixels for the part of the transcript being laid out, after this frame.
 local previews, recent, running = {}, {}, 0
 local generation = 0
 
--- Retain the images still being laid out even in a very large turn.
--- Otherwise each redraw could evict and request the same files forever.
 local function remember(key)
   recent[#recent + 1] = key
   if #recent > 128 then
@@ -32,30 +28,34 @@ local function cached(thumbnail)
   return thumbnail
 end
 
-function M.resolve(thumbnail)
+local request = ui.loader(function(key, thumbnail)
+  if previews[key] or running >= 2 then return end
   local source = thumbnail.source
-  if not source then return thumbnail end
-  local key = source.key
-  if not previews[key] and running < 2 then
-    running = running + 1
-    local entry = { used = generation }
-    previews[key] = entry
-    naive.defer(0, function()
-      if source.video then
-        local bytes = require("naive.video").frame(source.path, key)
-        if bytes then entry.image = naive.image.decode(bytes) end
-      else
-        local image = naive.image.decode(source)
-        if image and image.width == thumbnail.width and image.height == thumbnail.height then
-          entry.image = image
-        end
-      end
-      entry.done, running = true, running - 1
-      remember(key)
-      ui.redraw()
-    end)
+  running = running + 1
+  local entry = { used = generation }
+  previews[key] = entry
+  if source.video then
+    local bytes = require("naive.video").frame(source.path, key)
+    if bytes then entry.image = naive.image.decode(bytes) end
+  else
+    local image = naive.image.decode(source)
+    if image and image.width == thumbnail.width and image.height == thumbnail.height then
+      entry.image = image
+    end
   end
-  if previews[key] then previews[key].used = generation end
+  entry.done, running = true, running - 1
+  remember(key)
+  ui.redraw()
+end, 2)
+
+function M.resolve(thumbnail)
+  if not thumbnail.source then return thumbnail end
+  local key = thumbnail.source.key
+  if previews[key] then
+    previews[key].used = generation
+  elseif running < 2 then
+    request(key, thumbnail)
+  end
   return cached(thumbnail)
 end
 
@@ -63,7 +63,6 @@ function M.action(thumbnail)
   return thumbnail.graphic and ("image:" .. thumbnail.graphic) or nil
 end
 
--- Keep one copy of images that appear in both a tool and the reply.
 local function collect(turns)
   local images, positions = {}, {}
   local function add(thumbnail)
@@ -100,19 +99,15 @@ function M.open(key)
   return M.show(images, key and positions[key] or #images)
 end
 
--- Terminal pixels per image pixel for the keys that zoom in steps.
 M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
 M.wheel = 1.1
 
 function M.show(images, index)
   local spec
-  -- Without a zoom, the image fits the view. x and y are the visible center.
   local zoom, x, y = nil, 0.5, 0.5
-  -- Size of the view and of its cells in the last frame.
   local columns, rows, cell = 1, 1, nil
   local original, original_index, loading
 
-  -- Match the range ui.image can draw so its crop and our pointer math agree.
   local function supported(scale)
     return math.max(0.001, math.min(1000, scale))
   end
@@ -122,7 +117,6 @@ function M.show(images, index)
     return math.min(columns * cell.width / image.width, rows * cell.height / image.height)
   end
 
-  -- Stop at the edges of the image. A side that fits stays centered.
   local function clamp(at, size, room)
     local half = room / (2 * zoom * size)
     return half >= 0.5 and 0.5 or math.min(1 - half, math.max(half, at))
@@ -134,20 +128,16 @@ function M.show(images, index)
     y = clamp(to_y, image.height, rows * cell.height)
   end
 
-  -- Keep the image point at this distance from the center in place.
   local function set_zoom(value, from_x, from_y)
     if not cell then return end
     local image, old = images[index], zoom or fit()
-    -- Stop when even the longer side is down to a single pixel.
     local target = supported(math.max(value, 1 / math.max(image.width, image.height)))
-    -- Fit can already match or exceed the maximum manual scale.
     if value > old and target <= old then return end
     zoom = target
     local shift = 1 / old - 1 / zoom
     move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
   end
 
-  -- Opposite wheel steps can leave a rounding error at fit or a preset.
   local function same_scale(a, b)
     return math.abs(a - b) <= b * 1e-12
   end
@@ -158,8 +148,6 @@ function M.show(images, index)
       local now = zoom or fit()
       local first, last = 1, #M.presets
       if direction < 0 then first, last = last, first end
-      -- Fit can be far outside the presets. Approach the nearest one
-      -- gradually instead of jumping from a large icon straight to 800%.
       local next_scale = now * M.wheel ^ direction
       for i = first, last, direction do
         local preset = M.presets[i]
@@ -187,9 +175,7 @@ function M.show(images, index)
     original, original_index = nil, nil
   end
 
-  -- Show the preview while the original loads. Only one loads at a time.
   local function load()
-    -- The first frame tells whether this terminal can show more than the preview.
     naive.sleep(10)
     while ui.is_open(spec) and original_index ~= index do
       release()
@@ -216,7 +202,6 @@ function M.show(images, index)
   end
 
   local function start()
-    -- A running loader follows index changes. Keep its handle until it exits.
     if not loading then loading = naive.task.spawn(load) end
   end
 
@@ -266,7 +251,6 @@ function M.show(images, index)
     render = function(ctx)
       local image = images[index]
       columns, rows, cell = math.max(1, ctx.width - 2), math.max(1, ctx.height - 2), ctx.cell
-      -- A text frame fits without changing the shared manual view.
       if cell and zoom then move(x, y) end
       local scale = cell and (zoom or fit())
       local size = ("%d×%d"):format(image.width, image.height)
@@ -283,20 +267,17 @@ function M.show(images, index)
       end
       hints[#hints + 1] = "Esc close"
       local function footer() return " " .. table.concat(hints, "   ") .. " " end
-      -- In a narrow window, keep the way out.
       while #hints > 1 and utf8.len(footer()) > ctx.width - 2 do table.remove(hints, 1) end
       return {
         width = ctx.width, height = ctx.height,
         view = ui.frame {
           ui.image {
             thumbnail = original_index == index and original or image,
-            -- A numeric scale would lock every client to this terminal's fit.
             zoom = cell and zoom, x = cell and x, y = cell and y,
             on_scroll = function(steps, at)
               if not cell then return end
               local now = zoom or fit()
               local value = now * M.wheel ^ -steps
-              -- Stop at the actual size on the way, where pixels stay sharp.
               if same_scale(value, 1) or (now - 1) * (value - 1) < 0 then value = 1 end
               set_zoom(value,
                 (at.x - at.width / 2) * cell.width, (at.y - at.height / 2) * cell.height)
@@ -312,7 +293,6 @@ function M.show(images, index)
     end,
   }
   ui.float(spec)
-  -- Callers continue with their own action while it loads.
   start()
 end
 

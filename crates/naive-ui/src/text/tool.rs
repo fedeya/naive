@@ -23,8 +23,6 @@ impl ToolBody {
         }
         if let Self::Illustrated(images) = self {
             let mut rows = TextFormat::Markdown.message_rows_with_actions(text, width, actions);
-            // Search only the original Markdown rows. Inserted images have
-            // their own offsets and can share a line with an earlier link.
             let mut end = rows.len();
             for (offset, image) in images.iter().rev() {
                 let mut at = rows[..end].partition_point(|r| r.offset <= *offset);
@@ -81,7 +79,6 @@ impl ToolBody {
                 Self::Code(lang) => lang.as_str(),
                 _ => "",
             };
-            // The parser can be inside a control string across line breaks.
             parsing |= line.contains('\x1b');
             if parsing {
                 let runs = ansi.runs(&mut parser, line, start);
@@ -170,7 +167,6 @@ fn write(
     language: &str,
     gutter: &str,
 ) {
-    // Long, single-style log lines can wrap without a buffer per grapheme.
     if language.is_empty()
         && gutter.is_empty()
         && let [run] = runs
@@ -212,7 +208,6 @@ fn write(
     }
 }
 
-// Only group adjacent path:line:content records. Preserve context and diagnostics.
 fn hit(line: &str) -> Option<(&str, &str, &str)> {
     let (path, rest) = line.split_once(':')?;
     let (number, content) = rest.split_once(':')?;
@@ -241,8 +236,6 @@ fn diagnostic(line: &str) -> TextStyle {
     TextStyle::tone(tone)
 }
 
-// VTE consumes terminal controls. Only printable source ranges and a small
-// subset of SGR styles reach the transcript.
 #[derive(Default)]
 struct Ansi {
     style: TextStyle,
@@ -303,7 +296,6 @@ impl vte::Perform for Ansi {
                         "muted", "removed", "success", "warning", "info", "special", "info", "text",
                     ][(n % 10) as usize];
                 }
-                // Skip extended color arguments as a unit.
                 [38 | 48 | 58] => match params.next() {
                     Some([2]) => {
                         params.nth(2);

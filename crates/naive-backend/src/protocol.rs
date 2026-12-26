@@ -152,7 +152,6 @@ struct Run {
     from_draft: bool,
     respond: bool,
     legacy_decline: bool,
-    // Empty entries reserve answered IDs until the end of the run.
     requests: HashMap<String, Vec<String>>,
 }
 
@@ -352,7 +351,7 @@ impl UserData for Run {
             }
             let mut actions = Vec::<RequestAction>::new();
             let offered = spec.get::<Table>("actions")?;
-            for entry in offered.clone().sequence_values::<Table>() {
+            for entry in offered.sequence_values::<Table>() {
                 let entry = entry?;
                 let id = required(&entry, "id")?;
                 if actions.iter().any(|a| a.id == id) {
@@ -385,7 +384,6 @@ impl UserData for Run {
                 },
             )
         });
-        // Keep older adapters working at the Lua boundary.
         methods.add_method_mut("requested", |lua, run, (id, description)| {
             run.request(
                 lua,
@@ -470,7 +468,6 @@ fn history(lua: &Lua, turns: Table, cwd: Option<&str>) -> Result<Vec<HistoricalT
                         .map(|item| snapshot(lua, item?))
                         .collect::<Result<_>>()?
                 } else {
-                    // Original backends only returned completed assistant messages.
                     turn.get::<Table>("messages")?
                         .sequence_values::<Table>()
                         .map(|m| {
@@ -546,7 +543,6 @@ impl InMemory {
     }
 
     pub fn command(&mut self, provider: &str, action: Action) -> Result<Vec<AgentEvent>> {
-        // One simulator plays all providers. Each run keeps its own identity.
         self.0.provider = provider.to_owned();
         Self::events(self.0.command(action)?)
     }
@@ -855,7 +851,6 @@ impl Protocol {
                 let Some(handle) = self.runs.get(&response.run) else {
                     return Ok(vec![]);
                 };
-                // The provider can resolve a request while the response is queued.
                 {
                     let mut run = handle.borrow_mut::<Run>()?;
                     let Some(actions) = run.requests.get_mut(&response.request) else {

@@ -31,16 +31,12 @@ use crate::decoration::Decorated;
 
 pub struct TerminalOutput {
     pub(super) id: u64,
-    // An empty chunk ends the stream, after all previous output.
     pub(super) bytes: Vec<u8>,
 }
 
-// Long enough for any real frame. Ghostty waits this long too.
 const HOLD: Duration = Duration::from_secs(1);
 const BELL: Duration = Duration::from_millis(250);
-// An animation asks for its next frame no sooner than this.
 const FRAME: Duration = Duration::from_millis(7);
-// Protects the workspace from a program that floods it with notifications.
 const ALERTS: usize = 8;
 
 /// Synchronized output. A program that starts a frame wants the previous one
@@ -116,17 +112,12 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         ..Default::default()
     })?;
     term.set_scrollback_max_lines(Some(2000))?;
-    // Never let the embedded program access the host clipboard via VT, or
-    // files other than the images it hands over in a temporary one. It can
-    // draw images once an outer terminal that shows them is known.
     term.set_kitty_image_storage_limit(0)?
         .set_kitty_image_from_file_allowed(false)?
         .set_kitty_image_temp_file_dir(None)?
         .set_kitty_image_from_shared_mem_allowed(false)?;
     term.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
     term.set_size_reports(false);
-    // Programs cannot request a hollow block, so it marks a cursor whose shape
-    // is still up to the outer terminal.
     term.set_default_cursor_style(Some(CursorStyle::BlockHollow))?;
     let (width, height) = cell(size);
     if width > 0 && height > 0 {
@@ -290,8 +281,6 @@ impl Terminal {
     }
 
     fn flush_replies(&mut self) {
-        // Drain even when hidden. Only replies to the child may leave the
-        // emulator as bytes. Alerts reach plugins as plain data.
         let (bytes, alerts) = drain(&mut self.emulator);
         for alert in alerts {
             if alert == TerminalAlert::Bell {
@@ -363,7 +352,6 @@ impl Terminal {
         cursor: bool,
         drawn: &mut Drawn,
     ) -> ghostty_vt::error::Result<()> {
-        // Without stored images there is nothing to play.
         let now = self.started.elapsed();
         let animated = match self.emulator.tick_kitty_animations(now.as_millis() as u64) {
             Ok(Some(due)) => {
@@ -381,7 +369,6 @@ impl Terminal {
         {
             hold.shot = None;
             hold.dirty = true;
-            // The callback borrows the same state.
             drop(hold);
             self.emulator.set_mode(Mode::SYNC_OUTPUT, false)?;
             hold = self.hold.borrow_mut();
@@ -419,7 +406,6 @@ impl Terminal {
     }
 
     pub fn input(&mut self, event: &Event) -> Action {
-        // Input can leave scrollback even when the child does not echo it.
         let scrolled = matches!(self.emulator.is_viewport_active(), Ok(false));
         let action = match self.input.handle(&mut self.emulator, event) {
             Ok(action) => action,
@@ -464,7 +450,6 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
         hold.shot = None;
         hold.dirty = true;
         if held && hold.visible {
-            // Without a capture the pane shows the unfinished frame instead.
             hold.shot = hold
                 .renderer
                 .capture(term)
@@ -476,13 +461,11 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
 }
 
 fn drain(term: &mut Emulator) -> (Vec<u8>, Vec<TerminalAlert>) {
-    // The answer to a query for the clipboard capability (XTGETTCAP Ms).
     const CLIPBOARD: &[u8] = b"\x1bP1+r4D73=";
     let mut bytes = Vec::new();
     let mut alerts = Vec::new();
     for event in term.events() {
         match event {
-            // Programs would copy into the void, since writes are denied.
             VtEvent::PtyWrite(reply) if reply.starts_with(CLIPBOARD) => {
                 bytes.extend_from_slice(b"\x1bP0+r4D73\x1b\\");
             }
@@ -547,7 +530,6 @@ mod tests {
             assert_eq!(shape("", false), None);
         }
         assert_eq!(shape("\x1b[0 q", true), None);
-        // A full reset also forgets the shape.
         assert_eq!(shape("\x1b[6 q\x1bc", true), None);
     }
 
@@ -567,7 +549,6 @@ mod tests {
             let row = tui.backend().buffer().content[..10].iter();
             Some(row.map(|c| c.symbol()).collect::<String>())
         };
-        // Both frames arrive in one read, and the second one is incomplete.
         term.vt_write(b"\x1b[?2026hone\x1b[?2026l\x1b[?2026h\x1b[2J\x1b[Htw");
         assert_eq!(shown(&hold).unwrap().trim_end(), "one");
         term.vt_write(b"o\x1b[?2026l");
@@ -629,7 +610,6 @@ mod tests {
     #[test]
     fn graphics_follow_the_outer_terminal_across_screen_switches() {
         const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
-        // No outer terminal draws images yet, so programs get no answer.
         let mut term = emulator(size(Size::new(80, 25))).unwrap();
         for switch in [b"\x1b[?1049h", b"\x1b[?1049l"] {
             term.vt_write(switch);
@@ -638,7 +618,6 @@ mod tests {
             assert_eq!(term.kitty_image_storage_limit().unwrap(), 0);
             assert_eq!(replies(&mut term), b"\x1b[?62;22c");
         }
-        // With one, programs learn the pixels of the pane and of a cell.
         let size = content_size(Size::new(80, 25), false, Some((8, 16)));
         assert_eq!((size.pixel_width, size.pixel_height), (640, 400));
         let mut term = emulator(size).unwrap();
@@ -649,8 +628,6 @@ mod tests {
             term.vt_write(b"\x1b[14t\x1b[16t");
             assert_eq!(replies(&mut term), b"\x1b[4;400;640t\x1b[6;16;8t");
         }
-        // Neither a regular file nor a path outside the temporary directory
-        // nor a missing shared memory object becomes an image.
         for medium in ["f", "t", "s"] {
             term.vt_write(
                 format!("\x1b_Gi=5,s=1,v=1,a=q,t={medium},f=24;L2V0Yy9ob3N0cw==\x1b\\").as_bytes(),
@@ -677,7 +654,6 @@ mod tests {
         };
         assert_eq!(limit(None, 12), (0, (0, 0)));
         assert_eq!(limit(Some((8, 16)), 12), (images::STORAGE, (96, 96)));
-        // A font change alone reaches the program, and a text client changes nothing.
         assert_eq!(limit(Some((10, 20)), 12), (images::STORAGE, (120, 120)));
         assert_eq!(limit(None, 14), (images::STORAGE, (140, 140)));
     }
@@ -779,7 +755,6 @@ mod tests {
         .await
         .unwrap();
         assert!(text(&terminal.emulator).contains(&format!("cwd={} hello", cwd.display())));
-        // EOF has reached the host but the UI still has the terminal.
         terminal.resize(size(Size::new(80, 24))).unwrap();
         terminal.process(b"\x1b[6n", true);
         assert!(terminal.warning.is_none());

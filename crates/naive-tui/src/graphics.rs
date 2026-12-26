@@ -104,7 +104,6 @@ pub(crate) fn draw_line(
 
 pub(crate) fn record(strips: &mut Vec<Strip>, area: Rect, row: &PixelRow) {
     let Some(image) = &row.graphic else { return };
-    // Neighbouring images interleave their strips as we draw successive rows.
     if row.index > 0
         && let Some(last) = strips.iter_mut().rev().find(|strip| {
             strip.area.x == area.x
@@ -212,8 +211,6 @@ impl Strip {
         if visible.is_empty() || sw == 0 || sh == 0 {
             return None;
         }
-        // One axis in the pixels of the program, counted from the corner of the
-        // pane: what the image skips, what remains and where that starts.
         let axis = |at: i32, offset: u32, size: u32, cell: u16, from: u16, to: u16| {
             let cell = i64::from(cell);
             let start = i64::from(at) * cell + i64::from(offset);
@@ -269,8 +266,6 @@ impl Strip {
         };
         let (x, source_width) = crop(skip_x, width, placed.size.0, sw);
         let (y, source_height) = crop(skip_y, height, placed.size.1, sh);
-        // The protocol only scales to whole cells. An image that ends inside a
-        // cell fills the side closer to its edge and keeps its proportions.
         let whole = |start: i64, length: i64, cell: i64| start % cell == 0 && length % cell == 0;
         let fit = if whole(left, width, cw) && whole(top, height, ch) {
             Fit::Cells
@@ -299,8 +294,6 @@ impl Strip {
         screen: Rect,
         cell: (u16, u16),
     ) -> Option<Placement> {
-        // (1, 2) describes only an aspect ratio. Pixel offsets and manual
-        // zoom need a measured font.
         let measured = cell != (1, 2);
         let view = view.filter(|_| measured);
         let bounds = if view.is_some() {
@@ -313,15 +306,10 @@ impl Strip {
         }
         let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
         let (room_w, room_h) = (u32::from(bounds.width) * cw, u32::from(bounds.height) * ch);
-        // Only manual zoom is shared. Fit from the original dimensions,
-        // never the rounded fallback or a lower-resolution preview.
         let zoom = view.map_or_else(
             || (f64::from(room_w) / f64::from(size.0)).min(f64::from(room_h) / f64::from(size.1)),
             |v| v.zoom,
         );
-        // Kitty's c/r stretch to whole cells. For small images even a
-        // single cell can be larger than the requested zoom on both axes.
-        // Bound extra uploads to the size of the UI color sample buffer.
         let scaled = |n| ((f64::from(n) * zoom).round() as u32).max(1);
         let (w, h) = (scaled(size.0), scaled(size.1));
         let small = u64::from(w) * u64::from(h) <= 128 * 80;
@@ -379,7 +367,6 @@ impl Strip {
         if cells.is_empty() {
             return None;
         }
-        // A preview stands in for the original at the same scale until it loads.
         let crop = |section: Section, shown: u16, size: u32, pixels: u32| {
             let scale = f64::from(pixels) / f64::from(size);
             let start = ((section.start * scale).round() as u32).min(pixels - 1);
@@ -413,7 +400,6 @@ impl Strip {
             }
             Layout::Inline { first, total, cell } => (*first, *total, *cell),
         };
-        // Inline rows have already been fitted by the layout client.
         let same_aspect = u32::from(w) * u32::from(ch) == u32::from(h) * u32::from(cw);
         let bounds = (self.area.width, total);
         let (columns, rows) = if same_aspect {
@@ -447,7 +433,6 @@ fn ceil(length: i64, by: i64) -> i64 {
     (length + by - 1) / by
 }
 
-// At most 24 MiB of RGBA pixels offscreen in each attached terminal.
 const RECENT_IMAGES: usize = 4;
 const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
 
@@ -456,7 +441,6 @@ pub(crate) struct Graphics {
     cell: Option<(u16, u16)>,
     next: u32,
     visible: BTreeMap<String, Upload>,
-    // Only IDs, never another copy of the PNG. The terminal keeps the pixels.
     recent: VecDeque<(String, u32)>,
 }
 
@@ -466,8 +450,6 @@ struct Upload {
     reusable: bool,
 }
 
-// The preview exporter and the terminal must agree on cropping, the byte
-// budget and which fallback cells disappear under a native image.
 fn placements<'a>(
     strips: &'a [Strip],
     buffer: &mut Buffer,
@@ -492,12 +474,9 @@ fn placements<'a>(
             }
             budget -= bytes;
         }
-        // Replace the Unicode fallback for this client only. The cells of a
-        // program stay, since it can write over or under its images.
         if !matches!(strip.layout, Layout::Embedded { .. }) {
             for pos in strip.fallback().intersection(buffer.area).positions() {
                 buffer[pos].reset();
-                // The native image may cover only part of a fallback cell.
                 if let Layout::Viewport { background, .. } = strip.layout {
                     buffer[pos].set_bg(background);
                 }
@@ -524,7 +503,6 @@ pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) ->
     let mut layers = Vec::new();
     let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
     for (strip, places) in placements(strips, buffer, cell).into_values() {
-        // Headless previews never run embedded programs.
         let image = &strip.image;
         if !matches!(image.pixels, Pixels::Png) {
             continue;
@@ -574,16 +552,19 @@ impl Graphics {
         resized: bool,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
-        let Some(cell) = self.cell else { return Ok(()) };
-        let wanted = placements(strips, buffer, cell);
+        let wanted = self
+            .cell
+            .map(|cell| placements(strips, buffer, cell))
+            .unwrap_or_default();
         let mut old = std::mem::take(&mut self.visible);
-        if resized {
-            let visible = old.values().map(|upload| upload.id);
+        if resized || self.cell.is_none() {
+            let gone = old
+                .extract_if(.., |key, _| !wanted.contains_key(key))
+                .map(|(_, upload)| upload.id);
             let hidden = self.recent.drain(..).map(|(_, id)| id);
-            for id in visible.chain(hidden) {
+            for id in gone.chain(hidden) {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
-            old.clear();
         }
         for (key, (strip, places)) in wanted {
             let image = &strip.image;
@@ -591,7 +572,7 @@ impl Graphics {
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
-                if places == previous.places {
+                if !resized && places == previous.places {
                     self.visible.insert(
                         key,
                         Upload {
@@ -601,7 +582,6 @@ impl Graphics {
                     );
                     continue;
                 }
-                // Lowercase i removes placements but keeps the transmitted PNG.
                 write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
                 id
             } else if let Some(index) = self.recent.iter().position(|(k, _)| k == &key) {
@@ -662,7 +642,6 @@ impl Graphics {
                 },
             );
         }
-        // Remove the rest last, so a sharper copy replaces a preview without a gap.
         for (key, upload) in old {
             let id = upload.id;
             if upload.reusable {
@@ -747,8 +726,6 @@ mod tests {
 
     #[test]
     fn scrolled_portrait_keeps_the_last_row_for_the_layout_client() {
-        // At 8x16, ten rows of this portrait round to two columns.
-        // Fitting again into two columns would leave only eight rows.
         let strip = Strip {
             image: Arc::new(Graphic {
                 width: 12,
@@ -766,7 +743,6 @@ mod tests {
         let last = strip.place(screen, (8, 16)).unwrap();
         assert_eq!(last.cells, strip.area);
         assert_eq!((last.y, last.height), (90, 10));
-        // Another client's taller font still fits within the shared layout.
         assert!(strip.place(screen, (8, 20)).is_none());
     }
 
@@ -900,11 +876,8 @@ mod tests {
                 Color::Blue,
             )
         };
-        // Even a rounded preview must use the proportions of the original.
         let preview = make(80, 81);
         let original = make(1600, 1601);
-        // Overlays must protect the entire view. Only the shared Unicode
-        // fallback needs clearing when painting a native placement.
         assert_eq!(preview.area, bounds);
         let mut buffer = Buffer::empty(bounds);
         buffer[(13, 1)].set_bg(Color::Red);
@@ -1073,12 +1046,10 @@ mod tests {
             z: 0,
         };
         assert_eq!(place(graphic(2000, 1000), 1.0, all, (10, 20)), expected);
-        // A preview with half the pixels shows the same region.
         let preview = place(graphic(1000, 500), 1.0, all, (10, 20));
         assert_eq!((preview.x, preview.width), (250, 500));
         assert_eq!((preview.y, preview.height), (50, 400));
         assert_eq!(preview.fit, Fit::Cells);
-        // Smaller cells show less of the image. A smaller window cuts the rest.
         let other = place(graphic(2000, 1000), 1.0, all, (5, 10));
         assert_eq!((other.x, other.width, other.height), (750, 500, 400));
         let cut = place(graphic(2000, 1000), 2.0, Rect::new(0, 0, 51, 21), (10, 20));

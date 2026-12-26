@@ -8,7 +8,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Increase this after any change to the messages below.
 pub const VERSION: u32 = 4;
-// Large enough for any paste or frame, small enough to reject garbage.
 const LIMIT: u32 = 64 << 20;
 /// A whole conversation can travel in one message from its agent.
 #[cfg(unix)]
@@ -22,7 +21,6 @@ pub enum Request {
     Event(Event),
     /// Pixels per cell after the font may have changed.
     Cell(Option<(u16, u16)>),
-    // Other versions must still understand this one.
     Stop {
         force: bool,
     },
@@ -98,7 +96,6 @@ async fn read(
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
     let mut payload = Vec::with_capacity((len as usize).min(64 * 1024));
-    // Grow with the data instead of trusting the announced length.
     input.take(len.into()).read_to_end(&mut payload).await?;
     if payload.len() != len as usize {
         return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
