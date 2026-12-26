@@ -152,7 +152,7 @@ With `:`, press `Tab` on a command to see its arguments. Press `Enter` on the ba
 | `:agent claude model=` | List Claude models before switching. Pick one and press `Enter` to apply both choices. |
 | `:new project=~/work agent=codex model=` | Choose a model for a new session. Add `reasoning=` after a model to see its supported levels. |
 | `:scratch agent=claude` | Start a standalone Claude session. |
-| `:projects naive` | Resume a project. |
+| `:projects naive` | Switch to an open project. |
 | `:shell project=naive`, `:edit "/work/my project"` | Open a shell or Neovim in a project by name or path. |
 | `:options model` | Open the current session's model picker. |
 
@@ -352,7 +352,7 @@ end)
 - Set `opts.start_on_marked = true` to start on the marked row instead of the first one.
 - Use `opts.actions` for additional ways to choose an item. Each action has a `key`, a short `desc` for the footer and a `run(item)` callback. The picker shows actions in declaration order as space permits. Both modes use these bindings. Per-mode `opts.keys` entries override them, including `false` to disable a key. Actions take precedence over `picker.keys`.
 - An action receives the selected item and skips the default `choose` callback. If the caller awaits `naive.ui.select`, the action runs and the call returns `nil`. With no matches the picker stays open. During loading it remembers the action until the items arrive or the user changes the filter.
-- Set `opts.keep_open = true` to stay open until the action succeeds. Project pickers use it so you can correct a path.
+- Set `opts.keep_open = true` to stay open until the action succeeds. The new session picker uses it so you can correct a path.
 - `opts.header`, `prompt`, `action`, `placeholder` and `empty` change the labels.
 - `choose(item)` receives the actual Lua value selected by keyboard or mouse, even if two items have the same label. On cancellation it receives `nil`.
 - `naive.projects.list(done)` combines the [project sources](projects.md#project-sources) and calls `done` with records containing `name`, `path` and `open`. Open projects come first. `naive.projects.scan(done)` reports just the paths under the search roots. `naive.projects.open(path)` resumes a project. `naive.sessions.create({ cwd = path })` creates a fresh session and focuses the prompt. Add `project` with an absolute path if the session belongs to another directory. Add `prepare = true` to let [naive.checkouts](projects.md#where-new-sessions-run) assign the working directory. Both resolve the path asynchronously.
@@ -1131,7 +1131,7 @@ From an action, `naive.windows.open(resource, opts)` accepts a conversation from
 
 - `resource.id` is an opaque client-local string. Repeated reads of a live resource return the same Lua table key. Use `resource.uri` for lookup and `resource.kind` for its scheme.
 - `naive.resources.get_or_create { uri = resource.uri }` asks the registered provider for that resource in the active session. Pass the original scope for a client-scoped plugin. The [native providers](../runtime/lua/naive/native_resources.lua) resolve `conversation://<session UUID>`, `draft://<session UUID>` and `terminal://<terminal ID>` without creating sessions or starting processes. Terminal IDs are local to the running client. Each session exposes `conversation` and `draft_resource`. Use the latter as the buffer of a single bound input.
-- `naive.resources.visible(resource)`, `states(resource)`, `title(resource)` and `resource:on(event, callback)` work with every provider. A draft’s state is keyed by its mounted input ID. A full-screen terminal is visible even when it has no split.
+- `naive.resources.visible(resource)`, `states(resource)`, `title(resource)` and `resource:on(event, callback)` work with every provider. A draft’s state is keyed by its mounted input ID.
 - During pre-release, replace `resource.plugin` with `resource.id` for identity. Named resources report their URI scheme (for example `github`) as their kind. Handles from `create` use the `anonymous` scheme.
 
 ```lua
@@ -1251,7 +1251,7 @@ To open a resource from a link, use `local remove = require("naive.links").regis
 
 ### Terminal windows
 
-A root can display an existing terminal even without an active session. This example shows the most recently used terminal after returning from full screen. Open a shell with `<leader>t`, press `F12`, then press `i` to type in the window.
+A root can display an existing terminal even without an active session. This example shows the most recently used terminal in the workspace tab. Open a shell with `<leader>t`, press `F12`, then press `i` to type in the window.
 
 ```lua
 local ui = require("naive.ui")
@@ -1292,9 +1292,9 @@ The [tab plugin](../runtime/lua/naive/tabpages.lua) remembers tab order, names a
 To build a different switcher, store window keys in Lua and return the selected window from the layout. The [switcher test](../runtime/tests/tabs_spec.lua) uses `ui.stack`, a click handler and a custom layout. No selection command is required.
 
 - `naive.terminals.open { window = true }` starts a new process in its own window. The existing `tab = true` option is an alias.
-- `naive.windows.on_open(function(id, key, startup) ... end)` receives a new independent group or a resumed terminal window. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
+- `naive.windows.on_open(function(id, key, startup) ... end)` receives a new independent group or the key of a group containing a resumed terminal, including a split in the workspace. `startup` is true only for a program returned by `naive.sessions.on_enter`. For example, a layout can give an editor launched on entry the whole workspace and add manually opened shells alongside it. `naive.windows.on_close(function(id, key) ... end)` runs when the key is released or the last process exits. A hidden session can receive this event.
 - `naive.windows.on_reveal(function(win) ... end)` lets a layout show the group of a hidden window when an action focuses it. The bundled tab switcher selects the matching entry after the action succeeds.
-- `naive.terminals.on_toggle(function(id) ... end)` handles F12 from a terminal layout. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session and optionally return an array of tree keys to release.
+- `naive.terminals.on_toggle(function(id) ... end)` handles F12 from any tab. The bundled handler selects the previous tab. `naive.sessions.on_delete(function(id) ... end)` lets a plugin forget a session and optionally return an array of tree keys to release.
 - `naive.sessions.on_enter(function(session) ... end)` runs when entering a session. Inspect `id`, `parent`, `saved`, `turns`, `has_draft` and `backend`. Return true or nil to connect the agent, false to stay disconnected, or an argument array such as `{ "nvim", "." }` to launch a program when the checkout is ready. An empty array starts the shell.
 - Each of these registration functions returns the previous callback. Wrap it to retain the default behavior. The session ID is zero for Home.
 - From an action, `naive.windows.session()` returns the active session ID. `naive.sessions.edit()` connects the agent and focuses its prompt. Use `naive.after_action(callback)` to commit a Lua state change only if the calling action returns successfully. Callbacks run in registration order. Outside an action they run immediately.

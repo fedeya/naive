@@ -14,7 +14,6 @@ impl Bounds {
 
 impl App {
     /// The frontend reports the panels that can take focus, as it drew them.
-    /// A full-screen terminal has no neighbors.
     pub fn set_displayed(&mut self, panels: Vec<(PanelId, Bounds)>) {
         self.displayed = panels;
     }

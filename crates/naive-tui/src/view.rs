@@ -36,29 +36,12 @@ pub fn render(
     let mut hits = Hits::default();
     app.set_displayed(Vec::new());
     let area = frame.area();
-    if let Some(live) = app.terminal()
-        && let Some(child) = children.get_mut(&live.resource)
-    {
-        let drawn = child.draw(
-            frame,
-            area,
-            &live.spec,
-            crate::terminal::Presentation::Fullscreen,
-            palette,
-        );
-        layout.cover(app, Some(live.resource));
-        hits.absorb(drawn);
-        let height = area.height.saturating_sub(1);
-        hits.fullscreen = Some(Rect { height, ..area });
-        hits.dialog = draw_dialog(frame, app, layout, editors, palette, appearance);
-        return hits;
-    }
     frame.render_widget(
         Block::new().bg(palette.bg("base")).fg(palette.fg("text")),
         area,
     );
     if area.width < 24 || area.height < 7 {
-        layout.cover(app, None);
+        layout.cover(app);
         frame.render_widget("naive · resize", area);
         return hits;
     }
@@ -79,8 +62,7 @@ pub fn render(
         {
             let captured =
                 app.panel() == id && app.mode() == Mode::Terminal && app.float().is_none();
-            let presentation = crate::terminal::Presentation::Window { captured };
-            hits.absorb(child.draw(frame, area, &live.spec, presentation, palette));
+            hits.absorb(child.draw(frame, area, captured, palette));
         }
     }
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
@@ -126,9 +108,16 @@ fn draw_dialog(
     ))
 }
 
+// A running program can outlive its tab or start outside the session checkout.
+fn focused_directory(app: &App) -> Option<&std::path::Path> {
+    app.focused_terminal()
+        .map(|term| term.spec.cwd.as_path())
+        .or_else(|| app.current().map(|session| session.directory.as_path()))
+}
+
 fn header_line(palette: &Palette, frame: &mut Frame, app: &App, header: Rect) {
-    let heading = match app.current() {
-        Some(session) => session.directory.to_string_lossy(),
+    let heading = match focused_directory(app) {
+        Some(directory) => directory.to_string_lossy(),
         None => "Home".into(),
     };
     let brand = "  naive".fg(palette.fg("accent")).bold();
@@ -777,6 +766,7 @@ fn status_details(palette: &Palette, app: &App, available: usize) -> Line<'stati
     };
     if let Some(panel) = app.panels.get(app.panel())
         && app.current().is_some()
+        && app.focused_terminal().is_none()
         && !matches!(
             panel.title.as_str(),
             "Prompt" | "Transcript" | "Sessions" | "Requests" | "Terminal" | ""
@@ -853,8 +843,8 @@ fn status_line(
         return None;
     }
     let [_, directory] = Layout::horizontal([Length(gap), Fill(1)]).areas(left);
-    let path = match app.current() {
-        Some(session) => project_path(palette, &session.directory),
+    let path = match focused_directory(app) {
+        Some(directory) => project_path(palette, directory),
         None => Line::from("Home").fg(palette.fg("text")),
     };
     let width = path.width().min(usize::from(directory.width)) as u16;

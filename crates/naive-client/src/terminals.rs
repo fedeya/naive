@@ -1,4 +1,4 @@
-//! Processes live independently of their full-screen or split presentation.
+//! Processes live independently of their windows.
 use crate::{App, Bounds, Mode, ResourceId, WindowId};
 use std::{fmt, path::PathBuf, rc::Rc};
 
@@ -73,7 +73,8 @@ pub struct TerminalSplit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalPlacement {
-    Fullscreen,
+    /// Focus a matching view, or open a window for the process.
+    Reuse,
     Split(TerminalSplit),
     NewSplit(TerminalSplit),
     Window,
@@ -97,14 +98,8 @@ impl App {
         self.terminal_revision
     }
 
-    pub fn terminal(&self) -> Option<&LiveTerminal> {
-        self.terminals.first().filter(|_| self.terminal_fullscreen)
-    }
-
-    /// The full-screen terminal, or the one in the focused window.
     pub fn focused_terminal(&self) -> Option<&LiveTerminal> {
-        self.terminal()
-            .or_else(|| self.window_terminal(self.panels.owner(self.panel())))
+        self.window_terminal(self.panels.owner(self.panel()))
     }
 
     pub fn set_foreground(&mut self, resource: ResourceId, foreground: Foreground) {
@@ -123,9 +118,6 @@ impl App {
     }
 
     pub fn terminal_visible(&self, resource: ResourceId) -> bool {
-        if let Some(fullscreen) = self.terminal() {
-            return fullscreen.resource == resource;
-        }
         self.windows.visible.iter().any(|&id| {
             self.panels
                 .window(id)
@@ -158,36 +150,6 @@ impl App {
         }
     }
 
-    /// Turn the legacy full-screen overlay into a group before adding a sibling.
-    /// The existing process keeps its identity and remains one switch away.
-    pub fn promote_fullscreen(
-        &mut self,
-        placement: TerminalPlacement,
-        area: Bounds,
-    ) -> TerminalPlacement {
-        let Some(resource) = self
-            .terminal()
-            .map(|term| term.resource)
-            .filter(|_| placement.fresh())
-        else {
-            return placement;
-        };
-        let key = self
-            .resume_window(resource)
-            .unwrap_or_else(|| self.open_terminal_window(resource, false));
-        self.terminal_fullscreen = false;
-        if let TerminalPlacement::NewSplit(mut split) = placement {
-            let windows = self
-                .mount_group(resource, key, "Terminal".into(), None, area)
-                .unwrap()
-                .windows;
-            self.reconcile_focus(windows.into_iter().map(|(id, _)| id));
-            split.target = self.panel();
-            return TerminalPlacement::NewSplit(split);
-        }
-        placement
-    }
-
     /// Resolve the placement before spawning so a stale or undersized split
     /// never launches a command. A running PTY can have only one visible size.
     pub fn show_terminal(
@@ -214,7 +176,6 @@ impl App {
             Resume(_, split) => split,
             _ => None,
         };
-        let mut fullscreen = false;
         let bounds = if let Some(split) = split {
             if (self.panels.owner(self.panel()) != split.target
                 && !(placement.fresh()
@@ -227,11 +188,10 @@ impl App {
             let bounds = self.attach_terminal(split, resource)?;
             self.mode = Mode::Terminal;
             bounds
-        } else if matches!(placement, Window | Startup) {
-            self.open_terminal_window(resource, placement == Startup);
-            None
         } else {
-            fullscreen = self.resume_window(resource).is_none();
+            if existing.is_none() || !self.resume_window(resource) {
+                self.open_terminal_window(resource, placement == Startup);
+            }
             None
         };
         self.close_float();
@@ -245,7 +205,6 @@ impl App {
                 foreground,
             },
         );
-        self.terminal_fullscreen = fullscreen;
         Ok(bounds)
     }
 
@@ -253,9 +212,6 @@ impl App {
         let Some(index) = self.terminals.iter().position(|t| t.resource == resource) else {
             return;
         };
-        if index == 0 {
-            self.terminal_fullscreen = false;
-        }
         let terminal = self.terminals.remove(index);
         self.terminal_revision += 1;
         self.detach_resource(terminal.resource);

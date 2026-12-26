@@ -520,6 +520,49 @@ assert(leave_new(project, 'naive.tabs.rename("review")') == "2")
 assert(leave_new(project, 'naive.sessions.set_stage(2, "review")') == "2")
 assert(leave_new(project, 'naive.group("empty_sessions"):clear()') == "2")
 
+-- Switching to a terminal reveals its original session, including a split in the agent tab.
+for _, shortcut in ipairs({ "t", "%" }) do
+  local nav = naive.headless.new({ width = 110, height = 26, projects = { "/work/never-opened" } })
+  nav:open("/work/alpha")
+  nav:feed("<prefix>" .. shortcut)
+  assert(nav:inspect().mode == "Terminal", nav:screen())
+  local win = nav:inspect().focused
+  nav:feed("<prefix>n/work/beta<CR>")
+  nav:feed("keep this draft")
+  assert(nav:inspect().session == 2, nav:screen())
+  nav:feed("<prefix>p")
+  assert(nav:screen():find("Switch project") and not nav:screen():find("never%-opened"), nav:screen())
+  nav:feed("<C-c><prefix>o")
+  assert(nav:screen():find("Running terminals") and not nav:screen():find("never%-opened"), nav:screen())
+  nav:feed("alpha<CR>")
+  local state = nav:inspect()
+  assert(state.session == 1 and state.mode == "Terminal" and state.focused == win, nav:screen())
+  assert(nav:lua("=#naive.terminals.list()") == "1")
+  assert(nav:lua("=naive.tabs.count()") == (shortcut == "t" and "2" or "1"))
+  nav:feed("<prefix>pbeta<CR>")
+  assert(nav:screen():find("keep this draft"), nav:screen())
+  assert(nav:inspect().session == 2, nav:screen())
+end
+
+-- The project shortcut and command both return to the last visit, even with another worktree.
+do
+  local nav = naive.headless.new({ width = 100, height = 24 })
+  nav:open("/work/alpha")
+  nav:feed("<Esc>idraft one")
+  nav:lua('naive.sessions.create({ cwd = "/trees/feature", project = "/work/alpha" })')
+  nav:feed("<Esc>idraft two")
+  nav:lua('naive.sessions.focus(1)')
+  nav:open("/work/beta")
+  nav:feed("<prefix>p")
+  assert(nav:screen():find("2/2") and not nav:screen():find("/trees/feature"), nav:screen())
+  nav:feed("alpha<CR>")
+  assert(nav:inspect().session == 1, nav:screen())
+  nav:lua("naive.sessions.focus(2)")
+  nav:lua("naive.sessions.focus(3)")
+  nav:feed("<Esc>:projects alpha<CR>")
+  assert(nav:inspect().session == 2 and nav:inspect().sessions == 3, nav:screen())
+end
+
 -- A one-column PNG with a red pixel above a blue one.
 local images = naive.headless.new({ width = 100, height = 30 })
 images:open("/work/example")

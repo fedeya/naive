@@ -353,7 +353,6 @@ pub struct App {
     moves: Vec<(u64, Result<Option<Move>, String>)>,
     terminals: Vec<LiveTerminal>,
     terminal_revision: u64,
-    terminal_fullscreen: bool,
     pub on_enter: Option<Startup>,
     pub listener: Option<Listener>,
     pending_terminal: Option<(SessionId, Vec<String>)>,
@@ -416,7 +415,11 @@ impl App {
         let owner = self.panels.owner(panel);
         let target = match self.panels.get(panel).and_then(|p| p.input.as_ref()) {
             Some(InputBuffer::Draft(session)) => Some(*session),
-            _ => self.panels.window(owner).and_then(|v| v.resource.session()),
+            _ => self
+                .panels
+                .window(owner)
+                .and_then(|v| v.resource.session())
+                .or_else(|| self.windows.group_session(owner)),
         };
         if let Some(id) = target
             && self.active != Some(id)
@@ -685,7 +688,7 @@ impl App {
                 };
                 // A dialog can display any session.
                 let visible = self.float.is_some()
-                    || self.active == Some(session) && self.terminal().is_none()
+                    || self.active == Some(session)
                     || self
                         .windows
                         .visible
@@ -1620,7 +1623,6 @@ impl App {
         let Some(session) = self.workspace.get(id) else {
             return Effect::None;
         };
-        self.terminal_fullscreen = false;
         self.last_focused.insert(session.project().to_owned(), id);
         self.remember_capture();
         self.close_float();
@@ -1685,7 +1687,6 @@ impl App {
             return Effect::None;
         };
         self.pending_terminal = None;
-        self.terminal_fullscreen = false;
         self.focus_panel(self.panels.prompt());
         self.mode = Mode::Insert;
         self.connect_agent(id)
@@ -1771,21 +1772,7 @@ impl App {
         match command {
             Command::EnterTerminal(id) => self.enter_terminal(id),
             Command::ScrollTerminal(..) => {}
-            Command::ToggleTerminal => {
-                if self.terminals.is_empty() {
-                    self.notify("No running terminal".into());
-                } else if !self.terminal_fullscreen && self.terminal_layout() {
-                    self.lifecycle(Event::TerminalToggle(self.active));
-                } else if self.terminal_fullscreen
-                    || self.resume_window(self.terminals[0].resource).is_none()
-                {
-                    self.close_float();
-                    self.terminal_fullscreen = !self.terminal_fullscreen;
-                    if self.mode == Mode::Terminal {
-                        self.mode = Mode::Normal;
-                    }
-                }
-            }
+            Command::ToggleTerminal => self.lifecycle(Event::TerminalToggle(self.active)),
             Command::Quit => return Effect::Quit,
             Command::Normal
                 if self.mode == Mode::Terminal

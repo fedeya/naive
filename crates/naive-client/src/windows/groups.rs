@@ -3,6 +3,13 @@ use super::*;
 use crate::Event;
 
 impl Windows {
+    pub(crate) fn group_session(&self, id: WindowId) -> Option<SessionId> {
+        self.tabs
+            .values()
+            .find(|tab| tab.tree.contains(id))?
+            .session
+    }
+
     pub(super) fn tab_mut(&mut self, id: WindowId) -> Option<&mut Tabpage> {
         self.tabs.values_mut().find(|tab| tab.tree.contains(id))
     }
@@ -130,6 +137,7 @@ impl App {
             key,
             Tabpage {
                 independent,
+                session: resource.session().or(self.active),
                 root: resource,
                 previous: None,
                 resume: matches!(resource, ResourceId::Terminal(_)).then_some((id, Mode::Terminal)),
@@ -161,8 +169,8 @@ impl App {
         Ok(tab.mount(area, &mut self.panels, &title))
     }
 
-    pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) -> String {
-        self.open_group(resource, startup).0
+    pub(crate) fn open_terminal_window(&mut self, resource: ResourceId, startup: bool) {
+        self.open_group(resource, startup);
     }
 
     fn open_group(&mut self, resource: ResourceId, startup: bool) -> (String, WindowId) {
@@ -182,34 +190,39 @@ impl App {
         (key, id)
     }
 
-    pub(crate) fn resume_window(&mut self, resource: ResourceId) -> Option<String> {
-        let groups = &mut self.windows.tabs;
-        for (key, group) in groups {
-            if !matches!(group.root, ResourceId::Terminal(_)) {
-                continue;
-            }
-            let target = self.panels.iter().find_map(|(id, panel)| {
-                (panel.view.as_ref().is_some_and(|v| v.resource == resource)
-                    && group.tree.contains(id))
-                .then_some(id)
-            });
-            if let Some(id) = target {
-                group.select(id);
-                group.resume = Some((id, Mode::Terminal));
-                let key = key.clone();
-                if group.tree.contains(self.panels.focused()) {
-                    self.focus_panel(id);
-                    self.mode = Mode::Terminal;
-                }
-                self.lifecycle(Event::WindowOpened {
-                    session: self.active,
-                    key: key.clone(),
-                    startup: false,
-                });
-                return Some(key);
+    pub(crate) fn resume_window(&mut self, resource: ResourceId) -> bool {
+        // A PTY may have views in multiple groups. Prefer the one already on screen.
+        let Some(view) = self
+            .window_leaves()
+            .into_iter()
+            .filter(|w| {
+                self.panels
+                    .window(w.id)
+                    .is_some_and(|v| v.resource == resource)
+            })
+            .min_by_key(|w| !w.visible)
+        else {
+            return false;
+        };
+        let (id, key) = (view.id, view.group.to_owned());
+        // Save the outgoing draft before the layout retires its input.
+        let previous = self.active;
+        self.remember_capture();
+        self.focus_panel(id);
+        self.mode = Mode::Terminal;
+        if self.active != previous {
+            self.previous = previous;
+            if let Some(session) = self.current() {
+                self.last_focused
+                    .insert(session.project().to_owned(), session.id);
             }
         }
-        None
+        self.lifecycle(Event::WindowOpened {
+            session: self.active,
+            key,
+            startup: false,
+        });
+        true
     }
 
     pub fn terminal_layout(&self) -> bool {
@@ -446,7 +459,6 @@ impl App {
     }
 
     fn select_window(&mut self, id: WindowId) {
-        self.terminal_fullscreen = false;
         self.focus_panel(id);
         if self.window_terminal(id).is_some() {
             self.remember_terminal(id);

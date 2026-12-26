@@ -1044,7 +1044,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
         .app
         .show_terminal(
             TerminalSpec {
-                cwd: "/project".into(),
+                cwd: "/other/checkout".into(),
                 argv: vec![],
             },
             naive_client::TerminalPlacement::Split(split),
@@ -1064,6 +1064,7 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     assert!(update.redraw);
     let (hits, lines) = screen.render(120);
     assert!(lines.join("").contains("still streaming"));
+    assert!(lines.last().unwrap().contains("/other/checkout"));
     let rect = hits
         .panels
         .iter()
@@ -1112,9 +1113,9 @@ fn terminal_capture_translates_mouse_coordinates_and_preserves_agent_updates() {
     );
     assert_eq!(screen.app.panel(), terminal);
     assert!(hits.controls_window(&screen.app, source));
+    // With only the workspace tab, F12 leaves the split in place.
     screen.app.dispatch(Command::ToggleTerminal);
-    assert!(!hits.controls_window(&screen.app, source));
-    screen.app.dispatch(Command::ToggleTerminal);
+    assert!(hits.controls_window(&screen.app, source));
     screen.app.dispatch(Command::FocusPanel(transcript));
     screen.event(&hits, click(rect.x + 2, rect.y + 3));
     assert_eq!(screen.app.panel(), terminal);

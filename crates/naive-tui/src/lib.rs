@@ -154,14 +154,6 @@ impl Tui {
         tx: mpsc::Sender<TerminalOutput>,
     ) {
         let size = self.screen.size();
-        let placement = app.promote_fullscreen(
-            placement,
-            naive_client::Bounds {
-                width: size.width,
-                height: size.height.saturating_sub(2),
-                ..Default::default()
-            },
-        );
         let bounds = match app.show_terminal(spec.clone(), placement) {
             Ok(bounds) => bounds,
             Err(message) => {
@@ -229,8 +221,6 @@ impl Tui {
     fn captured(app: &App) -> Option<ResourceId> {
         if app.float().is_some() {
             None
-        } else if let Some(live) = app.terminal() {
-            Some(live.resource)
         } else if app.mode() == Mode::Terminal {
             app.window_terminal(app.panel()).map(|t| t.resource)
         } else {
@@ -368,9 +358,7 @@ impl Tui {
             self.focus_terminals(app);
             return;
         }
-        if !self.pending.is_global()
-            && (app.mode() != Mode::Normal || app.float().is_some() || app.terminal().is_some())
-        {
+        if !self.pending.is_global() && (app.mode() != Mode::Normal || app.float().is_some()) {
             self.cancel_prefix();
             self.hits.prefix_visible = false;
         }
@@ -419,8 +407,7 @@ impl Tui {
                 }
             }
             // Rendering can move the focus away from a panel that disappeared.
-            let keys =
-                (app.terminal().is_some() || app.mode() == Mode::Terminal) && app.float().is_none();
+            let keys = app.mode() == Mode::Terminal && app.float().is_none();
             let graphics = if self.hits.completion.is_none() {
                 if let Some(dialog) = &mut self.hits.dialog {
                     std::mem::take(&mut dialog.graphics)
@@ -486,7 +473,6 @@ impl Tui {
         }
         let point = Position::new(mouse.column, mouse.row);
         if app.float().is_none()
-            && self.hits.fullscreen.is_none()
             && let Some(divider) = app.divider_at(point.x, point.y)
         {
             self.divider = Some(divider);
@@ -497,8 +483,8 @@ impl Tui {
         };
         let dialog = self.hits.dialog.is_some();
         // The program that has the keyboard also decides about the mouse.
-        let captured = Self::captured(app)
-            .filter(|_| app.terminal().is_some() || self.hits.panel_at(point) == Some(app.panel()));
+        let captured =
+            Self::captured(app).filter(|_| self.hits.panel_at(point) == Some(app.panel()));
         if let Some(child) = captured.and_then(|resource| self.children.get(&resource))
             && child.tracks_mouse()
         {
@@ -647,7 +633,6 @@ impl Tui {
             };
             if let Some(divider) = self.divider.take()
                 && app.float().is_none()
-                && self.hits.fullscreen.is_none()
             {
                 match &event {
                     Event::Mouse(m) if m.kind == MouseEventKind::Drag(MouseButton::Left) => {
@@ -774,7 +759,7 @@ impl Tui {
                     continue;
                 }
             }
-            if (app.mode() == Mode::Terminal || app.terminal().is_some())
+            if app.mode() == Mode::Terminal
                 && let Event::Key(key) = &event
                 && key.modifiers == KeyModifiers::CONTROL
                 && let KeyCode::Char(ch) = key.code
@@ -796,21 +781,17 @@ impl Tui {
                     }
                 }
             }
-            let target = if let Some(live) = app.terminal() {
-                Some((live, Command::ToggleTerminal))
-            } else {
-                self.hits
-                    .terminal_event(app, &mut event, &mut self.dragging)
-                    .and_then(|id| app.window_terminal(id))
-                    .map(|live| (live, Command::Normal))
-            };
-            if let Some((live, leave)) = target {
+            if let Some(live) = self
+                .hits
+                .terminal_event(app, &mut event, &mut self.dragging)
+                .and_then(|id| app.window_terminal(id))
+            {
                 self.cancel_prefix();
                 let Some(child) = self.children.get_mut(&live.resource) else {
-                    return Some(leave);
+                    return Some(Command::Normal);
                 };
                 match child.input(&event) {
-                    terminal::Action::Hide => return Some(leave),
+                    terminal::Action::Hide => return Some(Command::Normal),
                     terminal::Action::Redraw => return None,
                     _ => continue,
                 }

@@ -96,7 +96,7 @@ pub(crate) struct Scene {
     size: Option<(u16, u16)>,
     cursor: DraftCursor,
     terminal_revision: u64,
-    covered: Option<(Option<ResourceId>, u64)>,
+    covered: Option<u64>,
     setup_seconds: Option<u64>,
     pub(super) requests: Option<Table>,
     sources: Vec<Source>,
@@ -520,7 +520,7 @@ impl Scene {
         let visible: HashSet<_> = sources.iter().map(|s| s.id).collect();
         app.panels
             .retain_views(app.current().map(|s| s.id), |id| visible.contains(&id));
-        Self::sync_resources(lua, app, &ui, ctx.get("session")?, Some(&visible), None)?;
+        Self::sync_resources(lua, app, &ui, ctx.get("session")?, Some(&visible))?;
         let lists = sources
             .iter()
             .filter_map(|source| Some((source.list.as_ref()?, source.bounds.width)));
@@ -536,7 +536,6 @@ impl Scene {
         ui: &Table,
         session: Option<Table>,
         visible: Option<&HashSet<PanelId>>,
-        fullscreen: Option<AnyUserData>,
     ) -> Result<()> {
         // Include hidden trees in all sessions. A closed view and an exited
         // process are different lifetime events.
@@ -562,7 +561,7 @@ impl Scene {
                 Ok(handle.borrow::<Resource>()?.retained(app))
             })?;
             ui.get::<Function>("_finish_windows")?
-                .call::<()>((live, retained, session, drafts, fullscreen))
+                .call::<()>((live, retained, session, drafts))
         })?;
         Ok(())
     }
@@ -610,8 +609,8 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
 }
 
 impl Workspace for Runtime {
-    fn cover(&mut self, app: &mut App, fullscreen: Option<ResourceId>) {
-        let frame = (fullscreen, app.terminal_revision());
+    fn cover(&mut self, app: &mut App) {
+        let frame = app.terminal_revision();
         if self.scene.covered == Some(frame) {
             return;
         }
@@ -624,10 +623,7 @@ impl Workspace for Runtime {
                 .globals()
                 .get::<Table>("naive")?
                 .get::<Table>("ui")?;
-            let resource = fullscreen
-                .map(|id| Resource::get(&self.lua, app, id))
-                .transpose()?;
-            Scene::sync_resources(&self.lua, app, &ui, None, None, resource)
+            Scene::sync_resources(&self.lua, app, &ui, None, None)
         };
         if let Err(error) = update() {
             app.notify(format!("Lua · {error}"));

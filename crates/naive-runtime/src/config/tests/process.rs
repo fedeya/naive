@@ -190,11 +190,12 @@ fn projects_follow_open_sessions_then_each_source_without_repeating() {
     let mut runtime = parse("").unwrap().runtime;
     let mut app = App::default();
     app.open("/work/open".into());
-    run(&mut runtime, &mut app, Command::Pick);
+    run(&mut runtime, &mut app, Command::NewSession);
     let zoxide = "/often\n/work/open\n/work/zeta\n";
     let roots = ["/work/zeta", "/work/new", "/work/alpha"];
     discovered(&mut runtime, &mut app, 1, zoxide, &roots);
     let rows = shown(&mut runtime, &mut app).rows;
+    let rows: Vec<_> = rows.iter().filter(|r| !r.contains("No project")).collect();
     let expected = [
         "/work/open",
         "/often",
@@ -221,7 +222,10 @@ fn project_sources_can_be_replaced_from_lua() {
     .unwrap();
     let (mut runtime, mut app) = (config.runtime, App::default());
     // Nothing asked for the search roots.
-    assert_eq!(run(&mut runtime, &mut app, Command::Pick), Effect::None);
+    assert_eq!(
+        run(&mut runtime, &mut app, Command::NewSession),
+        Effect::None
+    );
     // A list that arrives late cannot confirm the choice of another dialog.
     press(&mut runtime, &mut app, "<CR>");
     let old = start(&mut runtime);

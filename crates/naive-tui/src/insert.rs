@@ -15,7 +15,6 @@ impl Tui {
         if app.mode() == Mode::Insert
             && self.hits.vim == Some(app.panel())
             && app.float().is_none()
-            && app.terminal().is_none()
             && !self.pending.is_global()
         {
             Some(app.current()?.id)

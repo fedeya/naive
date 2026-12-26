@@ -119,7 +119,7 @@ end
 
 -- Show the Neovim of a directory, or start one there.
 ---@param cwd? string Defaults to the current project.
----@param split? Naive.Split Without one, use its tab or the full screen.
+---@param split? Naive.Split Without one, reveal its window or open a tab.
 function M.project(cwd, split)
   cwd = cwd or naive.projects.current()
   local term = cwd and running(cwd)

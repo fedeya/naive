@@ -76,8 +76,8 @@ pub enum ToolMode {
 
 /// The renderer asks for one snapshot at the actual viewport size.
 pub trait Workspace {
-    /// A full-screen surface or a minimal viewport obscures the split tree.
-    fn cover(&mut self, app: &mut App, fullscreen: Option<naive_client::ResourceId>);
+    /// A minimal viewport obscures the split tree.
+    fn cover(&mut self, app: &mut App);
     fn theme(&self) -> std::rc::Rc<Theme>;
 
     fn compose(&mut self, app: &mut App, width: u16, height: u16) -> &[Pane] {
