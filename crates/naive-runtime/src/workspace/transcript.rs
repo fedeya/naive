@@ -74,23 +74,32 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     spec.set("error", error)
 }
 
-impl Runtime {
-    pub(super) fn footer(
-        &mut self,
-        app: &App,
-        window: PanelId,
+// Both a window footer and standalone text can inspect the current turn.
+// Bind the actions and item reader at draw time, even on a cached layout.
+pub(super) struct TurnView<'a> {
+    pub lua: &'a Lua,
+    pub lent: &'a Table,
+    pub app: &'a App,
+    pub window: PanelId,
+    pub vim: bool,
+    pub visible_run: &'a mut Option<(RunId, std::time::Instant)>,
+}
+
+impl TurnView<'_> {
+    pub fn draw(
+        self,
+        render: &Function,
         width: u16,
         height: u16,
+        actions: &mut Vec<Option<Function>>,
     ) -> Result<naive_ui::StyledText> {
-        let api: Table = self
-            .lua
-            .globals()
-            .get::<Table>("naive")?
-            .get("transcript")?;
-        let Some(render) = api.get::<Option<Function>>("footer")? else {
-            return Ok(Default::default());
-        };
-        let Some(turn) = app.current().and_then(Session::latest) else {
+        let app = self.app;
+        let window = self.window;
+        let Some(turn) = app
+            .window_session(window)
+            .filter(|s| app.current().is_some_and(|active| active.id == s.id))
+            .and_then(Session::latest)
+        else {
             return Ok(Default::default());
         };
         let ctx = self.lua.create_table()?;
@@ -108,7 +117,7 @@ impl Runtime {
         ctx.set("width", width)?;
         ctx.set("height", height)?;
         ctx.set("waiting", !turn.requests.is_empty())?;
-        ctx.set("vim", self.scene.modal_input(app.panel()))?;
+        ctx.set("vim", self.vim)?;
         ctx.set(
             "mode",
             match app.mode() {
@@ -118,7 +127,6 @@ impl Runtime {
             },
         )?;
         let (id, start) = self
-            .scene
             .visible_run
             .get_or_insert_with(|| (turn.id, std::time::Instant::now()));
         if *id != turn.id {
@@ -149,11 +157,54 @@ impl Runtime {
         let Some(rows) = rows else {
             return Ok(Default::default());
         };
-        let mut actions = Vec::new();
-        let mut text = text::styled_text(rows, height, &mut actions)?;
+        let mut text = text::styled_text(rows, height, actions)?;
         if !text.lines.is_empty() {
             text.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
         }
+        Ok(text)
+    }
+}
+
+impl Runtime {
+    pub(super) fn footer(
+        &mut self,
+        app: &App,
+        window: PanelId,
+        width: u16,
+        height: u16,
+    ) -> Result<naive_ui::StyledText> {
+        let render = match self
+            .scene
+            .sources
+            .iter()
+            .find(|s| s.id == window)
+            .map(|s| &s.view.footer)
+        {
+            Some(Value::Boolean(false)) => return Ok(Default::default()),
+            Some(Value::Function(render)) => render.clone(),
+            None | Some(Value::Nil) => {
+                let api: Table = self
+                    .lua
+                    .globals()
+                    .get::<Table>("naive")?
+                    .get("transcript")?;
+                let Some(render) = api.get::<Option<Function>>("footer")? else {
+                    return Ok(Default::default());
+                };
+                render
+            }
+            _ => return Err(Error::runtime("Expected a footer function or false")),
+        };
+        let mut actions = Vec::new();
+        let text = TurnView {
+            lua: &self.lua,
+            lent: &self.lent,
+            app,
+            window,
+            vim: self.scene.modal_input(app.panel()),
+            visible_run: &mut self.scene.visible_run,
+        }
+        .draw(&render, width, height, &mut actions)?;
         self.scene.span_actions.insert(window, actions);
         Ok(text)
     }
@@ -169,7 +220,7 @@ impl Runtime {
             .sources
             .iter()
             .find(|s| s.id == window)
-            .and_then(|s| s.render.clone());
+            .and_then(|s| s.view.projection.clone());
         let render = match custom {
             Some(render) => render,
             None => api.get("render")?,

@@ -946,6 +946,37 @@ for body, message in pairs({
   assert(not ok and tostring(err):find(message, 1, true), tostring(err))
 end
 
+-- A plugin can put the composer above history without handling split focus.
+do
+  local app = naive.headless.new({ width = 120, height = 24 })
+  app:lua([[
+    local conversation = require("naive.components.conversation")
+    conversation:before("transcript", "composer")
+    conversation:after("composer", "project", function(ctx)
+      assert(ctx.width == ctx.window.width)
+      if ctx.owns_draft then return naive.ui.text("Draft project", { height = 1 }) end
+    end)
+  ]])
+  app:open("/work/demo")
+  app:submit("Inspect changes")
+  app:notify("approval", { session = 1, text = "Run tests?" })
+  eventually(app, function() return app:screen():find("Run tests?", 1, true) end)
+  app:feed("<Esc>iKeep this<Esc><leader>wv")
+  local function check(right)
+    local prompt = pane(app, "Prompt")
+    assert((prompt.bounds[1] >= 75) == right and prompt.bounds[2] == 0, app:screen())
+    local screen = app:screen()
+    for _, text in ipairs({ "Keep this", "Draft project", "Run tests?" }) do
+      local _, last = screen:find(text, 1, true)
+      assert(last and not screen:find(text, last + 1, true), screen)
+    end
+    return prompt.id
+  end
+  local id = check(true)
+  app:feed("<C-h>")
+  assert(check(false) == id)
+end
+
 -- Two views of the same stream share one draft, attached to the last focused view.
 local views = naive.headless.new({ width = 60, height = 18 })
 views:open("/work/chat")

@@ -113,9 +113,14 @@ pub(crate) struct Scene {
 /// Lists on screen by key, with their width. Actions read them between frames.
 pub(crate) struct Lists(pub HashMap<String, (Table, u16)>);
 
+enum TextSource {
+    Content(TextSpec),
+    Turn(PanelId, Function),
+}
+
 struct Source {
-    text: Option<TextSpec>,
-    render: Option<Function>,
+    text: Option<TextSource>,
+    view: WindowView,
     id: PanelId,
     bounds: Bounds,
     list: Option<ListSpec>,
@@ -310,6 +315,7 @@ impl Scene {
                                 title: String::new(),
                                 text: Value::Table(lines.raw_get(i + 1)?),
                                 scroll: false,
+                                context: None,
                             };
                             layout.push((leaf, area, None));
                         }
@@ -352,10 +358,10 @@ impl Scene {
                     }
                     continue;
                 }
-                Leaf::Mounted(id, render) => {
+                Leaf::Mounted(id, view) => {
                     sources.push(Source {
                         text: None,
-                        render,
+                        view,
                         id,
                         bounds,
                         list: None,
@@ -364,7 +370,7 @@ impl Scene {
                     });
                     continue;
                 }
-                Leaf::Surface(handle) => {
+                Leaf::Surface(handle, _) => {
                     let id = surfaces
                         .remove(&handle)
                         .ok_or_else(|| Error::runtime("Unknown or repeated workspace surface"))?;
@@ -390,11 +396,26 @@ impl Scene {
                     title,
                     text,
                     scroll,
+                    context,
                 } => {
-                    let plain = match &text {
-                        Value::String(s) => Some(s.to_str()?),
-                        Value::Table(_) | Value::Function(_) if !scroll => {
-                            styled = Some(TextSpec::new(text));
+                    let plain = match (&text, context.as_deref()) {
+                        (Value::String(s), None) => Some(s.to_str()?),
+                        (Value::Function(render), Some("turn")) if !scroll => {
+                            let window = owner
+                                .filter(|id| app.window_session(*id).is_some())
+                                .ok_or_else(|| {
+                                    Error::runtime("Turn text needs a conversation window")
+                                })?;
+                            styled = Some(TextSource::Turn(window, render.clone()));
+                            None
+                        }
+                        (_, Some(_)) => {
+                            return Err(Error::runtime(
+                                "Expected a text renderer with context 'turn'",
+                            ));
+                        }
+                        (Value::Table(_) | Value::Function(_), None) if !scroll => {
+                            styled = Some(TextSource::Content(TextSpec::new(text)));
                             None
                         }
                         _ => {
@@ -437,7 +458,7 @@ impl Scene {
             }
             sources.push(Source {
                 text: styled,
-                render: None,
+                view: WindowView::default(),
                 id,
                 bounds,
                 list,
@@ -864,16 +885,33 @@ impl Workspace for Runtime {
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
             }
         }
+        let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
             if let Some(spec) = &source.text {
                 let actions = scene.span_actions.entry(source.id).or_default();
-                pane.text = Some(
-                    spec.draw(&self.lua, &self.lent, source.bounds, title, actions)
-                        .unwrap_or_else(|error| {
-                            app.notify(format!("Lua · {error}"));
-                            Default::default()
-                        }),
-                );
+                let result = match spec {
+                    TextSource::Content(spec) => {
+                        spec.draw(&self.lua, &self.lent, source.bounds, title, actions)
+                    }
+                    TextSource::Turn(window, render) => transcript::TurnView {
+                        lua: &self.lua,
+                        lent: &self.lent,
+                        app,
+                        window: *window,
+                        vim,
+                        visible_run: &mut scene.visible_run,
+                    }
+                    .draw(
+                        render,
+                        source.bounds.width,
+                        source.bounds.height,
+                        actions,
+                    ),
+                };
+                pane.text = Some(result.unwrap_or_else(|error| {
+                    app.notify(format!("Lua · {error}"));
+                    Default::default()
+                }));
             }
         }
         &scene.panes
@@ -1434,9 +1472,15 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     Ok(ctx)
 }
 
+#[derive(Default)]
+struct WindowView {
+    projection: Option<Function>,
+    footer: Value,
+}
+
 enum Leaf {
-    Mounted(PanelId, Option<Function>),
-    Surface(u64),
+    Mounted(PanelId, WindowView),
+    Surface(u64, WindowView),
     Windows {
         resource: AnyUserData,
         key: String,
@@ -1452,6 +1496,7 @@ enum Leaf {
         title: String,
         text: Value,
         scroll: bool,
+        context: Option<String>,
     },
     Input(Box<InputSpec>),
 }
@@ -1497,8 +1542,12 @@ fn layout_window(
     let mut mounted = false;
     for (child, rect) in &mut children {
         let local = match child {
-            Leaf::Surface(handle) if native && *handle == id.get() && !mounted => {
-                *child = Leaf::Mounted(id, render.clone());
+            Leaf::Surface(handle, view) if native && *handle == id.get() && !mounted => {
+                let mut view = std::mem::take(view);
+                if view.projection.is_none() {
+                    view.projection = render.clone();
+                }
+                *child = Leaf::Mounted(id, view);
                 mounted = true;
                 None
             }
@@ -1600,7 +1649,13 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                 View::Column(children)
             }
         }
-        "surface" => View::Leaf(Leaf::Surface(node.get("id")?)),
+        "surface" => View::Leaf(Leaf::Surface(
+            node.get("id")?,
+            WindowView {
+                projection: node.get("projection")?,
+                footer: node.get("footer")?,
+            },
+        )),
         "list" | "text" | "input" | "windows" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,
@@ -1649,6 +1704,7 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                     title,
                     text: node.get("text")?,
                     scroll: node.get("scroll")?,
+                    context: node.get("context")?,
                 },
             })
         }

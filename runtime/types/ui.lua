@@ -76,6 +76,7 @@
 ---@field active? integer
 
 ---@class Naive.TextOptions: Naive.Size
+---@field context? "turn" Draw with the current conversation turn inside a window.
 ---@field key? string
 ---@field title? string
 ---@field format? Naive.TextFormat|"shell"|"search"|"code" Transcripts only. Plain text by default.
@@ -242,7 +243,19 @@
 ---@field width integer
 ---@field height integer
 
+---@class Naive.ConversationContext: Naive.Context
+---@field window Naive.WindowLeaf
+---@field session Naive.Session
+---@field owns_draft boolean True in one visible copy of this session.
+---@field statusline boolean Whether the workspace has a status line.
+---@field history fun(opts?: {render?: Naive.TranscriptProjection, footer?: Naive.TranscriptFooter}): Naive.Node
+---@field activity fun(opts?: {render?: Naive.TranscriptFooter, height?: integer}): Naive.Node?
+---@field queued fun(): Naive.Node?
+---@field requests fun(): Naive.Node?
+---@field composer fun(): Naive.Node?
+
 ---@class Naive.Components
+---@field conversation? fun(ctx: Naive.ConversationContext, parts: Naive.Parts): Naive.Node
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
@@ -380,6 +393,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.UI
+---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node
@@ -391,7 +405,7 @@
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
 ---@field span fun(text: string, style?: Naive.Style, bold?: boolean): Naive.Span
----@field text fun(text: Naive.Lines|Naive.TextRenderer, opts?: Naive.TextOptions): Naive.Node
+---@field text fun(text: Naive.Lines|Naive.TextRenderer|Naive.TranscriptFooter, opts?: Naive.TextOptions): Naive.Node
 ---@field image_rows fun(thumbnail: Naive.Thumbnail, columns: integer, rows: integer): Naive.StyledLine[] Sized image for workspace text and lists.
 ---@field html fun(html: string, width: integer): Naive.StyledLine[] Render local HTML without fetching resources.
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
@@ -513,7 +527,7 @@ function ui.select(items, opts, choose) end
 ---@field window integer
 ---@field session Naive.SessionId
 ---@field width integer
----@field height integer Available rows below the window heading and notices.
+---@field height integer Available rows in the history footer or live text area.
 ---@field status "queued"|"sending"|"working"|"done"|"interrupted"|"error"
 ---@field progress? string
 ---@field activity? string

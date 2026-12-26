@@ -1,6 +1,7 @@
 ---@type Naive.UI
 local ui = naive.ui
 ui.color = require("naive.ui.color")
+ui.parts = require("naive.ui.parts")
 ui.highlight = require("naive.ui.theme")
 ---@type Naive.Root
 local root
@@ -23,8 +24,33 @@ local function constructor(kind)
   end
 end
 
-ui.row = constructor("row")
-ui.column = constructor("column")
+-- An optional component may return nil in the middle of a table literal.
+-- Lua's length operator can stop at any hole, so collect the actual indices.
+local function container(kind)
+  return function(spec)
+    local count, last = 0, 0
+    for key in pairs(spec) do
+      if math.type(key) == "integer" and key > 0 then
+        count, last = count + 1, math.max(last, key)
+      end
+    end
+    if count ~= last then
+      local keys = {}
+      for key in pairs(spec) do
+        if math.type(key) == "integer" and key > 0 then keys[#keys + 1] = key end
+      end
+      table.sort(keys)
+      for i, key in ipairs(keys) do
+        if key ~= i then spec[i], spec[key] = spec[key], nil end
+      end
+    end
+    spec.kind = kind
+    return spec
+  end
+end
+
+ui.row = container("row")
+ui.column = container("column")
 ui.list = constructor("list")
 ui.buffer = require("naive.ui.buffer")
 ui.diff = require("naive.ui.diff")
