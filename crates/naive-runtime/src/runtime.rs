@@ -213,19 +213,26 @@ impl Runtime {
         let strings = lua.create_table()?;
         strings.set(
             "lower",
-            lua.create_function(|_, text: String| Ok(text.to_lowercase()))?,
+            lua.create_function(|_, text: mlua::BorrowedStr| {
+                if text.is_ascii() && !text.bytes().any(|b| b.is_ascii_uppercase()) {
+                    return Ok(text.to_string());
+                }
+                Ok(text.to_lowercase())
+            })?,
         )?;
         strings.set(
             "width",
-            lua.create_function(|_, text: String| {
-                Ok(unicode_width::UnicodeWidthStr::width(text.as_str()))
+            lua.create_function(|_, text: mlua::BorrowedStr| {
+                Ok(unicode_width::UnicodeWidthStr::width(&*text))
             })?,
         )?;
         strings.set(
             "truncate",
-            lua.create_function(|_, (text, width, from): (String, usize, Option<String>)| {
-                Ok(truncate(&text, width, from.as_deref() == Some("start")))
-            })?,
+            lua.create_function(
+                |_, (text, width, from): (mlua::BorrowedStr, usize, Option<mlua::BorrowedStr>)| {
+                    Ok(truncate(&text, width, from.as_deref() == Some("start")))
+                },
+            )?,
         )?;
         api.set("str", strings)?;
         api.set("json", naive_backend::json_api(&lua)?)?;
@@ -350,9 +357,12 @@ impl Runtime {
         let markdown = lua.create_table()?;
         markdown.set(
             "layout",
-            lua.create_function(|lua, (text, width): (String, usize)| {
-                styled_rows(lua, TextFormat::Markdown.rows(&text, width), width)
-            })?,
+            lua.create_function(
+                |lua, (text, width, tail): (mlua::BorrowedStr, usize, Option<usize>)| {
+                    let rows = TextFormat::markdown_tail(&text, width, tail);
+                    styled_rows(lua, &rows, width)
+                },
+            )?,
         )?;
         api.set("markdown", markdown)?;
         ui.set(

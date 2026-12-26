@@ -35,9 +35,23 @@ local function discover(publish)
   }):close()
 end
 
+-- agy drops both audience annotations and message IDs on session/load.
+-- Delimit even custom instructions so replay doesn't depend on today's config.
+local opening, closing = "<naive-instructions>\n", "\n</naive-instructions>"
+local legacy = "You are running in Naive. Naive tools operate on this session.\n\n"
+local function is_instructions(text)
+  if text:sub(1, #opening) == opening and text:sub(-#closing) == closing then return true end
+  if text:sub(1, #legacy) ~= legacy then return false end
+  local body = text:sub(#legacy + 1)
+  return body:find("After creating or pushing to a GitHub pull request,", 1, true) == 1
+    or body:find("Naive skills are folders of instructions", 1, true) == 1
+end
+
 return acp {
   name = "Antigravity",
   program = "agy",
   reasoning = "thought_level",
   discover = discover,
+  format_instructions = function(text) return opening .. text .. closing end,
+  is_instructions = is_instructions,
 }

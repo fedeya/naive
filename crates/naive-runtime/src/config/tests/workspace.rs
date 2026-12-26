@@ -1196,6 +1196,76 @@ fn tool_body_formats_cross_the_lua_boundary_and_fall_back_on_error() {
 }
 
 #[test]
+fn lazy_item_data_preserves_table_semantics_mutation_pairs_and_json_encode() {
+    use naive_client::{Item, ItemInfo, ItemStatus};
+    let runtime = parse(
+        r#"
+        naive.transcript.register("tool", function(item)
+          assert(type(item.data) == "table")
+          assert(item.data.tool == "demo")
+          assert(item.data.missing == nil)
+          -- Mutating a nested array persists across accesses.
+          assert(#item.data.list == 2)
+          item.data.list[2] = nil
+          assert(item.data.list[1] == "a" and item.data.list[2] == nil)
+          -- Deleting a previously-read top-level field stays nil.
+          item.data.tool = nil
+          assert(item.data.tool == nil)
+          -- Adding a field and iterating via pairs sees all remaining entries.
+          item.data.added = 7
+          local seen = {}
+          for k, v in pairs(item.data) do seen[k] = v end
+          assert(seen.tool == nil and seen.added == 7 and seen.nested.ok == true)
+          local encoded = naive.json.decode(naive.json.encode(item.data))
+          assert(encoded.added == 7 and encoded.nested.ok == true and encoded.tool == nil)
+          return { summary = { { text = "ok", style = "info" } } }
+        end)
+        naive.transcript.register("command", function(item)
+          -- Encoding a completely untouched lazy table materializes every key.
+          local encoded = naive.json.decode(naive.json.encode(item.data))
+          assert(encoded.command == "ls" and encoded.deep.n == 3)
+          return { summary = { { text = "encoded", style = "info" } } }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    let tool = Item {
+        id: "t1".into(),
+        text: String::new(),
+        revision: 1,
+        info: ItemInfo {
+            kind: "tool".into(),
+            status: ItemStatus::Completed,
+            title: "demo".into(),
+            data: r#"{"tool":"demo","list":["a","b"],"nested":{"ok":true}}"#
+                .parse()
+                .unwrap(),
+        },
+    };
+    let summary = runtime
+        .transcript_summary(&tool, ToolMode::Folded, 80)
+        .unwrap();
+    assert_eq!(summary[0].text, "ok");
+
+    let cmd = Item {
+        id: "c1".into(),
+        text: String::new(),
+        revision: 1,
+        info: ItemInfo {
+            kind: "command".into(),
+            status: ItemStatus::Completed,
+            title: "ls".into(),
+            data: r#"{"command":"ls","deep":{"n":3}}"#.parse().unwrap(),
+        },
+    };
+    let summary = runtime
+        .transcript_summary(&cmd, ToolMode::Folded, 80)
+        .unwrap();
+    assert_eq!(summary[0].text, "encoded");
+}
+
+#[test]
 fn shell_tabs_keep_their_own_splits_and_return_to_the_original_draft() {
     let config = parse("").unwrap();
     let mut app = App::default();

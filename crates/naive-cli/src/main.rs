@@ -267,6 +267,13 @@ fn turns(app: &App) -> usize {
     sessions.filter(|s| s.active_turn().is_some()).count()
 }
 
+/// Fast allocation-free check for whether any background work is still active.
+fn is_running(app: &App, processes: usize) -> bool {
+    !app.terminals().is_empty()
+        || processes > 0
+        || app.sessions().iter().any(|s| s.active_turn().is_some())
+}
+
 /// Describe the work in this workspace.
 fn running(app: &App, processes: usize) -> Option<String> {
     describe(app, processes, turns(app))
@@ -289,6 +296,9 @@ fn describe(app: &App, processes: usize, agents: usize) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" and "))
 }
 
+/// Coalesce bursts of background output without capping high-refresh monitors.
+const FRAME: Duration = Duration::from_millis(7);
+
 #[derive(Default)]
 struct Frames {
     due: Option<Instant>,
@@ -300,7 +310,7 @@ impl Frames {
             self.due = Some(now);
         } else {
             // Further deltas can share this frame but cannot postpone it.
-            self.due.get_or_insert(now + Duration::from_millis(16));
+            self.due.get_or_insert(now + FRAME);
         }
     }
 
@@ -494,7 +504,7 @@ async fn event_loop(
                 }
             }
 
-            let idle = running(app, processes.len()).is_none()
+            let idle = !is_running(app, processes.len())
                 && jobs.is_empty()
                 && !runtime.keep_alive()
                 && !sockets.keep_alive();
@@ -568,7 +578,14 @@ async fn event_loop(
                     frames.request(Instant::now(), true);
                 }
                 Some(output) = terminal_rx.recv() => {
-                    if tui.terminal_output(app, output) {
+                    let mut dirty = tui.terminal_output(app, output);
+                    for _ in 0..31 {
+                        let Ok(more) = terminal_rx.try_recv() else {
+                            break;
+                        };
+                        dirty |= tui.terminal_output(app, more);
+                    }
+                    if dirty {
                         frames.request(Instant::now(), false);
                     }
                     let events = tui.terminal_events(app);
@@ -601,6 +618,6 @@ mod tests {
                 paints.push(ms);
             }
         }
-        assert_eq!(paints, [16, 21, 38, 55, 72, 89]);
+        assert_eq!(paints, [7, 15, 21, 29, 37, 45, 53, 61, 69, 77, 85, 93]);
     }
 }

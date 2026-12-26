@@ -285,9 +285,12 @@ impl Preview {
                 .runtime
                 .next_timer()
                 .map(tokio::time::Instant::from_std);
+            // A slow draw can make both deadlines ready. Deliver timers due
+            // within this wait before returning control to the script.
             tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(timer.unwrap_or(end)), if timer.is_some_and(|t| t <= end) => self.update(Msg::Timer)?,
                 _ = tokio::time::sleep_until(end) => break,
-                _ = tokio::time::sleep_until(timer.unwrap_or(end)), if timer.is_some() => self.update(Msg::Timer)?,
                 cmd = self.tui.next_command(&mut self.app) => if let Some(cmd) = cmd {self.update(Msg::Command(cmd))?},
             }
             self.draw()?;

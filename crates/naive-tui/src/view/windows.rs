@@ -378,7 +378,7 @@ fn a_single_gap_separates_replies_from_consecutive_tools() {
                 kind: "command".into(),
                 status: ItemStatus::Completed,
                 title: format!("Read {name}"),
-                data: serde_json::json!({}),
+                data: serde_json::json!({}).into(),
             },
             text: None,
         })
@@ -1419,7 +1419,8 @@ fn expanded_search_shows_grouped_hits_and_collapses_to_one_header() {
             data: serde_json::json!({
                 "actions": [{"type": "search", "query":"send"}],
                 "command": "rg -n send src", "duration_ms": 42,
-            }),
+            })
+            .into(),
         },
         text: Some("src/lib.rs:4:fn send() {}\nsrc/lib.rs:15:send();\n".into()),
     });

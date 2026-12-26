@@ -480,11 +480,27 @@ fn lua_specs() {
         .collect::<Vec<_>>();
     specs.sort();
     assert!(!specs.is_empty(), "no Lua specs in {DIR}");
-    let mut failures = Vec::new();
-    for path in specs {
-        if let Err(err) = run_spec(&path, &mut failures) {
-            failures.push(format!("{}: {err}", path.display()));
-        }
-    }
+    // Each spec owns its Lua state. Keep failures in file order even when
+    // independent suites finish out of order.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let failures = std::thread::scope(|scope| {
+        let jobs: Vec<_> = specs
+            .chunks(specs.len().div_ceil(workers))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut failures = Vec::new();
+                    for path in chunk {
+                        if let Err(err) = run_spec(path, &mut failures) {
+                            failures.push(format!("{}: {err}", path.display()));
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

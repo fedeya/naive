@@ -1,17 +1,21 @@
+local http = require("naive.github.http")
+local request, graphql = http.request, http.graphql
 local M = {}
--- A link can target a different repository from the active checkout.
-local function run(argv, done, payload)
-  naive.system(argv, {
-    stdin = payload and naive.json.encode(payload),
-    cwd = "/", timeout = 30000, env = { GH_PROMPT_DISABLED = "1", GH_HOST = "github.com" },
-  }, function(result)
-    if result.error or result.code ~= 0 then
-      return done(nil, result.error or result.stderr:match("[^\r\n]+") or "GitHub request failed")
-    end
-    local data = naive.json.decode(result.stdout)
-    if type(data) ~= "table" then return done(nil, "Invalid GitHub response") end
-    done(data)
-  end)
+
+-- Both file endpoints use numbered pages. Keep the original API path even
+-- when GitHub returns a different URL in the Link header.
+local function paginate(path, done)
+  local result = {}
+  local function next_page()
+    local url = path .. "?per_page=100&page=" .. (#result + 1)
+    request("GET", url, nil, function(data, err, headers)
+      if err then return done(nil, err) end
+      result[#result + 1] = data
+      if headers.link and headers.link:find('rel="next"', 1, true) then return next_page() end
+      done(result)
+    end)
+  end
+  next_page()
 end
 
 local function endpoint(pr, resource)
@@ -19,7 +23,7 @@ local function endpoint(pr, resource)
 end
 
 function M.files(pr, done)
-  run({ "gh", "api", endpoint(pr, "files") .. "?per_page=100", "--paginate", "--slurp" }, function(pages, err)
+  paginate(endpoint(pr, "files"), function(pages, err)
     if err then return done(nil, err) end
     local items = {}
     for _, page in ipairs(pages) do
@@ -27,14 +31,6 @@ function M.files(pr, done)
     end
     done(items)
   end)
-end
-
-local function graphql(query, variables, done)
-  run({ "gh", "api", "graphql", "--input", "-" }, function(result, err)
-    if err then return done(nil, err) end
-    if result.errors or type(result.data) ~= "table" then return done(nil, "GitHub query failed") end
-    done(result.data)
-  end, { query = query, variables = variables })
 end
 
 local activity = [[
@@ -161,8 +157,8 @@ function M.commits(pr, done)
 end
 
 function M.patch(pr, oid, done)
-  local path = "repos/" .. pr.repo .. "/commits/" .. oid .. "?per_page=100"
-  run({ "gh", "api", path, "--paginate", "--slurp" }, function(pages, err)
+  local path = "repos/" .. pr.repo .. "/commits/" .. oid
+  paginate(path, function(pages, err)
     if err then return done(nil, err) end
     local files = {}
     for _, page in ipairs(pages) do
@@ -342,9 +338,9 @@ local function merge_prefix(pr, target, method, done)
       return done("Merge pending · check GitHub")
     end
     attempts = attempts + 1
-    naive.defer(2000, function() run({ "gh", "api", path .. "/" .. uuid }, result) end)
+    naive.defer(2000, function() request("GET", path .. "/" .. uuid, nil, result) end)
   end
-  run({ "gh", "api", path, "-X", "PUT", "--input", "-" }, result, { sha = target.headRefOid, merge_method = method })
+  request("PUT", path, { sha = target.headRefOid, merge_method = method }, result)
 end
 
 function M.merge_stack(pr, payload, done)
@@ -475,20 +471,19 @@ function M.reply(id, body, done)
   end)
 end
 
--- Keep the user's text out of process arguments and gh field expansion.
 function M.write(pr, action, payload, done)
   local path = endpoint(pr, action)
   if action == "comments" then
     path = "repos/" .. pr.repo .. "/issues/" .. pr.number .. "/comments"
   end
   local method = action == "merge" and "PUT" or "POST"
-  run({ "gh", "api", path, "-X", method, "--input", "-" }, function(result, err)
+  request(method, path, payload, function(result, err)
     if err then return done(err) end
     if action == "merge" and result.merged ~= true then
       return done(result.message or "GitHub declined the merge")
     end
     done()
-  end, payload)
+  end)
 end
 
 return M

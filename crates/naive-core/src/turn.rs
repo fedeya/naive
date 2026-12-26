@@ -313,6 +313,9 @@ pub struct Turn {
     pub progress: Option<String>,
     /// Temporary backend activity independent of prompt delivery.
     pub activity: Option<String>,
+    /// Increments when turn structure or item metadata changes, excluding plain text deltas.
+    #[serde(skip)]
+    pub structure_revision: u64,
     pub(crate) draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
     /// The draft revision to restore on rejection, if it came from there.
@@ -330,6 +333,7 @@ impl Turn {
             .map(str::to_owned)
             .unwrap_or(prompt);
         let mut turn = Self::new(id, prompt, None);
+        turn.items.reserve(source.items.len());
         turn.origin = origin;
         turn.prompt_status = ItemStatus::Completed;
         for mut snapshot in source.items {
@@ -339,7 +343,7 @@ impl Turn {
                 let (origin, text) = Origin::detach(text);
                 snapshot.text = Some(text);
                 if let Some(origin) = origin {
-                    snapshot.info.data = origin.item_data();
+                    snapshot.info.data = origin.item_data().into();
                 }
             }
             turn.snapshot(snapshot);
@@ -364,10 +368,12 @@ impl Turn {
             steering: None,
             progress: None,
             activity: None,
+            structure_revision: 0,
         }
     }
 
-    fn item(&mut self, id: String) -> &mut Item {
+    fn item(&mut self, id: String) -> (&mut Item, bool) {
+        let before = self.items.len();
         let index = self.item_index.entry(id).or_insert_with_key(|key| {
             self.items.push(Item {
                 id: key.clone(),
@@ -377,11 +383,12 @@ impl Turn {
             });
             self.items.len() - 1
         });
-        &mut self.items[*index]
+        let added = self.items.len() != before;
+        (&mut self.items[*index], added)
     }
 
     fn snapshot(&mut self, snapshot: ItemSnapshot) {
-        let item = self.item(snapshot.id);
+        let (item, _) = self.item(snapshot.id);
         if item.info.status != ItemStatus::Running {
             return;
         }
@@ -390,28 +397,40 @@ impl Turn {
             item.text = text;
         }
         item.revision += 1;
+        self.structure_revision += 1;
     }
 
     fn write(&mut self, id: String, text: String, complete: bool) {
-        let item = self.item(id);
+        let (item, added) = self.item(id);
         if item.info.status != ItemStatus::Running {
             return;
         }
+        let was_foldable = item.is_foldable();
         if complete {
             item.text = text;
             item.info.status = ItemStatus::Completed;
         } else {
             item.text.push_str(&text);
         }
+        let now_foldable = item.is_foldable();
         item.revision += 1;
+        if added || complete || was_foldable != now_foldable {
+            self.structure_revision += 1;
+        }
     }
 
     /// Apply a change that concerns only this turn. Return any other.
     pub(crate) fn update(&mut self, change: Change) -> Result<bool, Box<Change>> {
         match change {
-            Change::Progress(key) if self.progress.is_some() => self.progress = Some(key),
+            Change::Progress(key) if self.progress.is_some() => {
+                self.progress = Some(key);
+                self.structure_revision += 1;
+            }
             Change::Progress(_) => return Ok(false),
-            Change::Activity(key) if self.status == Status::Running => self.activity = key,
+            Change::Activity(key) if self.status == Status::Running => {
+                self.activity = key;
+                self.structure_revision += 1;
+            }
             Change::Activity(_) => return Ok(false),
             Change::Item(snapshot) => self.snapshot(snapshot),
             Change::Delta { item, text } => self.write(item, text, false),
@@ -419,9 +438,16 @@ impl Turn {
             Change::Requested(request) => {
                 if !self.requests.iter().any(|r| r.id == request.id) {
                     self.requests.push(request);
+                    self.structure_revision += 1;
                 }
             }
-            Change::Resolved(id) => self.requests.retain(|r| r.id != id),
+            Change::Resolved(id) => {
+                let before = self.requests.len();
+                self.requests.retain(|r| r.id != id);
+                if self.requests.len() != before {
+                    self.structure_revision += 1;
+                }
+            }
             Change::ResponseFailed { request, reason } => {
                 let Some(item) = self
                     .requests
@@ -432,8 +458,12 @@ impl Turn {
                 };
                 item.responding = false;
                 self.notice = Some(reason);
+                self.structure_revision += 1;
             }
-            Change::Notice(message) => self.notice = Some(message),
+            Change::Notice(message) => {
+                self.notice = Some(message);
+                self.structure_revision += 1;
+            }
             change => return Err(Box::new(change)),
         }
         Ok(true)
@@ -443,6 +473,7 @@ impl Turn {
         self.status = Status::Running;
         self.progress = None;
         self.prompt_status = ItemStatus::Completed;
+        self.structure_revision += 1;
     }
 
     pub(crate) fn steer(
@@ -456,7 +487,7 @@ impl Turn {
             id: format!("naive:steer:{index}"),
             info: ItemInfo {
                 kind: "prompt".into(),
-                data: origin.map(Origin::item_data).unwrap_or_default(),
+                data: origin.map(Origin::item_data).unwrap_or_default().into(),
                 ..ItemInfo::message(ItemStatus::Running)
             },
             text,
@@ -465,6 +496,7 @@ impl Turn {
         self.steering = Some((draft_revision, index));
         self.progress = Some("sending".into());
         self.notice = None;
+        self.structure_revision += 1;
     }
 
     pub(crate) fn settle_steer(
@@ -482,6 +514,7 @@ impl Turn {
                 ItemStatus::Failed
             }
         };
+        self.structure_revision += 1;
         Some(steering)
     }
 
@@ -498,6 +531,7 @@ impl Turn {
         }
         self.item_index = HashMap::new();
         self.status = Status::Finished(outcome);
+        self.structure_revision += 1;
         self.progress = None;
         self.activity = None;
         self.requests.clear();

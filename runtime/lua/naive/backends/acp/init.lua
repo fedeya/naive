@@ -211,7 +211,7 @@ local function connect(agent)
   end
 
   local function replay(id, done, cwd)
-    local state = { id = id, turns = {} }
+    local state = { id = id, turns = {}, is_instructions = agent.is_instructions }
     start(state, cwd, id, nil, function()
       close(state)
       transcript.flush(state)
@@ -305,8 +305,10 @@ local function connect(agent)
       state.sent = true
       local blocks = { { type = "text", text = message } }
       if integration and integration.instructions then
+        local instructions = integration.instructions
+        if agent.format_instructions then instructions = agent.format_instructions(instructions) end
         table.insert(blocks, {
-          type = "text", text = integration.instructions, annotations = { audience = { "assistant" } },
+          type = "text", text = instructions, annotations = { audience = { "assistant" } },
         })
       end
       state.rpc:request("session/prompt", { sessionId = state.id, prompt = blocks }, function(result, err)

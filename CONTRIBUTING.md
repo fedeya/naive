@@ -1,0 +1,41 @@
+# Contributing to Naive
+
+Read [the design notes](idea.md#where-a-feature-belongs) before adding a feature. Try sketching it as a Lua plugin first. The [development guide](docs/guide.md#development) covers the Rust workspace, Lua tests and headless previews.
+
+## Set up a checkout
+
+Install [mise](https://mise.jdx.dev/), Python 3 and the native build tools for your platform (Xcode Command Line Tools on macOS or a C/C++ compiler, CMake and pkg-config on Linux). Review `mise.toml`, then run these commands from the repository root.
+
+```sh
+mise trust
+mise install
+mise run setup
+```
+
+The setup task installs [hk](https://hk.jdx.dev/) for this clone. Before each commit it checks Rust formatting when Rust files are staged and parses staged Lua files with StyLua. New Lua files must also pass `mise exec -- stylua --check path/to/file.lua`. To format a file, omit `--check`.
+
+With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewing `.config/wt.toml`. It runs installation and setup in the background for new worktrees. If mise asks for trust in a new checkout, review its configuration and run the commands above there.
+
+## Develop and test
+
+| Command | What it does |
+| --- | --- |
+| `mise run dev` | Open this checkout with isolated session data and live Lua modules. |
+| `mise run fmt` | Check Rust and Lua across the checkout. |
+| `mise run lint` | Run Clippy on all workspace targets with warnings treated as errors. |
+| `mise run test` | Run the offline workspace tests, including the Lua suite. |
+| `mise run ci` | Run the three checks in order. |
+
+Tests, Clippy, `scripts/dev` and `scripts/preview` use [Mr. Boxington](https://github.com/jdx/mr-boxington) to reuse builds across worktrees. For a focused run, try `mise exec -- mbx test --locked -p naive-runtime lua_specs`.
+
+The [development launcher](scripts/build-dev) lets mbx manage a separate target for each checkout. Automatic garbage collection covers those targets and the shared build cache. Run `mise exec -- mbx gc --dry-run` to preview cleanup. The [private executable and sessions](docs/preview.md#iterate) stay with the worktree. The previous `.git/naive-target` directory is left untouched.
+
+GitHub Actions runs formatting, Clippy and tests in parallel on Linux for pull requests and pushes to `main`. Only pushes to `main` also run the test suite on macOS. A new push to a PR cancels its previous run. Pushes to `main` run independently so each build can finish and save its cache.
+
+CI skips optimization for workspace tests to speed up rebuilds. Dependencies keep their package-specific settings from `Cargo.toml`. To reproduce the CI profile locally, run `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_OPT_LEVEL=0 mise run test`.
+
+Clippy uses the Mr. Boxington action. For tests, CI restores an mbx bundle, compiles with `mise run test --no-run` and saves the build before running the suite. A failing test still fails the job and the next run can reuse the build. Each platform gets a cache keyed by the test optimization level, tool versions, workspace manifests and lockfile. Main and same-repository PRs can save builds. Fork PRs only restore them.
+
+Linux builds `libghostty-vt` from source with Zig. After compiling tests, CI saves the static library separately so both Clippy and tests can reuse it via `GHOSTTY_VT_LIB_DIR`. This cache requires an exact match on platform, architecture, Zig version and the `ghostty-vt-sys` checksum from `Cargo.lock`. On a miss, the crate builds the library as usual.
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) with an English subject. Include tests and describe how you verified the change.
