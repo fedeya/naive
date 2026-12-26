@@ -312,7 +312,7 @@ Install the Antigravity CLI, run `agy login` and check that `agy acp --help` wor
 
 - **Model and mode.** Before the first prompt, Naive reads `agy models` and groups thinking levels under their base model. Once a session opens, ACP supplies the choices for `model`, `mode` and `reasoning` (Antigravity’s `thought_level`). Select **Current** to leave a setting unchanged.
 - **Permissions.** Antigravity decides when to ask. Answer its requests in Naive. Use `mode=default` for your normal rules or `mode=plan` for planning. The `accept-edits` and `auto` modes can approve actions automatically. A shared `permissions` setting other than `full` blocks submission because the adapter cannot enforce it. Even with `full`, Naive keeps Antigravity’s own checks enabled.
-- **History.** Naive restores the full conversation with `session/load` without attaching tools. The next prompt resumes the saved ID. Follow-ups wait for the current answer when the CLI lacks steering.
+- **History.** Naive restores the full conversation with `session/load` without attaching tools. Antigravity can replay assistant-only instructions as user text. Naive marks the instruction block with `<naive-instructions>` and recognizes the default Naive header in older sessions so replies stay with the original prompt. The next prompt resumes the saved ID. Follow-ups wait for the current answer when the CLI lacks steering.
 - **Scope.** You can reopen Antigravity sessions started in Naive. External import and the usage dialog do not include Antigravity.
 
 ## OpenCode
