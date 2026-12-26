@@ -86,6 +86,14 @@ impl Agents {
         !matches!(self.place, Place::Local(_))
     }
 
+    pub fn unavailable(&self) -> bool {
+        match &self.place {
+            Place::Local(_) => false,
+            #[cfg(unix)]
+            Place::Shared(links) => links.unavailable,
+        }
+    }
+
     pub fn message(&self, app: &mut App, event: Event) -> Msg {
         match event {
             Event::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),

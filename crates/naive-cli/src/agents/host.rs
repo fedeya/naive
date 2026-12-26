@@ -55,22 +55,7 @@ async fn host(
         .tempdir_in("/tmp")?;
     let (mcp, calls) = naive_mcp::Server::start(dir.path())?;
     let (host, events) = Host::new(Registry::from(Vec::new()));
-    let mut agents = Agents {
-        host,
-        mcp,
-        slots: Slots::default(),
-        data,
-        reservations: HashMap::new(),
-        live: HashMap::new(),
-        capabilities: HashMap::new(),
-        options: HashMap::new(),
-        client: None,
-        clients: 0,
-        waiting: Instant::now() + START,
-        asked: HashMap::new(),
-        queued: VecDeque::new(),
-        serial: 0,
-    };
+    let mut agents = Agents::new(host, mcp, data);
     let result = tokio::select! {
         result = shutdown => result,
         () = agents.run(&listener, events, calls) => Ok(()),
@@ -114,12 +99,34 @@ struct Agents {
 }
 
 impl Agents {
+    fn new(host: Host, mcp: naive_mcp::Server, data: PathBuf) -> Self {
+        Self {
+            host,
+            mcp,
+            slots: Slots::default(),
+            data,
+            reservations: HashMap::new(),
+            live: HashMap::new(),
+            capabilities: HashMap::new(),
+            options: HashMap::new(),
+            client: None,
+            clients: 0,
+            waiting: Instant::now() + START,
+            asked: HashMap::new(),
+            queued: VecDeque::new(),
+            serial: 0,
+        }
+    }
+
     async fn run(
         &mut self,
         listener: &UnixListener,
         mut events: mpsc::Receiver<Event>,
         mut calls: mpsc::Receiver<Call>,
     ) {
+        // Keep the partially read greeting across events. A probe never becomes
+        // a workspace and cannot claim queued calls or reset result retention.
+        let mut incoming = std::pin::pin!(hello(listener));
         loop {
             let attached = self.client.is_some();
             // New turns only come from the first workspace. Any other has its
@@ -130,9 +137,18 @@ impl Agents {
             }
             let busy = self.live.values().any(|turn| turn.outcome.is_none());
             tokio::select! {
-                // Requests of the previous workspace come first. Its connection
-                // ends when it exits, before the next one can start.
-                Ok((stream, _)) = listener.accept(), if !attached => self.attach(stream).await,
+                result = &mut incoming, if !attached => {
+                    incoming.set(hello(listener));
+                    match result {
+                        Ok((stream, Request::Attach)) => self.attach(stream).await,
+                        Ok((_, Request::Stop)) => return,
+                        Ok((mut stream, Request::StopIfIdle)) => {
+                            if self.live.is_empty() { return; }
+                            let _ = protocol::send(&mut stream, &Reply::Busy).await;
+                        }
+                        _ => {}
+                    }
+                }
                 request = async {
                     match &mut self.client {
                         Some(client) => client.requests.recv().await,
@@ -158,7 +174,6 @@ impl Agents {
         tokio::spawn(read(input, tx));
         self.client = Some(Client { out, requests });
         self.clients += 1;
-        self.send(Reply::Welcome(VERSION)).await;
         for (name, capabilities) in self.capabilities.clone() {
             self.send(Reply::Capabilities(name, capabilities)).await;
         }
@@ -207,7 +222,7 @@ impl Agents {
 
     async fn request(&mut self, request: Request) {
         match request {
-            Request::Stop => {}
+            Request::Stop | Request::StopIfIdle | Request::Attach => {}
             Request::Open(providers) => self.host.registry = providers.into(),
             Request::Connect(name) => {
                 // Sending a prompt reports the same failure without losing it.
@@ -303,6 +318,10 @@ impl Agents {
                 self.live.insert(run, turn);
             } else if let Some(turn) = self.live.get_mut(&run).filter(|t| t.outcome.is_none()) {
                 turn.apply(change);
+                if self.client.is_none() && turn.outcome.is_some() {
+                    // A long turn can outlast the original detach deadline.
+                    self.waiting = Instant::now() + RESULTS;
+                }
             } else {
                 return;
             }
@@ -332,6 +351,15 @@ impl Agents {
         };
         self.send(message).await;
     }
+}
+
+async fn hello(listener: &UnixListener) -> io::Result<(UnixStream, Request)> {
+    let (mut stream, _) = listener.accept().await?;
+    protocol::send(&mut stream, &Reply::Welcome(VERSION)).await?;
+    let request = timeout(START, protocol::receive(&mut stream, protocol::AGENTS))
+        .await??
+        .ok_or(io::ErrorKind::UnexpectedEof)?;
+    Ok((stream, request))
 }
 
 fn encode(reply: &Reply) -> Vec<u8> {
@@ -434,6 +462,7 @@ mod tests {
             };
             let mut stream = timeout(Duration::from_secs(5), connected).await.unwrap();
             assert!(matches!(next(&mut stream).await, Reply::Welcome(VERSION)));
+            ask(&mut stream, Request::Attach).await;
             stream
         }
 
@@ -511,6 +540,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_unattended_turn_gets_the_full_recovery_window() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mcp, _calls) = naive_mcp::Server::start(dir.path()).unwrap();
+        let (host, _events) = Host::new(Registry::from(Vec::new()));
+        let mut agents = Agents::new(host, mcp, dir.path().into());
+        let run = RunId::session(agents.slots.id(Uuid::nil()));
+        let thread = naive_client::ConversationRef {
+            provider: "sample".into(),
+            native_id: "thread".into(),
+        };
+        agents
+            .live
+            .insert(run, LiveTurn::joined(run, thread, "Work".into()));
+        agents.detach();
+        // The turn kept working past the deadline set by detach.
+        agents.waiting = Instant::now();
+        let finished = Instant::now();
+        agents
+            .agent(AgentEvent::Turn {
+                run,
+                change: Change::Finished(Outcome::Completed),
+            })
+            .await;
+        assert!(agents.waiting >= finished + RESULTS);
+    }
+
+    #[tokio::test]
     async fn a_turn_that_ends_unattended_waits_until_a_workspace_records_it() {
         let mut fixture = Fixture::new();
         let (mut client, _) = fixture.begin().await;
@@ -577,6 +633,12 @@ mod tests {
 
         // Nobody is attached. The call has not reached any workspace yet.
         say(call(3)).await;
+        // Give the host time to enqueue it before a stop probe.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let error = crate::agents::stop(&fixture.dir.path().join("test"), false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("--force"));
         let mut client = fixture.connect().await;
         assert_eq!(fixture.turns(&mut client).await.len(), 1);
         let Reply::ToolCall { id, session, .. } = next(&mut client).await else {

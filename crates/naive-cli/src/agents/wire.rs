@@ -8,13 +8,16 @@ use serde_json::Value;
 
 /// Increase this after any change to the messages below or the types they
 /// carry. An update cannot continue the turns of another version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// From the workspace.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
     // Other versions must still understand this one.
     Stop,
+    /// Only a workspace can consume live events and queued calls.
+    Attach,
+    StopIfIdle,
     /// What the first workspace registered in init.lua. It never changes.
     Open(Vec<Provider>),
     Connect(String),
@@ -33,6 +36,7 @@ pub enum Request {
 pub enum Reply {
     // Always first. Other versions must still understand this one.
     Welcome(u32),
+    Busy,
     /// Everything that happened so far in a turn nobody has settled.
     Turn(Uuid, Box<LiveTurn>),
     /// The state is complete. Events follow.
@@ -111,6 +115,8 @@ mod tests {
             action(Action::Interrupt(run)),
             Request::Forget(uuid, 0),
             Request::Stop,
+            Request::Attach,
+            Request::StopIfIdle,
         ]);
         let received = json!([
             Reply::Welcome(VERSION),
@@ -136,7 +142,7 @@ mod tests {
         let at = json!({ "session": 0, "index": 0 });
         let thread = json!({ "provider": "p", "native_id": "n" });
         let act = |action: Value| json!({ "Action": { "session": zero, "provider": "p", "action": action } });
-        assert_eq!(VERSION, 2);
+        assert_eq!(VERSION, 3);
         assert_eq!(
             sent,
             json!([
@@ -147,13 +153,13 @@ mod tests {
                 act(json!({ "Respond": { "run": at, "request": "r", "action": "a", "text": null } })),
                 act(json!({ "Interrupt": at })),
                 { "Forget": [zero, 0] },
-                "Stop",
+                "Stop", "Attach", "StopIfIdle",
             ])
         );
         assert_eq!(
             received,
             json!([
-                { "Welcome": 2 },
+                { "Welcome": 3 },
                 { "Turn": [zero, {
                     "activity":0,"provider": "p", "conversation": thread, "outcome": null,
                     "turn": {

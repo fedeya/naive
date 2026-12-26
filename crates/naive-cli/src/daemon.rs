@@ -232,16 +232,32 @@ pub async fn stop(source: &Source, force: bool) -> io::Result<&'static str> {
         return Ok(NOTHING);
     }
     let paths = Paths::new(&data, source)?;
-    let Ok(mut stream) = UnixStream::connect(&paths.socket).await else {
-        // A workspace that crashed leaves its agents working.
-        let agents = crate::agents::stop(&paths.socket.with_extension(""), force).await?;
-        return Ok(if agents { "Naive stopped" } else { NOTHING });
+    let running = if let Ok(mut stream) = UnixStream::connect(&paths.socket).await {
+        protocol::send(&mut stream, &Request::Stop { force }).await?;
+        if let Some(Reply::Control(Control::Refused(reason))) =
+            timeout(Duration::from_secs(5), protocol::reply(&mut stream)).await??
+        {
+            return Err(io::Error::other(reason));
+        }
+        if !force {
+            return Ok("Naive stopped");
+        }
+        true
+    } else {
+        false
     };
-    protocol::send(&mut stream, &Request::Stop { force }).await?;
-    match timeout(Duration::from_secs(5), protocol::reply(&mut stream)).await?? {
-        Some(Reply::Control(Control::Refused(reason))) => Err(io::Error::other(reason)),
-        _ => Ok("Naive stopped"),
-    }
+    // A crashed workspace, or one that skipped an unresponsive host, may
+    // leave processes behind. Never race the next workspace to their sockets.
+    private_run_dir(paths.socket.parent().expect("socket directory"))?;
+    let Some(lock) = lock(&data, source).await? else {
+        return Err(io::Error::other("Another workspace owns these agents"));
+    };
+    let agents = crate::agents::stop(&lock.agents(), force).await?;
+    Ok(if running || agents {
+        "Naive stopped"
+    } else {
+        NOTHING
+    })
 }
 
 #[cfg(test)]

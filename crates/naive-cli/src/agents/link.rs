@@ -64,6 +64,7 @@ pub struct Links {
     /// The last one hosts new turns.
     links: Vec<Link>,
     pending: Vec<(u64, RunId)>,
+    pub(super) unavailable: bool,
     providers: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -82,7 +83,6 @@ struct Found {
     stream: UnixStream,
     turns: Vec<(Uuid, LiveTurn)>,
     described: Vec<Msg>,
-    incompatible: bool,
 }
 
 /// The sockets of every process that hosts agents for one workspace.
@@ -107,10 +107,9 @@ fn sockets(prefix: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// Only a forced stop or a workspace upgrade can retire an incompatible host.
-async fn find(path: &Path, retire: bool) -> io::Result<Option<Found>> {
-    let mut stream = match UnixStream::connect(path).await {
-        Ok(stream) => stream,
+async fn dial(path: &Path) -> io::Result<Option<UnixStream>> {
+    match UnixStream::connect(path).await {
+        Ok(stream) => Ok(Some(stream)),
         Err(e)
             if matches!(
                 e.kind(),
@@ -118,45 +117,43 @@ async fn find(path: &Path, retire: bool) -> io::Result<Option<Found>> {
             ) =>
         {
             let _ = std::fs::remove_file(path);
-            return Ok(None);
+            Ok(None)
         }
-        Err(e) => return Err(e),
-    };
-    let Reply::Welcome(version) = timeout(STATE, receive(&mut stream)).await?? else {
-        return Err(io::Error::other("Missing agent greeting"));
-    };
-    if version != VERSION {
-        if !retire {
-            return Err(io::Error::other(
-                "Unknown agent version · use `naive stop --force` to end its work",
-            ));
-        }
-        return Ok(Some(Found {
-            stream,
-            turns: vec![],
-            described: vec![],
-            incompatible: true,
-        }));
+        Err(e) => Err(e),
     }
+}
+
+async fn welcome(stream: &mut UnixStream) -> io::Result<u32> {
+    match receive(stream).await? {
+        Reply::Welcome(version) => Ok(version),
+        _ => Err(io::Error::other("Missing agent greeting")),
+    }
+}
+
+async fn find(path: &Path) -> io::Result<Option<Found>> {
+    let Some(mut stream) = dial(path).await? else {
+        return Ok(None);
+    };
+    if welcome(&mut stream).await? != VERSION {
+        protocol::send(&mut stream, &Request::Stop).await?;
+        return Ok(None);
+    }
+    protocol::send(&mut stream, &Request::Attach).await?;
     let mut turns = Vec::new();
     let mut described = Vec::new();
-    let state = async {
-        loop {
-            match receive(&mut stream).await? {
-                Reply::Turn(session, turn) => turns.push((session, *turn)),
-                Reply::Capabilities(name, c) => described.push(Msg::BackendCapabilities(name, c)),
-                Reply::Options(name, o) => described.push(Msg::BackendOptions(name, o)),
-                Reply::Ready => return Ok::<_, io::Error>(()),
-                _ => {}
-            }
+    loop {
+        match receive(&mut stream).await? {
+            Reply::Turn(session, turn) => turns.push((session, *turn)),
+            Reply::Capabilities(name, c) => described.push(Msg::BackendCapabilities(name, c)),
+            Reply::Options(name, o) => described.push(Msg::BackendOptions(name, o)),
+            Reply::Ready => break,
+            _ => {}
         }
-    };
-    timeout(STATE, state).await??;
+    }
     Ok(Some(Found {
         stream,
         turns,
         described,
-        incompatible: false,
     }))
 }
 
@@ -181,9 +178,16 @@ async fn connect(child: &mut Child, socket: &Path) -> io::Result<UnixStream> {
     let deadline = Instant::now() + START;
     loop {
         if let Ok(mut stream) = UnixStream::connect(socket).await {
-            if !matches!(receive(&mut stream).await?, Reply::Welcome(VERSION)) {
+            if timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                welcome(&mut stream),
+            )
+            .await??
+                != VERSION
+            {
                 return Err(io::Error::other("Naive was rebuilt while it started"));
             }
+            protocol::send(&mut stream, &Request::Attach).await?;
             return Ok(stream);
         }
         if let Some(status) = child.try_wait()? {
@@ -208,19 +212,29 @@ impl Links {
             names: Shared::default(),
             links: Vec::new(),
             pending: Vec::new(),
+            unavailable: false,
             providers: Arc::default(),
         };
         let mut finished = Vec::new();
-        // A new turn can start while an older result still awaits its save.
-        // Prefer the latest host and run when both describe the same session.
+        // Probe concurrently so multiple stalled hosts only cost one timeout.
+        // Adopt newest first in case an older result still awaits its save.
+        let mut probes = Vec::new();
         for path in sockets(prefix).into_iter().rev() {
-            let Some(mut found) = find(&path, true).await? else {
-                continue;
+            probes.push(tokio::spawn(
+                async move { timeout(STATE, find(&path)).await? },
+            ));
+        }
+        for probe in probes {
+            let mut found = match probe.await? {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(error) => {
+                    // Leave the socket and turn reservations for a later restart.
+                    eprintln!("Could not reconnect to an agent process · {error}");
+                    links.unavailable = true;
+                    continue;
+                }
             };
-            if found.incompatible {
-                protocol::send(&mut found.stream, &Request::Stop).await?;
-                continue;
-            }
             for msg in found.described {
                 // Valid until this workspace's own connection replaces it.
                 if let Msg::BackendCapabilities(name, _) = &msg {
@@ -475,27 +489,80 @@ impl Links {
     }
 }
 
-/// Stop agents left without a workspace. Return whether there were any.
+/// Stop agents left without a workspace. A probe never receives their tools.
 pub async fn stop(prefix: &Path, force: bool) -> io::Result<bool> {
     let mut stopped = false;
     for path in sockets(prefix) {
-        let Some(mut found) = find(&path, force).await? else {
+        let Some(mut stream) = timeout(STATE, dial(&path)).await?? else {
             continue;
         };
-        let running = found.turns.iter().any(|(_, turn)| turn.outcome.is_none());
-        if running && !force {
-            return Err(io::Error::other(
-                "Agents still running · `naive stop --force` ends that work",
-            ));
+        if !force {
+            if timeout(STATE, welcome(&mut stream)).await.map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Agent process did not respond · use `naive stop --force` to end its work",
+                )
+            })?? != VERSION
+            {
+                return Err(io::Error::other(
+                    "Unknown agent version · use `naive stop --force` to end its work",
+                ));
+            }
+            protocol::send(&mut stream, &Request::StopIfIdle).await?;
+            if let Some(reply) = timeout(
+                STATE,
+                protocol::receive::<Reply>(&mut stream, protocol::AGENTS),
+            )
+            .await??
+            {
+                return Err(io::Error::other(match reply {
+                    Reply::Busy => {
+                        "Agents still running or awaiting recovery · `naive stop --force` ends that work"
+                    }
+                    _ => "Unexpected reply from agent process",
+                }));
+            }
+        } else {
+            // Stop is stable across versions. Even a stalled host can have
+            // this request waiting in the socket when it resumes.
+            protocol::send(&mut stream, &Request::Stop).await?;
+            if timeout(SHUTDOWN + Duration::from_secs(1), drain(&mut stream))
+                .await
+                .is_err()
+            {
+                terminate(&mut stream).await?;
+            }
         }
-        protocol::send(&mut found.stream, &Request::Stop).await?;
-        let _ = timeout(SHUTDOWN + Duration::from_secs(1), async {
-            while receive(&mut found.stream).await.is_ok() {}
-        })
-        .await;
         stopped = true;
     }
     Ok(stopped)
+}
+
+async fn drain(stream: &mut UnixStream) {
+    let _ = tokio::io::copy(stream, &mut tokio::io::sink()).await;
+}
+
+/// Only --force reaches here. Never trust a PID from a filename or message.
+async fn terminate(stream: &mut UnixStream) -> io::Result<()> {
+    use rustix::process::{Pid, Signal, getpid, getsid, getuid, kill_process};
+    let peer = stream.peer_cred()?;
+    let pid = peer
+        .pid()
+        .filter(|&id| id > 1)
+        .and_then(Pid::from_raw)
+        .filter(|&pid| {
+            pid != getpid() && peer.uid() == getuid().as_raw() && getsid(Some(pid)) == Ok(pid)
+        })
+        .ok_or_else(|| io::Error::other("Cannot verify the stalled agent process"))?;
+    // A suspended host needs to run to shut its own children down.
+    kill_process(pid, Signal::CONT)?;
+    if timeout(SHUTDOWN + Duration::from_secs(1), drain(stream))
+        .await
+        .is_err()
+    {
+        kill_process(pid, Signal::KILL)?;
+    }
+    Ok(())
 }
 
 async fn pump(
@@ -727,6 +794,7 @@ mod tests {
                 names: Shared::default(),
                 links: Vec::new(),
                 pending: Vec::new(),
+                unavailable: false,
                 providers: Arc::default(),
             };
             let (events, received) = mpsc::channel(16);

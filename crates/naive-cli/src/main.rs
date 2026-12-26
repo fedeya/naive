@@ -520,6 +520,9 @@ async fn event_loop(
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
                 stop = connections.next() => match (stop, running(app, processes.len())) {
                     (None, _) => {}
+                    (Some(stop), _) if !stop.force && agents.unavailable() => {
+                        let _ = stop.refused.send("An agent process did not respond · try :restart or `naive stop --force`".into());
+                    }
                     (Some(stop), Some(work)) if !stop.force => {
                         let _ = stop.refused.send(format!(
                             "{work} still running · `naive stop --force` ends that work"

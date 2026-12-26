@@ -598,6 +598,45 @@ exec /bin/sh -c "$4"
     }
 
     #[test]
+    fn a_suspended_agent_host_does_not_block_reopening_or_forced_stop() {
+        use rustix::process::{Pid, Signal, kill_process};
+        let agent = Agent::new();
+        let mut terminal = agent.open();
+        let pid = agent.begin(&mut terminal);
+        // The shell was spawned directly by this test's agent host.
+        let parent = Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid])
+            .output()
+            .unwrap();
+        let parent = String::from_utf8(parent.stdout).unwrap();
+        let host = Pid::from_raw(parent.trim().parse().unwrap()).unwrap();
+        assert!(host.as_raw_pid() > 1);
+        let cmd = Command::new("ps")
+            .args(["-o", "command=", "-p", parent.trim()])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&cmd.stdout).contains("naive agents "));
+        agent.crash();
+        terminal.child.wait().unwrap();
+        kill_process(host, Signal::STOP).unwrap();
+        struct Resume(Pid);
+        impl Drop for Resume {
+            fn drop(&mut self) {
+                let _ = kill_process(self.0, Signal::CONT);
+            }
+        }
+        let resume = Resume(host);
+        let mut reopened = agent.open();
+        reopened.wait("read only");
+        assert!(agent.stop(false).contains("--force"));
+        assert!(Agent::alive(&pid));
+        assert_eq!(agent.stop(true).trim(), "Naive stopped");
+        reopened.child.wait().unwrap();
+        Agent::ends(&pid);
+        drop(resume);
+    }
+
+    #[test]
     fn stopping_by_force_also_ends_agents_without_a_workspace() {
         let agent = Agent::new();
         let mut terminal = agent.open();
