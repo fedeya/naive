@@ -98,7 +98,7 @@ local busy = { preparing = true, sending = true, working = true, needs_input = t
 ---@param session Naive.Session
 ---@return boolean
 function M.listed(session)
-  return not idle.subagent(session) or session.active or session.status == "needs_input" or session.send_failed == true
+  return not idle.subagent(session) or session.active or conversation.status(session) == "needs_input" or session.send_failed == true
 end
 
 ---@class Naive.Decoration
@@ -152,7 +152,7 @@ M.sections = {
     name = "Needs you", mark = conversation.icons.needs_input,
     match = function(session)
       if session.send_failed or (session.unread and not session.waiting) then return true end
-      return not session.finished and (session.status == "needs_input" or session.status == "error")
+      return not session.finished and (conversation.status(session) == "needs_input" or session.status == "error")
     end,
   },
   {

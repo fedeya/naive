@@ -1,6 +1,7 @@
 local ui = require("naive.ui")
 local pickers = require("naive.pickers")
 local questions = require("naive.ui.questions")
+local checkouts = require("naive.checkouts")
 local width = naive.str.width
 
 local function link(text, style, callback)
@@ -58,7 +59,7 @@ end
 
 -- The question stays above the draft without taking focus.
 ---@param ctx Naive.Context
----@param item Naive.Request
+---@param item Naive.Request|Naive.CheckoutApproval
 ---@param hint? string
 local function question(ctx, item, hint)
   local keys = display_keys(hint)
@@ -117,9 +118,8 @@ end
 ---@return Naive.Node?
 return function(ctx)
   local requests = ctx.session and ctx.session.requests
-  if not requests or #requests == 0 then return end
-
-  local item = requests[1]
+  local item = checkouts.pending(ctx.session) or (requests and requests[1])
+  if not item then return end
   local hint = naive.keymap.hint(pickers.requests)
   if questions.handles(item) and not item.responding then return question(ctx, item, hint) end
   local prefix = hint and ("  " .. hint .. " · ") or "  "

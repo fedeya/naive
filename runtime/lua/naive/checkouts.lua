@@ -248,6 +248,49 @@ M.on_create = nil
 ---@type fun(id: Naive.SessionId)?
 M.on_submit = naive.sessions.prepare
 
+-- Setup can need input before a backend turn exists. Keep the continuation
+-- with its session and ignore callbacks from an earlier attempt.
+local approvals = {}
+
+---@class Naive.CheckoutApproval: Naive.RequestSpec
+---@field session Naive.SessionId
+---@field description string
+---@field open fun(index?: integer)
+
+---@param session? Naive.Session
+---@return Naive.CheckoutApproval?
+function M.pending(session)
+  return session and session.status == "preparing" and approvals[session.id] or nil
+end
+
+---Pause a checkout for an inline choice. The detail view can be closed and reopened.
+---@param session Naive.Session
+---@param title string
+---@param actions Naive.RequestAction[]
+---@param review fun(answer: fun(index: integer))
+---@return string
+function M.approval(session, title, actions, review)
+  local id = session.id
+  return naive.task.wait(function(done)
+    local item = { id = "checkout", kind = "approval", session = id, title = title, description = "", actions = actions }
+    local function clear()
+      if approvals[id] == item then approvals[id] = nil end
+    end
+    local function answer(index)
+      if approvals[id] ~= item or not actions[index] then return end
+      clear()
+      done(actions[index].id)
+    end
+    function item.open(index)
+      if approvals[id] ~= item then return end
+      if index then return answer(index) end
+      review(answer)
+    end
+    approvals[id] = item
+    return clear
+  end)
+end
+
 ---A program needs its working directory before the first prompt.
 ---@param id Naive.SessionId
 ---@param terminal boolean
@@ -261,6 +304,7 @@ end
 ---@param id Naive.SessionId
 ---@param path string
 function M.prepare(id, path)
+  approvals[id] = nil
   local session
   for _, item in ipairs(naive.sessions.list()) do
     if item.id == id then session = item end
@@ -276,6 +320,7 @@ end
 function M.here()
   for _, session in ipairs(naive.sessions.list()) do
     if session.active and not session.ready then
+      approvals[session.id] = nil
       return naive.sessions.place(session.id, { cwd = session.root })
     end
   end

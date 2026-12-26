@@ -1,4 +1,4 @@
--- Drive checkout through the first prompt. Only Git and Worktrunk are simulated.
+-- Drive checkout through the first prompt. Simulate external processes and the agent.
 local function eventually(app, expected)
   for _ = 1, 30 do
     app:wait(10)
@@ -51,7 +51,7 @@ local function start(scenario)
           local command = scenario == "change" and lists == 2 and "changed" or "echo **literal**"
           stdout = naive.json.encode({state="approval_required", commands={
             {phase="post-start", name="setup", template="mise run setup", approved=false},
-            {phase="pre-merge", template=command, approved=false},
+            {phase="pre-merge", template=command, approved=scenario == "single"},
             {phase="post-merge", template="already approved", approved=true},
           }})
           if scenario == "invalid" then stdout = "invalid" end
@@ -72,8 +72,26 @@ local function start(scenario)
   return app
 end
 
+local function click(app, label)
+  local y = 0
+  for row in app:screen():gmatch("([^\n]*)\n") do
+    local x = row:find(label, 1, true)
+    if x then
+      app:click(utf8.len(row:sub(1, x - 1)) + 1, y)
+      return
+    end
+    y = y + 1
+  end
+  error(app:screen())
+end
+
 local function dialog(scenario)
   local app = start(scenario)
+  eventually(app, "Review →")
+  local card = app:screen()
+  assert(card:find("Needs you") and card:find("Space r") and not card:find("Approve and remember"), card)
+  assert(app:inspect().mode == "Insert")
+  app:feed("<Esc><leader>r")
   eventually(app, "Trust 2 project commands?")
   local screen = app:screen()
   for _, text in ipairs { "/work/project", "mise run setup", "pre-merge", "echo **literal**", "› Cancel" } do
@@ -108,7 +126,7 @@ for scenario, reason in pairs {
   again = "Cannot prompt for approval",
 } do
   local app = dialog(scenario)
-  app:feed(scenario == "cancel" and "<Esc>" or "k<CR>")
+  app:feed(scenario == "cancel" and "<CR>" or "k<CR>")
   eventually(app, "Could not prepare this session")
   eventually(app, reason)
   app:lua([[
@@ -140,3 +158,40 @@ assert(narrow:screen():find("echo **literal**", 1, true), narrow:screen())
 narrow:feed("<CR>")
 eventually(narrow, "/work/tree")
 narrow:lua([[assert(saves == 1 and #switches == 2)]])
+
+-- A short command can be answered directly while the next draft stays editable.
+for _, label in ipairs { "Approve and remember", "Skip hooks", "Cancel" } do
+  local app = start("single")
+  eventually(app, "Approve and remember")
+  local card = app:screen()
+  assert(card:find("mise run setup") and not card:find("Review →"), card)
+  assert(app:inspect().mode == "Insert")
+  app:type("Second draft")
+  click(app, label)
+  if label == "Cancel" then
+    eventually(app, "Worktree creation canceled")
+    app:lua([[assert(naive.sessions.draft(1) == "Fix keyboard navigation\n\nSecond draft" and saves == 0)]])
+  else
+    eventually(app, "/work/tree")
+    app:lua([[assert(naive.sessions.draft(1) == "Second draft")]])
+    assert(app:lua("=saves") == (label == "Skip hooks" and "0" or "1"))
+  end
+end
+
+-- Waiting for permission in the background never takes over another conversation.
+local background = start("background")
+background:lua([[naive.sessions.create({cwd = "/work/other"})]])
+background:type("Unrelated draft")
+eventually(background, "! 1")
+assert(not background:screen():find("Review →") and background:inspect().session == 2, background:screen())
+background:lua("naive.sessions.focus(1)")
+eventually(background, "Review →")
+click(background, "Review →")
+assert(background:screen():find("Trust 2 project commands?"), background:screen())
+background:feed("<Esc>")
+assert(background:screen():find("Review →") and not background:screen():find("Worktrunk · Approval"))
+background:lua([[assert(#switches == 1 and saves == 0 and naive.sessions.draft(2) == "Unrelated draft")]])
+background:feed("<Esc>:here<CR>")
+background:wait(20)
+assert(not background:screen():find("Review →"), background:screen())
+background:lua([[assert(#switches == 1 and saves == 0 and naive.sessions.turns(1)[1].status == "working")]])

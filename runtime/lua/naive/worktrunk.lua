@@ -29,6 +29,10 @@ local function pending(output)
   end
 end
 
+local function phase(item)
+  return item.phase .. (item.name and " · " .. item.name or "")
+end
+
 local function review_lines(root, commands, width)
   local lines = {}
   local function append(text, style)
@@ -44,130 +48,130 @@ local function review_lines(root, commands, width)
   append(root, "muted")
   for _, item in ipairs(commands) do
     lines[#lines + 1] = ""
-    append(item.phase .. (item.name and " · " .. item.name or ""), "info")
+    append(phase(item), "info")
     append(item.template, "text")
   end
   return lines
 end
 
-local function choose(root, commands)
-  return naive.task.wait(function(done)
-    local choices = { "Cancel", "Continue without hooks", "Approve and remember" }
-    local selected, offset, page, last = 1, 0, 0, 0
-    local function finish(index)
-      if index ~= 1 and (page == 0 or (index == 3 and offset < last)) then
-        return
-      end
-      ui.close()
-      done(index)
+local actions = {
+  { id = "cancel", label = "Cancel" },
+  { id = "skip", label = "Skip hooks" },
+  { id = "remember", label = "Approve and remember" },
+}
+
+local function details(root, commands, done)
+  local selected, offset, page, last = 1, 0, 0, 0
+  local function finish(index)
+    if actions[index].id ~= "cancel" and (page == 0 or (actions[index].id == "remember" and offset < last)) then
+      return
     end
-    local function scroll(delta)
-      offset = math.min(last, math.max(0, offset + delta))
-    end
-    local function down()
-      selected = selected % #choices + 1
-    end
-    local function up()
-      selected = (selected - 2) % #choices + 1
-    end
-    local function cancel()
-      finish(1)
-    end
-    local spec = {
-      mode = "normal",
-      on_close = function()
-        done(1)
-      end,
-      keys = {
-        n = {
-          ["<Esc>"] = cancel,
-          q = cancel,
-          ["<C-c>"] = cancel,
-          j = down,
-          k = up,
-          ["<Down>"] = down,
-          ["<Up>"] = up,
-          ["<C-f>"] = function()
-            scroll(page)
-          end,
-          ["<C-b>"] = function()
-            scroll(-page)
-          end,
-          ["<CR>"] = function()
-            finish(selected)
-          end,
-        },
+    ui.close()
+    done(index)
+  end
+  local function scroll(delta)
+    offset = math.min(last, math.max(0, offset + delta))
+  end
+  local function down()
+    selected = selected % #actions + 1
+  end
+  local function up()
+    selected = (selected - 2) % #actions + 1
+  end
+  local spec = {
+    mode = "normal",
+    keys = {
+      n = {
+        ["<Esc>"] = ui.close,
+        q = ui.close,
+        ["<C-c>"] = ui.close,
+        j = down,
+        k = up,
+        ["<Down>"] = down,
+        ["<Up>"] = up,
+        ["<C-f>"] = function()
+          scroll(page)
+        end,
+        ["<C-b>"] = function()
+          scroll(-page)
+        end,
+        ["<CR>"] = function()
+          finish(selected)
+        end,
       },
-      render = function(ctx)
-        local width = math.min(ctx.width, 74)
-        if width < 32 or ctx.height < 10 then
-          page = 0
-          return {
-            width = width,
-            height = 3,
-            view = ui.frame { footer = " Esc cancel ", ui.text { " Resize to review commands" } },
-          }
-        end
-        local lines = review_lines(root, commands, width)
-        page = math.min(#lines, ctx.height - 8)
-        last = #lines - page
-        scroll(0)
-        local buttons = {}
-        for i, label in ipairs(choices) do
-          local active = selected == i
-          buttons[i] = {
-            ui.span(active and " › " or "   ", "accent", true),
-            ui.span(label, active and "accent" or "text", active),
-            background = active and "selected" or nil,
-          }
-        end
-        local count = #commands == 1 and "1 project command" or #commands .. " project commands"
-        local hint = ""
-        if offset < last then
-          hint = "Scroll to review all commands"
-        elseif selected == 2 then
-          hint = width >= 42 and "Skip project and user hooks this time" or "Skip all hooks this time"
-        elseif selected == 3 then
-          hint = "Save in Worktrunk"
-        end
+    },
+    render = function(ctx)
+      local width = math.min(ctx.width, 74)
+      if width < 32 or ctx.height < 10 then
+        page = 0
         return {
           width = width,
-          height = page + 8,
-          view = ui.frame {
-            title = " Worktrunk · Approval ",
-            style = "warning",
-            footer = last > 0 and " Ctrl-b/f scroll · Esc cancel " or " ↑↓ choose · Enter confirm ",
-            ui.column {
-              ui.text({ "  Trust " .. count .. "?" }, { height = 1 }),
-              ui.text(lines, { offset = offset, height = page, on_scroll = scroll }),
-              ui.rule(),
-              ui.text(buttons, {
-                height = 3,
-                on_click = function(i)
-                  if choices[i] then
-                    finish(i)
-                  end
-                end,
-              }),
-              ui.text({ "  " .. hint }, { height = 1 }),
-            },
-          },
+          height = 3,
+          view = ui.frame { footer = " Esc close ", ui.text { " Resize to review commands" } },
         }
-      end,
-    }
-    ui.float(spec)
-    return function()
-      if ui.is_open(spec) then
-        ui.close()
       end
-    end
+      local lines = review_lines(root, commands, width)
+      page = math.min(#lines, ctx.height - 8)
+      last = #lines - page
+      scroll(0)
+      local buttons = {}
+      for i, action in ipairs(actions) do
+        local active = selected == i
+        buttons[i] = {
+          ui.span(active and " › " or "   ", "accent", true),
+          ui.span(action.label, active and "accent" or "text", active),
+          background = active and "selected" or nil,
+        }
+      end
+      local count = #commands == 1 and "1 project command" or #commands .. " project commands"
+      local hint = ""
+      if offset < last then
+        hint = "Scroll to review all commands"
+      elseif actions[selected].id == "skip" then
+        hint = width >= 42 and "Skip project and user hooks this time" or "Skip all hooks this time"
+      elseif actions[selected].id == "remember" then
+        hint = "Save in Worktrunk"
+      end
+      return {
+        width = width,
+        height = page + 8,
+        view = ui.frame {
+          title = " Worktrunk · Approval ",
+          style = "warning",
+          footer = last > 0 and " Ctrl-b/f scroll · Esc close " or " ↑↓ choose · Enter confirm ",
+          ui.column {
+            ui.text({ "  Trust " .. count .. "?" }, { height = 1 }),
+            ui.text(lines, { offset = offset, height = page, on_scroll = scroll }),
+            ui.rule(),
+            ui.text(buttons, {
+              height = 3,
+              on_click = function(i)
+                if actions[i] then
+                  finish(i)
+                end
+              end,
+            }),
+            ui.text({ "  " .. hint }, { height = 1 }),
+          },
+        },
+      }
+    end,
+  }
+  ui.float(spec)
+end
+
+local function choose(session, root, commands)
+  local summary = #commands == 1 and phase(commands[1]) or #commands .. " commands"
+  local lines = { "Worktrunk · " .. root .. " · " .. summary }
+  for _, item in ipairs(commands) do
+    lines[#lines + 1] = item.template
+  end
+  return require("naive.checkouts").approval(session, table.concat(lines, "\n"), actions, function(answer)
+    details(root, commands, answer)
   end)
 end
 
 local function preparing(session)
-  if not session or session.ready then
-    return true
-  end
   local current = naive.sessions.list({ id = session.id })[1]
   return current and current.status == "preparing"
 end
@@ -177,26 +181,23 @@ function M.review(argv, root, opts, report, session)
   local options = { cwd = root, env = opts.env, timeout = 10000 }
   local result = naive.system(list, options)
   local commands = not result.error and result.code == 0 and pending(result.stdout)
-  if not commands then
+  if not commands or not session or session.ready then
     return nil, manual
   end
   if not preparing(session) then
     return nil, "Worktree setup stopped"
   end
   report("Review Worktrunk commands")
-  local choice = choose(root, commands)
-  if choice == 1 then
+  local choice = choose(session, root, commands)
+  if choice ~= "remember" and choice ~= "skip" then
     return nil, "Worktree creation canceled"
   end
   if not preparing(session) then
     return nil, "Worktree setup stopped"
   end
-  if choice == 2 then
+  if choice == "skip" then
     argv[#argv + 1] = "--no-hooks"
     return argv
-  end
-  if choice ~= 3 then
-    return nil, "Worktree creation canceled"
   end
 
   -- Feed both operations the same file bytes. An edit between verification
