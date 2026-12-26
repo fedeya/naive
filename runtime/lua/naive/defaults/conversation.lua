@@ -47,7 +47,11 @@ return function(ctx, components, win, visible, status, split)
     opts = opts or {}
     local node = win:view()
     node.projection = opts.render
-    node.footer = opts.footer or false
+    local footer, sessions = opts.footer, area.sessions
+    node.footer = footer and function(turn)
+      turn.sessions = sessions
+      return footer(turn)
+    end or false
     return node
   end
 

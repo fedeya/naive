@@ -8,7 +8,7 @@ local windows = require("naive.windows")
 
 local labels = {
   preparing = "Preparing", loading = "Loading", sending = "Sending", working = "Working",
-  needs_input = "Awaiting input", done = "Done", interrupted = "Interrupted", error = "Failed",
+  waiting = "Waiting", needs_input = "Awaiting input", done = "Done", interrupted = "Interrupted", error = "Failed",
 }
 
 local function link(text, style, click)
@@ -62,7 +62,7 @@ return function(ctx, scope)
 
   if position then add("activity", { ui.span(position, "normal") }) end
   local status = s.status
-  if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "working" end
+  if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "waiting" end
   local label = labels[status]
   if scope ~= "workspace" and label and not (naive.tabs.key() and s.busy) then
     local icon = conversation.icons[status]

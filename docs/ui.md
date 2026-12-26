@@ -1460,6 +1460,8 @@ naive.transcript.footer = function(ctx)
 end
 ```
 
+When supplied to `ctx.history`, the footer can read `ctx.sessions` from the workspace layout. The bundled footer uses this snapshot to [show pending work](projects.md#the-sidebar) between turns. A custom footer can match a session by `session.id == ctx.session` and inspect its links or find children by `session.parent == ctx.session`.
+
 The callback runs on each draw with the latest turn's `status`, `progress`, `activity`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
 
 When a window is anchored in history, `ctx.follow` is a callback that returns that window to live output. It is absent while the window already follows output or shows its latest row. During rendering, `local turn, id, bytes = ctx.latest_item("message")` returns an opaque token for the latest turn and the ID and text byte count of its last item of that kind. The last two values are `nil` if there is no match. A footer can also use this with `"command"` to track shell output without copying bodies.
