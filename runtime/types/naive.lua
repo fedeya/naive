@@ -194,7 +194,7 @@
 ---@field on_enter fun(callback: fun(session: Naive.SessionEntry): boolean|string[]?): function?
 ---@field on_delete fun(callback: fun(id: integer): string[]?): function?
 ---@field edit fun()
----@field list fun(opts?: {writable?: boolean}): Naive.Session[] In creation order.
+---@field list fun(opts?: {writable?: boolean, link_prefix?: string}): Naive.Session[] In creation order.
 ---@field on_request fun(callback: fun(id: Naive.SessionId, request: string)): fun() When a new request arrives.
 ---@field on_finish fun(callback: fun(id: Naive.SessionId, outcome: Naive.Outcome)): fun() After an agent finishes a turn.
 ---@field turns fun(id: Naive.SessionId, opts?: {last?: integer, through?: integer, items?: integer, output?: boolean}): Naive.Turn[]?, string? The latest turns, or why there are none yet. Set items to keep only the latest ones across those turns, and output for the text of tools.

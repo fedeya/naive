@@ -137,7 +137,7 @@ end
 ---@param id string
 ---@return boolean found
 function M.cancel(session, id)
-  for _, owner in ipairs(naive.sessions.list()) do
+  for _, owner in ipairs(naive.sessions.list({ link_prefix = prefix })) do
     if owner.id == session and owner.links[prefix .. id] then
       naive.sessions.set_link(session, prefix .. id)
       return true
@@ -211,7 +211,7 @@ end
 ---@return Naive.Schedule[]
 function M.waiting(on)
   local entries = {}
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+  for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
     if not M.paused(session) then
       for _, entry in ipairs(M.list(session)) do
         if not entry.next and entry.wait.on == on then
@@ -232,7 +232,7 @@ end
 ---@return integer count
 function M.happened(on, match, event)
   local count = 0
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+  for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
     for _, entry in ipairs(M.list(session)) do
       local wanted = type(match) == "function" and match or function() return entry.wait.key == match end
       if not entry.next and entry.wait.on == on and wanted(entry, session) then
@@ -247,7 +247,7 @@ function M.happened(on, match, event)
 end
 
 local function find(id, schedule)
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+  for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
     if session.id == id then return session, session.links[prefix .. schedule] and decode(session, prefix .. schedule) end
   end
 end
@@ -278,7 +278,7 @@ end
 function M.check()
   if naive.g.schedules == false then return end
   local now, nearest = os.time(), nil
-  for _, session in ipairs(naive.sessions.list({ writable = true })) do
+  for _, session in ipairs(naive.sessions.list({ writable = true, link_prefix = prefix })) do
     for _, entry in ipairs(M.list(session)) do
       -- Whoever watches a wait reports it with `happened`. It has no time before.
       if not entry.next then break end
@@ -304,7 +304,7 @@ end
 
 function M.pick()
   local rows = {}
-  for _, session in ipairs(naive.sessions.list()) do
+  for _, session in ipairs(naive.sessions.list({ link_prefix = prefix })) do
     for _, entry in ipairs(M.list(session)) do rows[#rows + 1] = { session = session, entry = entry } end
   end
   -- What it does alone does not say whose it is or when it runs.
