@@ -47,6 +47,7 @@ pub struct Submission {
     pub directory: PathBuf,
     pub text: String,
     pub origin: Option<Origin>,
+    pub from_draft: bool,
     pub options: Settings,
     /// The local title a native suggestion may replace on a new conversation.
     pub title_seed: Option<String>,
@@ -162,6 +163,11 @@ pub enum AgentEvent {
     Background {
         run: RunId,
         count: usize,
+    },
+    /// Ephemeral backend data for plugins. Never part of the transcript.
+    Signal {
+        run: RunId,
+        data: serde_json::Value,
     },
     /// Where the agent of this run works now, as the backend reports it.
     Directory {
@@ -534,6 +540,7 @@ impl Session {
             directory: self.directory.clone(),
             text: turn.prompt.clone(),
             origin: turn.origin.clone(),
+            from_draft: turn.draft_revision.is_some(),
             options: self.options.clone(),
             title_seed: None,
             integration: None,

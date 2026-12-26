@@ -365,6 +365,44 @@ fn turn_listeners_skip_duplicate_requests_and_stale_events() {
 }
 
 #[test]
+fn backend_signals_are_transient_and_scoped_to_the_latest_run() {
+    let mut team = super::delegation::Team::new(
+        r#"
+        signals = {}
+        naive.on("session.signal", function(event)
+          table.insert(signals, event.session.id .. "/" .. event.data.kind)
+        end)
+    "#,
+    );
+    let run = team.turn;
+    team.finish(run, "Done");
+    team.settle();
+    let signal = || {
+        Msg::Agent(AgentEvent::Signal {
+            run,
+            data: serde_json::json!({"kind":"usage"}),
+        })
+    };
+    assert!(!team.rt.update(&mut team.app, signal()).persist);
+    team.settle();
+    let Effect::Agent(Action::Submit(next)) = team.app.follow_up(team.lead, "Next".into(), None)
+    else {
+        panic!()
+    };
+    assert!(!next.from_draft);
+    team.rt.update(&mut team.app, signal());
+    team.settle();
+    assert_eq!(
+        team.rt
+            .lua
+            .load("return table.concat(signals, ',')")
+            .eval::<String>()
+            .unwrap(),
+        "1/usage"
+    );
+}
+
+#[test]
 fn start_listeners_hear_each_accepted_prompt_once_and_which_one_named_the_session() {
     use naive_client::{ConversationRef, Outcome};
     let mut rt = parse(

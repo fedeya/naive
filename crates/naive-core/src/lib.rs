@@ -894,7 +894,7 @@ impl Workspace {
                 .get_mut(run.session.0)
                 .is_some_and(|s| s.apply(run, change)),
             // Lua decides whether the session follows its agent.
-            AgentEvent::Directory { .. } => false,
+            AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
             AgentEvent::Background { run, count } => self
                 .sessions
                 .get_mut(run.session.0)

@@ -400,7 +400,7 @@
 ---@class Naive.Backends
 ---@field register fun(id: string, module: string)
 ---@field list fun(): string[] Registered IDs in alphabetical order.
----@field setup fun(id: string, options: table<string, string>) Default option values for every session. The ID "*" covers every backend.
+---@field setup fun(id: string, options: table<string, string|boolean>) Session choice defaults and boolean connection flags. The ID "*" covers every backend.
 
 ---@class Naive.ProcessOptions
 ---@field cwd? string Defaults to the current project.
@@ -597,6 +597,9 @@
 ---@class Naive.PrepareEvent: Naive.SessionEvent
 ---@field source Naive.CheckoutSource Replace it to choose the directory of this session.
 
+---@class Naive.SignalEvent: Naive.SessionEvent
+---@field data table
+
 ---@class Naive.DirectoryEvent: Naive.SessionEvent
 ---@field cwd string Where the agent says that it works.
 
@@ -633,6 +636,7 @@
 ---| (fun(name: "session.idle", callback: fun(event: Naive.IdleEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.background", callback: fun(event: Naive.SessionEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.directory", callback: fun(event: Naive.DirectoryEvent), opts?: Naive.ListenerOptions): fun())
+---| (fun(name: "session.signal", callback: fun(event: Naive.SignalEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "session.moved", callback: fun(event: Naive.MoveEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: "github.merged", callback: fun(event: Naive.MergeEvent), opts?: Naive.ListenerOptions): fun())
 ---| (fun(name: string, callback: function, opts?: Naive.ListenerOptions): fun())

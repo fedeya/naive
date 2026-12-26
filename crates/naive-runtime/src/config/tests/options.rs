@@ -167,7 +167,7 @@ fn unknown_settings_are_reported() {
         (r#"naive.backends.setup("codx", {})"#, "Unknown backend"),
         (
             r#"naive.backends.setup("codex", { model = {} })"#,
-            "string values",
+            "string or boolean for backend setting model",
         ),
     ] {
         let error = parse(source).err().unwrap().to_string();

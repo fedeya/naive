@@ -174,8 +174,9 @@ local function error_message(err, fallback)
 end
 
 ---@param rpc Naive.Rpc
+---@param flags table<string, boolean>
 ---@return Naive.Handlers
-local function connect(rpc)
+local function connect(rpc, flags)
   ---@type table<integer, string>, table<integer, Naive.CodexOpening>, table<string, Naive.CodexTurnState>
   local threads, pending, active = {}, {}, {}
   ---@type Naive.CodexConfig
@@ -185,6 +186,7 @@ local function connect(rpc)
   ---@param ready fun()
   function api.initialize(ready)
     rpc:request("initialize", {
+      capabilities = flags.prompt_suggestions and { experimentalApi = true } or nil, -- Required by thread/sample.
       clientInfo = { name = "naive", title = "Naive", version = worker.version },
     }, function(result, err)
       if err or not result then error(error_message(err, "Failed to start Codex")) end
@@ -371,6 +373,18 @@ local function connect(rpc)
       active[thread] = nil
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status)
+        if flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
+          rpc:request("thread/sample", {
+            threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
+            prompt = "Predict what the user would type next in their language and style. "
+              .. "Return only their message in fewer than 20 words, or nothing if there is no clear next step. "
+              .. "Ignore automated messages. Do not use tools.",
+          }, function(result)
+            if type(result) == "table" and result.sourceTurnId == a.turn and type(result.text) == "string" then
+              run:signal { kind = "prompt_suggestion", text = result.text }
+            end
+          end)
+        end
       else
         run:finish("failed", error_message(turn.error, "Turn failed"))
       end

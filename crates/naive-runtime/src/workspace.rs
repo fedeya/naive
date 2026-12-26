@@ -1541,7 +1541,12 @@ fn layout_nodes(
             DraftCursor::Inactive
         };
         let (text, _) = caret.display(&session.draft, &spec.view.conceal);
-        let rows = naive_ui::draft_rows(&text, inner)
+        let visible = if session.draft.is_empty() {
+            &spec.view.placeholder[..]
+        } else {
+            &text
+        };
+        let rows = naive_ui::draft_rows(visible, inner)
             .take(limit.into())
             .count();
         Some((rows as u16).saturating_add(spec.view.extra_rows()))

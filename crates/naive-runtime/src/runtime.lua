@@ -983,7 +983,10 @@ function naive.sessions.on_request(callback)
   end)
 end
 
-local fields = { ["session.backend_changed"] = "from", ["session.request"] = "request_id", ["session.finish"] = "outcome", ["session.directory"] = "cwd" }
+local fields = {
+  ["session.backend_changed"] = "from", ["session.request"] = "request_id",
+  ["session.finish"] = "outcome", ["session.directory"] = "cwd", ["session.signal"] = "data",
+}
 return invoke, function(name, session, value)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
