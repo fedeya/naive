@@ -21,7 +21,14 @@ Read the linked skills when they apply, even if your client does not discover th
 - **Pull requests.** Use [visual-pr](.agents/skills/visual-pr/SKILL.md) to write the description whenever you create or update a PR.
 - **Design questions.** Evaluate the underlying API separately from implementation correctness. Compare concrete alternatives and explain which evidence supports keeping or revising the design.
 
+## Implementation integrity
+
+- Implement the requested behavior through the production path. Keep fixtures, preview shortcuts and test-specific answers out of that path. Mock external dependencies and exercise the real behavior under test.
+- For a bug fix, show that the regression test fails for the expected reason on the previous implementation and passes with the fix when practical. Verify the observable effect of the original gesture or command.
+- Preserve independent checks. Explain any changed expectation and the requirement behind it. Never weaken tests, hide failures or change the evaluator to make an implementation pass.
+- Before reporting a blocker, check the installed tool's capabilities and try authorized alternatives. Distinguish completed work, simulation, failures and unverified behavior in the report.
+
 ## Conventions
 
-- Write code comments, documentation, keybinding descriptions, and user-facing strings in English.
+- Write documentation, keybinding descriptions and user-facing strings in English. Keep narrative comments out of Rust and Lua. See [source policy](CONTRIBUTING.md#source-policy) for documentation, safety and metadata exceptions.
 - Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for every commit. Write the subject in English as `type(scope): description`. The scope is optional. Examples include `feat(tui): embed Ghostty terminals`, `fix(input): preserve control chords`, and `docs: describe terminal shortcuts`.

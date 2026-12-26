@@ -16,6 +16,17 @@ The setup task installs [hk](https://hk.jdx.dev/) for this clone. Before each co
 
 With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewing `.config/wt.toml`. Naive offers to review and remember the approval when you create a worktree with `checkouts.worktrunk()`. The hook runs installation and setup in the background for new worktrees. If mise asks for trust in a new checkout, review its configuration and run the commands above there.
 
+## Source policy
+
+Run `mise install` in existing checkouts to pick up uv. The first check may download Python and the pinned Tree-sitter parsers into uv's cache. The pre-commit hook and `mise run fmt` run `scripts/check-policy` across tracked Rust and Lua files and the Cargo workspace. Run `scripts/check-policy --test` for the checker fixtures.
+
+- Use names, tests and documentation for explanations. Keep Rustdoc, `// SAFETY: ...` for unsafe code, LuaLS annotations, Lua function docs and the first `-- description` in an optional plugin's `init.lua`. A line comment starting with an HTTP(S) URL can reference an upstream constraint. Keep TODO, FIXME, HACK and XXX markers out of comments.
+- Replace Rust `todo!` and `unimplemented!` with working code. Give ignored tests a concrete reason with `#[ignore = "reason"]`. Keep Clippy exceptions local and specific.
+- The allowed direct workspace dependencies live in `EDGES` in the checker. Only TUI development targets can use the extra TUI to runtime edge. Explain new edges in the PR. Cargo metadata resolves renamed dependencies.
+- Plugins use `naive.pack` and `naive.resources` through the host. Their constructors, the resource restart helper, `naive._*` and `naive.internal` are private. The checker inspects literal `require` calls. Review dynamic imports and aliases separately.
+
+Run `scripts/check-policy --review origin/main` to see review warnings. PR CI flags edits to verification infrastructure and removed test or assertion lines. A warning can result from a moved assertion. Review the diff before deciding whether coverage changed.
+
 ## Develop and test
 
 | Command | What it does |
