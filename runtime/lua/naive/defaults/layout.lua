@@ -10,7 +10,6 @@ local function navigation(ctx, components)
   return settled and ui.column { sidebar, settled } or sidebar, width
 end
 
--- The same lists can also be opened explicitly inside a tab.
 naive.resources.register("sessions", {
   open = function(uri)
     if uri ~= "sessions://all" then return end

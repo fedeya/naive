@@ -1,5 +1,3 @@
--- The first paint seeds the same differential painter used by attached clients.
--- Keep this action sequence ephemeral so a second run starts in the same place.
 local M = {}
 
 function M.options(args, parse)

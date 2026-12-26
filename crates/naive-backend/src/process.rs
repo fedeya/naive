@@ -97,7 +97,6 @@ impl Processes {
                 if let Some(input) = self.live.get(&id).and_then(|p| p.input.as_ref()) {
                     let mut bytes = serde_json::to_vec(&message)?;
                     bytes.push(b'\n');
-                    // A program that has exited reports it separately.
                     let _ = input.send(bytes);
                 }
             }
@@ -122,7 +121,6 @@ impl Processes {
     }
 
     pub async fn next(&mut self) -> (u64, Event) {
-        // This struct holds a sender, so the channel cannot close.
         let (id, event) = loop {
             let next = self
                 .live
@@ -150,7 +148,6 @@ impl Processes {
     /// Stop every program and wait for it.
     pub async fn shutdown(self) {
         let Self { live, received, .. } = self;
-        // Nobody reads the remaining events. A blocked send must fail.
         drop(received);
         let tasks: Vec<_> = live.into_values().map(|process| process.task).collect();
         for task in tasks {
@@ -220,7 +217,6 @@ async fn read_bytes(pipe: impl tokio::io::AsyncRead + Unpin) -> io::Result<Vec<u
 pub async fn file_stdin(path: std::path::PathBuf) -> io::Result<Stdio> {
     use rustix::fs::{Mode, OFlags, open};
     tokio::task::spawn_blocking(move || {
-        // A path can become a FIFO between a plugin's stat and launch.
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
         let file = std::fs::File::from(open(path, flags, Mode::empty())?);
         if !file.metadata()?.is_file() {
@@ -293,7 +289,6 @@ async fn execute(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     if let Some(cwd) = &spec.cwd {
-        // A missing directory would look like a missing program.
         std::fs::read_dir(cwd).map_err(|e| io::Error::new(e.kind(), format!("{cwd} · {e}")))?;
         command.current_dir(cwd);
     }
@@ -362,8 +357,6 @@ async fn execute(
     };
     let status = timeout(GRACE, child.wait()).await;
     if status.is_ok() {
-        // The ID can belong to another program once this one has been reaped.
-        // Descendants that outlive it on purpose keep running.
         group.0 = None;
     }
     Ok(Exit {

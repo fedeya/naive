@@ -56,7 +56,6 @@ impl Handoff {
 /// From the workspace.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
-    // Other versions must still understand this one.
     Stop,
     /// Only a workspace can consume live events and queued calls.
     Attach,
@@ -83,7 +82,6 @@ pub enum Request {
 /// From the agents.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
-    // Always first. Other versions must still understand this one.
     Welcome(u32),
     Busy,
     Handoff(Handoff),

@@ -106,7 +106,6 @@ fn parse_events<'a>(text: &'a str) -> impl Iterator<Item = (Event<'a>, Range<usi
     Parser::new_ext(text, markdown_options())
         .into_offset_iter()
         .map(move |(event, range)| {
-            // Inline code includes its backticks in the parser range.
             let range = if let Event::Code(code) = &event
                 && let Some(offset) = text[range.clone()].find(code.as_ref())
             {
@@ -152,7 +151,6 @@ fn rows_shared(
         }
         rows
     };
-    // Only reuse cached prefixes when the document has no link reference definitions.
     if text.len() > 256 && !text.contains("]:") {
         let cached = PREFIXES.with(|cache| {
             let cache = cache.borrow();
@@ -360,7 +358,6 @@ impl<'a> Renderer<'a> {
                     style,
                 });
             }
-            // Prose often has generics such as Vec<T>, which look like tags.
             Event::Html(text) | Event::InlineHtml(text) => {
                 let tag = text.trim_end_matches([' ', '/', '>']);
                 let text = if tag.eq_ignore_ascii_case("<br") {
@@ -375,7 +372,6 @@ impl<'a> Renderer<'a> {
                     style,
                 });
             }
-            // Agents break lines on purpose.
             Event::SoftBreak | Event::HardBreak => self.runs.push(Run {
                 text: "\n".into(),
                 source: range,
@@ -388,14 +384,12 @@ impl<'a> Renderer<'a> {
                 self.push(range.start, &rest, [(line.as_str(), MUTED)], None);
                 self.gap = true;
             }
-            // The box takes the place of the bullet.
             Event::TaskListMarker(done) => {
                 if let Some(Container::Item { marker, width }) = self.containers.last_mut() {
                     *marker = Some(if done { "☑ " } else { "☐ " }.into());
                     *width = 2;
                 }
             }
-            // Disabled extensions.
             _ => {}
         }
     }
@@ -522,7 +516,6 @@ impl<'a> Renderer<'a> {
             }
             TagEnd::Item => {
                 self.flush(range.start);
-                // An empty item still shows its marker.
                 if let Some(Container::Item {
                     marker: Some(_), ..
                 }) = self.containers.last()
@@ -555,9 +548,7 @@ impl<'a> Renderer<'a> {
                     return;
                 }
                 let label: String = self.runs[first..].iter().map(|r| &*r.text).collect();
-                // Local references already say where they point.
                 if url.starts_with("http") && !url.ends_with(&label) {
-                    // Empty source ranges keep the added punctuation out of click targets.
                     let at = range.end - 1;
                     self.runs.extend([
                         Run {
@@ -631,7 +622,6 @@ impl<'a> Renderer<'a> {
             Container::Item { width, .. } => *width,
         };
         let indent = self.containers.iter().map(width).sum::<usize>();
-        // Deep nesting in a narrow window must leave room for the text.
         if indent + 8 > self.width { 0 } else { indent }
     }
 
@@ -666,7 +656,6 @@ impl<'a> Renderer<'a> {
 
     fn flush(&mut self, source: usize) {
         let mut runs = std::mem::take(&mut self.runs);
-        // An HTML block ends with its line break.
         while runs.last().is_some_and(|run| run.text.trim().is_empty()) {
             runs.pop();
         }
@@ -684,7 +673,6 @@ impl<'a> Renderer<'a> {
         {
             super::syntax::highlight(&mut glyphs, language);
         }
-        // Code has a margin on both sides of its background.
         let margin = usize::from(code.is_some());
         let first_cells = cells(&first);
         let rest_cells = cells(&rest);
@@ -694,7 +682,6 @@ impl<'a> Renderer<'a> {
         let mut diff = None;
         for (index, range) in wrap(&glyphs, room, code.is_none()).into_iter().enumerate() {
             let at = glyphs.get(range.start).map_or(source, |g| g.source);
-            // A wrapped line keeps the color of its first row.
             if is_diff && (range.start == 0 || glyphs[range.start - 1].text == "\n") {
                 let sign = glyphs.get(range.start).map(|g| g.text);
                 diff = match sign {
@@ -719,7 +706,6 @@ impl<'a> Renderer<'a> {
             );
             let row = self.writer.rows.last_mut().unwrap();
             row.tabs = tabs(line, prefix_cells + margin);
-            // Copied prose keeps its list markers. Code has to run as it is.
             row.inset = if join.is_some() || code.is_some() {
                 prefix_cells + margin
             } else {
@@ -732,7 +718,6 @@ impl<'a> Renderer<'a> {
     }
 
     fn code_block(&mut self, mut code: Code<'a>, source: usize) {
-        // The line break before the closing fence is not part of the code.
         if let Some(last) = code.runs.last_mut() {
             let text = last.text.strip_suffix('\n').unwrap_or(&last.text);
             let end = text.strip_suffix('\r').unwrap_or(text).len();
@@ -755,7 +740,6 @@ impl<'a> Renderer<'a> {
             return;
         }
         let size = |glyphs: &[Glyph]| glyphs.iter().map(|g| g.cells).sum::<usize>();
-        // What each column takes on one line, and its longest word.
         let (mut widths, mut words) = (vec![1; columns], vec![1; columns]);
         for row in &rows {
             for (column, cell) in row.iter().enumerate() {
@@ -767,14 +751,11 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
-        // Every cell has a border and a space on each side.
         let room = self.width.saturating_sub(self.indent() + 3 * columns + 1);
         if words.iter().sum::<usize>() > room {
             return self.records(&table, source);
         }
         let (first, rest) = self.prefixes();
-        // Find the shortest table that fits. A column that wraps into that many
-        // lines needs this much room, and never less than its longest word.
         let floors_sum = |height: usize| -> usize {
             widths
                 .iter()
@@ -796,7 +777,6 @@ impl<'a> Renderer<'a> {
             .zip(&words)
             .map(|(width, word)| width.div_ceil(low).max(*word))
             .collect();
-        // The room left over goes first to the columns closest to one line.
         let mut spare = room - floors.iter().sum::<usize>();
         let mut order: Vec<_> = (0..columns).collect();
         order.sort_by_key(|column| widths[*column] - floors[*column]);
@@ -814,13 +794,11 @@ impl<'a> Renderer<'a> {
                     .collect()
             })
             .collect();
-        // Rows of several lines need a rule to stay apart.
         let tall = lines.iter().flatten().any(|cell| cell.len() > 1);
         let rule = |left: &str, middle: &str, right: &str| {
             let line: Vec<_> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
             format!("{left}{}{right}", line.join(middle))
         };
-        // Copying a selection takes the text of the cells and leaves the box.
         let indent = self::cells(&rest);
         let mut start = indent + 2;
         let columns: Vec<_> = (widths.iter())
@@ -897,7 +875,6 @@ impl<'a> Renderer<'a> {
     /// A table too narrow for its columns lists the cells of each row under the
     /// name of their column.
     fn records(&mut self, table: &Table, source: usize) {
-        // Repeated labels are synthetic and cannot carry an image target.
         let (labels, body) = match table.rows.split_first() {
             Some((labels, body)) if table.header && !table.header_image && !body.is_empty() => {
                 (&labels[..], body)
@@ -914,7 +891,6 @@ impl<'a> Renderer<'a> {
             }
             for (column, cell) in row.iter().enumerate() {
                 at = cell.first().map_or(at, |run| run.source.start);
-                // The name has no place of its own in the source of this row.
                 let label = labels.get(column).into_iter().flatten().map(|run| Run {
                     text: run.text.replace('\n', " ").into(),
                     source: at..at,
@@ -1095,7 +1071,6 @@ mod tests {
         let row = &table[table.len() - 2];
         assert_eq!(row.actions.len(), 1);
         assert_eq!(row.actions[0].range, 7..13);
-        // A table without room for its columns keeps its targets too.
         let table = super::rows(text, 8, &[action]);
         assert_eq!(texts(&table), ["a: x", "heading:", "target"]);
         assert_eq!(table[2].actions[0].range, 0..6);
@@ -1171,7 +1146,6 @@ mod tests {
                 .spans()
                 .any(|(text, style)| text.starts_with("a long") && !style.bold)
         );
-        // A selection reads the cells of a row, on however many lines.
         let cells = |row: usize| rows[row].cells.clone().unwrap();
         let columns = vec![2..10, 13..18];
         assert_eq!((cells(0).row, cells(2).row, cells(5).row), (0, 0, 1));
@@ -1195,7 +1169,6 @@ mod tests {
             }
         );
         assert_eq!(cells(6), Cells { row: 2, columns });
-        // A header alone, as it arrives, and a list marker before the box.
         assert_eq!(
             texts(&render("- | a | b |\n  |:-:|---|", 20)),
             ["• ┌───┬───┐", "  │ a │ b │", "  └───┴───┘"]
@@ -1218,7 +1191,6 @@ mod tests {
                 "└─────────┴────────────────────────┴─────────────┘",
             ]
         );
-        // Only a word longer than a column should have breaks.
         let text = "| File | Note |\n|---|---|\n| crates/naive-ui/src/text/markdown.rs | short words here |";
         assert_eq!(
             texts(&render(text, 34)),
@@ -1262,7 +1234,6 @@ mod tests {
         ]));
         assert_eq!(rows[0].offset, text.find("a long").unwrap() + 1);
         assert!(rows.iter().all(|row| row.cells.is_none()));
-        // Without names or rows to put under them, the cells stand alone.
         assert_eq!(
             texts(&render("| Name | Count |\n|---|---|", 9)),
             ["Name", "Count"]
@@ -1279,7 +1250,6 @@ mod tests {
                 render(&text[..end], width);
             }
         }
-        // Deeply nested input neither overflows nor loses its text.
         let deep = format!("{}end", "> ".repeat(500));
         assert!(render(&deep, 20).iter().any(|r| r.text.contains("end")));
     }
@@ -1304,7 +1274,6 @@ mod tests {
                     drawn.is_empty() || border || line,
                     "{drawn}"
                 );
-                // It stays where the text after it starts, at any width.
                 if drawn.is_empty() {
                     let next = &rows[i + 1];
                     assert!(row.offset <= next.offset && row.offset > rows[i - 1].offset);

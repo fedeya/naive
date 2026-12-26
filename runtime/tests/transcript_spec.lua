@@ -119,6 +119,27 @@ end)
 t.describe("Activity footer", function()
   local activity = require("naive.components.activity")
 
+  t.it("shows handoff only while delivering to a different agent in this window", function()
+    local session = { id = 2, provider = "claude" }
+    local ctx = { width = 48, height = 8, status = "sending", elapsed_ms = 0,
+      session = 2, sessions = { { id = 1, provider = "codex", conversation_provider = "claude" }, session },
+      progress = "connecting", interrupt = function() end, vim = true }
+    t.eq("Connecting…", activity(ctx)[2][4].text)
+    session.conversation_provider = "codex"
+    t.eq("Handing off…", activity(ctx)[2][4].text)
+    session.unseen_turns, ctx.progress = 1, "resuming"
+    t.eq("Handing off…", activity(ctx)[2][4].text)
+    ctx.status = "error"
+    t.eq(nil, activity(ctx))
+    session.send_failed, ctx.status = true, "sending"
+    t.eq("Handing off…", activity(ctx)[2][4].text)
+    session.conversation_provider, ctx.status, ctx.progress = "claude", "working", nil
+    ctx.activity = "compacting"
+    t.eq("Compacting…", activity(ctx)[2][4].text)
+    ctx.status, ctx.progress = "sending", "sending"
+    t.eq("Sending…", activity(ctx)[2][4].text)
+  end)
+
   t.it("shares the spinner row with temporary activity and gives delivery priority", function()
     local ctx = { width = 48, height = 8, status = "working", elapsed_ms = 0,
       interrupt = function() end, vim = true }

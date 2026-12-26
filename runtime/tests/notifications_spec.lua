@@ -17,6 +17,7 @@ t.it("updates in place and ignores stale expirations", function()
   naive.defer = function(ms, callback) timers[ms] = callback end
   local toast = naive.notify("Waiting", { duration = 500 })
   render()
+  timers[0]()
   toast:update("Working", { kind = "loading" })
   timers[500]()
   local first, delay = render()
@@ -27,6 +28,7 @@ t.it("updates in place and ignores stale expirations", function()
   local done, idle = render()
   t.eq(nil, idle)
   t.eq("Done", done[1].view[2].text)
+  timers[0]()
   timers[3500]()
   toast:close()
   toast:update("Too late")
@@ -93,20 +95,17 @@ t.it("keeps subagent results silent even after a report", function()
   local session = { id = 1, title = "Review parser", active = false, background = 0, links = { ["naive:report"] = "pending" } }
   local function finish() naive.emit("session.finish", { session = session, outcome = "completed" }) end
   finish()
-  -- Work that ends after the report does not call the user either.
   session.background = 1
   finish()
   session.links["naive:report"], session.background = "sent", 0
   naive.emit("session.background", { session = session })
   t.eq(nil, render())
-  -- A subagent stays silent even after its first report.
   session.parent, session.links["naive:subagent"] = 2, "spawn"
   finish()
   t.eq(nil, render())
   session.parent, session.links = nil, {}
   finish()
   t.eq("Agent finished · Review parser", render()[1].view[2].text)
-  -- Other listeners hear about every turn.
   t.eq({ true, true, false, false }, delegated)
 end)
 
@@ -120,6 +119,7 @@ t.it("starts expiry on display and brings updated work to the front", function()
   t.eq(nil, notifications.render({ dialog = true }, 1))
   t.eq(nil, timers[500])
   t.eq("Build failed", render()[1].view[2].text)
+  timers[0]()
   timers[500]()
   t.eq("Task 3", render()[1].view[2].text)
 end)

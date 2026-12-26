@@ -83,7 +83,6 @@ fn keyboard(term: &Terminal) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-// Mirror the primary device attributes reply that Naive used to add to vt100.
 #[derive(Default)]
 struct Baseline(Vec<u8>);
 impl vt100::Callbacks for Baseline {

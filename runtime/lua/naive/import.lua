@@ -1,5 +1,3 @@
--- Continue conversations that started in another program. Naive keeps only a
--- reference to them, and the agent still owns the messages.
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 
@@ -20,20 +18,16 @@ local M = {}
 ---@field name string
 ---@field list fun(done: fun(items?: Naive.Importable[], reason?: string)) Call done once.
 
--- The first source that lists a conversation describes it.
 ---@type Naive.Importer[]
 M.sources = {
   require("naive.importers.t3code"),
   require("naive.importers.codex"),
   require("naive.importers.claude"),
-  -- Without the parentheses, the loader path that require also returns would count.
   (require("naive.importers.opencode")),
 }
 
--- Seconds since the last activity while another program may still be writing.
 M.recent = 600
 
--- Seconds to wait for every source.
 M.timeout = 30
 
 local function key(backend, id) return backend .. ":" .. id end
@@ -46,7 +40,6 @@ end
 
 local function text(value) return type(value) == "string" and value:find("%S") and value or nil end
 
--- Other programs can write anything, including JSON nulls. Keep what Naive can use.
 ---@return Naive.Importable?
 local function normalize(item, source)
   if type(item) ~= "table" or not text(item.backend) or not text(item.id) or item.id:find("%c") then return end
@@ -74,7 +67,6 @@ function M.list(done)
       for _, value in ipairs(found[i]) do
         local item = normalize(value, source)
         local id = item and key(item.backend, item.id)
-        -- Without a directory, a later source can still describe it.
         if item and not seen[id] and (item.hidden or item.cwd) then
           seen[id] = true
           if known[item.backend] and not item.hidden then items[#items + 1] = item end
@@ -93,13 +85,11 @@ function M.list(done)
     if found[i] then return end
     if type(items) ~= "table" then items = nil end
     found[i], waiting = items or {}, waiting - 1
-    -- An agent that is not installed has nothing to import.
     if not items and not tostring(reason):find("os error 2", 1, true) then failed[#failed + 1] = sources[i].name end
     if waiting == 0 then finish() end
   end
 
   if waiting == 0 then return finish() end
-  -- One source that never answers must not hide the others.
   naive.defer(M.timeout * 1000, function()
     for i in ipairs(sources) do answer(i, nil, "timed out") end
   end)
@@ -116,7 +106,6 @@ function M.attach(item, opts, done)
   local function finish(session, reason)
     if session and item.stage then
       naive.sessions.set_stage(session.id, item.stage)
-      -- The callback receives a copy from before this change.
       session.stage = item.stage
     end
     done(session, reason)
@@ -129,7 +118,6 @@ function M.attach(item, opts, done)
     }, after)
   end
   attach(item.cwd, function(session, reason)
-    -- A worktree is often gone by now. Its project can still continue the chat.
     if session or not item.project or item.project == item.cwd then return finish(session, reason) end
     attach(item.project, finish)
   end)
@@ -169,7 +157,6 @@ function M.attach_all(items, opts, done)
   step()
 end
 
--- Toasts are narrow, so each one carries a single point.
 ---@param results Naive.ImportResult[]
 local function report(results)
   local total, imported, active, failure = #results, 0, nil, nil
@@ -193,7 +180,6 @@ function M.pick()
   local marked, icons = {}, {}
   local function toggle(item)
     marked[item] = not marked[item] or nil
-    -- The picker keeps this span for as long as the row exists.
     icons[item].text = marked[item] and "●" or " "
   end
   naive.ui.select(function(done)
@@ -223,7 +209,6 @@ function M.pick()
     local chosen = {}
     for other in pairs(marked) do chosen[#chosen + 1] = other end
     if #chosen == 0 then chosen[1] = item end
-    -- The last one created leads the sidebar, so finish with the most recent.
     table.sort(chosen, function(a, b) return (a.updated or 0) < (b.updated or 0) end)
     naive.ui.close()
     M.attach_all(chosen, { background = #chosen > 1 }, report)

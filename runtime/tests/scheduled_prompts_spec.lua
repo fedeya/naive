@@ -5,7 +5,6 @@ local prompts = require("naive.scheduled_prompts")
 local ctx = { session = 1 }
 local function at(hour, min) return os.time({ year = 2026, month = 3, day = 2, hour = hour, min = min or 0 }) end
 
--- Monday 2026-03-02 at noon, with timers that only run on demand.
 local function fixture()
   local real, now, timers, sent = os.time, at(12), {}, {}
   os.time = function(date) return date and real(date) or now end
@@ -21,7 +20,6 @@ local function fixture()
   naive.defer = function(_, fn) timers[#timers + 1] = fn end
   return session, sent, function(time)
     now = time or now
-    -- Each pass arms the next one, so only run what is due now.
     for _ = 1, 3 do
       local due = timers
       timers = {}
@@ -66,7 +64,6 @@ t.it("sends the prompt once per due time, waits for the turn and stops with the 
   assert(sent[1]:find("scheduled prompt 1.\n\nCheck CI", 1, true), sent[1])
   t.eq({ "Scheduled  ", "Check CI", "Check CI" }, { row(sent).summary[2].text, row(sent).summary[3].text, row(sent).children[1].text })
   t.eq("2026-03-02 12:20", prompts.show(ctx).schedules[1].next_run)
-  -- A conversation that cannot load yet keeps its run for later.
   sent.unloaded = true
   pass(at(12, 20))
   sent.unloaded = false

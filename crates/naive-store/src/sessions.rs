@@ -165,7 +165,6 @@ impl Store {
             sqlx::query_as("SELECT active, previous FROM navigation WHERE singleton = 1")
                 .fetch_one(&mut self.connection)
                 .await?;
-        // A client that started later may have added the active session.
         let index = |key: Option<i64>| keys.iter().position(|k| Some(*k) == key);
         let state = SavedState {
             active: index(active),
@@ -199,7 +198,6 @@ impl Store {
     /// Write what this client changed between two snapshots. Other clients own
     /// the rest of the database, including sessions this client only displays.
     pub async fn save(&mut self, before: &SavedState, state: &SavedState) -> sqlx::Result<()> {
-        // Take the write lock first. Upgrading a read can fail without waiting.
         let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
         let mut keys = Vec::with_capacity(state.sessions.len());
         let mut created = Vec::new();
@@ -230,7 +228,6 @@ impl Store {
                     .bind(record.parent_uuid)
                     .fetch_one(&mut *tx)
                     .await?;
-                    // Lock the row before another client can see it.
                     if !self.locks.acquire_key(id).map_err(sqlx::Error::Io)? {
                         return Err(sqlx::Error::Protocol(
                             "New session is already locked".into(),
@@ -257,7 +254,6 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                 }
-                // The first save already has the directory of most sessions.
                 let place = |s: &SavedSession| (s.directory.clone(), s.project.clone(), s.pending);
                 if old.map_or(record.pending, |o| place(o) != place(record)) {
                     sqlx::query(
@@ -358,7 +354,6 @@ impl Store {
                     set_conversation(&mut tx, id, reference).await?;
                 }
             } else if record.title.is_some() {
-                // Loading old history can fill in a missing title without owning it.
                 sqlx::query(
                     "UPDATE sessions SET title=?2 WHERE id=?1 AND title IS NULL AND NOT deleted",
                 )
@@ -380,7 +375,6 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             }
-            // Reading does not take ownership. The last window to scroll wins.
             if new
                 || old.is_some_and(|o| {
                     (o.anchor, &o.anchor_item_id, o.anchor_window)
@@ -461,8 +455,6 @@ async fn set_conversation(
     if let Some(reference) = reference {
         ensure_conversation(connection, id, reference).await?;
     }
-    // A missing reference clears the link, and so does one that another client
-    // saved first. Failing instead would stop every later save of this client.
     sqlx::query(
         "UPDATE sessions SET active_conversation_id =
          (SELECT id FROM conversations WHERE session_id=?1 AND provider=?2 AND native_id=?3) WHERE id=?1",
@@ -487,7 +479,6 @@ fn integer(value: impl TryInto<i64, Error = TryFromIntError>) -> sqlx::Result<i6
     value.try_into().map_err(|e| sqlx::Error::Encode(e.into()))
 }
 
-// On Unix, a project can be opened even if its path contains non-UTF-8 bytes.
 fn encode_path(path: &Path) -> sqlx::Result<&[u8]> {
     #[cfg(unix)]
     {

@@ -1,7 +1,6 @@
 local t = require("test")
 local titles = require("naive.titles")
 
--- Listeners run as separate actions. Each case decides when.
 local queue, act = {}, {}
 naive.defer = function(ms, callback)
   if ms == 0 then queue[#queue + 1] = callback end
@@ -11,7 +10,6 @@ naive.keymap.set("n", "Z", function()
 end)
 naive.keymap.set("n", "Q", function() act.run() end)
 
--- Synthetic turns come from a provider without a name.
 local function answer(title, questions)
   naive.agent.providers[""] = function(question)
     if questions then questions[#questions + 1] = question end

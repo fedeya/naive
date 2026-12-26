@@ -1,4 +1,3 @@
--- Run with --config examples/inbox.lua. The plugin only uses public APIs.
 local app = naive.headless.new { width = 146, height = 27 }
 app:open("/work/reports")
 app:feed("<Esc><leader>D")
@@ -49,8 +48,6 @@ app:lua([[check(first, "d12", "title")]])
 app:feed("k<CR>")
 app:lua([[assert(naive.windows.current().primary.key == "detail/d9")]])
 
--- The same document in two slots and in the root. Reorder the slots,
--- change one projection and check that the other readers are unaffected.
 local slots = naive.headless.new { width = 140, height = 25 }
 slots:open("/work/test")
 slots:feed("<Esc>")
@@ -112,8 +109,6 @@ slots:click(2, 2)
 slots:feed("X")
 slots:lua([[assert(last[1] == "root" and last[3] == "i3")]])
 
--- Readers pin a named resource even in another provider's hidden window.
--- Staged actions and saved selections cannot escape either failure path.
 for _, failure in ipairs { "Duplicate", "bad row" } do
   local client = naive.headless.new { width = 130, height = 22 }
   client:open("/work/example")
@@ -193,8 +188,6 @@ for _, failure in ipairs { "Duplicate", "bad row" } do
   ]], "broken root")
 end
 
--- Cover and an unrelated failing plugin both unpublish actions. Neither
--- removes the two root slots. A successful layout without them does.
 local root = naive.headless.new { width = 100, height = 25 }
 root:open("/work/cover")
 root:feed("<Esc>")
@@ -258,7 +251,6 @@ root:lua("removed = true")
 root:wait(50)
 root:lua("assert(disposed == 2 and not pcall(a.replace, a, {}))")
 
--- A primary change keeps the host and restores the original projection.
 app:feed("q")
 app:lua([[
   check(first, "d9", "title")
@@ -273,8 +265,6 @@ app:lua([[
 ]])
 app:lua([[check(first, "d9", "title")]])
 
--- Visual Enter never calls the normal action. Wheel input scrolls the
--- viewport independently of both visual endpoints, even offscreen.
 local wheel = naive.headless.new { width = 80, height = 12 }
 wheel:open("/work/wheel")
 wheel:feed("<Esc>")
@@ -310,8 +300,6 @@ wheel:scroll(2,2,"down")
 wheel:feed("X<CR>")
 wheel:lua([[assert(top ~= "r1" and cursor == top and normal == top and not anchor)]])
 
--- The overlay covers the whole rectangle. The lower reader must not
--- see a press or wheel event through the title, border or footer.
 local layers = naive.headless.new { width = 142, height = 36 }
 layers:open("/work/layers")
 layers:feed("<Esc>")
@@ -375,8 +363,6 @@ layers:lua([[
 layers:lua([[upper = naive.windows.current().id; naive.windows.place(lower, {maximized=true})]])
 layers:lua([[assert(not naive.windows.get(upper).floating and not naive.windows.get(upper).visible)]])
 
--- Store a visual range spanning rows of one logical line. Keep the source
--- positions when a wider frame puts those rows under different breaks.
 local wrap = naive.headless.new { width = 40, height = 10 }
 wrap:open("/work/wrap")
 wrap:feed("<Esc>")

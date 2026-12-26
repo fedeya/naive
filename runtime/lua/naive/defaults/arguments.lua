@@ -2,7 +2,6 @@ local pickers = require("naive.pickers")
 local projects = require("naive.projects")
 local M = {}
 
--- Keep the typed prefix intact, including commas and quoted paths.
 local function parse(name, tail)
   local values, start = {}, 1
   while true do
@@ -53,7 +52,6 @@ local function directories(ctx, query)
   return cache.projects
 end
 
--- A backend can publish its first catalog after the user has edited the line.
 local waiting = setmetatable({}, { __mode = "v" })
 naive.on("backend.options", function(event)
   local refresh = waiting[event.backend]
@@ -171,7 +169,6 @@ local function complete(name, tail, ctx)
     local choices = directories(ctx, query)
     if not choices then return {}, "Loading projects…" end
     for _, choice in ipairs(choices) do
-      -- Require a visible path before opening one of several projects with the same name.
       local run
       if not choice.ambiguous then run = function() apply(backend, choice.path, values) end end
       offer(choice.id, choice.path, quote(choice.ambiguous and choice.path or choice.id), run)

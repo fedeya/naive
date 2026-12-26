@@ -1,5 +1,3 @@
--- Run with: naive --config examples/net.lua
--- Then, from any terminal: echo "Build finished" | nc -U /tmp/naive-notes.sock
 naive.defer(0, function()
   naive.net.listen({ path = "/tmp/naive-notes.sock" }, {
     on_connection = function(socket)

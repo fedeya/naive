@@ -41,7 +41,6 @@ struct Names {
     /// Which link runs a turn, and its index over there.
     runs: HashMap<RunId, (usize, usize)>,
     loads: HashMap<SessionId, (usize, ConversationRef)>,
-    // Background work and context reports can outlast the turn.
     latest: HashMap<SessionId, (usize, usize, RunId)>,
 }
 
@@ -164,8 +163,6 @@ async fn find(path: &Path) -> io::Result<Option<Found>> {
 }
 
 async fn receive(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> io::Result<Reply> {
-    // Populate the workspace cache before dispatching the corresponding
-    // event, including when adopting live turns after a restart.
     while let Some(reply) = protocol::receive(stream, protocol::AGENTS).await? {
         match reply {
             Reply::Image(header) => header.receive(stream).await?,
@@ -181,7 +178,6 @@ fn spawn(socket: &Path) -> io::Result<Child> {
         .arg(socket)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        // The log of the workspace.
         .stderr(Stdio::inherit())
         .spawn()
 }
@@ -232,8 +228,6 @@ impl Links {
         };
         let mut finished = Vec::new();
         let mut reused = false;
-        // Probe concurrently so multiple stalled hosts only cost one timeout.
-        // Adopt newest first in case an older result still awaits its save.
         let mut probes = Vec::new();
         for path in sockets(prefix).into_iter().rev() {
             probes.push(tokio::spawn(
@@ -245,7 +239,6 @@ impl Links {
                 Ok(Some(found)) => found,
                 Ok(None) => continue,
                 Err(error) => {
-                    // Leave the socket and turn reservations for a later restart.
                     eprintln!("Could not reconnect to an agent process · {error}");
                     links.unavailable = true;
                     continue;
@@ -264,7 +257,6 @@ impl Links {
                 }
                 None => false,
             };
-            // An older snapshot cannot override the current provider's options.
             if !reused {
                 for msg in found.described {
                     if let Msg::BackendCapabilities(name, _) = &msg {
@@ -289,7 +281,6 @@ impl Links {
             links.start(registry, prefix, &events, &calls)?;
         }
         if !finished.is_empty() {
-            // More than the channel holds could have ended in the meantime.
             tokio::spawn(async move {
                 for event in finished {
                     if events.send(Event::Agent(event)).await.is_err() {
@@ -311,7 +302,6 @@ impl Links {
     ) -> Option<AgentEvent> {
         let (here, provider) = (turn.run(), turn.provider.clone());
         let (there, outcome) = (here.index, turn.outcome.take());
-        // Another window can own the session by now. Its history shows the turn.
         let run = app
             .session_by_uuid(uuid)
             .and_then(|session| app.adopt(session, turn));
@@ -319,8 +309,6 @@ impl Links {
             if outcome.is_some() {
                 let _ = out.send(Request::Forget(uuid, there));
             } else if app.session_by_uuid(uuid).is_none() {
-                // The workspace crashed before saving this session, so nobody
-                // can ever answer or stop its agent.
                 let _ = out.send(Request::Action {
                     session: uuid,
                     provider,
@@ -374,7 +362,6 @@ impl Links {
         let mut child = spawn(&socket)?;
         let (out, requests) = mpsc::unbounded_channel();
         let _ = out.send(Request::Open(registry.providers()));
-        // Read the options again, in case the adapters changed.
         for name in lock(&self.providers).iter() {
             let _ = out.send(Request::Connect(name.clone()));
         }
@@ -383,7 +370,6 @@ impl Links {
             match connect(&mut child, &socket).await {
                 Ok(stream) => pump(stream, requests, reader).await,
                 Err(error) => {
-                    // Refuse further requests before reporting those already here.
                     drop(requests);
                     reader.lost(&format!("{error} · Restart Naive")).await;
                 }
@@ -526,7 +512,6 @@ impl Links {
             }
             tasks.push(link.task);
         }
-        // Everything sent so far arrives before the next workspace connects.
         let _ = timeout(SHUTDOWN + Duration::from_secs(1), async {
             for task in tasks {
                 let _ = task.await;
@@ -569,8 +554,6 @@ pub async fn stop(prefix: &Path, force: bool) -> io::Result<bool> {
                 }));
             }
         } else {
-            // Stop is stable across versions. Even a stalled host can have
-            // this request waiting in the socket when it resumes.
             protocol::send(&mut stream, &Request::Stop).await?;
             if timeout(SHUTDOWN + Duration::from_secs(1), drain(&mut stream))
                 .await
@@ -600,7 +583,6 @@ async fn terminate(stream: &mut UnixStream) -> io::Result<()> {
             pid != getpid() && peer.uid() == getuid().as_raw() && getsid(Some(pid)) == Ok(pid)
         })
         .ok_or_else(|| io::Error::other("Cannot verify the stalled agent process"))?;
-    // A suspended host needs to run to shut its own children down.
     kill_process(pid, Signal::CONT)?;
     if timeout(SHUTDOWN + Duration::from_secs(1), drain(stream))
         .await
@@ -627,7 +609,6 @@ async fn pump(
     while let Ok(reply) = receive(&mut input).await {
         reader.reply(reply).await;
     }
-    // Refuse further requests before reporting those already sent.
     writer.abort();
     let _ = writer.await;
     reader.lost(LOST).await;
@@ -669,7 +650,6 @@ impl Reader {
             } => return self.call(id, session, name, args).await,
             _ => return,
         };
-        // Without a receiver the workspace is closing.
         let _ = self.events.send(event).await;
     }
 
@@ -831,7 +811,6 @@ mod tests {
         fn new() -> Self {
             let mut app = App::default();
             app.default_backend = "p".into();
-            // The earlier workspace had two turns before this one.
             app.open("/before".into());
             let session = app.current().unwrap().id;
             let Action::Submit(mut submission) = submit(&mut app, session, "Work") else {
@@ -911,7 +890,6 @@ mod tests {
     #[tokio::test]
     async fn an_adopted_turn_stays_in_its_process_and_the_next_one_moves() {
         let mut f = Fixture::new();
-        // Each process numbers turns in its own way.
         assert_eq!(f.run.index, 0);
         f.links
             .send(&f.app, "p".into(), Action::Interrupt(f.run))

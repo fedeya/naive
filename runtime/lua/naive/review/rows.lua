@@ -18,7 +18,6 @@ local function author(user)
   return "@" .. (list(user).login or "ghost")
 end
 
--- Keep the right-hand columns aligned even with wide characters in paths.
 local function aligned(cells, left, right)
   local room = cells
   for _, part in ipairs(left) do room = room - width(part.text) end
@@ -34,8 +33,6 @@ local function stats(file)
   return { span("+" .. file.additions, "accent"), span("  −" .. file.deletions, "removed") }
 end
 
--- Mark the sections of a long description with a band across the panel, and
--- give code a background that stands out from it.
 local function decorate(lines, cells)
   for _, line in ipairs(lines) do
     if line.background == "code" then
@@ -54,7 +51,6 @@ local function body_rows(item, cells)
   local html = text(item.bodyHTML)
   if html:find("%S") then
     local lines, seen = ui.html(html, cells), {}
-    -- A wrapped label repeats its image. Keep the last row, where the preview goes.
     for i = #lines, 1, -1 do
       local images = lines[i].images or {}
       for j = #images, 1, -1 do
@@ -149,11 +145,9 @@ local function merge_status(data)
   local base = text(data.baseRefName, "the base")
   if data.mergeable == "CONFLICTING" then return span("✗ Conflicts with " .. base, "removed") end
   if data.mergeable == "MERGEABLE" then return span("✓ No conflicts with " .. base, "accent") end
-  -- GitHub works this out in the background after each push.
   if data.mergeable == "UNKNOWN" then return span("◷ Checking conflicts with " .. base, "muted") end
 end
 
--- List the stack in the order it can merge. Enter on a row opens that pull request.
 local function stack(pr, add, cells)
   local entries = pr.stack and pr.stack.entries or {}
   if #entries < 2 and not (pr.stack and pr.stack.number) then return end
@@ -254,7 +248,6 @@ local function patch_rows(file, hunk, add, cells, anchors, buffer)
   end
 end
 
--- Agent text is literal. Markdown could turn it into links.
 local function wrap(value, cells)
   local lines = {}
   for word in value:gmatch("%S+") do
@@ -303,7 +296,6 @@ local function files(pr, add, cells, buffer)
     local key = order.key(index)
     local prefix = (buffer:open(key) and " ▾ " or " ▸ ") .. index .. "  "
     local lines = wrap(step.title, math.max(1, cells - width(prefix)))
-    -- The file lets hunk motions start from the title.
     local function title(row) row.step, row.file = index, step.files[1] end
     local function rest()
       for i = 2, #lines do
@@ -387,7 +379,6 @@ return function(pr, columns)
     for index, line in ipairs(ui.markdown(data.title, cells, { bold = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
-    -- Set the title apart from the facts about the pull request.
     add("")
     add(aligned(cells, {
       span(author(data.author) .. "  ", "muted"), span(data.headRefName, "special"),

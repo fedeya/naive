@@ -1,12 +1,9 @@
--- How sessions are organized. The host only stores the name of a stage.
 local conversation = require("naive.conversation")
 local idle = require("naive.idle")
 local projects = require("naive.projects")
 
 local M = {}
 
--- Only consider the first departure from a session created in this client.
--- Creation of the next session can arrive before its entry event.
 local provisional = {}
 local cleanup = naive.group("empty_sessions", { clear = true })
 
@@ -35,7 +32,6 @@ local function empty(session)
 end
 
 local function discard_empty(id)
-  -- Events are deferred. Check the live session again before deleting it.
   local candidate
   for _, session in ipairs(naive.sessions.list({ writable = true })) do
     if session.parent == id then return end
@@ -62,8 +58,6 @@ function M.by_activity(a, b)
   return a.id > b.id
 end
 
--- Keep children with their parent within each stage. A child in a different
--- stage stays visible even if its parent is folded under Settled.
 ---@param sessions Naive.Session[]
 local function nested(sessions)
   table.sort(sessions, M.by_activity)
@@ -122,7 +116,6 @@ function M.split(sessions)
   for _, session in ipairs(sessions) do
     session.waiting = not session.busy and idle.waiting(session, pending)
     if M.listed(session) then
-      -- A task keeps the ones that started it.
       while session and not listed[session.id] do
         listed[session.id] = true
         session = by_id[session.parent]
@@ -230,8 +223,6 @@ function M.fold(target, fold)
   folds[fold_key(target)] = fold
 end
 
--- A session and the tasks below it stay together, in the section of the one
--- that matches first. An epic that waits for you shows up whole.
 ---@param sessions Naive.Session[] Open sessions.
 ---@return Naive.SessionGroup[]
 local function sectioned(sessions)
@@ -273,10 +264,8 @@ end
 ---@field settled Naive.Session[]
 ---@field done Naive.Session[] Sessions left out of the sidebar.
 
--- The project that the sidebar unfolds, when it is not the current one.
 ---@type string?
 local viewing
--- Whether that project fills the sidebar, like the root of a file tree.
 local rooted = false
 
 ---Show one project alone. Without a key, go back to all of them.
@@ -286,7 +275,6 @@ function M.root(key)
   if key then viewing = key end
 end
 
--- Follow the focus to another project. Moving within one keeps the view.
 local entered
 naive.group("session_view", { clear = true }):on("session.enter", function(event)
   local key = M.group(event.session)
@@ -325,7 +313,6 @@ function M.outline(sessions)
       table.move(group.sessions, 1, #group.sessions, #project.sessions + 1, project.sessions)
     end
   end
-  -- Keep each project in its place when the focus moves to another one.
   table.sort(list, function(a, b)
     if a.label ~= b.label then return a.label < b.label end
     return a.key < b.key
@@ -333,8 +320,6 @@ function M.outline(sessions)
   return { projects = list, rooted = rooted, root = rooted and by_key[current] or nil, settled = settled, done = done }
 end
 
--- Both halves of the sidebar render the same snapshot. Each composition
--- gets a fresh sessions array, even when only the focus changed.
 local outlines = setmetatable({}, { __mode = "k" })
 
 ---@param ctx Naive.Context
@@ -394,11 +379,13 @@ local function target()
   local state = win and win.uri == "sessions://all" and win.state
   local browsing = cursor ~= nil and (cursor.list == "sessions" or cursor.list == "settled"
     or (state and (cursor.list == state.sessions or cursor.list == state.settled)))
-  for _, session in ipairs(naive.sessions.list()) do
-    if browsing and session.id == cursor.id or not browsing and session.active then
-      return session
-    end
+  local session
+  if not browsing then
+    session = naive.sessions.list({ active = true })[1]
+  elseif math.type(cursor.id) == "integer" then
+    session = naive.sessions.list({ id = cursor.id })[1]
   end
+  if session then return session end
   naive.notify(browsing and "Move to a session first" or "Open a session first")
 end
 
@@ -423,7 +410,6 @@ local function leave(session)
       if next then return naive.sessions.focus(next.id) end
     end
   end
-  -- Nothing else is on screen. Move on to another project.
   for _, project in ipairs(outline.projects) do
     for _, other in ipairs(project.sessions) do
       if other.id ~= session.id then return naive.sessions.focus(other.id) end
@@ -462,19 +448,16 @@ function M.delete()
     end,
   }, function(choice)
     if choice ~= "Delete session" then return end
-    -- The session can change while the dialog is open.
-    for _, current in ipairs(naive.sessions.list()) do
-      if current.id == session.id then
-        if in_progress(current, "deleting") then return end
-        naive.sessions.delete(current.id)
-        naive.notify("Deleted · " .. naive.str.truncate(title, 40))
-        return leave(current)
-      end
+    local current = naive.sessions.list({ id = session.id })[1]
+    if current then
+      if in_progress(current, "deleting") then return end
+      naive.sessions.delete(current.id)
+      naive.notify("Deleted · " .. naive.str.truncate(title, 40))
+      return leave(current)
     end
   end)
 end
 
--- Cycle through the rows of the sidebar, which leaves out folded sections.
 ---@param step 1|-1
 local function cycle(step)
   local sessions = visible(M.outline(naive.sessions.list()))
@@ -489,8 +472,6 @@ end
 function M.next() cycle(1) end
 function M.previous() cycle(-1) end
 
--- Unfold the project next to the one on view and fold the others. The focus
--- stays in the current session.
 ---@param step 1|-1
 local function view(step)
   local list = M.outline(naive.sessions.list()).projects
@@ -500,7 +481,6 @@ local function view(step)
     if project.viewed then at = i break end
   end
   viewing = list[(at - 1 + step) % #list + 1].key
-  -- Drop what you folded by hand, so that only this project is open.
   for key in pairs(folds) do
     if key:sub(1, 8) == "project:" then folds[key] = nil end
   end

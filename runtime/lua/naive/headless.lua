@@ -1,5 +1,3 @@
--- Only a headless controller can create clients. UI plugins run inside the
--- client and cannot recursively construct another workspace.
 return function(create)
   local M = {}
   function M.new(opts)
@@ -10,7 +8,6 @@ return function(create)
       backend = opts.backend or "naive.preview.backend",
       cell = opts.cell,
     })
-    -- Replayed input (including fixtures and MCP keys) is data, never code.
     if opts.replay then app:lua("require('naive.eval').interactive = false") end
     return app
   end

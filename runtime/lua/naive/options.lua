@@ -1,4 +1,3 @@
--- Draft IDs are the owning session's one-based handles for this workspace.
 local M = {}
 local defaults = { conceallevel = 1, concealcursor = "" }
 local buffers = {}

@@ -1,4 +1,3 @@
--- A task watches a pull request, with GitHub and the clock under the test's control.
 local app = naive.headless.new({ width = 100, height = 30 })
 app:open("/work/api")
 app:submit("Coordinate")
@@ -23,7 +22,6 @@ app:lua([[
 ]])
 app:lua([[naive.tools.call(naive.sessions.list()[2], nil, "watch_pull_request", { url = "https://github.com/acme/api/pull/7" })]])
 app:lua([[checks("FAILURE", { name = "test", conclusion = "FAILURE", url = "https://ci/1" })]])
--- The next round of lookups is due.
 local function later() app:lua("skipped = skipped + 61") end
 local function task(expression) return app:lua(("=(function(task) return %s end)(naive.sessions.list()[2])"):format(expression)) end
 local function prompts(id) return tonumber(app:lua(("=#naive.sessions.turns(%d)"):format(id))) end
@@ -35,7 +33,6 @@ local function wait(check)
   error("timed out\n" .. app:screen(), 2)
 end
 
--- Nothing arrives while it works.
 later()
 app:wait(200)
 assert(prompts(2) == 1, prompts(2))
@@ -48,11 +45,9 @@ wait(function() return prompts(2) == 2 end)
 assert(app:lua("=naive.sessions.turns(2)[2].prompt"):find("- test https://ci/1", 1, true))
 app:notify("reply", { session = 2, text = "Fixed" })
 app:wait(100)
--- The coordinator only hears of the end.
 assert(prompts(1) == reported, prompts(1))
 assert(task("require('naive.schedules').label(task)"):find("waits CI/review", 1, true))
 app:lua([[pull.headRefOid = "bbbbbbb2"; checks("SUCCESS", { name = "test", conclusion = "SUCCESS" })]])
--- It takes a second look before it says so.
 wait(function()
   later()
   return prompts(2) == 3
