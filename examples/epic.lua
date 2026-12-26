@@ -47,16 +47,19 @@ Keep the notes current with update_epic. The user reads them at a glance, so wri
 An open question does not replace work. If you can find the answer or choose a sensible default, do it and note the decision. Work that is left goes in the plan. Ask the user in the conversation too, and continue with everything that does not depend on the answer.]]
 
 ---How to staff tasks. Without this, agents give every task to their own model.
+---Models choose badly between models that they know only by name, so point them
+---to the user's preferences or to the defaults instead of asking for a guess.
 ---@return string
 function M.staffing()
   local agents = naive.backends.list()
   table.sort(agents)
-  local text = ([[
-Choose the agent and model of every task. You are not limited to your own. This workspace has %s, and list_agents returns their models. Without a choice, a task runs on your model.
-- Match the model to the work: a strong one for design and hard changes, a faster one for mechanical work.
-- Have a result reviewed by a model from another provider than the one that wrote it, because a model tends to miss its own mistakes.
-- When you propose tasks, name the agent and model of each one.]]):format(table.concat(agents, ", "))
-  return M.models and text .. "\n\nThe user prefers these. Follow them over the rules above:\n" .. M.models or text
+  return ([[
+You are not limited to your own agent and model for tasks. This workspace has %s, and list_agents returns their models and defaults. Without a choice, a task runs on your model.
+- %s
+- For a change that matters, add a review by a strong model from another provider to your own. It finds partly different defects. A weaker model adds little.
+- When you propose tasks, name the agent and model of each one.]]):format(table.concat(agents, ", "), M.models
+    and "The user prefers these. Follow them:\n" .. M.models
+    or "The user has set no preferences. What you know about these models can be out of date, so do not rank them by name. Use the default model of an agent, and ask the user before you choose a weaker one.")
 end
 
 M.offer = [[
