@@ -100,7 +100,7 @@ pub(crate) struct Scene {
     setup_seconds: Option<u64>,
     pub(super) requests: Option<Table>,
     sources: Vec<Source>,
-    span_actions: HashMap<PanelId, SpanActions>,
+    span_actions: HashMap<PanelId, Vec<Option<Function>>>,
     visible_run: Option<(RunId, std::time::Instant)>,
     panes: Vec<Pane>,
     rows_dirty: bool,
@@ -116,13 +116,6 @@ pub(crate) struct Lists {
     pub by_key: HashMap<String, (Table, u16)>,
     // Saved selections keep only this identity, never the callback registry.
     pub token: Table,
-}
-
-#[derive(Default)]
-struct SpanActions {
-    clicks: Vec<Option<Function>>,
-    // A saved turn action holds a weak reference to this particular draw.
-    turn: Option<std::rc::Rc<()>>,
 }
 
 enum TextSource {
@@ -216,7 +209,7 @@ impl Scene {
             let ItemId::Integer(index) = key? else {
                 return None;
             };
-            return Some((actions.clicks.get(*index as usize)?.clone()?, None));
+            return Some((actions.get(*index as usize)?.clone()?, None));
         }
         let source = self.sources.iter().find(|s| s.id == panel)?;
         if let Some(input) = &source.actions {
@@ -538,8 +531,16 @@ impl Scene {
     fn retire(&mut self, lua: &Lua) {
         lua.remove_app_data::<Lists>();
         self.sources.clear();
+        self.panes.clear();
         self.span_actions.clear();
         self.requests = None;
+    }
+
+    pub(super) fn visible_panels(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.panes
+            .iter()
+            .filter(|pane| pane.bounds.width > 0 && pane.bounds.height > 0)
+            .map(|pane| pane.id)
     }
 
     fn sync_resources(&self, lua: &Lua, app: &App, session: Option<Table>) -> Result<()> {
@@ -552,18 +553,23 @@ impl Scene {
                 live.raw_set(id.get(), Resource::get(lua, app, view.resource)?)?;
             }
         }
-        // Only the final, successfully rendered pass contributes visibility.
+        // The native fallback has panes but no Lua sources. A covered
+        // workspace has neither. Hidden windows stay live in both cases.
         let drawn = lua.create_table()?;
-        for source in &self.sources {
-            let id = source.id;
+        for id in self.visible_panels() {
             drawn.raw_set(app.panels.owner(id).get(), true)?;
             let bound = match app.panels.get(id).and_then(|p| p.input.as_ref()) {
-                Some(naive_client::InputBuffer::Draft(s)) => Some(*s),
-                _ if id == app.panels.native_prompt() => app.current().map(|s| s.id),
+                Some(naive_client::InputBuffer::Draft(s)) => Some(ResourceId::Draft(*s)),
+                _ if id == app.panels.native_prompt() => {
+                    app.current().map(|s| ResourceId::Draft(s.id))
+                }
+                _ if id == app.panels.native_transcript() => {
+                    app.current().map(|s| ResourceId::Conversation(s.id))
+                }
                 _ => None,
             };
-            if let Some(s) = bound {
-                live.raw_set(id.get(), Resource::get(lua, app, ResourceId::Draft(s))?)?;
+            if let Some(resource) = bound {
+                live.raw_set(id.get(), Resource::get(lua, app, resource)?)?;
                 drawn.raw_set(id.get(), true)?;
             }
         }
@@ -944,11 +950,6 @@ impl Workspace for Runtime {
                 app.panels.retain_views(None, |_| false);
                 app.clear_layout_splits();
                 scene.retire(lua);
-                // Even a broken root must release closed windows. Keep the
-                // original layout diagnostic if cleanup itself fails.
-                if let Err(cleanup) = scene.sync_resources(lua, app, None) {
-                    app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
-                }
                 let pane = |id, y, height| Pane {
                     text: None,
                     id,
@@ -977,20 +978,21 @@ impl Workspace for Runtime {
                     .panes
                     .push(pane(app.panels.statusline(), status, height - status));
                 app.reconcile_focus(scene.panes.iter().map(|p| p.id));
+                // Even a broken root must release closed windows. Keep the
+                // original layout diagnostic if cleanup itself fails.
+                if let Err(cleanup) = scene.sync_resources(lua, app, None) {
+                    app.notify(format!("Lua · {error} (cleanup: {cleanup})"));
+                }
             }
         }
         let vim = scene.modal_input(app.panel());
         for (source, pane) in scene.sources.iter().zip(&mut scene.panes) {
             if let Some(spec) = &source.text {
-                let mut actions = SpanActions::default();
+                let mut actions = Vec::new();
                 let result = match spec {
-                    TextSource::Content(spec) => spec.draw(
-                        &self.lua,
-                        &self.lent,
-                        source.bounds,
-                        title,
-                        &mut actions.clicks,
-                    ),
+                    TextSource::Content(spec) => {
+                        spec.draw(&self.lua, &self.lent, source.bounds, title, &mut actions)
+                    }
                     TextSource::Turn(window, render) => transcript::TurnView {
                         lua: &self.lua,
                         lent: &self.lent,

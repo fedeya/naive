@@ -91,7 +91,7 @@ impl TurnView<'_> {
         render: &Function,
         width: u16,
         height: u16,
-        actions: &mut SpanActions,
+        actions: &mut Vec<Option<Function>>,
     ) -> Result<naive_ui::StyledText> {
         let app = self.app;
         let window = self.window;
@@ -106,17 +106,15 @@ impl TurnView<'_> {
         status(&ctx, turn)?;
         ctx.set("window", window.get())?;
         ctx.set("session", turn.id.session.index() + 1)?;
-        let token = Rc::new(());
-        let weak = Rc::downgrade(&token);
-        let live = self
-            .lua
-            .create_function(move |_, ()| Ok(weak.upgrade().is_some()))?;
+        // A dialog or timer can outlive the draw. Enable its fixed targets
+        // only once the footer and all its visible spans have rendered.
+        let draw = self.lua.create_table()?;
         if app.reading(window, turn.id.session) {
             let target = self.lua.create_any_userdata((window, turn.id.session))?;
             let follow = self
                 .lent
                 .get::<Function>("follow")?
-                .call::<Function>((target, &live))?;
+                .call::<Function>((target, &draw))?;
             ctx.set("follow", follow)?;
         }
         ctx.set("width", width)?;
@@ -143,7 +141,7 @@ impl TurnView<'_> {
             let interrupt = self.lent.get::<Function>("interrupt")?.call::<Function>((
                 run.session.index() + 1,
                 run.index,
-                live,
+                &draw,
             ))?;
             ctx.set("interrupt", interrupt)?;
         }
@@ -163,9 +161,9 @@ impl TurnView<'_> {
         let Some(rows) = rows else {
             return Ok(Default::default());
         };
-        let mut text = text::styled_text(rows, height, &mut actions.clicks)?;
-        actions.turn = Some(token);
+        let mut text = text::styled_text(rows, height, actions)?;
         if !text.lines.is_empty() {
+            draw.raw_set("published", true)?;
             text.redraw_after = delay.map(|ms| std::time::Duration::from_millis(ms.max(1).into()));
         }
         Ok(text)
@@ -203,7 +201,7 @@ impl Runtime {
             }
             _ => return Err(Error::runtime("Expected a footer function or false")),
         };
-        let mut actions = SpanActions::default();
+        let mut actions = Vec::new();
         let text = TurnView {
             lua: &self.lua,
             lent: &self.lent,

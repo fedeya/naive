@@ -1005,17 +1005,20 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
         naive.ui.root(function(ctx)
           return naive.ui.windows { key = "history", resource = ctx.session.conversation, follow = false }
         end)
-        local follow
+        local old, failed
         naive.transcript.footer = function(ctx)
-          follow = ctx.follow
-          if fail then error("footer failed") end
+          if fail then
+            failed = assert(ctx.follow)
+            error("footer failed")
+          end
+          old = old or assert(ctx.follow)
           local turn, id, bytes = ctx.latest_item("message")
           local _, tool = ctx.latest_item("command")
           assert(not tool)
-          return { ("%s %s %s"):format(follow and "paused" or "live", id, bytes) }
+          return { ("%s %s %s"):format(ctx.follow and "paused" or "live", id, bytes) }
         end
-        naive.keymap.set("n", "<leader>r", function() follow() end)
-        naive.keymap.set("n", "<leader>T", function() old(); failed() end)
+        naive.keymap.set("n", "<leader>r", function() old() end)
+        naive.keymap.set("n", "<leader>T", function() failed() end)
     "#,
     )
     .unwrap();
@@ -1041,9 +1044,9 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
             .clone()
     };
     assert_eq!(footer(&mut rt, &app), "paused nil nil");
-    rt.lua.load("old = follow; fail = true").exec().unwrap();
+    rt.lua.load("fail = true").exec().unwrap();
     assert!(footer(&mut rt, &app).contains("footer failed"));
-    rt.lua.load("failed = follow; fail = false").exec().unwrap();
+    rt.lua.load("fail = false").exec().unwrap();
     rt.update(
         &mut app,
         Msg::Agent(AgentEvent::Turn {
@@ -1057,6 +1060,10 @@ fn footer_can_inspect_streaming_items_and_follow_its_own_window() {
     assert_eq!(footer(&mut rt, &app), "paused answer 3");
     run(&mut rt, &mut app, leader_callback(&config.keymap, 'T'));
     assert_eq!(footer(&mut rt, &app), "paused answer 3");
+    rt.cover(&mut app);
+    run(&mut rt, &mut app, window_key(&config.keymap, " r"));
+    assert!(app.reading(window, session));
+    assert_eq!(rt.compose(&mut app, 100, 20)[0].id, window);
     run(&mut rt, &mut app, window_key(&config.keymap, " r"));
     assert_eq!(footer(&mut rt, &app), "live answer 3");
 }
@@ -1723,6 +1730,43 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
     );
     assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
     assert!(app.panels.get(app.panel()).unwrap().list.is_some());
+}
+
+#[test]
+fn fallback_visibility_tracks_only_native_panes_with_area() {
+    let config = parse(
+        r#"
+        naive.ui.root(function(ctx)
+          chat, draft = ctx.session.conversation, ctx.session.draft_resource
+          error("bad layout")
+        end)
+        function visibility()
+          return naive.resources.visible(chat), naive.resources.visible(draft)
+        end
+    "#,
+    )
+    .unwrap();
+    let mut rt = config.runtime;
+    let mut app = App::default();
+    app.open("/one".into());
+    let visible = rt
+        .lua
+        .globals()
+        .get::<mlua::Function>("visibility")
+        .unwrap();
+    for (width, height, expected) in [
+        (80, 20, (true, true)),
+        (80, 4, (false, true)),
+        (80, 1, (false, false)),
+        (0, 20, (false, false)),
+        (80, 20, (true, true)),
+    ] {
+        rt.compose(&mut app, width, height);
+        assert!(app.notice().unwrap().contains("bad layout"));
+        assert_eq!(visible.call::<(bool, bool)>(()).unwrap(), expected);
+    }
+    rt.cover(&mut app);
+    assert_eq!(visible.call::<(bool, bool)>(()).unwrap(), (false, false));
 }
 
 #[test]

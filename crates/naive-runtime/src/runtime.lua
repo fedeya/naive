@@ -65,15 +65,15 @@ local function request(key, value)
 end
 
 -- Capture the run that was drawn, even if a new turn starts before a click.
-function lent.interrupt(id, index, live)
+function lent.interrupt(id, index, draw)
   return function()
-    if live() then request("interrupt", { id = id, index = index }) end
+    if draw.published then request("interrupt", { id = id, index = index }) end
   end
 end
 
-function lent.follow(target, live)
+function lent.follow(target, draw)
   return function()
-    if live() then request("window", { action = "follow", target = target }) end
+    if draw.published then request("window", { action = "follow", target = target }) end
   end
 end
 

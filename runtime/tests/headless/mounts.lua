@@ -180,3 +180,45 @@ motion:lua([[
   assert(rows.cursor == 3 and rows.anchor == 1 and #rows.items == 3)
   assert(#rows.all == 10000 and not rows.all.keys)
 ]])
+
+-- A broken split disappears but the native fallback still shows the active
+-- conversation and its draft. Repeated failures must not duplicate events.
+local fallback = naive.headless.new({ width = 110, height = 24 })
+fallback:open("/work/project")
+fallback:submit("hello")
+fallback:notify("reply", { session = 1, text = "Still on screen" })
+fallback:lua([[
+  local s = naive.sessions.list()[1]
+  chat, draft = s.conversation, s.draft_resource
+  plugin = naive.resources.create { render = function() return naive.ui.text("Plugin") end }
+  naive.windows.open(plugin, { split = "right" })
+]])
+fallback:wait(50)
+fallback:lua([[
+  events = {}
+  for name, r in pairs({ chat = chat, draft = draft, plugin = plugin }) do
+    assert(naive.resources.visible(r), name)
+    for _, event in ipairs({ "visible", "hidden", "dispose" }) do
+      r:on(event, function() events[#events + 1] = name .. ":" .. event end)
+    end
+  end
+  function check(shown)
+    assert(naive.resources.visible(chat) and naive.resources.visible(draft), "native panes hidden")
+    assert(naive.resources.visible(plugin) == shown)
+    assert(naive.windows.visible(naive.windows.find { resource = plugin }.id) == shown)
+  end
+]])
+local function fail(code)
+  local ok, err = pcall(fallback.lua, fallback, code)
+  assert(not ok and tostring(err):find("bad layout", 1, true), tostring(err))
+end
+fail('restore = naive.ui.compose; naive.ui.compose = function() error("bad layout") end')
+fail("check(false)")
+fallback:lua("check(false); naive.ui.compose = restore")
+-- Listeners run as separate actions. Drain them after redraws can succeed.
+fallback:wait(100)
+fallback:lua([[
+  check(true)
+  local log = table.concat(events, ",")
+  assert(log == "plugin:hidden,plugin:visible", log)
+]])
