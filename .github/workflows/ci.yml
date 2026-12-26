@@ -35,13 +35,13 @@ jobs:
     env:
       # Hosted runners can be below mbx's free-space threshold on startup.
       MBX_GC_AUTO: '0'
-      # Test runners reuse compiled artifacts without transferring rustc's
-      # incremental state. Keep the default incremental cache for Clippy.
+      # Test runners reuse compiled artifacts without writing or transferring
+      # rustc's incremental state. Keep incremental enabled for Clippy.
+      CARGO_INCREMENTAL: ${{ matrix.task == 'test' && '0' || '1' }}
       MBX_SHARED_INCREMENTAL: ${{ matrix.task != 'test' }}
       SAVE_TEST_BUILDS: >-
         ${{ matrix.task == 'test' &&
             (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
-      MISE_DISABLE_TOOLS: ${{ matrix.task == 'fmt' && 'zig,mr-boxington' || 'hk,pkl,stylua' }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,14 +55,6 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-        with:
-          cache_key_prefix: mise-v1-${{ matrix.task == 'fmt' && 'fmt' || 'build' }}
-      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
-        if: matrix.task == 'lint'
-        with:
-          cache-generation: v1-${{ matrix.task }}
-          save-on-pull-request: true
       # The pinned sys crate builds libghostty-vt with Zig on Linux. Its
       # checksum covers both the Ghostty source pin and the build flags.
       - name: Identify Ghostty build
@@ -93,6 +85,54 @@ jobs:
           if ar t "$RUNNER_TEMP/ghostty-vt/libghostty-vt.a" > /dev/null; then
             echo "GHOSTTY_VT_LIB_DIR=$RUNNER_TEMP/ghostty-vt" >> "$GITHUB_ENV"
           fi
+      # Reuse the runner's preinstalled rustup toolchain instead of letting
+      # mise resolve and re-sync every Rust component on each job.
+      - name: Configure Rust toolchain and mise tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$cargo_bin:$PATH"
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+          version=$(sed -nE 's/^rust[[:space:]]*=[[:space:]]*(\{[^}]*version[[:space:]]*=[[:space:]]*)?"([^"]+)".*/\2/p' mise.toml)
+          test -n "$version"
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+          component=""
+          case "${{ matrix.task }}" in
+            fmt)
+              component="rustfmt"
+              disabled="rust,zig,mr-boxington,aqua:nextest-rs/nextest/cargo-nextest"
+              ;;
+            lint)
+              component="clippy"
+              disabled="rust,hk,pkl,stylua,aqua:nextest-rs/nextest/cargo-nextest"
+              if [ -n "${GHOSTTY_VT_LIB_DIR:-}" ]; then
+                disabled="${disabled},zig"
+              fi
+              ;;
+            test)
+              disabled="rust,hk,pkl,stylua"
+              if [ -n "${GHOSTTY_VT_LIB_DIR:-}" ]; then
+                disabled="${disabled},zig"
+              fi
+              ;;
+          esac
+          echo "MISE_DISABLE_TOOLS=$disabled" >> "$GITHUB_ENV"
+          if ! rustup toolchain list | grep "^${version}-" > /dev/null; then
+            rustup toolchain install "$version" --profile minimal --no-self-update ${component:+--component "$component"}
+          elif [ -n "$component" ] && ! rustup component list --toolchain "$version" --installed | grep "^${component}-" > /dev/null; then
+            rustup component add --toolchain "$version" "$component"
+          fi
+          RUSTUP_TOOLCHAIN="$version" rustc --version
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          cache_key_prefix: >-
+            mise-v2-${{ matrix.task }}${{ runner.os == 'Linux' && matrix.task != 'fmt' && env.GHOSTTY_VT_LIB_DIR == '' && '-zig' || '' }}
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        if: matrix.task == 'lint'
+        with:
+          cache-generation: v1-${{ matrix.task }}
+          save-on-pull-request: true
       - name: Restore test build
         continue-on-error: true
         if: matrix.task == 'test'
