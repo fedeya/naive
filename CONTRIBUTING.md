@@ -1,0 +1,33 @@
+# Contributing to Naive
+
+Read [the design notes](idea.md#where-a-feature-belongs) before adding a feature. Try sketching it as a Lua plugin first. The [development guide](docs/guide.md#development) covers the Rust workspace, Lua tests and headless previews.
+
+## Set up a checkout
+
+Install [mise](https://mise.jdx.dev/), Python 3 and the native build tools for your platform (Xcode Command Line Tools on macOS or a C/C++ compiler, CMake and pkg-config on Linux). Review `mise.toml`, then run these commands from the repository root.
+
+```sh
+mise trust
+mise install
+mise run setup
+```
+
+The setup task installs [hk](https://hk.jdx.dev/) for this clone. Before each commit it checks Rust formatting when Rust files are staged and parses staged Lua files with StyLua. New Lua files must also pass `mise exec -- stylua --check path/to/file.lua`. To format a file, omit `--check`.
+
+With [Worktrunk](https://worktrunk.dev/), approve the project hook after reviewing `.config/wt.toml`. It runs installation and setup in the background for new worktrees. If mise asks for trust in a new checkout, review its configuration and run the commands above there.
+
+## Develop and test
+
+| Command | What it does |
+| --- | --- |
+| `mise run dev` | Open this checkout with isolated session data and live Lua modules. |
+| `mise run fmt` | Check Rust and Lua across the checkout. |
+| `mise run lint` | Run Clippy on all workspace targets with warnings treated as errors. |
+| `mise run test` | Run the offline workspace tests, including the Lua suite. |
+| `mise run ci` | Run the three checks in order. |
+
+Tests and Clippy use [Mr. Boxington](https://github.com/jdx/mr-boxington) to reuse Cargo builds across worktrees. For a focused run, try `mise exec -- mbx test --locked -p naive-runtime lua_specs`. The [development launcher](scripts/build-dev) keeps its own shared build and pins a separate executable for each worktree.
+
+GitHub Actions runs formatting, Clippy and the Linux and macOS test suites in parallel. It caches tools separately from Cargo dependencies and compiled artifacts. Pushes to main seed the shared cache. Updates to the same PR can reuse that PR’s cache. Fork PRs only restore the build cache.
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) with an English subject. Include tests and describe how you verified the change.
