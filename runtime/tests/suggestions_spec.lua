@@ -15,6 +15,23 @@ local function offer(s, text)
 end
 
 t.describe("Prompt suggestions", function()
+  t.it("shows only the suggestion and keeps the footer for backend options", function()
+    local s = session()
+    s.requests, s.options = {}, { { id = "model", label = "Small" } }
+    offer(s, "Try the empty case")
+    local input = require("naive.components.composer") {
+      active = s.id, session = s, sessions = { s }, width = 80, height = 24,
+    }
+    t.eq("Try the empty case", input.placeholder)
+    for _, width in ipairs { 20, 80 } do
+      local footer = input.footer(width)
+      t.eq(nil, footer.left)
+      t.eq("Small", footer.right[#footer.right].text)
+    end
+    t.eq("function", type(input.insert_keys["<Tab>"]))
+    t.eq("function", type(input.insert_keys["<Esc>"]))
+  end)
+
   t.it("accepts once as an undoable edit and never sends", function()
     local s = session()
     local value, keys = offer(s, "  Probá con ñ  ")

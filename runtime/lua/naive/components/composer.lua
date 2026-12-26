@@ -30,12 +30,6 @@ return function(ctx)
     end
     local first = #fields
     width = width - naive.str.width(fields[first].text)
-    local hint
-    if suggestion then
-      if width >= 26 then hint = "Tab accept   Esc dismiss"
-      elseif width >= 12 then hint = "Tab accept" end
-      if hint then width = width - #hint - 2 end
-    end
     while first > 1 do
       width = width - naive.str.width(fields[first - 1].text) - 3
       if width < 0 then break end
@@ -47,8 +41,7 @@ return function(ctx)
       right[#right + 1] = ui.span(" · ", "muted")
       right[#right + 1] = fields[i]
     end
-    local left = hint and { ui.span(hint, "muted") } or nil
-    return { left = left, right = right }
+    return { right = right }
   end
 
   local suggest = engine:provider({
