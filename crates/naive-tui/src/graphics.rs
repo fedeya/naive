@@ -548,16 +548,21 @@ impl Graphics {
         resized: bool,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
-        let Some(cell) = self.cell else { return Ok(()) };
-        let wanted = placements(strips, buffer, cell);
+        let wanted = self
+            .cell
+            .map(|cell| placements(strips, buffer, cell))
+            .unwrap_or_default();
         let mut old = std::mem::take(&mut self.visible);
-        if resized {
-            let visible = old.values().map(|upload| upload.id);
+        if resized || self.cell.is_none() {
+            // Free obsolete uploads before sending replacements. Only IDs
+            // visible across the resize survive, with no extra cache.
+            let gone = old
+                .extract_if(.., |key, _| !wanted.contains_key(key))
+                .map(|(_, upload)| upload.id);
             let hidden = self.recent.drain(..).map(|(_, id)| id);
-            for id in visible.chain(hidden) {
+            for id in gone.chain(hidden) {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
-            old.clear();
         }
         for (key, (strip, places)) in wanted {
             let image = &strip.image;
@@ -565,7 +570,9 @@ impl Graphics {
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
-                if places == previous.places {
+                // A resize can move a placement even if our coordinates
+                // stayed the same. Rebuild every placement for the same ID.
+                if !resized && places == previous.places {
                     self.visible.insert(
                         key,
                         Upload {

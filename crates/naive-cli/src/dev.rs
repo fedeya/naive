@@ -370,6 +370,14 @@ async fn the_image_viewer_shows_original_pixels_and_zooms_without_sending_them_a
     run("app:feed('1')").await;
     let actual = paint();
     assert!(actual.contains("x=500,y=100,w=1000,h=800\x1b") && !actual.contains("a=t,"));
+    for (width, crop) in [
+        (82, "x=600,y=100,w=800,h=800"),
+        (102, "x=500,y=100,w=1000,h=800"),
+    ] {
+        run(&format!("app:resize({width}, 42)")).await;
+        let resized = paint();
+        assert!(resized.contains(crop) && !resized.contains("a=t,"));
+    }
     run("app:feed('0') app:feed('2') app:drag(50, 20, 60, 15)").await;
     let moved = paint();
     assert!(moved.contains("x=700,y=350,w=500,h=400,c=100,r=40"));

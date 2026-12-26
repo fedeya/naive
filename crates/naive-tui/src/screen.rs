@@ -328,7 +328,14 @@ impl Painter {
             self.shown = Buffer::empty(area);
             self.cursor = None;
             self.decorations.clear();
-            queue!(out, Hide, Clear(Erase::All))?;
+            queue!(out, Hide)?;
+            if self.graphics.visible_images() == 0 {
+                queue!(out, Clear(Erase::All))?;
+            } else {
+                // ED 2 also frees uploaded images in Ghostty and Kitty. ED 0
+                // from home clears the text and leaves placements to Graphics.
+                queue!(out, MoveTo(0, 0), Clear(Erase::FromCursorDown))?;
+            }
         }
         let before = out.len();
         let moved = if picture.buffer.area == area && picture.graphics.is_empty() {
@@ -557,6 +564,83 @@ mod tests {
         // A dialog covered the first cell.
         let bytes = paint("xbc", 3, None);
         assert_eq!(bytes.matches("4:3").count(), 1);
+    }
+
+    #[test]
+    fn resize_replaces_all_placements_without_losing_pixels_or_leaving_text() {
+        use crate::graphics::{Embedded, Strip};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ghostty_vt::{RenderState, render::ImageIterator};
+        use naive_ui::{Graphic, Pixels};
+
+        let mut term = emulator(24, 8);
+        term.set_kitty_image_storage_limit(4 << 20).unwrap();
+        term.vt_write(b"\x1b[?1049h");
+        let mut state = RenderState::new().unwrap();
+        let mut images = ImageIterator::new().unwrap();
+        let pixels = [255, 0, 0, 255].repeat(8 * 16);
+        let image = Arc::new(Graphic {
+            key: "tile".into(),
+            width: 8,
+            height: 16,
+            pixels: Pixels::Rgba,
+            data: STANDARD.encode(&pixels).into(),
+        });
+        let mut painter = Painter::new(Some((8, 16)));
+        // Shrink past the second placement, then grow with unchanged positions.
+        for (width, height, right) in [(24, 8, 21), (12, 4, 9), (18, 6, 9), (24, 8, 21)] {
+            term.resize(width, height, 8, 16).unwrap();
+            let area = Rect::new(0, 0, width, height);
+            let mut picture = Picture {
+                buffer: Buffer::empty(area),
+                ..Picture::default()
+            };
+            picture.buffer[(0, 0)].set_symbol("A");
+            if width == 24 {
+                picture.buffer[(3, 0)].set_symbol("B");
+            }
+            for x in [1, right] {
+                let placed = Embedded {
+                    at: (x, 1),
+                    offset: (0, 0),
+                    size: (8, 16),
+                    source: [0, 0, 8, 16],
+                    cell: (8, 16),
+                    z: 0,
+                };
+                picture
+                    .graphics
+                    .push(Strip::embedded(image.clone(), area, placed).unwrap());
+            }
+            let first = painter.visible_images() == 0;
+            let bytes = painter.paint(&picture, area.as_size()).unwrap();
+            let commands = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(commands.contains("a=t,"), first);
+            assert_eq!(commands.matches("a=p,").count(), 2);
+            term.vt_write(&bytes);
+            assert_eq!(text(&term), if width == 24 { "A  B" } else { "A" });
+            let uploaded = term.kitty_graphics().unwrap().image(1).unwrap();
+            assert_eq!(uploaded.data().unwrap(), pixels.as_slice());
+            let snapshot = state.update(&term).unwrap();
+            let mut visible = images.update(&snapshot).unwrap();
+            let mut positions = Vec::new();
+            while let Some(placement) = visible.next() {
+                let p = placement.unwrap();
+                assert_eq!(p.image_id, 1);
+                positions.push((p.viewport_col, p.viewport_row));
+            }
+            positions.sort_unstable();
+            assert_eq!(positions, [(1, 1), (right, 1)]);
+            assert!(painter.paint(&picture, area.as_size()).unwrap().is_empty());
+        }
+        let blank = Picture {
+            buffer: Buffer::empty(Rect::new(0, 0, 24, 8)),
+            ..Picture::default()
+        };
+        term.vt_write(&painter.paint(&blank, Size::new(24, 8)).unwrap());
+        assert!(term.kitty_graphics().unwrap().image(1).is_none());
+        let snapshot = state.update(&term).unwrap();
+        assert!(images.update(&snapshot).unwrap().next().is_none());
     }
 
     #[test]
