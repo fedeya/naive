@@ -374,3 +374,34 @@ layers:lua([[
 ]])
 layers:lua([[upper = naive.windows.current().id; naive.windows.place(lower, {maximized=true})]])
 layers:lua([[assert(not naive.windows.get(upper).floating and not naive.windows.get(upper).visible)]])
+
+-- Store a visual range spanning rows of one logical line. Keep the source
+-- positions when a wider frame puts those rows under different breaks.
+local wrap = naive.headless.new { width = 40, height = 10 }
+wrap:open("/work/wrap")
+wrap:feed("<Esc>")
+wrap:lua([[
+  local owner = naive.resources.create { render = function() error("root") end }
+  local b = naive.buffers.get_or_create(owner, "wrapped")
+  b:replace {
+    { id = "a", lines = { { id = "text", text = ("界"):rep(600) } } },
+    { id = "b", lines = { { id = "text", text = "Last" } } },
+  }
+  naive.ui.root(function() return naive.ui.document {key = "body", buffer = b} end)
+  naive.keymap.set({"n","x"}, "X", function(ctx)
+    top, cursor, anchor = ctx.top.byte, ctx.cursor.byte, ctx.anchor and ctx.anchor.byte
+  end, { buffer = b })
+]])
+wrap:scroll(1, 1, "down")
+wrap:feed("V<Down>X")
+wrap:lua([[assert(top == 180 and cursor == 240 and anchor == 180)]])
+wrap:resize(71, 10)
+wrap:feed("X")
+wrap:lua([[assert(cursor == 240 and anchor == 180)]])
+wrap:resize(40, 10)
+wrap:feed("X")
+wrap:lua([[assert(top == 180 and cursor == 240 and anchor == 180)]])
+wrap:feed("<Esc>j")
+wrap:lua([[assert(naive.ui.selection().items[1].item == "b")]])
+wrap:feed("kX")
+wrap:lua([[assert(cursor == 0 and not anchor)]])

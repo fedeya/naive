@@ -68,8 +68,11 @@ return function(lent, entry_for)
     local printable = keys:gsub("<leader>", "")
     assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or not printable:find("<[^>]+>")),
       "expected printable keys, <leader> or <CR>")
-    for _, name in ipairs(type(mode) == "table" and mode or { mode }) do
-      local layer = assert(data.maps[name], "expected n or x")
+    local modes = type(mode) == "table" and mode or { mode }
+    assert(#modes > 0, "expected at least one mode")
+    for _, name in ipairs(modes) do assert(data.maps[name], "expected n or x") end
+    for _, name in ipairs(modes) do
+      local layer = data.maps[name]
       layer[keys] = callback and { callback = callback, target = opts.target }
       data.map_revision = (data.map_revision or 0) + 1
     end
@@ -161,14 +164,17 @@ return function(lent, entry_for)
     mark = clamp(mark, start)
     if not at then
       start = nil
-      for i, row in ipairs(rows) do
-        if old and row.item == old.item then at = i break end
+      if old and view.lines[old.item] then
+        for i, row in ipairs(rows) do
+          if row.item == old.item then at = i break end
+        end
       end
       at = at or math.min(prior.index or 1, #rows)
       old = rows[at]
     end
     local last_top = math.max(1, #rows - height + 1)
-    local top = math.min(locate(view, prior.top) or 1, last_top)
+    local previous_top = locate(view, prior.top)
+    local top = math.min(previous_top or 1, last_top)
     local scrolling = wheel and wheel ~= 0
     if scrolling then top = math.max(1, math.min(last_top, top + wheel)) end
     if start and (scrolling or (prior.scrolled and cursor == prior.selected)) then
@@ -180,8 +186,11 @@ return function(lent, entry_for)
     else
       top = math.max(1, math.min(top, at), at - height + 1)
     end
+    -- A wider row can start before the original viewport byte. Keep
+    -- that byte so narrowing again restores the same portion of the line.
+    local origin = top == previous_top and clamp(prior.top, top) or rows[top]
     local reader = {
-      cursor = position(old), anchor = start and position(mark), top = position(rows[top]), index = at,
+      cursor = position(old), anchor = start and position(mark), top = position(origin), index = at,
       selected = rows[at] and rows[at].id, marked = start and rows[start].id, layout = view, folds = folds, scrolled = scrolling and start ~= nil,
     }
     serial = serial + 1
@@ -232,11 +241,11 @@ return function(lent, entry_for)
     spec.keys["<CR>"] = spec.on_activate
 
     local function move(row, step)
-      local i = row.index
-      repeat i = i + step until not rows[i] or rows[i].line ~= row.line or rows[i].item ~= row.item
-      if not rows[i] then return row.id end
-      while rows[i].byte > 0 do i = i - 1 end
-      return rows[i].id
+      local wraps = view.lines[row.item][row.line]
+      local edge = step < 0 and wraps[1] or wraps[#wraps]
+      local adjacent = rows[edge.index + step]
+      if not adjacent then return row.id end
+      return view.lines[adjacent.item][adjacent.line][1].id
     end
     local defaults = {
       j = function(row) return move(row, 1) end,
