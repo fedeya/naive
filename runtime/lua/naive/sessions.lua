@@ -290,7 +290,10 @@ end
 local entered
 naive.group("session_view", { clear = true }):on("session.enter", function(event)
   local key = M.group(event.session)
-  if key ~= entered then viewing = nil end
+  if key ~= entered and viewing then
+    viewing = nil
+    naive.ui.redraw()
+  end
   entered = key
 end)
 

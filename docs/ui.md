@@ -534,12 +534,15 @@ The session may have changed by the time a background lookup returns. Read `naiv
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
 
-Timer and process callbacks normally request a frame. Call `naive.ui.skip_redraw()` when the callback has no visible changes, for example while chaining commands or discarding a stale response. This skips only that callback’s frame. Errors, staged UI actions and previously requested frames still reach the screen. Leave the default in place when changing Lua state that a component displays.
+Timer, process and network callbacks run without requesting a frame. This includes event listeners dispatched by a timer and actions resumed after I/O. Naive redraws for changes to sessions, windows and dialogs, for notifications and for callback errors.
+
+When a callback changes Lua state that a component displays, call `naive.ui.redraw()`. This schedules a frame after the action returns. Multiple requests can share a frame. A later callback cannot cancel one. Plugins that relied on automatic redraws after I/O need to request one when their displayed data changes.
 
 ```lua
 naive.system({ "git", "branch", "--show-current" }, { cwd = cwd }, function(result)
-  if result.stdout == branch then return naive.ui.skip_redraw() end
+  if result.code ~= 0 or result.stdout == branch then return end
   branch = result.stdout
+  naive.ui.redraw()
 end)
 ```
 
@@ -1794,7 +1797,7 @@ display(engine:complete(ctx, display))
 
 The first call immediately returns `items`, `range`, `pending` and an optional `hint`. When a pending source refreshes its cache, the engine repeats the query and passes the new result to the callback. A newer query on the same engine supersedes earlier callbacks. Use a fresh context for each edit.
 
-A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback. Cache in-flight lookups to avoid starting a process for each frame.
+A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with `naive.defer`, store the result, then call `refresh()` if provided. The built-in input queries again on redraw, so its sources receive no refresh callback and should call `naive.ui.redraw()` when results arrive. Cache in-flight lookups to avoid starting a process for each frame.
 
 ## Lua workspace
 

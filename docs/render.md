@@ -45,7 +45,7 @@ The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw reque
 Input waits for the current frame to finish. These rules keep that line short.
 
 - **Session entry skips unrelated locks.** Steering only checks ownership for a running turn that accepts input. Schedule listeners use [a link prefix](ui.md#session-links-and-timers) to filter sessions before checking ownership.
-- **Background callbacks can skip a frame.** Git and pull request checks call [`naive.ui.skip_redraw()`](ui.md#session-links-and-timers) while their results leave the display unchanged. The host spawns external programs on a blocking worker.
+- **Background callbacks are quiet by default.** Timer, process and network events request a frame when they change the UI. Lua calls [`naive.ui.redraw()`](ui.md#session-links-and-timers) for changes to its own displayed state. Git checks can finish without rebuilding the workspace. The host spawns external programs on a blocking worker.
 - **Session lists share option templates.** Sessions with the same backend and settings share a template within a snapshot. Only sessions whose options a plugin reads allocate their own choice tables.
 - **Wheel events share a frame.** The [TUI](../crates/naive-tui/src/lib.rs) takes the steps that are already waiting and moves up to a page at once.
 - **The session picker formats a conversation once.** It reads the turns again when their [revision](ui.md#lua-pickers) changes. While an agent writes, only the reply that changed is formatted again.

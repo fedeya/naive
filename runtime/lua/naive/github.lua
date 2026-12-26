@@ -84,14 +84,14 @@ end
 ---@param listed table<string, boolean> URLs of the current branch, which can be new to the session.
 ---@param merges table<string, string> By URL, whether GitHub can merge it into its base.
 local function apply(session, states, listed, manual, merges)
-  local merged, changed = {}, false
+  local merged = {}
   for url, state in pairs(states) do
     local before = conflicts[url:lower()]
     -- GitHub answers UNKNOWN while it works this out. Keep the last answer.
     if state ~= "OPEN" then conflicts[url:lower()] = nil
     elseif merges[url] == "CONFLICTING" then conflicts[url:lower()] = true
     elseif merges[url] == "MERGEABLE" then conflicts[url:lower()] = nil end
-    if before ~= conflicts[url:lower()] then changed = true end
+    if before ~= conflicts[url:lower()] then naive.ui.redraw() end
     local old = session.links[url]
     local known = old == "open" or old == "linked"
     local discover = listed[url] and (manual or dedicated(session) and old ~= "unlinked")
@@ -100,7 +100,6 @@ local function apply(session, states, listed, manual, merges)
     if state == "OPEN" and (discover or known) or terminal and known and not session.busy then
       state = state:lower()
       if old ~= state then
-        changed = true
         naive.sessions.set_link(session.id, url, state)
         session.links[url] = state
         if state == "merged" and old == "open" then table.insert(merged, url) end
@@ -108,7 +107,6 @@ local function apply(session, states, listed, manual, merges)
     end
   end
   if #merged > 0 then naive.emit("github.merged", { session = session, urls = merged }) end
-  return changed
 end
 
 -- PRs of this branch and repository, under the spelling the session already uses.
@@ -149,7 +147,6 @@ naive.group("auto_settle", { clear = true }):on("github.merged", function(event)
 end, { desc = "Settle after the last open PR merges" })
 
 local function check(session, manual, done)
-  local changed = false
   local function run(argv, next, fail)
     naive.system(argv, {
       cwd = session.cwd, timeout = 15000, env = { GH_PROMPT_DISABLED = "1" },
@@ -159,7 +156,6 @@ local function check(session, manual, done)
       else
         next((result.stdout:gsub("[\r\n]+$", "")))
       end
-      if not changed and not manual then naive.ui.skip_redraw() end
     end)
   end
   local branch_command = { "git", "branch", "--show-current" }
@@ -181,7 +177,7 @@ local function check(session, manual, done)
           run(branch_command, function(now)
             local live = current(session, manual)
             if not live or now ~= branch then return done("Session or branch changed") end
-            changed = apply(live, states, listed, manual, merges)
+            apply(live, states, listed, manual, merges)
             done(problem, live)
           end)
         end
@@ -214,7 +210,6 @@ local queue, failures, running = {}, {}, false
 local next_scan = os.time() + 1
 local next_check = next_scan
 local function scan()
-  naive.ui.skip_redraw()
   if naive.g.github ~= false then naive.emit("github.scan") end
 end
 
@@ -228,18 +223,14 @@ local function advance()
   local job = table.remove(queue, 1)
   if job then
     running = true
-    local function resume()
-      naive.ui.skip_redraw()
-      advance()
-    end
     -- Check ownership only when a queued scan reaches this session. Yield
     -- between stale entries so one scan cannot monopolize the input loop.
-    if job.scan and not current(job.session) then return naive.defer(0, resume, true) end
+    if job.scan and not current(job.session) then return naive.defer(0, advance, true) end
     return check(job.session, job.manual, function(err, live)
       local id = job.session.id
       failures[id] = err and (failures[id] or 0) + 1 or nil
       -- Apply the writes before checking which links still need a watcher.
-      naive.defer(0, resume, true)
+      naive.defer(0, advance, true)
       if not job.manual then return end
       if err then return naive.notify(err) end
       local label = M.label(live)
@@ -267,7 +258,6 @@ local function advance()
 end
 
 group:on("github.scan", function()
-  naive.ui.skip_redraw()
   if naive.g.github == false then return end
   local now = os.time()
   local discover = next_check == next_scan or now >= next_scan

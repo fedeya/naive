@@ -36,7 +36,6 @@ local lent = ...
 ---@field wait? {ms: integer, done: fun()}
 ---@field commit? function[]
 ---@field redraw? boolean
----@field skip_redraw? boolean
 ---@field clipboard? string
 ---@field edit? boolean
 ---@field release? string
@@ -153,6 +152,13 @@ naive.commands = require("naive.commands")
 naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
+-- Include changes made by after_action callbacks, after requests are sealed.
+local redraw
+---Schedule a frame when an action changes state read by a Lua renderer.
+function naive.ui.redraw()
+  redraw = true
+end
+
 -- Each passive float has an independent lifetime. Dialogs still own the input field.
 lent.passive = {}
 function naive.ui.float(spec)
@@ -165,19 +171,19 @@ function naive.ui.float(spec)
       "Passive floats cannot own dialog input")
     local function draw(ctx) return render(ctx) end
     table.insert(lent.passive, draw)
+    naive.ui.redraw()
     return function()
       for i, entry in ipairs(lent.passive) do
-        if entry == draw then table.remove(lent.passive, i) return end
+        if entry == draw then
+          table.remove(lent.passive, i)
+          naive.ui.redraw()
+          return
+        end
       end
     end
   end
   if not spec.render then spec.render = render end
   request("float", spec)
-end
----This timer or process callback only does background work.
-function naive.ui.skip_redraw()
-  assert(pending, "call this function from an action callback")
-  pending.skip_redraw = true
 end
 function naive.ui.close()
   assert(pending, "call this function from an action callback")
@@ -942,7 +948,7 @@ function naive.try_action(callback)
   local ok, value = pcall(callback)
   if not ok then pending = previous end
   -- A plugin can also change Lua state read by the root layout.
-  pending.redraw = true
+  naive.ui.redraw()
   local busy = pending.float or pending.window or pending.focus or pending.list_cursor or pending.open
     or pending.discover or pending.draft or pending.response
   return ok, value, not not busy
@@ -965,6 +971,7 @@ end
 ---@param ... unknown
 ---@return Naive.Pending
 local function invoke(callback, requests, float, tool, ...)
+  redraw = false
   pending, displayed, shown = {}, requests, float
   -- Tools use explicit history callbacks. Never suspend a tool on arbitrary tasks.
   local ok, value
@@ -993,15 +1000,7 @@ local function invoke(callback, requests, float, tool, ...)
     naive.emit("terminal.open_requested", { session_id = lent.session })
   end
   for _, commit in ipairs(result.commit or {}) do commit() end
-  -- A visible action always wins, even if a nested callback opted out.
-  if result.skip_redraw then
-    for key in pairs(result) do
-      if key ~= "skip_redraw" and key ~= "processes" and key ~= "net" then
-        result.skip_redraw = nil
-        break
-      end
-    end
-  end
+  if redraw then result.redraw = true end
   result.value = value
   return result
 end

@@ -404,6 +404,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.UI
+---@field redraw fun() Schedule a frame when an action changes state read by a Lua renderer.
 ---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root

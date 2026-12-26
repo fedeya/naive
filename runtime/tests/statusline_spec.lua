@@ -63,8 +63,8 @@ end)
 
 t.it("ignores late Git output and counts only numeric unstaged changes", function()
   local git = require("naive.components.status_git")
-  local timers, calls, skipped = {}, {}, 0
-  naive.ui.skip_redraw = function() skipped = skipped + 1 end
+  local timers, calls, redraws = {}, {}, 0
+  naive.ui.redraw = function() redraws = redraws + 1 end
   naive.defer = function(ms, callback) timers[ms] = callback end
   naive.system = function(command, opts, callback)
     calls[#calls + 1] = { cmd = command[2], cwd = opts.cwd, done = callback }
@@ -78,8 +78,9 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   calls[2].done({ code = 0, stdout = "feature\n" })
   t.eq("diff", calls[3].cmd)
   t.eq("/new", calls[3].cwd)
+  t.eq(0, redraws) -- Launches, stale output and the branch lookup are quiet.
   calls[3].done({ code = 0, stdout = "4\t1\ta\n-\t-\tb\n3\t5\tc\n" })
-  t.eq(4, skipped) -- Both launches, stale output and the intermediate branch result.
+  t.eq(1, redraws)
   local repo = git("/new")
   t.eq({ "feature", 7, 6 }, { repo.branch, repo.added, repo.removed })
   t.eq("for-each-ref", calls[4].cmd)
@@ -87,13 +88,18 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   t.eq("rev-list", calls[5].cmd)
   calls[5].done({ code = 0, stdout = "2\n" })
   t.eq(2, git("/new").ahead)
-  t.eq(5, skipped) -- Reading the remote alone has no visible effect.
+  t.eq(2, redraws)
+
+  timers[5000]()
+  calls[6].done({ code = 0, stdout = "feature\n" })
+  calls[7].done({ code = 0, stdout = "7\t6\ta\n" })
+  calls[8].done({ code = 0, stdout = "refs/remotes/origin/main\n" })
+  calls[9].done({ code = 0, stdout = "2\n" })
+  t.eq(2, redraws) -- An unchanged poll needs no frame.
 
   -- Without remotes there is nothing to push, and a failure clears the segment.
   local function refresh()
     timers[5000]()
-    git("/new")
-    timers[0]()
     return #calls
   end
   calls[refresh()].done({ code = 0, stdout = "feature\n" })
@@ -104,6 +110,10 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   t.eq({ nil, count }, { git("/new").ahead, #calls })
   calls[refresh()].done({ code = 128 })
   t.eq(nil, git("/new").branch)
+  git(nil)
+  local last = #calls
+  timers[30000]()
+  t.eq(last, #calls)
 end)
 
 t.it("shows unpushed commits and context use while they fit", function()

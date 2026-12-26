@@ -92,6 +92,8 @@ fn request_list(lua: &Lua, turn: &Turn, index: usize) -> Result<Table> {
 
 #[derive(Default)]
 pub(crate) struct Scene {
+    /// Multiple callbacks can invalidate the layout before the host draws it.
+    pub(super) revision: u64,
     focus: Option<bool>,
     size: Option<(u16, u16)>,
     cursor: DraftCursor,
@@ -169,6 +171,7 @@ impl Scene {
     }
 
     pub fn refresh(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.size = None;
     }
 

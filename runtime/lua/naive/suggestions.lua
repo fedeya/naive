@@ -4,7 +4,9 @@ local offers = {}
 local group = naive.group("suggestions", { clear = true })
 
 local function clear(event)
+  if not offers[event.session.id] then return end
   offers[event.session.id] = nil
+  naive.ui.redraw()
 end
 group:on("session.before_submit", clear)
 group:on("session.start", clear)
@@ -19,6 +21,7 @@ group:on("session.signal", function(event)
   -- Ignore commands, control characters and punctuation-only replies.
   if text:sub(1, 1) == "/" or text:find("%c") or not text:find("[%w\128-\255]") or text == "…" then return end
   offers[s.id] = { text = text, provider = s.provider }
+  naive.ui.redraw()
 end)
 
 ---@param session Naive.Session

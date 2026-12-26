@@ -22,6 +22,7 @@ function Toast:close()
   self.closed = true
   self.expire = nil
   remove(self)
+  ui.redraw()
   if #slots > #active then table.remove(slots)() end
 end
 
@@ -95,6 +96,7 @@ function Toast:update(content, opts)
     self.duration, self.expire = duration, nil
     remove(self)
     table.insert(active, 1, self)
+    ui.redraw()
     if #slots < math.min(limit, #active) then
       local index = #slots + 1
       slots[index] = ui.float {

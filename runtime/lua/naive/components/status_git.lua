@@ -2,26 +2,27 @@
 -- processes, and a late result from another checkout never replaces this one.
 local current
 
+naive.on("workspace.focus", function(event)
+  if not event.attached then current = nil end
+end)
+
 local function refresh()
-  naive.ui.skip_redraw()
   local snapshot = current
+  if not snapshot then return end
   -- Later steps get nothing when a command fails.
   local function git(args, done)
     naive.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
-      if current ~= snapshot then return naive.ui.skip_redraw() end
+      if current ~= snapshot then return end
       local branch, added, removed, ahead = snapshot.branch, snapshot.added, snapshot.removed, snapshot.ahead
       done(not result.error and result.code == 0 and result.stdout or nil)
-      if branch == snapshot.branch and added == snapshot.added and removed == snapshot.removed
-        and ahead == snapshot.ahead then naive.ui.skip_redraw() end
+      if branch ~= snapshot.branch or added ~= snapshot.added or removed ~= snapshot.removed
+        or ahead ~= snapshot.ahead then naive.ui.redraw() end
     end)
-  end
-  local function finish(delay)
-    naive.defer(delay, function() snapshot.expired = true end)
   end
   git({ "branch", "--show-current" }, function(branch)
     if not branch then
       snapshot.branch, snapshot.added, snapshot.removed, snapshot.ahead = nil, nil, nil, nil
-      return finish(30000)
+      return naive.defer(30000, refresh)
     end
     local name = branch:match("^[^\r\n]+") or "HEAD"
     -- Match the unstaged diff opened by the branch action.
@@ -41,11 +42,11 @@ local function refresh()
       git({ "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes" }, function(remote)
         if not remote or remote == "" then
           snapshot.ahead = nil
-          return finish(5000)
+          return naive.defer(5000, refresh)
         end
         git({ "rev-list", "--count", "HEAD", "--not", "--remotes" }, function(count)
           snapshot.ahead = tonumber(count or "")
-          finish(5000)
+          naive.defer(5000, refresh)
         end)
       end)
     end)
@@ -53,9 +54,9 @@ local function refresh()
 end
 
 return function(cwd)
-  if not current or current.cwd ~= cwd then current = { cwd = cwd, expired = true } end
-  if current.expired then
-    current.expired = false
+  if not cwd then current = nil return end
+  if not current or current.cwd ~= cwd then
+    current = { cwd = cwd }
     naive.defer(0, refresh)
   end
   return current

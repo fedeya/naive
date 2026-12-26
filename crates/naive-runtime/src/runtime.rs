@@ -794,9 +794,9 @@ impl Runtime {
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        // Timer and process callbacks can opt out after seeing the result.
-        // Leave a previous message's pending invalidation intact.
-        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..));
+        // Delivering a callback has no visual effect of its own.
+        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..) | Msg::Net(..));
+        let revision = self.scene.revision;
         if !background_callback {
             self.scene.invalidate(app, &msg);
         }
@@ -864,6 +864,9 @@ impl Runtime {
             _ => None,
         };
         let mut update = app.update(msg);
+        if background_callback {
+            update.redraw = false;
+        }
         if let Some((index, before)) = background
             && app.sessions()[index].background() != before
         {
@@ -920,7 +923,7 @@ impl Runtime {
                         event,
                         UiEvent::Process(..) | UiEvent::Net(..) | UiEvent::Timer
                     );
-                    (self.handle(app, event, &mut update.redraw), background)
+                    (self.handle(app, event), background)
                 }
                 Effect::Agent(naive_client::Action::Submit(submit)) => {
                     let run = submit.run;
@@ -972,7 +975,9 @@ impl Runtime {
         update.persist |= previous != version(app);
         if background_callback {
             update.redraw |= update.persist || update.effect != Effect::None;
-            if update.redraw {
+            if self.scene.revision != revision {
+                update.redraw = true;
+            } else if update.redraw {
                 self.scene.refresh();
             }
         }
@@ -1271,7 +1276,7 @@ impl Runtime {
         Some(Ok(Effect::None))
     }
 
-    fn handle(&mut self, app: &mut App, event: UiEvent, redraw: &mut bool) -> mlua::Result<Effect> {
+    fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
         match event {
             UiEvent::Input(panel, action) => {
                 let Some(handler) = self.scene.input_handler(panel, action) else {
@@ -1370,11 +1375,11 @@ impl Runtime {
             UiEvent::Timer => {
                 let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
                 match timer {
-                    Some(timer) => self.background_call(app, timer.callback, (), redraw),
+                    Some(timer) => self.call(app, timer.callback, ()),
                     None => Ok(Effect::None),
                 }
             }
-            UiEvent::Process(id, event) => self.process(app, id, event, redraw),
+            UiEvent::Process(id, event) => self.process(app, id, event),
             UiEvent::Net(id, event) => self.net(app, id, event),
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
@@ -1439,29 +1444,7 @@ impl Runtime {
         Ok(table)
     }
 
-    fn background_call(
-        &mut self,
-        app: &mut App,
-        callback: Function,
-        args: impl IntoLuaMulti,
-        redraw: &mut bool,
-    ) -> mlua::Result<Effect> {
-        let pending = self.invoke(app, callback, false, args)?;
-        let skip = pending.get::<bool>("skip_redraw")?;
-        let effect = self.apply(app, pending)?;
-        if skip {
-            *redraw = false;
-        }
-        Ok(effect)
-    }
-
-    fn process(
-        &mut self,
-        app: &mut App,
-        id: u64,
-        event: ProcessEvent,
-        redraw: &mut bool,
-    ) -> mlua::Result<Effect> {
+    fn process(&mut self, app: &mut App, id: u64, event: ProcessEvent) -> mlua::Result<Effect> {
         match event {
             ProcessEvent::Output(stream, lines) => {
                 let callback = self.processes.get(&id).and_then(|c| match stream {
@@ -1469,7 +1452,7 @@ impl Runtime {
                     Stream::Stderr => c.stderr.clone(),
                 });
                 match callback {
-                    Some(callback) => self.background_call(app, callback, lines, redraw),
+                    Some(callback) => self.call(app, callback, lines),
                     None => Ok(Effect::None),
                 }
             }
@@ -1477,7 +1460,7 @@ impl Runtime {
                 match self.processes.get(&id).and_then(|c| c.stdout.clone()) {
                     Some(callback) => {
                         let data = self.lua.create_string(data)?;
-                        self.background_call(app, callback, data, redraw)
+                        self.call(app, callback, data)
                     }
                     None => Ok(Effect::None),
                 }
@@ -1501,7 +1484,7 @@ impl Runtime {
                 }
                 exit.set("stderr", result.stderr)?;
                 exit.set("error", result.error)?;
-                self.background_call(app, callback, exit, redraw)
+                self.call(app, callback, exit)
             }
         }
     }
@@ -1587,6 +1570,7 @@ impl Runtime {
             .map(parse_net)
             .collect::<mlua::Result<Vec<_>>>()?;
         if let Some(setup) = pending.get::<Option<Table>>("setup")? {
+            self.scene.refresh();
             let id = session_id(app, setup.get("id")?)?;
             match setup.get::<Option<String>>("reason")? {
                 Some(reason) => app.fail_setup(id, reason),
@@ -1633,6 +1617,7 @@ impl Runtime {
         }
         let mut acted = true;
         if pending.contains_key("close")? {
+            self.scene.refresh();
             app.close_float();
         }
         if let Some(opts) = pending.get::<Option<Table>>("restart")? {
@@ -1648,11 +1633,6 @@ impl Runtime {
             return Ok(app.dispatch(Command::Quit));
         }
         let promote = pending.get::<Option<usize>>("promote")?;
-        if let Some(id) = promote
-            && !app.promote(session_id(app, id)?)
-        {
-            return Ok(Effect::None);
-        }
         let organized = promote.is_some()
             || !links.is_empty()
             || !stages.is_empty()
@@ -1660,6 +1640,11 @@ impl Runtime {
             || !titles.is_empty();
         if organized {
             self.scene.refresh();
+        }
+        if let Some(id) = promote
+            && !app.promote(session_id(app, id)?)
+        {
+            return Ok(Effect::None);
         }
         // The rest of the callback assumes that these worked. A refusal has
         // already explained itself.
@@ -1698,12 +1683,14 @@ impl Runtime {
         }
         if let Some(key) = pending.get::<Option<String>>("release")? {
             app.release_window(&key).map_err(mlua::Error::runtime)?;
+            self.scene.refresh();
         }
         // First, so that a split, a zoom or a new terminal uses the new focus.
         if let Some(name) = pending.get::<Option<String>>("panel")?
             && let Some(command) = app.navigate(direction(&name)?)
         {
             app.dispatch(command);
+            self.scene.refresh();
         }
         let effect = if pending.get::<bool>("edit")? {
             app.edit_session()
@@ -2024,7 +2011,7 @@ impl Runtime {
                 app.resolve(open.get("path")?, intent)
             }
         } else {
-            acted = organized || pending.contains_key("commit")?;
+            acted = false;
             Effect::None
         };
         if let Some(cursor) = pending.get::<Option<Table>>("list_cursor")?
@@ -2039,7 +2026,7 @@ impl Runtime {
             app.panels.set_anchor(panel, anchor);
             acted = true;
         }
-        if acted || pending.contains_key("redraw")? {
+        if acted || float.is_some() || pending.contains_key("redraw")? {
             self.scene.refresh();
         }
         if let Some((spec, float)) = float {

@@ -154,6 +154,7 @@ local function fetch(provider)
     local ok, rows = pcall(provider.parse, message, state.process)
     if ok and rows then
       state.rows = rows
+      ui.redraw()
       state.status = #rows == 0 and "No limits reported" or nil
       if provider.stdin == true then state.process:close_stdin() end
     end
@@ -170,7 +171,10 @@ local function fetch(provider)
   state.process = naive.system(provider.command, opts, function(result)
     state.process = nil
     if not provider.stdin and result.code == 0 then receive(json.decode(result.stdout)) end
-    if not state.rows then state.status = "Unavailable · check CLI and sign-in" end
+    if not state.rows then
+      state.status = "Unavailable · check CLI and sign-in"
+      ui.redraw()
+    end
   end)
   if provider.start then provider.start(state.process) end
   return state
