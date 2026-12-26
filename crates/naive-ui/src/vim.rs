@@ -153,6 +153,9 @@ pub trait Source {
         })
     }
 
+    /// Borrow contiguous pieces in source byte order, omitting virtual
+    /// newlines but preserving their offsets. Both ends are grapheme stops.
+    fn chunks(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, &str)>;
     fn size(&self) -> usize;
     fn before(&self, i: usize) -> usize;
     fn after(&self, i: usize) -> usize;
@@ -228,6 +231,9 @@ impl Source for str {
         } else {
             at
         })
+    }
+    fn chunks(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+        std::iter::once((range.start, &self[range]))
     }
     fn size(&self) -> usize {
         self.len()
@@ -440,68 +446,82 @@ pub fn object(
         }
         return Some((from, to));
     }
-    let (open, close) = match key {
-        '(' | ')' | 'b' => ("(", ")"),
-        '[' | ']' => ("[", "]"),
-        '{' | '}' | 'B' => ("{", "}"),
-        '<' | '>' => ("<", ">"),
-        '"' => ("\"", "\""),
-        '\'' => ("'", "'"),
-        _ => return None,
-    };
-    let mut stack = Vec::new();
-    let mut escaped = false;
-    // Scan out from the cursor for pairs. A quote needs escape parity
-    // from the beginning of this line only.
-    let mut from = i;
-    if open == close {
-        from = s.line_start(i);
+    if i >= s.size() {
+        return None;
+    }
+    let (left, right) = match key {
+        '(' | ')' | 'b' => pair(s, i, b'(', b')'),
+        '[' | ']' => pair(s, i, b'[', b']'),
+        '{' | '}' | 'B' => pair(s, i, b'{', b'}'),
+        '<' | '>' => pair(s, i, b'<', b'>'),
+        '"' | '\'' => quoted(s, i, key),
+        _ => None,
+    }?;
+    // Both delimiters are standalone, one-byte graphemes.
+    Some(if around {
+        (left, right + 1)
     } else {
-        let mut depth = 0;
-        loop {
-            let g = s.glyph(from);
-            if g == open {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-            } else if from != i && g == close {
-                depth += 1;
-            }
-            if from == 0 {
-                return None;
-            }
-            from = s.before(from);
+        (left + 1, right)
+    })
+}
+
+/// Search each side once. An opener under the cursor belongs to the
+/// left side, a closer to the right. Only nesting depth crosses chunks.
+fn pair(s: &(impl Source + ?Sized), at: usize, open: u8, close: u8) -> Option<(usize, usize)> {
+    let delimiters = |range| {
+        s.chunks(range).flat_map(move |(base, text)| {
+            // ASCII punctuation may carry a combining mark or follow a
+            // Unicode prepend character. Check only candidate boundaries.
+            memchr::memchr2_iter(open, close, text.as_bytes())
+                .filter(move |&p| prev(text, p + 1) == p && next(text, p) == p + 1)
+                .map(move |p| (base + p, text.as_bytes()[p]))
+        })
+    };
+    let (left, start) = if s.glyph(at).as_bytes() == [open] {
+        (at, at + 1)
+    } else {
+        (matching(delimiters(0..at).rev(), open)?, at)
+    };
+    let right = matching(delimiters(start..s.size()), close)?;
+    Some((left, right))
+}
+
+fn matching(delimiters: impl Iterator<Item = (usize, u8)>, target: u8) -> Option<usize> {
+    let mut depth = 0usize;
+    for (pos, byte) in delimiters {
+        if byte != target {
+            depth += 1;
+        } else if depth == 0 {
+            return Some(pos);
+        } else {
+            depth -= 1;
         }
     }
-    while from < s.size() {
-        let pos = from;
-        let g = s.glyph(pos);
-        from = s.after(pos);
-        if open == close {
-            if g == "\n" {
-                return None;
-            }
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if g == "\\" {
-                escaped = true;
-                continue;
-            }
+    None
+}
+
+fn quoted(s: &(impl Source + ?Sized), at: usize, quote: char) -> Option<(usize, usize)> {
+    // Escape parity starts at the logical line, never at a soft wrap.
+    let (base, text) = s.chunks(s.line_start(at)..s.size()).next()?;
+    let mut left = None;
+    let mut escaped = false;
+    for (offset, glyph) in text.grapheme_indices(true) {
+        let p = base + offset;
+        if glyph == "\n" || (p > at && left.is_none()) {
+            break;
         }
-        if g == close && !stack.is_empty() {
-            let left = stack.pop()?;
-            if left <= i && i <= pos {
-                return Some(if around {
-                    (left, s.after(pos))
-                } else {
-                    (s.after(left), pos)
-                });
+        if escaped {
+            escaped = false;
+        } else if glyph == "\\" {
+            escaped = true;
+        } else if glyph.len() == 1 && glyph.starts_with(quote) {
+            if let Some(start) = left.take() {
+                if p >= at {
+                    return Some((start, p));
+                }
+            } else {
+                left = Some(p);
             }
-        } else if g == open {
-            stack.push(pos);
         }
     }
     None

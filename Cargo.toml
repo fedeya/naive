@@ -31,6 +31,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 html5ever = "0.40"
 limn-hl = { version = "0.10.1", default-features = false, features = ["all-langs"] }
 markup5ever_rcdom = "0.40"
+memchr = "2"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }

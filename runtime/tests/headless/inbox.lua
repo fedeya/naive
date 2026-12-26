@@ -635,3 +635,30 @@ local wrapped = draft_with(links .. ("x"):rep(80))
 local first = assert(wrapped:screen():match("@Plan end(x+)"))
 check_draft(wrapped, "gjrQ", links .. first .. "Q" .. ("x"):rep(79 - #first))
 check_draft(wrapped, "ugg0dgj", ("x"):rep(80 - #first))
+
+-- Character ranges include real separators, even across an empty line.
+-- The same commands reach the native object through visual and operator modes.
+local paired = { "(界 (é)", "", "👩‍💻 end)", [=["one\"two"]=], "(missing" }
+local source = table.concat(paired, "\n")
+vim:lua(([[
+  local lines = {}
+  for text in (%q):gmatch("([^\n]*)\n") do
+    lines[#lines + 1] = { id = tostring(#lines + 1), text = text }
+  end
+  words:replace { { id = "pairs", lines = lines } }
+]]):format(source .. "\n"))
+local edited = draft_with(source)
+for _, client in ipairs { edited, vim } do
+  local function yank(keys, expected)
+    client:feed(keys)
+    client:lua(("local r = require('naive.objects').get(); assert(r.text == %q, r.text)"):format(expected))
+  end
+  yank("gg0f(vi(y", "é")
+  yank("gg0f)ya(", "(é)")
+  yank("2G0yi(", "界 (é)\n\n👩‍💻 end")
+  yank("3G$va(y", table.concat(paired, "\n", 1, 3))
+  yank('4G0yi"', [=[one\"two]=])
+  yank("5G0yi(", [=[one\"two]=])
+end
+check_draft(edited, "2G0di(", '()\n' .. paired[4] .. '\n(missing')
+check_draft(edited, "u", source)
