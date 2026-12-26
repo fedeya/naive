@@ -84,6 +84,7 @@ impl Colors {
 /// Everything a pane shows, detached from the emulator.
 pub(super) struct Shot {
     buffer: Buffer,
+    images: Vec<(Arc<naive_ui::Graphic>, crate::graphics::Embedded)>,
     decorations: Vec<Decorated>,
     cursor: Option<(Position, Option<SetCursorStyle>)>,
     /// Rows that continue the previous one, and the spaces between them.
@@ -102,6 +103,18 @@ impl Shot {
                 area: Rect::new(area.x, area.y + y, area.width, 1),
                 join: Some(" ".repeat(join)),
                 tabs: Vec::new(),
+                cell: None,
+            })
+            .collect()
+    }
+
+    /// The images of the program that reach into `area`.
+    pub fn images(&self, area: Rect) -> Vec<crate::graphics::Strip> {
+        let pane = area.intersection(Rect::from((area.as_position(), self.buffer.area.as_size())));
+        let images = self.images.iter();
+        images
+            .filter_map(|(image, placed)| {
+                crate::graphics::Strip::embedded(image.clone(), pane, *placed)
             })
             .collect()
     }
@@ -140,6 +153,7 @@ pub(super) struct Renderer {
     state: RenderState,
     rows: RowIterator,
     cells: CellIterator,
+    images: super::images::Images,
     symbol: String,
 }
 
@@ -149,8 +163,14 @@ impl Renderer {
             state: RenderState::new()?,
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
+            images: super::images::Images::new()?,
             symbol: String::new(),
         })
+    }
+
+    /// Let a change to an image travel as a part drawn over it.
+    pub fn set_image_parts(&mut self, allowed: bool) {
+        self.images.parts = allowed;
     }
 
     pub fn capture(&mut self, term: &Terminal) -> Result<Shot> {
@@ -202,6 +222,10 @@ impl Renderer {
                     }
                     self.symbol.clear();
                     cell.graphemes_utf8(&mut self.symbol)?;
+                    // This character only reserves a cell for part of an image.
+                    if self.symbol.starts_with('\u{10EEEE}') {
+                        continue;
+                    }
                     target.set_symbol(&self.symbol);
                 }
                 let mut decoration = Decoration::default();
@@ -253,9 +277,11 @@ impl Renderer {
         {
             cursor = Some((Position::new(at.x, at.y), cursor_shape(&snapshot)?));
         }
+        let images = self.images.visible(term, &snapshot)?;
         snapshot.clean()?;
         Ok(Shot {
             buffer,
+            images,
             decorations,
             cursor,
             joins,

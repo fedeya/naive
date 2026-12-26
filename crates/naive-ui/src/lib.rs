@@ -11,14 +11,14 @@ pub use activity::Activity;
 pub use conceal::{Conceal, DraftCursor};
 pub use layout::{Bounds, Extent, Node, View};
 pub use text::{
-    DiffLine, Graphic, HtmlRows, PixelRow, Section, TAB, TextAction, TextFormat, TextRow,
-    TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows, parse_diff,
+    Cells, DiffLine, Graphic, HtmlRows, PixelRow, Pixels, Section, TAB, TextAction, TextFormat,
+    TextRow, TextStyle, Thumbnail, ToolBody, Viewport, highlight_rows, html_rows, parse_diff,
 };
 pub use theme::{MessageStyle, Paint, Theme};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {
-    /// Blend inactive foregrounds toward the outline color, from 0 to 1.
+    /// Blend inactive panel backgrounds toward the `dim` highlight, from 0 to 1.
     pub inactive_dim: f32,
     pub key_preview_delay: std::time::Duration,
 }
@@ -268,6 +268,8 @@ pub struct Row {
     pub background: Option<String>,
     pub lines: Vec<Line>,
     pub active: bool,
+    /// Inside the visual selection.
+    pub marked: bool,
 }
 
 #[derive(Clone, Default)]

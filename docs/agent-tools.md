@@ -4,6 +4,7 @@ On macOS and Linux, Naive offers its own MCP server to Codex, Claude Code and Op
 
 - Type `:tools` to inspect the tools Naive offers.
 - Type `:instructions` to preview the instructions Naive would add for the current session. The provider can have additional instructions of its own.
+- Type `:skills` to see the [skills](#share-skills) that you configured once for every agent.
 - To try the connection without changing anything, ask the agent to list this session's links with `list_links`.
 
 ## Session history
@@ -83,6 +84,17 @@ local checkouts = require("naive.checkouts")
 delegation.checkout = function(commit) return checkouts.worktrunk({ base = commit }) end
 ```
 
+### Move the session to a worktree
+
+Tell an agent to "continue this in a worktree" and it calls `move_to_worktree`, which takes no arguments. Naive creates a branch and a worktree at the session's last commit. When the turn ends, it [moves the session](projects.md#when-a-session-moves) there and sends the agent a message to continue. That message takes one row, such as `▸ ↳ Moved to /path/to/worktree`.
+
+- Uncommitted files stay in the original directory. The tool result and the message say how many. Ask the agent to commit first what it needs.
+- Commands in the background do not move. Claude Code stops them, because it restarts in the new directory.
+- The session must be in its project directory. A session that already has a worktree stays there.
+- If Git cannot create the worktree, the agent gets the reason and keeps working where it was. If you interrupt the turn, the session stays and a notice names the worktree that was kept.
+
+It uses the same `delegation.checkout` as [delegated tasks](#give-a-task-its-own-worktree). To take it away from agents, call `naive.tools.remove("move_to_worktree")`. The [moves module](../runtime/lua/naive/moves.lua) contains these rules.
+
 ### Messages between sessions
 
 `send_message` reaches the agent's own tasks and any other session of the same project.
@@ -106,21 +118,53 @@ If a custom backend uses its own permission IDs, rank them in `delegation.levels
 
 ## Scheduled prompts
 
-Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on weekdays at 9". It can only schedule prompts for its own session.
+Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on weekdays at 9". It can also [wait for other work](#wait-for-a-pull-request-or-another-session), as in "when #130 merges, rebase and finish this". It can only schedule prompts for its own session.
 
 | Tool | Arguments and results |
 | --- | --- |
-| `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7) or `run_at` (`YYYY-MM-DD HH:MM`). Times are local. |
-| `list_schedules` | Returns this session's schedules, their next run and the current time. |
+| `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7), `run_at` (`YYYY-MM-DD HH:MM`), `pull_request` (a full GitHub URL) or `session_id`. Times are local. |
+| `list_schedules` | Returns this session's schedules and the current time. Each one has its `action`, which is `prompt` for these, `what` it does, `when` and its next run. A wait has no next run. `problem` says why nobody can tell yet whether it happened, such as a PR lookup that keeps failing. |
 | `cancel_schedule` | Pass a `schedule_id`. |
 
-Run `:schedules` to see the schedules of every session. Press `Enter` on one to delete it.
+Run `:schedules` to see the schedules of every session, with their session and what they wait for. Press `Enter` on one to delete it.
 
 - Each run is a normal turn in the session and uses its options. Its prompt takes one row in the transcript. Press `za` to read it. A run that is due during a turn starts when the turn ends.
 - Schedules survive a restart. They keep a detached workspace running, but nothing runs while Naive is stopped. Afterwards a missed schedule runs once.
 - [Settling a session](projects.md#clean-up-the-sidebar) pauses its schedules. Deleting it removes them.
 
 Set `naive.g.schedules = false` in `init.lua` to disable them.
+
+### Wait for a pull request or another session
+
+Work often depends on a PR that has not merged or on what another session is building. Tell the agent what it waits for and what to do afterwards. It schedules that prompt and ends its turn. Nothing runs and no quota is used until Naive wakes it. The sidebar shows `waits #130` or `waits` and the other session's title in the meantime.
+
+| Argument | When the prompt runs | What the agent is told |
+| --- | --- | --- |
+| `pull_request` | Once, when the PR merges or closes. One that already ended counts. | Whether it merged or closed without merging. |
+| `session_id` | Once, when that session's turn ends. An idle session counts from its next turn. | The session and whether the turn completed, failed or was interrupted, so it can call `read_session`. |
+
+- Any GitHub PR works, also one that no session has linked. Naive asks your signed-in GitHub CLI about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and stops keeping a detached workspace up. `naive.g.github = false` refuses these waits.
+- A session whose own PR merges [stays active](projects.md#track-github-pull-requests) if a prompt waited for that merge.
+- Use `@` to [name the other session](#session-references). It can belong to another project. A session that [delegated tasks](#delegate-tasks) counts once it has heard their results. If the session is deleted, the prompt runs and says so.
+- The turn that ends may only have asked a question. The agent reads the result and can wait again.
+
+To change how often GitHub is asked, set the interval in `init.lua`.
+
+```lua
+require("naive.waits.pull_request").poll_seconds = 300
+```
+
+### Schedule something else
+
+These tools are one use of [`naive.schedules`](ui.md#schedules). A plugin can make a schedule do something other than send a prompt, such as tell you, start a session or run a program. It can also make a prompt wait for a build, an issue or a file. `list_schedules` shows everything that the session has scheduled, and `cancel_schedule` cancels any of it.
+
+## Session titles
+
+Ask an agent to rename its session, such as "call this session Parser rewrite". The `rename_session` tool takes a `title` of one line and up to 80 characters, saves it and returns it. An agent can also call it when the work has moved on from what the title says. It only renames the session that calls it. A rename is final for the [automatic title](persistence.md#session-titles), which never replaces it.
+
+```lua
+naive.tools.remove("rename_session")
+```
 
 ## Pull requests
 
@@ -129,6 +173,47 @@ When you ask an agent to create or push to a GitHub PR, Naive instructs it to ca
 The sidebar shows `linked` immediately. Naive then checks its state with your signed-in GitHub CLI, even if the PR belongs to another branch or repository. Only a PR that Naive has seen open can [settle the session after a merge](projects.md#track-github-pull-requests). A PR merged before the first successful open check cannot settle the session.
 
 If the agent skips the call, Naive can still discover PRs in separate worktrees. Automatic discovery respects an explicit unlink. Run `:pr` to link open PRs for the current branch again.
+
+## Share skills
+
+A [skill](https://agentskills.io) is a folder with a `SKILL.md` that teaches an agent one kind of task. Its front matter has a `name` and a `description` that says when to use it. Put the folder in `skills/` beside `init.lua` and every agent can use it. A [plugin directory](ui.md#plugin-directories) can bring skills the same way. Their descriptions become part of the instructions, so add only plugins you trust.
+
+```text
+~/.config/naive/
+  init.lua
+  skills/
+    release-notes/
+      SKILL.md          name, description and the instructions
+      template.md       anything else the instructions refer to
+```
+
+Naive adds one line per skill to the [instructions](#configure-the-agent-in-lua), with its name, description and path. The agent reads the file with its own tools when a task matches or when you name the skill, so the body costs no context until then. This works the same in every provider, including [a backend of your own](backends.md) that passes the instructions on. The provider's permissions apply to that read. Skills that you keep in a provider's own folders still work there and are not listed twice by Naive.
+
+Type `:skills` to see the skills of the current session and preview each file. `Enter` opens it in your editor. A skill without a description is shown with the problem and left out of the instructions. A new skill needs no restart. It applies with the next conversation that the provider starts or resumes.
+
+Add a skill that lives elsewhere, or decide per session with a function. `remove` hides a skill, including one from a plugin. The first skill with a name wins, in this order: the ones you add, then `skills/` beside `init.lua`, then plugin directories.
+
+```lua
+naive.skills.add("deploy", "~/work/ops/skills/deploy")
+
+naive.skills.add("migrations", function(ctx)
+  if ctx.project == "shop" then return ctx.root .. "/docs/skills/migrations" end
+end)
+
+naive.skills.remove("release-notes")
+```
+
+`naive.skills.resolve(ctx)` returns the skills of a session as `name`, `description`, `path` and `dir`. To change the wording, set `naive.skills.intro` or replace the instruction called `skills`. Remove that instruction to stop listing them.
+
+```lua
+naive.instructions.add("skills", function(ctx)
+  local lines = {}
+  for _, skill in ipairs(naive.skills.resolve(ctx)) do
+    if not skill.problem then lines[#lines + 1] = skill.name .. " · " .. skill.path end
+  end
+  if #lines > 0 then return "Read the matching guide first:\n" .. table.concat(lines, "\n") end
+end)
+```
 
 ## Configure the agent in Lua
 
@@ -163,7 +248,7 @@ naive.tools.register("session_directory", {
 
 The optional `input_schema` is an object JSON Schema for the client. The default declares no arguments. Validate arguments in the callback. A tool returns a JSON-compatible value or raises a Lua error. Tool-specific instructions can be a function of the same context.
 
-Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
+Lua callbacks run synchronously on the workspace thread during a live turn. Keep them short. The tool can queue link changes with `naive.sessions.set_link(ctx.session, key, state)` and rename its session with `naive.sessions.set_title(ctx.session, title)`. It can also [create a child](#create-a-child-from-a-tool). The host rejects direct requests to change another session, control the UI or call `naive.system` from a tool. Treat Lua plugins as trusted local code. Never put secrets into tool results, schemas or instructions.
 
 ```lua
 naive.tools.remove("unlink_pull_request") -- Also removes its instructions.

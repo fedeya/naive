@@ -164,6 +164,7 @@
 
 ---@class Naive.RowState
 ---@field selected boolean
+---@field marked boolean Inside the visual selection.
 ---@field active boolean
 ---@field focused boolean
 ---@field width integer
@@ -185,6 +186,15 @@
 ---@field render fun(item: T, state: Naive.RowState): Naive.Lines|Naive.ListRows
 ---@field on_activate fun(item: T): Naive.Id? Return an item ID to focus the list and select that row.
 ---@field keys? table<string, fun(item: T?): Naive.Id?> Focused list actions may return a cursor target.
+---@field copy? fun(items: T[]): string? Text for a yank. Defaults to the rendered rows.
+
+---@class Naive.ListSelection
+---@field list string
+---@field cursor integer Position of the cursor in `all`.
+---@field anchor? integer Position of the other end while selecting.
+---@field items table[] Selected items in display order, or the item under the cursor.
+---@field all table[]
+---@field text fun(items: table[]): string? What a yank of these items copies.
 
 ---@class Naive.BufferItem
 ---@field id Naive.Id
@@ -236,6 +246,7 @@
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
+---@field settled? Naive.Component|false Sessions that are settled, below the sidebar.
 ---@field transcript? (fun(ctx: Naive.Context, render: Naive.WindowRenderer): Naive.Node?)|false
 ---@field queued? Naive.Component|false
 ---@field requests? Naive.Component|false
@@ -392,7 +403,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
----@field window_separators fun(rects: Naive.WindowSeparator[]): Naive.Line[][]
+---@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when it is in the group.
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.
@@ -411,13 +422,19 @@ function ui.list(spec) end
 
 ---The cursor of the named list or the focused list.
 ---@param list? string
----@return {list: string, id?: Naive.Id}?
+---@return {list: string, id?: Naive.Id, anchor?: Naive.Id}?
 function ui.cursor(list) end
 
 ---Focus a mounted list and select an item on the next draw.
 ---@param list string
 ---@param id Naive.Id
-function ui.set_cursor(list, id) end
+---@param anchor? Naive.Id Select from this item. Omit it to end a selection.
+function ui.set_cursor(list, id, anchor) end
+
+---The selection in the named list or the focused list.
+---@param list? string
+---@return Naive.ListSelection?
+function ui.selection(list) end
 
 ---@generic T
 ---@param items T[]|fun(done: fun(items: T[]))

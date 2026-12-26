@@ -420,6 +420,8 @@ local function connect(rpc)
     local a = { run = run, cwd = cwd, early = {}, requests = {}, edits = {}, thoughts = {} }
     active[thread] = a
     local params = options.turn(chosen, config)
+    -- The session can move between turns, and the thread stays open.
+    params.cwd = cwd
     params.threadId, params.input = thread, { { type = "text", text = text } }
     rpc:request("turn/start", params, function(result, err)
       local id = type(result) == "table" and type(result.turn) == "table" and result.turn.id
@@ -498,7 +500,6 @@ local backend = {
   connect = connect,
   command = { "codex", "app-server", "--stdio" },
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
-  title = require("naive.backends.codex.title"),
 }
 
 return backend

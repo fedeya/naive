@@ -482,16 +482,14 @@ async fn clients_importing_one_conversation_together_can_both_keep_saving() {
     let mut a = Client::open(dir.path()).await;
     let mut b = Client::open(dir.path()).await;
     for client in [&mut a, &mut b] {
-        let attach = naive_client::Attach {
-            conversation: reference("codex", "shared"),
-            title: None,
-            links: Default::default(),
-            project: None,
-            background: false,
+        let shared = naive_client::NewSession {
+            conversation: Some(reference("codex", "shared")),
+            backend: Some("codex".into()),
+            ..Default::default()
         };
-        let (token, _) = client.app.attach("/work".into(), attach).unwrap();
+        let (token, _) = client.app.launch("/work".into(), shared).unwrap();
         client.app.update(Msg::Resolved(token, Ok("/work".into())));
-        assert!(client.app.take_attached()[0].1.is_ok());
+        assert!(client.app.take_launched()[0].1.is_ok());
     }
     a.save().await;
     b.save().await;
@@ -522,9 +520,19 @@ async fn one_client_writes_a_session_until_it_exits() {
     assert!(b.app.current().unwrap().turns.is_empty());
 
     a.edit(0, "newer");
+    let id = a.app.sessions()[0].id;
+    let Ok((_, Effect::Open(request, path))) = a.app.relocate(id, "/trees/one".into(), false)
+    else {
+        panic!()
+    };
+    a.app.update(Msg::Resolved(request, Ok(path)));
     a.save().await;
     b.sync().await;
     assert_eq!(b.drafts(), ["newer"]);
+    let moved = b.app.current().unwrap();
+    assert_eq!(moved.directory, Path::new("/trees/one"));
+    assert_eq!(moved.project(), Path::new("/work"));
+    assert!(b.app.relocate(id, "/other".into(), false).is_err());
     drop(a);
     b.edit(0, "taken over");
     b.save().await;

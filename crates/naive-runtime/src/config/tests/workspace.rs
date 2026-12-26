@@ -186,10 +186,10 @@ fn only_visible_rows_render_and_agent_text_reuses_the_snapshot() {
         runtime.compose(&mut app, 100, 14);
     }
     assert_eq!(runtime.lua.globals().get::<usize>("builds").unwrap(), 1);
-    // The heading and button share a row, leaving twelve rows for six sessions.
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 6);
+    // The heading and button share a row, leaving twelve rows.
+    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 12);
     runtime.compose(&mut app, 100, 16);
-    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 13);
+    assert_eq!(runtime.lua.globals().get::<usize>("renders").unwrap(), 26);
 }
 
 #[test]
@@ -335,13 +335,7 @@ fn bundled_composer_uses_the_session_buffer_and_preserves_later_edits() {
     let mut app = App::default();
     let open = app.resolve(
         "/project".into(),
-        naive_client::OpenIntent::Create {
-            parent: None,
-            project: None,
-            backend: None,
-            options: Default::default(),
-            prepare: false,
-        },
+        naive_client::OpenIntent::Create(Default::default()),
     );
     let Effect::Open(token, _) = open else {
         panic!()

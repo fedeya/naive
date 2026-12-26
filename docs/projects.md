@@ -10,7 +10,7 @@ The first time you switch away from a new session, Naive automatically removes i
 
 The picker lists open projects first, then the results of each [project source](#project-sources). You can also enter a path directly. Naive resolves the path before opening it. Several sessions of a project share one picker entry, even if they run in [different worktrees](#where-new-sessions-run). Two directories named `app` have distinct paths. Listing a match never runs project code or starts an agent.
 
-The [default Lua sidebar](ui.md#lua-workspace) shows children under their parent within each section. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity. Each entry shows activity, the session title, and the project. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
+The [default Lua sidebar](ui.md#lua-workspace) groups open sessions [by project and by what they need](#the-sidebar). Each row shows activity, the session title and the numbers of its open PRs. A background result stays marked across restarts until you open the session. A check mark (✓) means success and an exclamation mark (!) can mean a failure or a pending request. Read results and interruptions use a neutral dot (·). While you compose the first prompt, its draft serves as a preview. Once the agent accepts the prompt, Naive [saves the title locally](persistence.md#session-titles) so it appears immediately on restart. By default, the agent then generates a [short title](../README.md#ai-session-titles) in the language of the prompt. This runs in the background. The sidebar appears at widths of 72 columns or more. The keyboard mappings work at narrower widths too.
 
 ## Sessions without a project
 
@@ -124,9 +124,52 @@ The notes are a Markdown file with a plan, decisions and open questions. They li
 
 An epic covers one project. Change `coordinator`, `offer`, `task` and `sections` in the plugin to try another way of working. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
 
+## The sidebar
+
+The sidebar lists every project that has open sessions, by name. The project of the current session starts unfolded. Each of the others takes one row, with a count of the sessions that wait for you (`!`) and of those at work (`●`). The current session is always on the list.
+
+Inside a project, each session sits under a heading for what it needs.
+
+| Section | Sessions |
+|---|---|
+| **Needs you** | A pending request, a result that you have not read or a prompt that failed to send. |
+| **Conflicts** | An open PR that GitHub cannot merge into its base. |
+| **Working** | A turn in progress, or a checkout in preparation. |
+| **In review** | An open PR that can still change. This section starts folded. |
+| **Idle** | Everything else. |
+
+A session and the tasks below it stay together, under the first heading that fits any of them. Children appear under their parent. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity.
+
+Press `Enter` on a heading or click it to fold or unfold it. Folds last until you close Naive.
+
+| Key | Result |
+|---|---|
+| `[p` / `]p` | Unfold the previous or next project and fold the rest. You stay in the same session. |
+| `.` in Sessions | Show only the project under the cursor. Its name moves to the top, and the other projects share the row **‹ Projects** with their counts. |
+| `-` in Sessions | Go back to every project. `Enter` on **‹ Projects** does the same. |
+
+The view follows you when you open a session of another project, and stays where it is while you move within one. `[s` and `]s` go through the session rows on screen, so folding a section or a project takes its sessions out of the rotation.
+
+The [session module](../runtime/lua/naive/sessions.lua) holds these rules. `sections` is the ordered list that a session goes through, and `group` says which sessions share a top-level heading.
+
+```lua
+local sessions = require("naive.sessions")
+
+-- A section of your own, above Working.
+sessions.add_section({
+  name = "Blocked",
+  match = function(session) return session.stage == "blocked" end,
+}, "Working")
+
+-- One group for each agent instead of each project.
+sessions.group = function(session) return session.provider, session.provider end
+```
+
+A section can set `folded = true` to start folded and `mark` to a [span](ui.md#clickable-text) that counts its sessions on the row of a folded project. Adding a section with the name of an existing one replaces it. `group` returns a key and a label. To build another view on the same rules, call `sessions.outline(naive.sessions.list())` for the projects, their sections and the settled sessions. `sessions.root(key)` shows one project alone and `sessions.root()` goes back.
+
 ## Clean up the sidebar
 
-Press `<leader>d` when you are done with a session. It moves under **Settled** at the bottom of the sidebar, and the next session opens. Click that heading or press `Enter` on it to show or hide the settled ones. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.
+Press `<leader>d` when you are done with a session. It moves to **Settled**, a list of its own at the bottom of the sidebar, and the next session opens. That list holds the settled sessions of every project. Click its heading to show or hide them, or press `Ctrl-j` in Sessions to reach it and then `Enter`. The current session stays visible either way. To go through several sessions without opening them, press `Ctrl-h` and use `j`, `k` and `<leader>d` in the list. `:settle` works too.
 
 ### Subagents in the sidebar
 
@@ -150,13 +193,13 @@ Settled is just the name of a [stage](ui.md#session-stages). The [sidebar](../ru
 
 Codex and Claude Code can [link PRs through MCP](agent-tools.md#pull-requests) as soon as they create them.
 
-With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows their numbers and states, for example `#42 open`. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
+With GitHub CLI (`gh`) installed and signed in, run `:pr` to link open PRs for the current branch to the active session. The sidebar shows the numbers of the open ones, for example `#42`, and lists the session under **In review**. An open PR that GitHub cannot merge into its base reads `#42!` and moves the session to **Conflicts**. The status line names every linked PR with its state, such as `#42 conflicts`, and marks that one as a warning. Run the command again to refresh immediately or see a lookup error. This uses read-only GitHub queries.
 
 In a [separate worktree](#where-new-sessions-run), Naive discovers PRs automatically after a turn and checks saved sessions at startup and about every two minutes. For five minutes after session activity, Naive checks linked PRs about every 15 seconds while the session is idle. A failed lookup returns that session to the normal schedule. Side chats share their parent's worktree, and sessions in the project directory can share a branch. In either case, use `:pr` or ask the agent to link the PR to choose which session tracks it. Automatic refreshes there only update existing links.
 
-The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. It then checks each linked PR from another branch or repository by its URL. If you remove the directory, the sidebar can retain the last known state.
+The [GitHub module](../runtime/lua/naive/github.lua) checks up to 50 PRs for the current branch on a github.com `origin`. It skips forks that target another repository. It then checks each linked PR from another branch or repository by its URL. If you remove the directory, the sidebar can retain the last known state. The link itself stays `open` while the PR has conflicts, so plugins and agents that read `session.links` see the same states as before. Naive learns about conflicts again at the first check after a restart.
 
-A session moves to **Settled** when a linked PR changes from open to merged and no linked PR remains open. Closing without merging leaves the session active. So do a pending draft and a custom stage. Naive waits for the turn to finish, including any requests for approval. Opening an old branch with a merged PR or reopening a settled session cannot trigger the same merge again. Focus stays where it is.
+A session moves to **Settled** when a linked PR changes from open to merged and no linked PR remains open. Closing without merging leaves the session active. So do a pending draft, a custom stage and a prompt that [waited for that merge](agent-tools.md#wait-for-a-pull-request-or-another-session). Naive waits for the turn to finish, including any requests for approval. Opening an old branch with a merged PR or reopening a settled session cannot trigger the same merge again. Focus stays where it is.
 
 An open link keeps the [shared workspace](server.md) checking even after you detach. After three consecutive lookup failures, that session stops keeping the server up. Checks resume when you open Naive. Run `naive stop` to stop a detached workspace between checks.
 
@@ -174,18 +217,24 @@ Click a GitHub PR URL in an agent reply or a PR number in the status line. You c
 
 Reviews belong to their session. Switch sessions and return to the same thread, cursor and folds. With a review focused, use `<leader>ws` to see the same PR below or `<leader>wv` to see it alongside. Each window has independent navigation and shares the GitHub snapshot. Use `<leader>wz` to zoom, `<leader>wx` to swap and `q` to close one view.
 
-Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Use `:review` again for the action menu.
+Opening the same PR link again focuses its existing view in this session, preserving the selected tab, thread and folds. A new review opens on **Overview**. Panels wider than 75 columns show shortcuts after the tab names, such as **Diff (gd)**. Click a tab inside the panel or use `Ctrl-l` to focus the review and `h` / `l` to cycle through its tabs. Each tab remembers its cursor and folds. Use `j` / `k` to move within a tab. Press Enter or click a fold to toggle it. Press `v` to [select rows](ui.md#select-rows-in-a-list) and `y` to copy them. Use `:review` again for the action menu.
 
 During an update or `naive.restart`, Naive passes the PR reference and selected tab for each view to the next client. Each restored view fetches fresh data when its session becomes visible. Cursor positions, folds and split sizes reset on restart.
 
-- **Overview** shows the title, author, branches, head commit, change totals, review decision and description.
+- **Overview** shows the title, author, branches, head commit, change totals, review decision and description. For an open PR it also says whether the head has conflicts with the base, and the header reads **CONFLICTS** on every tab while it does. GitHub works that out in the background after each push, so it can read **Checking conflicts** for a moment. A **Stack** section follows when other open PRs sit below or above this one. The first row merges first, a dot marks the PR on screen, and each row shows conflicts or a draft. Press Enter or click a row to open that PR in the panel. See [stacked pull requests](#stacked-pull-requests).
 - **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
 - **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
 - **Checks** lists individual CI results. On wider panels, the tab bar shows the CI status and the number of open threads.
 
+#### Stacked pull requests
+
+A stack is a chain of open PRs where each one targets the branch of the PR below it. Naive follows those branches, so it finds [GitHub's stacks](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) as well as the ones you chain by hand or with another tool. The [review API](../runtime/lua/naive/review/api.lua) walks down from the base branch to the PR that lands first, then up through the PRs that build on this one. It stops at the repository's default branch and leaves out forks whose branch only shares a name with the base.
+
+A PR outside a stack costs one extra GitHub request, and a stack costs about one per level. Naive repeats the walk when the PR changes, every two minutes while Overview is visible, and when you press `R`. It lists up to 12 PRs and points to GitHub for the rest. A long-lived branch with its own open PR, such as `develop` in front of `main`, appears as the bottom of the stack.
+
 The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables wrap to the panel width, details appear expanded, and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
 
-The [image loader](../runtime/lua/naive/review/images.lua) uses `curl` to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
+The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
 In Comments, recognized Vercel deployment tables and Codex review summaries start compact. Narrow panels stack the fields when the table would wrap. Click a marked author row or press `Tab` anywhere in the report to see the full comment, including deployment URLs and timestamps. Codex priority badges appear as text in findings and inline discussions.
 
@@ -201,16 +250,35 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `gs` / `gb` | Switch to Checks or Overview. |
 | `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
 | `1` / `2` / `3` / `4` | In Diff, fold all files under the summary or show files, hunk headers or full patches. |
-| `[c` / `]c` | In Diff, jump to the previous or next hunk, expanding folded files and wrapping at the ends. |
+| `gk` | In Diff, [ask an agent for a reading order](#read-a-diff-in-order), or cancel while it works. Afterwards, switch between it and the patch order. |
+| `[k` / `]k` | In a reading order, jump to the previous or next step, wrapping at the ends. |
+| `[c` / `]c` | In Diff, jump to the previous or next hunk on screen, expanding folded files and wrapping at the ends. |
 | `c` | Write a single-line PR comment. Enter posts it to the conversation. Esc cancels. |
 | `r` | Reply from any row in a review thread. You can also click **r reply**. Enter posts the single-line reply and Esc cancels. |
 | `a` | Review the PR number and commit, then press Enter to submit an approval. |
-| `m` | Open merge options. |
+| `m` | Open merge options. Resolve conflicts with the base first. |
 | `R` / `q` | Refresh or close the panel. |
 
 For a squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
 **Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. Use GitHub for merge queues.
+
+### Read a diff in order
+
+GitHub lists files alphabetically. Press `gk` in **Diff** to ask an agent for the order that explains the change. The files appear under numbered steps with a short title each. Use `]k` and `[k` to move between steps and `Tab` on a title to fold a step you have read. Hunk motions follow the same order. Press `gk` again to switch this window back to the patch order.
+
+Every file stays in the list. Those the agent left out appear under **Other files**.
+
+Nothing is sent until you press `gk`. The [plugin](../runtime/lua/naive/review/order.lua) then sends the title, description, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the agent saw only part of the diff. The order lasts until the head or base commit changes.
+
+While the agent works, a line below the list shows the elapsed time and you can keep reading. The cursor stays on the same row when the steps arrive. Press `gk` to cancel. Closing the review or a new commit cancels too. After a failure, the reason stays on that line and `gk` tries again.
+
+The author of a pull request can write text that influences the titles and the order, so treat them as a guide. To change how it groups files, edit the prompt.
+
+```lua
+local order = require("naive.review.order")
+order.prompt = order.prompt .. " Always start with database migrations."
+```
 
 ## Project sources
 
@@ -299,6 +367,30 @@ end, { remote = "origin" })
 
 A source is a function, so it can also prepare a directory without Git. It receives the chosen path, `done` and `report`. Call `report(step)` to show progress. Call `done` once with `cwd` and an optional absolute `project`, or with `nil` and a reason. The [checkouts module](../runtime/lua/naive/checkouts.lua) contains every rule about worktrees. The rest of Naive only knows that a session belongs to a project and runs in a directory, which may take a while to be ready.
 
+### When a session moves
+
+Some agents can leave for another directory, for example with Claude Code's `EnterWorktree` or OpenCode's `session.move`. Naive follows them and shows a notice with the name of the new directory. An agent can also [ask Naive for a worktree](agent-tools.md#move-the-session-to-a-worktree).
+
+The next turn, new shells and the editor use the new directory. Open terminals stay where they are. The session remains in its project in the sidebar.
+
+To keep sessions in place, clear the listeners. The agent can then work in a different directory from the one that Naive shows.
+
+```lua
+naive.group("moves", { clear = true })
+naive.tools.remove("move_to_worktree")
+```
+
+To move a session from a plugin, call `naive.sessions.move`. This action moves the active one to a directory of your choice.
+
+```lua
+naive.commands.add("elsewhere", function()
+  local id = naive.windows.session()
+  naive.sessions.move(id, { cwd = "/path/to/checkout" }, function(moved, reason)
+    if not moved then naive.notify(reason) end
+  end)
+end, { desc = "Work in the other checkout" })
+```
+
 ## Modal navigation
 
 Use normal mode to navigate, visual mode to select and insert mode to type. The project picker floats over the dimmed workspace and has its own modes. Agent output and visible terminals keep updating. Type to filter, move with `Ctrl-n` and `Ctrl-p`, then press `Enter` or click a result. After `Esc`, [`j`, `k` and Vim edits](ui.md#move-and-edit-in-the-picker) work too. Press `Esc` again or click outside the dialog to dismiss it without changing navigation history or the draft. If the directory cannot be opened, the picker stays open so you can correct the path.
@@ -318,7 +410,8 @@ Use normal mode to navigate, visual mode to select and insert mode to type. The 
 | `<leader><leader>` | `sessions.alternate` | Switch between the current and previous sessions. |
 | `<leader>d` | `sessions.settle` | [Settle or reopen](#clean-up-the-sidebar) the session highlighted in Sessions, or else the current one. |
 | `<leader>D` | `sessions.delete` | Delete that session after confirming. |
-| `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through sessions in sidebar order, skipping settled ones. |
+| `[s` / `]s` | `sessions.previous` / `sessions.next` | Cycle through the session rows of the [sidebar](#the-sidebar). Folded headings and the folded Settled list stay out. |
+| `[p` / `]p` | `sessions.previous_project` / `sessions.next_project` | Unfold another project in the sidebar and stay in the same session. |
 | `i` | `prompt.insert` | Edit the current prompt. |
 | `k` / `j` | `transcript.up` / `transcript.down` | Move between transcript blocks or move the cursor in Sessions. |
 | `Ctrl-u` / `Ctrl-d` | `transcript.scroll_up` / `transcript.scroll_down` | Move a quarter page in the transcript or half a page in a list. |
@@ -382,7 +475,7 @@ A shortcut for the next session needing attention (`ga`) is planned.
 
 ## Find a session
 
-`<leader>s` lists every session with its status, title and project. The initial order matches the sidebar with Settled expanded, followed by the [subagents that are done](#subagents-in-the-sidebar). The current session keeps its place. Type words from the title or the project in any order to rank matches.
+`<leader>s` lists every session with its status, title and project. The project on view in the sidebar comes first, in the order of its sections. The other open sessions follow by activity, then the settled ones and the [subagents that are done](#subagents-in-the-sidebar). The current session keeps its place. Type words from the title or the project in any order to rank matches.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 

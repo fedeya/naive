@@ -51,7 +51,7 @@ add("spawn", side.spawn, { desc = "Start a background task <agent[:model]> <task
 add("parent", side.parent, "Go to parent session")
 add("subagents", require("naive.subagents").pick, "Find subagent")
 add("children", side.children, "Find child session")
-add("schedules", require("naive.schedules").pick, "List or delete scheduled prompts")
+add("schedules", require("naive.schedules").pick, "List or delete schedules")
 add("promote", side.promote, "Make session independent")
 add("here", require("naive.checkouts").here, "Work in the project directory")
 add("quit", naive.quit, "Quit Naive")
@@ -62,6 +62,7 @@ add("update", function() update(false) end, "Update Naive from main, rebuild and
 add("update!", function() update(true) end, "Force update · interrupt agents and close terminals")
 add("tools", naive.tools.show, "Inspect Naive MCP tools")
 add("instructions", naive.tools.show_instructions, "Inspect Naive agent instructions")
+add("skills", naive.skills.show, "Inspect the skills Naive shares with agents")
 
 local tabs = require("naive.tabs")
 add("tabnew", tabs.new, "New shell tab")

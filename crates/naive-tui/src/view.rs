@@ -184,31 +184,22 @@ fn dim_inactive(
     let target = palette.bg("dim");
     let original_bg = palette.bg("base");
     let original_panel = palette.bg("panel");
-    let original_text = palette.fg("text");
-    let line = palette.fg("line");
-    let alert = palette.fg("warning");
     let bg = blend(original_bg, target, amount * 0.75);
     let panel = blend(original_panel, target, amount * 0.75);
-    let muted = palette.fg("dim");
-    let text = blend(original_text, muted, amount);
     let conversation = [registry.prompt(), registry.transcript()];
     for &(id, area) in panels {
         if id == focus || (conversation.contains(&focus) && conversation.contains(&id)) {
             continue;
         }
         for pos in area.positions() {
+            // Text keeps its colors so an unfocused panel stays readable.
+            // Highlights with their own background stay distinct too.
             let cell = &mut buffer[pos];
-            // Keep session highlights and requests for attention distinct.
-            cell.bg = match cell.bg {
-                c if c == original_bg => bg,
-                c if c == original_panel => panel,
-                other => other,
-            };
-            cell.fg = match cell.fg {
-                c if c == alert || c == line => c,
-                c if c == original_text => text,
-                other => blend(other, muted, amount),
-            };
+            if cell.bg == original_bg {
+                cell.bg = bg;
+            } else if cell.bg == original_panel {
+                cell.bg = panel;
+            }
         }
     }
 }
@@ -891,6 +882,16 @@ pub(super) mod tests {
         Source::Bundled.load().unwrap().runtime
     }
 
+    /// The bundled workspace with every session in one project, so that the
+    /// sidebar lists them all.
+    fn one_project() -> Runtime {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("init.lua");
+        let group = "require('naive.sessions').group = function() return 'work', 'work' end";
+        std::fs::write(&file, group).unwrap();
+        Source::Explicit(file).load().unwrap().runtime
+    }
+
     fn draw(
         frame: &mut Frame,
         app: &mut App,
@@ -1082,7 +1083,8 @@ pub(super) mod tests {
         let active = (palette.fg("text"), palette.bg("base"));
         let (left, dimmed) = draw(first, Appearance::default());
         assert_eq!(left, active);
-        assert_ne!(dimmed.0, palette.fg("text"));
+        // Only the background changes, so unfocused text stays readable.
+        assert_eq!(dimmed.0, palette.fg("text"));
         assert_ne!(dimmed.1, palette.bg("base"));
         assert_eq!(draw(second, Appearance::default()), (dimmed, active));
         assert_eq!(
@@ -1098,7 +1100,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn prompt_and_transcript_share_full_colors_only_while_either_has_focus() {
+    fn prompt_and_transcript_share_their_background_only_while_either_has_focus() {
         let palette = &Palette(bundled().theme());
         let mut app = App::default();
         app.open("/work".into());
@@ -1121,14 +1123,14 @@ pub(super) mod tests {
             for (id, area) in panels {
                 let cell = &buffer[(area.x, area.y)];
                 let bright = (id == notes) == (focus == notes);
-                assert_eq!(cell.fg == palette.fg("text"), bright);
+                assert_eq!(cell.fg, palette.fg("text"));
                 assert_eq!(cell.bg == palette.bg("base"), bright);
             }
         }
     }
 
     #[test]
-    fn dimming_preserves_alerts_and_the_current_session_highlight() {
+    fn dimming_preserves_text_colors_and_the_current_session_highlight() {
         let palette = &Palette(bundled().theme());
         let mut app = App::default();
         let notes = app.panels.add_text("Notes", "Read");
@@ -1210,7 +1212,7 @@ pub(super) mod tests {
             session: second,
             text: "draft".into(),
         });
-        let hits = panel_hits(&mut app, 100);
+        let hits = frame_hits(&mut app, 100, &mut one_project());
         press(&mut app, &hits, Char('k'), KeyModifiers::CONTROL);
         assert_eq!(
             (app.panel(), app.mode()),
@@ -1246,7 +1248,7 @@ pub(super) mod tests {
         press(&mut app, &hits, Char('l'), KeyModifiers::CONTROL);
         assert_eq!(app.panel(), app.panels.transcript());
         assert_eq!(app.current().unwrap().draft, "draft");
-        let hits = panel_hits(&mut app, 100);
+        let hits = frame_hits(&mut app, 100, &mut one_project());
         press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
         assert_eq!(
             app.panels
@@ -1260,7 +1262,7 @@ pub(super) mod tests {
             Some(&naive_client::ItemId::Integer(2))
         );
         press(&mut app, &hits, Char('j'), KeyModifiers::NONE);
-        let mut runtime = bundled();
+        let mut runtime = one_project();
         let hits = frame_hits(&mut app, 100, &mut runtime);
         let event = Event::Key(crossterm::event::KeyEvent::new(Enter, KeyModifiers::NONE));
         let cmd = input::command(&app, &hits, &mut Default::default(), &event).unwrap();
@@ -1340,7 +1342,7 @@ pub(super) mod tests {
         // Start at the oldest session at the bottom of the sidebar.
         app.dispatch(Command::Focus(app.sessions()[0].id));
         app.dispatch(Command::Insert);
-        let mut runtime = bundled();
+        let mut runtime = one_project();
         let mut hits = frame_hits(&mut app, 100, &mut runtime);
         let mouse = |app: &mut App, runtime: &mut Runtime, hits: &Hits, kind| {
             let event = Event::Mouse(MouseEvent {
@@ -1352,7 +1354,8 @@ pub(super) mod tests {
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
             runtime.update(app, Msg::Command(cmd));
         };
-        for _ in 0..6 {
+        // The cursor stays in the middle, so the rows only move after half a page.
+        for _ in 0..12 {
             mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
             hits = frame_hits(&mut app, 100, &mut runtime);
         }
@@ -1364,7 +1367,7 @@ pub(super) mod tests {
             &hits,
             MouseEventKind::Down(MouseButton::Left),
         );
-        assert_eq!(app.current().unwrap().id.index(), 9);
+        assert_eq!(app.current().unwrap().id.index(), 18);
     }
 
     #[test]
@@ -1541,7 +1544,7 @@ pub(super) mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, &mut app, Appearance::default(), &mut bundled());
+                draw(frame, &mut app, Appearance::default(), &mut one_project());
             })
             .unwrap();
         let text: String = terminal
@@ -1552,7 +1555,7 @@ pub(super) mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(text.contains("Review the API"));
-        assert!(text.contains("    app"));
+        assert!(text.contains("▾ work  2"));
         assert!(!text.contains("#1"));
     }
 

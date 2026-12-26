@@ -4,9 +4,12 @@ use naive_client::{
     ItemStatus, Outcome, Request, RunId, SavedSession, SavedState,
 };
 
+/// Group every session together, so that the sidebar lists them all.
+const ONE_PROJECT: &str = "require('naive.sessions').group = function() return 'work', 'work' end";
+
 /// Saved sessions called "task 1" and so on. The last one has focus.
 fn restored(count: usize) -> (Runtime, App, Command) {
-    let config = parse("").unwrap();
+    let config = parse(ONE_PROJECT).unwrap();
     let key = leader_callback(&config.keymap, 's');
     let sessions = (1..=count).map(|n| SavedSession {
         directory: format!("/work/project-{n}").into(),
@@ -191,10 +194,12 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
     let order = |runtime: &mut Runtime, app: &mut App| {
         let panes = runtime.compose(app, 100, 20);
         let sidebar = panes[0].list.as_ref().unwrap();
+        // Leave out the headings of the project and its sections.
         sidebar
             .rows
             .iter()
             .map(|row| row.key.clone())
+            .filter(|key| matches!(key, Integer(_)))
             .collect::<Vec<_>>()
     };
     let (mut runtime, mut app, _) = restored(3);
@@ -215,7 +220,7 @@ fn sidebar_orders_by_activity_without_moving_sessions_on_focus() {
     assert_eq!(order(&mut runtime, &mut app), [1, 3, 2].map(Integer));
     let (mut reopened, _) = App::restore(app.saved_state());
     assert_eq!(
-        order(&mut parse("").unwrap().runtime, &mut reopened),
+        order(&mut parse(ONE_PROJECT).unwrap().runtime, &mut reopened),
         [1, 3, 2].map(Integer)
     );
 }
@@ -363,23 +368,42 @@ fn turns_leave_out_tool_output_unless_requested() {
     );
 }
 
-fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
+/// The list of settled sessions at the bottom of the sidebar, when there is one.
+fn settled_list(runtime: &mut Runtime, app: &mut App) -> Option<naive_client::PanelId> {
     let panes = runtime.compose(app, 100, 24);
-    let rows = &panes[0].list.as_ref().unwrap().rows;
+    panes
+        .iter()
+        .find(|pane| {
+            pane.list.is_some()
+                && app.panels.get(pane.id).and_then(|p| p.key.as_deref()) == Some("settled")
+        })
+        .map(|pane| pane.id)
+}
+
+/// The session rows from the top, without the headings of projects and
+/// sections. The heading of the settled list has the ID 0.
+fn sidebar(runtime: &mut Runtime, app: &mut App) -> Vec<(i64, String)> {
+    let bottom = settled_list(runtime, app);
+    let panes = runtime.compose(app, 100, 24);
     let text = |line: &naive_ui::Line| {
         line.spans
             .iter()
             .map(|s| s.text.as_str())
             .collect::<String>()
     };
-    rows.iter()
-        .map(|row| {
-            let naive_client::ItemId::Integer(id) = row.key else {
-                panic!("{:?}", row.key)
+    let lists = [Some(panes[0].id), bottom];
+    let mut rows = vec![];
+    for pane in panes.iter().filter(|pane| lists.contains(&Some(pane.id))) {
+        for row in &pane.list.as_ref().unwrap().rows {
+            let id = match &row.key {
+                naive_client::ItemId::Integer(id) => *id,
+                naive_client::ItemId::Text(key) if key == "section" => 0,
+                _ => continue,
             };
-            (id, row.lines.iter().map(text).collect::<String>())
-        })
-        .collect()
+            rows.push((id, row.lines.iter().map(text).collect::<String>()));
+        }
+    }
+    rows
 }
 
 fn ids(runtime: &mut Runtime, app: &mut App) -> Vec<i64> {
@@ -424,19 +448,18 @@ fn settled_sessions_fold_away_until_the_next_prompt() {
     run(&mut runtime, &mut app, next);
     assert_eq!(active(&app), 3);
     history(&mut runtime, &mut app, 3, "hello", "hi");
-    runtime.compose(&mut app, 100, 24);
-    let list = runtime.compose(&mut app, 100, 24)[0].id;
-    let row = |id| Command::Activate(list, Some(naive_client::ItemId::Integer(id)));
-    run(&mut runtime, &mut app, row(0));
+    let list = settled_list(&mut runtime, &mut app).unwrap();
+    let heading = Command::Activate(list, Some(naive_client::ItemId::Text("section".into())));
+    run(&mut runtime, &mut app, heading.clone());
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0, 2]);
-    run(&mut runtime, &mut app, row(0));
+    run(&mut runtime, &mut app, heading);
     assert_eq!(ids(&mut runtime, &mut app), [4, 3, 1, 0]);
 
     // Reading it changes nothing, not even after a restart.
     let second = app.sessions()[1].id;
     run(&mut runtime, &mut app, Command::Focus(second));
     let (mut reopened, _) = App::restore(app.saved_state());
-    let mut fresh = parse("").unwrap().runtime;
+    let mut fresh = parse(ONE_PROJECT).unwrap().runtime;
     assert_eq!(ids(&mut fresh, &mut reopened), [4, 3, 1, 0, 2]);
 
     // The same key brings it back, and so does a prompt, but not a draft.
@@ -546,9 +569,14 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
     }
     let (mut app, first) = App::restore(state);
     run(&mut runtime, &mut app, first);
-    let rows = sidebar(&mut runtime, &mut app);
-    assert!(rows[1].1.contains('!'));
-    assert!(rows[2].1.contains('✓'));
+    // Unread results wait under their own heading, above the current session.
+    let row = |runtime: &mut Runtime, app: &mut App, id: i64| {
+        let rows = sidebar(runtime, app);
+        rows.into_iter().find(|row| row.0 == id).unwrap().1
+    };
+    assert_eq!(ids(&mut runtime, &mut app), [2, 1, 3]);
+    assert!(row(&mut runtime, &mut app, 2).contains('!'));
+    assert!(row(&mut runtime, &mut app, 1).contains('✓'));
     let list = runtime.compose(&mut app, 100, 24)[0].id;
     run(&mut runtime, &mut app, Command::FocusPanel(list));
     run(
@@ -572,9 +600,9 @@ fn sidebar_prefetch_follows_the_cursor_without_acknowledging_results() {
         2
     );
     history(&mut runtime, &mut app, 2, "question", "reply");
-    assert!(sidebar(&mut runtime, &mut app)[1].1.contains('!'));
+    assert!(row(&mut runtime, &mut app, 2).contains('!'));
     run(&mut runtime, &mut app, Command::Focus(target));
-    assert!(!sidebar(&mut runtime, &mut app)[1].1.contains('!'));
+    assert!(!row(&mut runtime, &mut app, 2).contains('!'));
 }
 
 #[test]
@@ -714,7 +742,6 @@ fn interrupt_command_observes_the_current_run_and_provider_capabilities() {
                 naive_client::Capabilities {
                     interrupt,
                     history: true,
-                    title_job: false,
                     steer: false,
                     respond: false,
                 },
@@ -1092,7 +1119,7 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
     assert!(lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(runtime.keep_alive());
     assert_eq!(app.sessions()[0].links[PR], "open");
-    assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42 open"));
+    assert!(sidebar(&mut runtime, &mut app)[0].1.contains("#42"));
     let (mut app, first) = App::restore(app.saved_state());
     let mut runtime = parse("").unwrap().runtime;
     run(&mut runtime, &mut app, first);
@@ -1103,6 +1130,26 @@ fn worktree_pr_links_follow_merges_across_restarts_without_resettling() {
     app.set_stage(app.sessions()[0].id, None);
     assert!(!lookup(&mut runtime, &mut app, &merged, "feature"));
     assert!(app.sessions()[0].stage.is_none());
+}
+
+#[test]
+fn a_prompt_that_waits_for_the_merge_keeps_its_session_open() {
+    let (mut runtime, mut app) = worktree();
+    let open = format!("feature\t{PR}\tOPEN\n");
+    assert!(lookup(&mut runtime, &mut app, &open, "feature"));
+    let id = app.sessions()[0].id;
+    let wait = format!(
+        r#"{{"action":"prompt","args":{{"prompt":"Deploy"}},"wait":{{"on":"pull_request","key":"{PR}"}}}}"#
+    );
+    app.set_link(id, "naive:schedule:1".into(), Some(wait));
+    let merged = open.replace("OPEN", "MERGED");
+    assert!(lookup(&mut runtime, &mut app, &merged, "feature"));
+    let session = &app.sessions()[0];
+    assert_eq!(session.links[PR], "merged");
+    assert!(session.stage.is_none());
+    // The merge is recorded for the prompt without another lookup.
+    assert!(session.links["naive:schedule:1"].contains("was merged."));
+    assert!(runtime.process_requests().is_empty());
 }
 
 #[test]
@@ -1264,6 +1311,42 @@ fn linked_prs_from_other_branches_and_repositories_follow_their_state() {
 }
 
 #[test]
+fn open_prs_with_conflicts_say_so_until_github_can_merge_them() {
+    const OTHER: &str = "https://github.com/team/library/pull/7";
+    let (mut runtime, mut app) = worktree();
+    let session = app.sessions()[0].id;
+    app.set_link(session, OTHER.into(), Some("linked".into()));
+    let open = format!("feature\t{PR}\tOPEN\tCONFLICTING\n");
+    let mut check = |output: &str, other: &str| {
+        tick(&mut runtime, &mut app);
+        let others = [(OTHER, Some(other))];
+        finish_lookup_with(&mut runtime, &mut app, output, &others, "feature");
+        // The section of the session, then its row.
+        let rows = &runtime.compose(&mut app, 100, 24)[0]
+            .list
+            .as_ref()
+            .unwrap()
+            .rows;
+        let naive_client::ItemId::Text(section) = rows[1].key.clone() else {
+            panic!("{:?}", rows[1].key)
+        };
+        let section = section.rsplit(':').next().unwrap().to_owned();
+        (section, sidebar(&mut runtime, &mut app)[0].1.clone())
+    };
+    let (section, row) = check(&open, "OPEN\tMERGEABLE\n");
+    assert!(section == "Conflicts" && row.ends_with("#42! #7"), "{row}");
+    // GitHub answers UNKNOWN while it recomputes after a push.
+    let unknown = open.replace("CONFLICTING", "UNKNOWN");
+    let (section, row) = check(&unknown, "OPEN\tCONFLICTING\n");
+    assert!(section == "Conflicts" && row.ends_with("#42! #7!"), "{row}");
+    // A PR that can still change waits for somebody else. The merged one is gone.
+    let clean = open.replace("CONFLICTING", "MERGEABLE");
+    let (section, row) = check(&clean, "MERGED\tUNKNOWN\n");
+    assert!(section == "In review" && row.ends_with("#42"), "{row}");
+    assert_eq!(app.sessions()[0].links[PR], "open");
+}
+
+#[test]
 fn clearing_the_merge_listener_preserves_github_tracking() {
     let (_, mut app) = worktree();
     let mut runtime = parse("naive.group('auto_settle'):clear()").unwrap().runtime;
@@ -1352,6 +1435,29 @@ fn agent_links_are_verified_during_the_turn_and_unlinks_survive_discovery() {
     runtime
         .call_tool(&mut app, session, "unlink_pull_request", args)
         .unwrap();
+    // An agent can rename only its own session, with a title Naive can store.
+    let rename = |runtime: &mut Runtime, app: &mut App, args| {
+        runtime.call_tool(app, session, "rename_session", args)
+    };
+    let reply = rename(
+        &mut runtime,
+        &mut app,
+        serde_json::json!({"title":"  Parser rewrite "}),
+    );
+    assert_eq!(
+        reply.unwrap(),
+        crate::ToolReply::Value(serde_json::json!({"title":"Parser rewrite"}))
+    );
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"title":"Two\nlines"}),
+        serde_json::json!({"title":"x".repeat(81)}),
+        serde_json::json!({"title":"Other","session":2}),
+    ] {
+        assert!(rename(&mut runtime, &mut app, bad).is_err());
+    }
+    assert_eq!(app.sessions()[0].title.as_deref(), Some("Parser rewrite"));
     runtime.update(&mut app, turn(Change::Finished(Outcome::Completed)));
     assert!(!lookup(&mut runtime, &mut app, &open, "feature"));
     assert!(!runtime.keep_alive());
@@ -1856,15 +1962,11 @@ fn a_tool_can_only_create_a_background_child_of_its_caller() {
         "parent = 2, prompt = 'x', background = true, consume = 'work'",
         "parent = 2, native_id = 'thread', background = true",
         "cwd = '/elsewhere'",
+        "cwd = '/elsewhere', prompt = 'x', background = true",
     ] {
-        let done = if opts.starts_with("cwd") {
-            ""
-        } else {
-            ", function() end"
-        };
         let mut rt = parse(&format!(
             "naive.tools.register('bad', {{ description = 'x', run = function()
-               naive.sessions.create({{ {opts} }}{done}) end }})"
+               naive.sessions.create({{ {opts} }}, function() end) end }})"
         ))
         .unwrap()
         .runtime;

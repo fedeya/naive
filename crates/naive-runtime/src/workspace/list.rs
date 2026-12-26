@@ -18,6 +18,8 @@ pub(super) struct ListSpec {
     pub(super) follow_active: bool,
     keys: Vec<ItemId>,
     pub(super) items: HashMap<ItemId, Table>,
+    /// What the plugin passed, for actions on the rows it mounted.
+    pub(super) spec: Table,
 }
 
 fn clean(text: String) -> String {
@@ -68,6 +70,7 @@ impl ListSpec {
             ));
         }
         Ok(Self {
+            spec: spec.clone(),
             title,
             shortcuts,
             heading: spec.get::<Option<String>>("heading")?.map(clean),
@@ -105,6 +108,11 @@ impl ListSpec {
                 if gone { next() } else { Some(key) }
             })
             .or(self.active.as_ref());
+        let anchor = state.and_then(|state| state.anchor.as_ref());
+        let index = |key: &ItemId| self.keys.iter().position(|k| k == key);
+        let marked = anchor.and_then(index).zip(selected.and_then(index));
+        let marked = marked.map(|(a, b)| a.min(b)..=a.max(b));
+        let gone = anchor.is_some() && marked.is_none();
         let header = u16::from(self.heading.is_some() || self.button.is_some());
         let capacity = bounds.height.saturating_sub(header) / self.row_height;
         let mut list = List {
@@ -122,11 +130,14 @@ impl ListSpec {
                 state.set("focused", focused)?;
                 state.set("selected", focused && key == &nav.selected)?;
                 state.set("active", active)?;
+                let marked = marked.as_ref().is_some_and(|range| range.contains(&i));
+                state.set("marked", marked)?;
                 state.set("width", bounds.width)?;
                 let value: Value = self.render.call((self.items[key].clone(), state))?;
                 list.rows.push(Row {
                     key: key.clone(),
                     active,
+                    marked,
                     background: match &value {
                         Value::Table(rows) => rows.get("background")?,
                         _ => None,
@@ -138,6 +149,9 @@ impl ListSpec {
             app.panels
                 .place_cursor(panel, nav.selected.clone(), position.unwrap_or_default());
             list.navigation = Some(nav);
+        }
+        if gone {
+            app.panels.set_anchor(panel, None);
         }
         Ok(list)
     }

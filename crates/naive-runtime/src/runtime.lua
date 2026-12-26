@@ -6,6 +6,7 @@
 ---@field resolve_keys fun(edits: Naive.KeyEdit[])
 ---@field session? integer
 ---@field interruptible? fun(id: integer): integer?
+---@field list fun(key: string): Naive.List?, integer?
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
@@ -23,6 +24,7 @@ local lent = ...
 ---@field quit? boolean
 ---@field restart? {force?: boolean, data?: string}
 ---@field processes? table[]
+---@field net? table[]
 ---@field discover? fun(paths: string[])
 ---@field load? {id: integer, done: fun(), older?: integer}
 ---@field open? {path?: string, resource?: Naive.TerminalResource, window?: boolean, fresh?: boolean, argv?: string[], split?: Naive.Split, create?: boolean, prepare?: boolean, project?: string, backend?: string}
@@ -45,7 +47,7 @@ local lent = ...
 ---@field draft? {id: integer, text?: string, submit?: boolean, follow_up?: string, steer?: string, origin?: Naive.Origin}
 ---@field focus? integer
 ---@field follow? boolean
----@field list_cursor? {list: string, id: Naive.Id}
+---@field list_cursor? {list: string, id: Naive.Id, anchor?: Naive.Id}
 ---@field links? {id: integer, key: string, state?: string}[]
 ---@field stages? {id: integer, name?: string}[]
 ---@field deleted? integer[]
@@ -53,7 +55,7 @@ local lent = ...
 ---@type Naive.Pending?, Naive.Request[]?, Naive.Float?
 local pending, displayed, shown
 function lent.pending() return pending end
----@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
+---@param key "float"|"close"|"quit"|"restart"|"discover"|"load"|"open"|"edit"|"release"|"panel"|"window"|"interrupt"|"response"|"draft"|"focus"|"backend"|"prepare"|"place"|"move"|"setup"|"promote"|"prefetch"|"list_cursor"|"connect"
 ---@param value table|function|integer|string|boolean
 local function request(key, value)
   assert(pending, "call this function from an action callback")
@@ -70,9 +72,10 @@ function lent.follow(target)
   return function() request("window", { action = "follow", target = target }) end
 end
 
-function naive.ui.set_cursor(list, id)
-  request("list_cursor", { list = list, id = id })
+function naive.ui.set_cursor(list, id, anchor)
+  request("list_cursor", { list = list, id = id, anchor = anchor })
 end
+naive.ui.selection = require("naive.ui.selection").new(lent.list)
 
 function naive.quit()
   request("quit", true)
@@ -110,7 +113,7 @@ end
 function naive.image.decode(bytes) return decoded(lent.decode_image(bytes)) end
 function naive.image.original(thumbnail) return decoded(lent.original_image(thumbnail)) end
 
-naive.fs = {}
+naive.paths = require("naive.paths")
 function naive.fs.index(path)
   local search = lent.file_index(path)
   return function(query, limit)
@@ -134,9 +137,11 @@ end
 
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
+naive.skills = require("naive.skills")
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = require("naive.commands")
+naive.agent = require("naive.agent")
 naive.ui.command_line = require("naive.ui.command_line")
 naive.ui.select = require("naive.ui.select")
 -- Each passive float has an independent lifetime. Dialogs still own the input field.
@@ -208,7 +213,6 @@ local function start(command, opts, on_exit)
   assert(type(command) == "table" and type(command[1]) == "string" and command[1] ~= "",
     "expected a program followed by its arguments")
   opts = opts or {}
-  assert(not (opts.binary and opts.on_stdout), "binary and on_stdout are mutually exclusive")
   processes = processes + 1
   process({
     id = processes, command = command, cwd = opts.cwd or naive.projects.current(),
@@ -231,6 +235,191 @@ function naive.system(command, opts, on_exit)
     local child = start(command, opts, done)
     return function() process({ id = child.id, kill = true, cancelled = true }) end
   end)
+end
+
+-- Handlers by socket. The host only knows the ID.
+local sockets, opened_sockets = {}, 0
+
+---@param spec table
+local function net(spec)
+  assert(pending, "call this function from an action callback")
+  pending.net = pending.net or {}
+  table.insert(pending.net, spec)
+end
+
+local Socket = {}
+Socket.__index = Socket
+---@param self Naive.Socket
+---@param data string
+function Socket.write(self, data)
+  assert(type(data) == "string", "expected data to write")
+  assert(not self.listening, "a listener cannot write")
+  if not self.closed then net({ id = self.id, action = "write", data = data }) end
+end
+
+---@param self Naive.Socket
+function Socket.close(self)
+  if self.closed then return end
+  net({ id = self.id, action = "close" })
+  -- Nothing that is already on its way should reach the plugin.
+  naive.after_action(function() self.closed = true end)
+end
+
+local handler_names = { on_open = true, on_data = true, on_end = true, on_close = true }
+local function check_handlers(handlers, names)
+  assert(type(handlers) == "table", "expected a table of handlers")
+  for name in pairs(names) do
+    assert(handlers[name] == nil or type(handlers[name]) == "function", "expected a function for " .. name)
+  end
+  return handlers
+end
+
+---@param address Naive.Address
+local function check_port(address)
+  assert(math.type(address.port) == "integer" and address.port >= 0 and address.port <= 65535,
+    "expected a port between 0 and 65535")
+end
+
+---@param action "connect"|"listen"
+local function open_socket(action, address, handlers)
+  assert(type(address) == "table" and (address.path == nil) ~= (address.port == nil),
+    "expected an address with a port or a path")
+  if address.path then
+    assert(type(address.path) == "string" and address.path:sub(1, 1) == "/", "expected an absolute socket path")
+  else
+    check_port(address)
+  end
+  assert(handlers.tls == nil or type(handlers.tls) == "boolean", "expected tls to be true or false")
+  assert(not handlers.tls or action == "connect" and address.port, "only a connection to a host and port can use TLS")
+  opened_sockets = opened_sockets + 1
+  local socket = setmetatable({ id = opened_sockets, listening = action == "listen" or nil }, Socket)
+  net({
+    id = socket.id, action = action, path = address.path, host = address.host or "127.0.0.1", port = address.port,
+    timeout = handlers.timeout or 10000, tls = handlers.tls == true, keep_alive = handlers.keep_alive == true,
+  })
+  naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
+  return socket
+end
+
+naive.net = {}
+---@param address Naive.Address
+---@param handlers Naive.ConnectOptions
+---@return Naive.Socket
+function naive.net.connect(address, handlers)
+  return open_socket("connect", address, check_handlers(handlers, handler_names))
+end
+
+---@param address Naive.Address
+---@param handlers Naive.ListenOptions
+---@return Naive.Listener
+function naive.net.listen(address, handlers)
+  check_handlers(handlers, { on_open = true, on_connection = true, on_close = true })
+  assert(handlers.on_connection, "a listener needs on_connection")
+  return open_socket("listen", address, handlers)
+end
+
+local HttpRequest = {}
+HttpRequest.__index = HttpRequest
+---@param self Naive.HttpRequest
+function HttpRequest.cancel(self)
+  if not self.finished then net({ id = self.id, action = "close", cancelled = true }) end
+end
+
+---@param url string
+---@param opts Naive.RequestOptions
+---@param done fun(response: Naive.Response)
+local function send(url, opts, done)
+  assert(type(url) == "string" and url:find("^[Hh][Tt][Tt][Pp][Ss]?://[^/]"), "expected an HTTP or HTTPS address")
+  assert(opts.body == nil or type(opts.body) == "string", "expected the body as text")
+  assert(opts.on_data == nil or type(opts.on_data) == "function", "expected a function for on_data")
+  local headers = {}
+  for name, value in pairs(opts.headers or {}) do
+    assert(type(name) == "string" and (type(value) == "string" or type(value) == "number"), "expected header names and values")
+    headers[name] = tostring(value)
+  end
+  opened_sockets = opened_sockets + 1
+  local handle = setmetatable({ id = opened_sockets }, HttpRequest)
+  net({
+    id = handle.id, action = "http", url = url, headers = headers, body = opts.body,
+    method = (opts.method or (opts.body and "POST" or "GET")):upper(),
+    timeout = opts.timeout or 30000, max_bytes = opts.max_bytes or 16 * 1024 * 1024,
+    redirect = opts.redirect ~= false, stream = opts.on_data ~= nil,
+    -- A reply that someone waits for should not get lost by detaching.
+    keep_alive = opts.keep_alive == nil and not opts.on_data or opts.keep_alive == true,
+  })
+  naive.after_action(function() sockets[handle.id] = { request = handle, on_data = opts.on_data, done = done } end)
+  return handle
+end
+
+---@param url string
+---@param opts? Naive.RequestOptions
+---@param done? fun(response: Naive.Response)
+---@return Naive.Response|Naive.HttpRequest
+function naive.net.request(url, opts, done)
+  opts = opts or {}
+  if done then return send(url, opts, done) end
+  return tasks.wait(function(resume)
+    local handle = send(url, opts, resume)
+    return function() handle:cancel() end
+  end)
+end
+
+local function respond(id, entry, kind, value)
+  if kind == "head" then
+    entry.response = value
+  elseif kind == "data" then
+    return entry.on_data(value, entry.response)
+  elseif kind == "done" then
+    sockets[id], entry.request.finished = nil, true
+    return entry.done(value)
+  end
+end
+
+-- A UDP socket has no connection, so each datagram names where it goes.
+local Datagrams = { close = Socket.close }
+Datagrams.__index = Datagrams
+---@param self Naive.Datagrams
+---@param data string
+---@param to Naive.Address
+function Datagrams.send(self, data, to)
+  assert(type(data) == "string", "expected data to send")
+  assert(type(to) == "table" and to.path == nil, "expected an address with a port")
+  check_port(to)
+  if self.closed then return end
+  net({ id = self.id, action = "send", data = data, host = to.host or "127.0.0.1", port = to.port })
+end
+
+---@param address Naive.Address
+---@param handlers Naive.UdpOptions
+---@return Naive.Datagrams
+function naive.net.udp(address, handlers)
+  check_handlers(handlers, { on_open = true, on_message = true, on_error = true, on_close = true })
+  assert(type(address) == "table" and address.path == nil, "expected an address with a port")
+  check_port(address)
+  opened_sockets = opened_sockets + 1
+  local socket = setmetatable({ id = opened_sockets }, Datagrams)
+  net({
+    id = socket.id, action = "udp", host = address.host or "127.0.0.1", port = address.port,
+    broadcast = handlers.broadcast == true, keep_alive = handlers.keep_alive == true,
+  })
+  naive.after_action(function() sockets[socket.id] = { socket = socket, handlers = handlers } end)
+  return socket
+end
+
+local function accept(listener, id)
+  local socket = setmetatable({ id = id }, Socket)
+  local ok, handlers = pcall(function()
+    local handlers = not listener.socket.closed and listener.handlers.on_connection(socket)
+    return handlers and check_handlers(handlers, handler_names)
+  end)
+  if not ok then
+    -- Discard what it asked for, but never leave the other side waiting.
+    pending = {}
+    naive.notify("Lua · " .. tostring(handlers))
+  end
+  if not ok or not handlers then return socket:close() end
+  sockets[id] = { socket = socket, handlers = handlers }
+  net({ id = id, action = "read" })
 end
 
 local list = require("naive.projects").list
@@ -329,6 +518,27 @@ function hooks.restart(data)
   local payload = naive.resources._unpack(data)
   if payload and hooks.restart_data then hooks.restart_data(payload) end
 end
+function hooks.net(id, kind, value, peer)
+  local entry = sockets[id]
+  if kind == "close" then sockets[id] = nil end
+  if not entry then return end
+  if entry.request then return respond(id, entry, kind, value) end
+  local socket, handlers = entry.socket, entry.handlers
+  if kind == "accept" then return accept(entry, value) end
+  if kind == "close" then
+    socket.closed = true
+    return handlers.on_close and handlers.on_close(value)
+  end
+  if socket.closed then return end
+  if kind == "end" then
+    -- Answer everything first, then end this side too.
+    if handlers.on_end then return handlers.on_end() end
+    return socket:close()
+  end
+  local handler = handlers["on_" .. kind]
+  if handler then return handler(value, peer) end
+end
+
 -- Keep the synchronous layout policy separate from asynchronous observers.
 naive.windows.on_open = hook("open_group")
 naive.windows.on_close = hook("close_group")
@@ -528,6 +738,21 @@ function naive.sessions.set_stage(id, name)
 end
 
 ---@param id Naive.SessionId
+---@param title string
+---@return string title As stored, without the spaces around it.
+function naive.sessions.set_title(id, title)
+  assert(type(title) == "string", "expected a title")
+  title = title:match("^%s*(.-)%s*$")
+  local length = utf8.len(title)
+  assert(length and length > 0 and length <= 80 and not title:find("%c"),
+    "expected a single line of up to 80 characters")
+  assert(pending, "call this function from an action callback")
+  pending.titles = pending.titles or {}
+  table.insert(pending.titles, { id = session_id(id), title = title })
+  return title
+end
+
+---@param id Naive.SessionId
 ---@param key string
 ---@param state? string
 function naive.sessions.set_link(id, key, state)
@@ -588,21 +813,18 @@ function naive.sessions.create(opts, done)
       prepare = opts.prepare, detached = opts.detached,
     })
   end
+  assert(not (opts.consume or opts.detached), "consume and detached require an inherited directory")
   if opts.native_id then
     assert(type(opts.native_id) == "string" and opts.backend, "expected a conversation ID and its backend")
-    assert(not (parent or opts.prompt or opts.consume or opts.options or opts.prepare or opts.detached),
+    assert(not (parent or opts.prompt or opts.options or opts.prepare),
       "an existing conversation only takes a title, links, project and background")
-    return request("open", {
-      path = opts.cwd, native_id = opts.native_id, backend = opts.backend, project = opts.project,
-      title = opts.title, links = opts.links, background = opts.background, done = done,
-    })
   end
-  assert(not done, "a creation callback requires an inherited directory")
-  assert(not opts.detached, "a detached session requires an inherited directory")
-  assert(not (opts.prompt or opts.consume or opts.background or opts.links or opts.title), "prompt, consume and background require an inherited directory")
   request("open", {
-    path = opts.cwd, create = true, parent = parent, project = opts.project,
-    backend = opts.backend, prepare = opts.prepare, options = opts.options or {},
+    path = opts.cwd, create = true, parent = parent, project = opts.project, native_id = opts.native_id,
+    backend = opts.backend, prepare = opts.prepare, options = opts.options, title = opts.title,
+    links = opts.links, prompt = opts.prompt, background = opts.background, done = done,
+    -- Typing while the path resolves cancels an empty session, but not work.
+    launch = (opts.native_id or opts.prompt or opts.background or done) and true or false,
   })
 end
 
@@ -616,6 +838,14 @@ end
 function naive.sessions.place(id, checkout)
   assert(type(checkout.cwd) == "string", "expected a directory")
   request("place", { id = session_id(id), cwd = checkout.cwd, project = checkout.project })
+end
+---@param id Naive.SessionId
+---@param opts {cwd: string, followed?: boolean}
+---@param done? fun(moved: boolean, reason?: string)
+function naive.sessions.move(id, opts, done)
+  assert(done == nil or type(done) == "function", "expected a move callback")
+  assert(type(opts.cwd) == "string" and opts.cwd:sub(1, 1) == "/", "expected an absolute directory")
+  request("move", { id = session_id(id), cwd = opts.cwd, followed = opts.followed == true, done = done })
 end
 ---@param id Naive.SessionId
 ---@param step string
@@ -698,10 +928,13 @@ local function invoke(callback, requests, float, tool, ...)
   local result = pending
   pending, displayed, shown = nil, nil, nil
   if not ok then
-    -- Discard staged work, but a failed group may have cancelled programs
-    -- that are already running from an earlier action.
+    -- Discard staged work, but a failed group may have cancelled programs or
+    -- requests that are already running from an earlier action.
     for _, spec in ipairs(result.processes or {}) do
       if spec.cancelled then naive.defer(0, function() process(spec) end, true) end
+    end
+    for _, spec in ipairs(result.net or {}) do
+      if spec.cancelled then naive.defer(0, function() net(spec) end, true) end
     end
     error(value, 0)
   end
@@ -750,9 +983,10 @@ function naive.sessions.on_request(callback)
   end)
 end
 
-local fields = { ["session.backend_changed"] = "from", ["session.request"] = "request_id", ["session.finish"] = "outcome" }
+local fields = { ["session.backend_changed"] = "from", ["session.request"] = "request_id", ["session.finish"] = "outcome", ["session.directory"] = "cwd" }
 return invoke, function(name, session, value)
   local event = { session = session }
   if fields[name] then event[fields[name]] = value end
+  if name == "session.start" then event.untitled = value == "untitled" end
   naive.emit(name, event)
 end, hooks

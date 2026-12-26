@@ -295,7 +295,7 @@ impl UserData for Run {
         });
         methods.add_method_mut("title", |lua, run, text: String| {
             if let Some(native_id) = &run.expected
-                && let Some(title) = crate::title::valid_title(&text)
+                && let Some(title) = naive_core::valid_title(&text)
                 && let Some(seed) = run.title_seed.take()
             {
                 push(
@@ -405,6 +405,14 @@ impl UserData for Run {
         methods.add_method("background", |lua, run, count: usize| {
             let run = run.id;
             push(lua, Output::Event(AgentEvent::Background { run, count }));
+            Ok(())
+        });
+        methods.add_method("directory", |lua, run, path: String| {
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err(mlua::Error::runtime("Expected an absolute directory"));
+            }
+            let run = run.id;
+            push(lua, Output::Event(AgentEvent::Directory { run, path }));
             Ok(())
         });
         methods.add_method("context", |lua, run, (used, limit): (u64, u64)| {
@@ -584,7 +592,6 @@ impl Protocol {
         let respond = check("respond")?;
         let legacy_decline = check("decline")? && !respond;
         let capabilities = Capabilities {
-            title_job: module.get::<Option<Function>>("title")?.is_some(),
             history: check("history")?,
             interrupt: check("interrupt")?,
             steer: check("steer")?,

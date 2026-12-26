@@ -82,8 +82,10 @@ assert(after.dialog == original.dialog and after.focused == original.focused)
 sidebar:click(28, 0)
 assert(sidebar:screen():find("Choose project"))
 
--- Four two-line sessions fit below the header row. Only Enter changes sessions.
+-- Nine rows fit below the header row: a project, its section and seven of
+-- its sessions. Only Enter changes sessions.
 local sessions = naive.headless.new({ width = 80, height = 11 })
+sessions:lua("require('naive.sessions').group = function() return 'work', 'work' end")
 for i = 1, 9 do
   sessions:open("/work/project-" .. i)
   sessions:submit("Task " .. i)
@@ -91,11 +93,12 @@ for i = 1, 9 do
 end
 sessions:feed("<Esc><C-h>")
 for _, step in ipairs {
-  { "G", 1 }, { "gg", 9 }, { "<C-d>", 7 }, { "<C-f>", 3 }, { "<C-u>", 5 },
-  { "<C-b>", 9 }, { "j", 8 }, { "k", 9 }, { "G", 1 },
+  { "G", 1 }, { "gg", "project:work" }, { "<C-d>", 7 }, { "<C-f>", 1 }, { "<C-u>", 5 },
+  { "<C-b>", "project:work" }, { "j", "section:work:Idle" }, { "k", "project:work" }, { "G", 1 },
 } do
   sessions:feed(step[1])
-  assert(sessions:lua("=naive.ui.cursor().id") == tostring(step[2]), step[1] .. "\n" .. sessions:screen())
+  local at = sessions:lua("=naive.ui.cursor().id"):gsub('[%s"]', "")
+  assert(at == tostring(step[2]), step[1] .. " " .. at .. "\n" .. sessions:screen())
   assert(sessions:inspect().session == 9)
 end
 sessions:feed("<CR>")
@@ -258,6 +261,49 @@ click_glyph("Q", '"https://example.org/Q"')
 click_glyph("Q", "nil", 1)
 links:resize(110, 24)
 click_glyph("Z", '"' .. url .. '"')
+
+-- A plugin can hand out work in any project without disturbing the user.
+local board = naive.headless.new({ width = 100, height = 24 })
+board:open("/work/project")
+board:feed("i")
+board:type("unfinished")
+board:lua([[
+  require("naive.checkouts").create = function(path, done) done({ cwd = path .. "-tree" }) end
+  results = {}
+  local tasks = { { "/work/api", "Fix the login" }, { "/work/web", "Update the logo" } }
+  local function launch(index)
+    local task = tasks[index]
+    if not task then return end
+    naive.sessions.create({
+      cwd = task[1], prompt = task[2], title = "Task " .. index, links = { ["board:task"] = tostring(index) },
+      background = true, prepare = index == 2,
+    }, function(session, reason)
+      results[index] = assert(session, reason).uuid
+      launch(index + 1)
+    end)
+  end
+  launch(1)
+]])
+board:type(" draft")
+board:lua([[
+  local sessions = naive.sessions.list()
+  assert(#sessions == 3 and sessions[1].active)
+  for index, cwd in ipairs({ "/work/api", "/work/web-tree" }) do
+    local session = sessions[index + 1]
+    assert(session.uuid == results[index] and session.cwd == cwd and not session.parent)
+    assert(session.title == "Task " .. index and session.links["board:task"] == tostring(index))
+    assert(naive.sessions.turns(session.id)[1].status == "working")
+  end
+  assert(sessions[3].root == "/work/web")
+  assert(naive.sessions.turns(sessions[3].id)[1].prompt == "Update the logo")
+  assert(naive.sessions.draft(1) == "unfinished draft")
+  for _, field in ipairs({ "consume", "detached" }) do
+    assert(not pcall(naive.sessions.create, { cwd = "/work/api", [field] = "x" }))
+  end
+]])
+-- Without background it takes focus and still sends the prompt.
+board:lua([[naive.sessions.create({ cwd = "/work/api", prompt = "Look at this" })]])
+assert(board:inspect().session == 4 and board:screen():find("Look at this", 1, true), board:screen())
 
 -- Open delegated sessions from their rows in the parent's transcript.
 local lead = naive.headless.new({ width = 160, height = 30 })
@@ -870,6 +916,20 @@ assert(left.id == right.id and left.bounds[1] == 0 and left.bounds[3] == 29)
 -- The divider is shared by both windows and joins splits on either side.
 views:feed("<leader>ws")
 assert(views:screen():find("─┤"), views:screen())
+
+-- Only the divider cells that touch the focused window use the active color.
+local function dividers(app)
+  local names, colors = { ["#6be5bb"] = "active", ["#3f4352"] = "idle" }, {}
+  for x, y, symbol, fg in app:cells() do
+    if symbol == "│" or symbol == "─" then colors[x .. "," .. y] = names[fg] or fg end
+  end
+  return colors
+end
+-- The lower left window has focus. Its top and right edges are active.
+local focus, marks = pane(views, "Prompt").bounds, dividers(views)
+local edge = focus[1] + focus[3]
+assert(marks[edge .. "," .. focus[2]] == "active", views:screen())
+assert(marks["0,8"] == "active" and marks[edge .. ",0"] == "idle", views:screen())
 views:feed("<C-l><leader>ws")
 assert(views:screen():find("─┼─"), views:screen())
 views:feed("<leader>wz")
@@ -1516,19 +1576,19 @@ review:lua([[
   pr.bodyHTML = pr.bodyHTML .. screenshot .. '<img src="https://example.org/logo.png" alt="Logo">'
   pr.comments[1].bodyHTML = pr.comments[1].bodyHTML .. screenshot
   downloads, lookups = 0, 0
-  reads, files, merges, approvals, posts, replies = 0, 0, 0, 0, 0, 0
-  naive.system = function(argv, opts, done)
-    if argv[1] == "curl" then
-      assert(not table.concat(argv):find("jwt") and argv[2] == "--disable")
-      if not opts.binary then
-        assert(opts.stdin:find(asset, 1, true))
-        lookups = lookups + 1
-        return done({ code = 0, stdout = signed })
-      end
-      assert(opts.stdin:find(signed, 1, true))
-      downloads = downloads + 1
-      return done({ code = 0, stdout = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  reads, files, merges, approvals, posts, replies, stacks = 0, 0, 0, 0, 0, 0, 0
+  naive.net.request = function(url, opts, done)
+    assert(opts.redirect == false)
+    if opts.method == "HEAD" then
+      assert(url == asset)
+      lookups = lookups + 1
+      return done({ status = 302, headers = { location = signed }, body = "" })
     end
+    assert(url == signed)
+    downloads = downloads + 1
+    return done({ status = 200, headers = {}, body = "GIF89a\1\0\1\0\128\0\0\255\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;" })
+  end
+  naive.system = function(argv, opts, done)
     assert(argv[1] == "gh" and opts.env.GH_HOST == "github.com")
     local reply
     if argv[3]:match("/files%?") then
@@ -1557,6 +1617,12 @@ review:lua([[
           pull.commits = { nodes = { { commit = { statusCheckRollup = { contexts = page(pr.statusCheckRollup[1]) } } } } }
         end
         reply = { data = { repository = { pullRequest = pull } } }
+      elseif input.query:find("ReviewStack") then
+        assert(vars.owner == "example" and vars.name == "repo" and vars.below == "main" and vars.above == "feature")
+        stacks = stacks + 1
+        reply = { data = { repository = { defaultBranchRef = { name = "main" }, below = { nodes = {} },
+          above = { nodes = stacked and { { number = 13, title = "Follow up", headRefName = "next",
+            baseRefName = "feature", mergeable = "CONFLICTING" } } or {} } } } }
       elseif input.query:find("addPullRequestReviewThreadReply") then
         assert(vars.id == "thread1" and vars.body == "Fixed!")
         replies = replies + 1
@@ -1672,7 +1738,7 @@ review:lua('assert(naive.ui.cursor().id == "inline:thread1")')
 assert(not review:screen():find("Question"), review:screen())
 review:lua("poll()")
 review:wait(20)
-review:lua("assert(reads == 2 and files == 1)")
+review:lua("assert(reads == 2 and files == 1 and stacks == 1)")
 assert(review:screen():find("+new", 1, true), review:screen())
 review:click(77, 3)
 assert(not review:screen():find("+new", 1, true), review:screen())
@@ -1746,6 +1812,21 @@ review:lua('assert(naive.ui.cursor().id == "hunk:1:src/main.lua")')
 assert(not review:screen():find("+new", 1, true), review:screen())
 review:feed("4")
 assert(review:screen():find("+new", 1, true) and review:screen():find("+y", 1, true), review:screen())
+-- Select patch lines. Copies leave out the line numbers and the fold markers.
+review:feed("ggjjjvj")
+assert(review:screen():find("VISUAL", 1, true), review:screen())
+review:feed("y")
+review:lua([[
+  local copied = require("naive.modal").get().text
+  assert(copied == "-old\n+new = function() return 42 end", copied)
+  assert(naive.ui.cursor().list and not naive.ui.cursor().anchor)
+]])
+-- Another tab has other rows, so the selection ends with the old ones.
+review:feed("v")
+review:click(92, 1)
+review:lua("assert(not naive.ui.cursor().anchor)")
+review:click(79, 1)
+review:feed("gg")
 review:lua("another_thread = true")
 review:feed("R")
 review:lua("assert(reads == 4)")

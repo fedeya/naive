@@ -103,10 +103,15 @@ pub(crate) struct Scene {
     visible_run: Option<(RunId, std::time::Instant)>,
     panes: Vec<Pane>,
     rows_dirty: bool,
+    /// The focused window that the visible separators were drawn for.
+    split_focus: Option<PanelId>,
     /// Labels by slot, and the sessions they were computed for.
     projects: Vec<String>,
     labeled: (usize, usize),
 }
+
+/// Lists on screen by key, with their width. Actions read them between frames.
+pub(crate) struct Lists(pub HashMap<String, (Table, u16)>);
 
 struct Source {
     text: Option<TextSpec>,
@@ -212,6 +217,7 @@ impl Scene {
 
     fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<()> {
         app.remember_capture();
+        self.split_focus = None;
         // Slots and deletions only add up, so equal counts mean the same sessions.
         let sessions = (app.sessions().len(), app.live_sessions().count());
         if self.labeled != sessions {
@@ -285,7 +291,15 @@ impl Scene {
                         .mount_group(root, key.clone(), title, follow, bounds)
                         .map_err(Error::runtime)?;
                     if !group.separators.is_empty() {
-                        let lines = separator_lines(lua, &ui, &group.separators)?;
+                        let focused = app.panels.owner(app.panel());
+                        self.split_focus = Some(focused);
+                        let focused = group.windows.iter().find(|(id, _)| *id == focused);
+                        let lines = separator_lines(
+                            lua,
+                            &ui,
+                            &group.separators,
+                            focused.map(|(_, area)| area),
+                        )?;
                         for (i, area) in group.separators.into_iter().enumerate() {
                             let key = format!("@separator:{key}:{i}");
                             if !seen.insert(key.clone()) {
@@ -438,6 +452,11 @@ impl Scene {
         app.panels
             .retain_views(app.current().map(|s| s.id), |id| visible.contains(&id));
         Self::sync_resources(lua, app, &ui, ctx.get("session")?, Some(&visible), None)?;
+        let lists = sources
+            .iter()
+            .filter_map(|source| Some((source.list.as_ref()?, source.bounds.width)));
+        let lists = lists.map(|(list, width)| (list.key.clone(), (list.spec.clone(), width)));
+        lua.set_app_data(Lists(lists.collect()));
         self.sources = sources;
         Ok(())
     }
@@ -515,6 +534,7 @@ fn key_context(runtime: &Runtime, app: &App, prefix: &str, global: bool) -> Resu
     ctx.set("prefix", prefix)?;
     ctx.set("global", global)?;
     ctx.set("visual", app.visual_selection())?;
+    ctx.set("list", app.focused_list().is_some())?;
     ctx.set("matches", matches)?;
     runtime.modal.preview(&ctx)?;
     Ok(ctx)
@@ -796,7 +816,11 @@ impl Workspace for Runtime {
             .and_then(|()| scene.render(&self.lua, app))
             .and_then(|()| {
                 // Revealing a hidden tab can restore focus to a different conversation.
-                if before != app.current().map(|s| s.id) {
+                // Resolving focus can also move it after the separators marked a window.
+                let focused = app.panels.owner(app.panel());
+                if before != app.current().map(|s| s.id)
+                    || scene.split_focus.is_some_and(|seen| seen != focused)
+                {
                     scene.rebuild(&self.lua, app, width, height)?;
                     scene.render(&self.lua, app)?;
                 }
@@ -976,7 +1000,8 @@ pub(crate) fn parse_thumbnail(
             key,
             width: data.width,
             height: data.height,
-            png: data.png,
+            pixels: naive_ui::Pixels::Png,
+            data: data.png,
         }));
     }
     Ok(image)
@@ -1419,17 +1444,26 @@ enum Leaf {
     Input(Box<InputSpec>),
 }
 
-fn separator_lines(lua: &Lua, ui: &Table, areas: &[Bounds]) -> Result<Table> {
-    let rects = lua.create_table_with_capacity(areas.len(), 0)?;
-    for area in areas {
+fn separator_lines(
+    lua: &Lua,
+    ui: &Table,
+    areas: &[Bounds],
+    focused: Option<&Bounds>,
+) -> Result<Table> {
+    let rect = |area: &Bounds| {
         let rect = lua.create_table_with_capacity(0, 4)?;
         rect.set("x", area.x)?;
         rect.set("y", area.y)?;
         rect.set("width", area.width)?;
         rect.set("height", area.height)?;
-        rects.raw_push(rect)?;
+        Ok::<_, Error>(rect)
+    };
+    let rects = lua.create_table_with_capacity(areas.len(), 0)?;
+    for area in areas {
+        rects.raw_push(rect(area)?)?;
     }
-    ui.get::<Function>("window_separators")?.call(rects)
+    ui.get::<Function>("window_separators")?
+        .call((rects, focused.map(rect).transpose()?))
 }
 
 // Resolve a Lua layout in split-local coordinates while retaining the original view.

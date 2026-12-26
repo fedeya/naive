@@ -1,4 +1,5 @@
 //! One PTY and emulator per live command. Only the outer TUI writes to stdout.
+mod images;
 mod input;
 mod render;
 mod title;
@@ -45,6 +46,8 @@ pub(super) enum Presentation {
 // Long enough for any real frame. Ghostty waits this long too.
 const HOLD: Duration = Duration::from_secs(1);
 const BELL: Duration = Duration::from_millis(250);
+// An animation asks for its next frame no sooner than this.
+const FRAME: Duration = Duration::from_millis(16);
 // Protects the workspace from a program that floods it with notifications.
 const ALERTS: usize = 8;
 
@@ -62,6 +65,7 @@ pub(super) struct Drawn {
     /// The shape the program chose for the cursor placed here, if any.
     pub cursor_shape: Option<SetCursorStyle>,
     pub decorations: Vec<Decorated>,
+    pub graphics: Vec<crate::graphics::Strip>,
     pub lines: Vec<crate::selection::TextLine>,
     /// Draw again after this time even without new output.
     pub redraw: Option<Duration>,
@@ -76,23 +80,41 @@ pub(super) struct Terminal {
     input: input::Input,
     writer: sync::SyncSender<Vec<u8>>,
     size: PtySize,
+    /// Pixels per cell of the outer terminal, once one that draws images is known.
+    cell: Option<(u16, u16)>,
     warning: Option<String>,
     focused: bool,
     scheme: Option<ColorScheme>,
     alerts: Vec<TerminalAlert>,
     last_bell: Option<Instant>,
+    /// Animated images measure their frames from here.
+    started: Instant,
 }
 
+#[cfg(test)]
 fn size(area: Size) -> PtySize {
-    content_size(area, false)
+    content_size(area, false, None)
 }
 
-fn content_size(area: Size, bar: bool) -> PtySize {
+/// Programs size their images from the pixels, so those follow the cells.
+fn content_size(area: Size, bar: bool, cell: Option<(u16, u16)>) -> PtySize {
+    let rows = area.height.saturating_sub(u16::from(bar)).max(1);
+    let cols = area.width.max(1);
+    let (width, height) = cell.unwrap_or_default();
     PtySize {
-        rows: area.height.saturating_sub(u16::from(bar)).max(1),
-        cols: area.width.max(1),
-        ..Default::default()
+        rows,
+        cols,
+        pixel_width: cols.saturating_mul(width),
+        pixel_height: rows.saturating_mul(height),
     }
+}
+
+fn cell(size: PtySize) -> (u32, u32) {
+    let cell = |pixels: u16, cells: u16| u32::from(pixels / cells.max(1));
+    (
+        cell(size.pixel_width, size.cols),
+        cell(size.pixel_height, size.rows),
+    )
 }
 
 fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
@@ -102,8 +124,9 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
         ..Default::default()
     })?;
     term.set_scrollback_max_lines(Some(2000))?;
-    // Embedded programs only draw cells. Never claim image support or
-    // let the embedded program access files or the host clipboard via VT.
+    // Never let the embedded program access the host clipboard via VT, or
+    // files other than the images it hands over in a temporary one. It can
+    // draw images once an outer terminal that shows them is known.
     term.set_kitty_image_storage_limit(0)?
         .set_kitty_image_from_file_allowed(false)?
         .set_kitty_image_temp_file_dir(None)?
@@ -113,6 +136,11 @@ fn emulator(size: PtySize) -> ghostty_vt::error::Result<Emulator> {
     // Programs cannot request a hollow block, so it marks a cursor whose shape
     // is still up to the outer terminal.
     term.set_default_cursor_style(Some(CursorStyle::BlockHollow))?;
+    let (width, height) = cell(size);
+    if width > 0 && height > 0 {
+        term.resize(size.cols, size.rows, width, height)?;
+        images::enable(&mut term)?;
+    }
     Ok(term)
 }
 
@@ -123,8 +151,9 @@ impl Terminal {
         output: mpsc::Sender<TerminalOutput>,
         id: u64,
         control: Option<&std::path::Path>,
+        cell: Option<(u16, u16)>,
     ) -> io::Result<Self> {
-        let size = size(area);
+        let size = content_size(area, false, cell);
         let mut emulator = emulator(size).map_err(io::Error::other)?;
         let hold = hold(&mut emulator).map_err(io::Error::other)?;
         let input = input::Input::new().map_err(io::Error::other)?;
@@ -190,11 +219,13 @@ impl Terminal {
             input,
             writer: tx,
             size,
+            cell,
             warning: None,
             focused: false,
             scheme: None,
             alerts: Vec::new(),
             last_bell: None,
+            started: Instant::now(),
         };
         thread::Builder::new()
             .name("naive-pty-input".into())
@@ -235,6 +266,14 @@ impl Terminal {
         self.hold.borrow_mut().visible = visible;
         self.emulator.vt_write(bytes);
         self.flush_replies();
+    }
+
+    /// Follow the cells of the outer terminal that sets the layout. One that
+    /// draws no images leaves the pixels as they were. Outer terminals that
+    /// share those cells can receive only the part of an image that changed.
+    pub fn set_cell(&mut self, cell: Option<(u16, u16)>, shared: bool) {
+        self.cell = cell.or(self.cell);
+        self.hold.borrow_mut().renderer.set_image_parts(shared);
     }
 
     /// Bells and notifications since the last call.
@@ -345,9 +384,13 @@ impl Terminal {
             .master
             .resize(size)
             .map_err(io::Error::other)?;
+        let (width, height) = cell(size);
         self.emulator
-            .resize(size.cols, size.rows, 0, 0)
+            .resize(size.cols, size.rows, width, height)
             .map_err(io::Error::other)?;
+        if width > 0 && height > 0 {
+            images::enable(&mut self.emulator).map_err(io::Error::other)?;
+        }
         self.size = size;
         self.flush_replies();
         Ok(())
@@ -363,7 +406,7 @@ impl Terminal {
     ) -> Drawn {
         let bar = presentation == Presentation::Fullscreen || self.warning.is_some();
         let cursor = !matches!(presentation, Presentation::Window { captured: false });
-        if let Err(e) = self.resize(content_size(area.as_size(), bar)) {
+        if let Err(e) = self.resize(content_size(area.as_size(), bar, self.cell)) {
             self.warning = Some(format!("Resize failed · {e}"));
         }
         let mut drawn = Drawn::default();
@@ -386,6 +429,11 @@ impl Terminal {
         cursor: bool,
         drawn: &mut Drawn,
     ) -> ghostty_vt::error::Result<()> {
+        // Without stored images there is nothing to play.
+        let now = self.started.elapsed();
+        if let Ok(Some(due)) = self.emulator.tick_kitty_animations(now.as_millis() as u64) {
+            drawn.redraw = Some(Duration::from_millis(due).saturating_sub(now).max(FRAME));
+        }
         let mut hold = self.hold.borrow_mut();
         if let Some((since, _)) = &hold.shot
             && since.elapsed() >= HOLD
@@ -399,7 +447,8 @@ impl Terminal {
         let fresh;
         let shot = match &hold.shot {
             Some((since, shot)) if shot.fits(self.size.cols, self.size.rows) => {
-                drawn.redraw = Some(HOLD.saturating_sub(since.elapsed()));
+                let held = HOLD.saturating_sub(since.elapsed());
+                drawn.redraw = Some(drawn.redraw.map_or(held, |frame| frame.min(held)));
                 shot
             }
             _ => {
@@ -408,6 +457,7 @@ impl Terminal {
             }
         };
         drawn.cursor_shape = shot.draw(frame, area, cursor, &mut drawn.decorations);
+        drawn.graphics = shot.images(area);
         drawn.lines = shot.lines(area);
         Ok(())
     }
@@ -594,7 +644,7 @@ mod tests {
             argv: vec!["/bin/cat".into()],
         };
         let (tx, _rx) = mpsc::channel(8);
-        let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None).unwrap();
+        let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None, None).unwrap();
         let mut ask = |palette: Option<&crate::palette::Palette>| {
             if let Some(palette) = palette {
                 term.adopt(palette).unwrap();
@@ -619,7 +669,7 @@ mod tests {
             argv: vec!["/bin/cat".into()],
         };
         let (tx, _rx) = mpsc::channel(8);
-        let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None).unwrap();
+        let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None, None).unwrap();
         term.process(b"\x07\x07\x1b]777;notify;Build;Done\x07", true);
         let done = TerminalAlert::Notification {
             title: "Build".into(),
@@ -631,14 +681,59 @@ mod tests {
     }
 
     #[test]
-    fn graphics_stay_disabled_across_screen_switches() {
+    fn graphics_follow_the_outer_terminal_across_screen_switches() {
+        const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+        // No outer terminal draws images yet, so programs get no answer.
         let mut term = emulator(size(Size::new(80, 25))).unwrap();
         for switch in [b"\x1b[?1049h", b"\x1b[?1049l"] {
             term.vt_write(switch);
-            term.vt_write(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
+            term.vt_write(QUERY);
+            term.vt_write(b"\x1b[14t\x1b[16t");
             assert_eq!(term.kitty_image_storage_limit().unwrap(), 0);
             assert_eq!(replies(&mut term), b"\x1b[?62;22c");
         }
+        // With one, programs learn the pixels of the pane and of a cell.
+        let size = content_size(Size::new(80, 25), false, Some((8, 16)));
+        assert_eq!((size.pixel_width, size.pixel_height), (640, 400));
+        let mut term = emulator(size).unwrap();
+        for switch in [b"\x1b[?1049h", b"\x1b[?1049l"] {
+            term.vt_write(switch);
+            term.vt_write(QUERY);
+            assert_eq!(replies(&mut term), b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c");
+            term.vt_write(b"\x1b[14t\x1b[16t");
+            assert_eq!(replies(&mut term), b"\x1b[4;400;640t\x1b[6;16;8t");
+        }
+        // Neither a regular file nor a path outside the temporary directory
+        // nor a missing shared memory object becomes an image.
+        for medium in ["f", "t", "s"] {
+            term.vt_write(
+                format!("\x1b_Gi=5,s=1,v=1,a=q,t={medium},f=24;L2V0Yy9ob3N0cw==\x1b\\").as_bytes(),
+            );
+            let reply = String::from_utf8(replies(&mut term)).unwrap();
+            assert!(reply.starts_with("\x1b_Gi=5;E"), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_running_program_gains_images_when_an_outer_terminal_draws_them() {
+        let spec = TerminalSpec {
+            cwd: std::env::temp_dir(),
+            argv: vec!["/bin/cat".into()],
+        };
+        let (tx, _rx) = mpsc::channel(8);
+        let mut term = Terminal::spawn(&spec, Size::new(10, 2), tx, 1, None, None).unwrap();
+        let mut limit = |cell, columns| {
+            term.set_cell(cell, true);
+            let size = content_size(Size::new(columns, 2), false, term.cell);
+            term.resize(size).unwrap();
+            let pixels = (term.emulator.width_px().unwrap(), term.size.pixel_width);
+            (term.emulator.kitty_image_storage_limit().unwrap(), pixels)
+        };
+        assert_eq!(limit(None, 12), (0, (0, 0)));
+        assert_eq!(limit(Some((8, 16)), 12), (images::STORAGE, (96, 96)));
+        // A font change alone reaches the program, and a text client changes nothing.
+        assert_eq!(limit(Some((10, 20)), 12), (images::STORAGE, (120, 120)));
+        assert_eq!(limit(None, 14), (images::STORAGE, (140, 140)));
     }
 
     fn text(term: &Emulator) -> String {
@@ -663,7 +758,7 @@ mod tests {
             ],
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let mut terminal = Terminal::spawn(&spec, Size::new(48, 13), tx, 1, None).unwrap();
+        let mut terminal = Terminal::spawn(&spec, Size::new(48, 13), tx, 1, None, None).unwrap();
         let mut output = Vec::new();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let mut resized = false;
@@ -699,7 +794,8 @@ mod tests {
                     argv: ["/bin/sh", "-c", script].map(Into::into).into(),
                 };
                 let (tx, mut rx) = mpsc::channel(1);
-                let terminal = Terminal::spawn(&spec, Size::new(80, 25), tx, 1, None).unwrap();
+                let terminal =
+                    Terminal::spawn(&spec, Size::new(80, 25), tx, 1, None, None).unwrap();
                 assert!(!rx.blocking_recv().unwrap().bytes.is_empty());
                 drop(rx);
                 drop(terminal);
@@ -724,7 +820,7 @@ mod tests {
             ],
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let mut terminal = Terminal::spawn(&spec, Size::new(180, 20), tx, 1, None).unwrap();
+        let mut terminal = Terminal::spawn(&spec, Size::new(180, 20), tx, 1, None, None).unwrap();
         terminal.input(&Event::Paste("hello\r".into()));
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while let Some(chunk) = rx.recv().await {
