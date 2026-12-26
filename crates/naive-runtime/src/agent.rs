@@ -2,7 +2,7 @@
 //! instructions cross to the backend. Tool calls are scoped to the caller.
 use crate::{Runtime, runtime::session_id, workspace::session_item};
 use mlua::{Error, Function, LuaSerdeExt, Result, Table};
-use naive_client::{App, RunId, SessionId};
+use naive_client::{App, LastResult, RunId, SessionId};
 use serde_json::Value;
 
 #[derive(Debug, PartialEq)]
@@ -33,6 +33,24 @@ pub(crate) enum ToolStep {
     },
     /// A background child of the calling session.
     Child(Table),
+}
+
+/// Providers can wake to answer a task notification after finishing a turn.
+/// Keep the same ownership check for the initial call and every continuation.
+pub(crate) fn tool_run(app: &App, id: SessionId) -> Option<RunId> {
+    let session = app.sessions().get(id.index())?;
+    if session.deleted || app.read_only(id) {
+        return None;
+    }
+    if let Some(turn) = session.active_turn() {
+        return Some(turn.id);
+    }
+    let run = session.background_run()?;
+    let conversation = session.conversation.as_ref()?;
+    (session.summary.result == Some(LastResult::Completed)
+        && conversation.provider == app.backend(id)
+        && !session.queued())
+    .then_some(run)
 }
 
 impl Runtime {
@@ -69,13 +87,9 @@ impl Runtime {
         args: Value,
     ) -> Result<ToolReply> {
         let (session, model) = self.tool_context(app, id)?;
-        let Some(turn) = app.sessions()[id.index()]
-            .active_turn()
-            .filter(|_| !app.read_only(id))
-        else {
-            return Err(Error::runtime("No active turn in the calling session"));
-        };
-        let run = turn.id;
+        let run = tool_run(app, id).ok_or_else(|| {
+            Error::runtime("No active turn or background work in the calling session")
+        })?;
         let callback = self.tools()?.get("call")?;
         let pending = self.invoke(
             app,

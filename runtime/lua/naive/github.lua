@@ -304,7 +304,7 @@ function M.link(ctx, args)
   if not state or state == "unlinked" then
     state = "linked"
     naive.sessions.set_link(ctx.session, url, state)
-    if naive.g.github ~= false then naive.emit("github.link", { session_id = ctx.session, url = url }) end
+    naive.emit("github.link", { session_id = ctx.session, url = url })
   end
   return { url = url, state = state }
 end

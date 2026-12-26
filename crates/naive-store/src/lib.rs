@@ -84,11 +84,15 @@ impl Store {
         let connection = loop {
             if granted(lock.try_lock_shared())? {
                 let mut connection = connect(&path).await?;
-                let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+                // Switching to WAL needs an exclusive SQLite lock. Two readers
+                // attempting that upgrade on first open can both block it.
+                let (version, mode): (i64, String) = sqlx::query_as(
+                    "SELECT user_version, journal_mode FROM pragma_user_version, pragma_journal_mode",
+                )
                     .fetch_one(&mut connection)
                     .await
                     .map_err(io::Error::other)?;
-                if version >= latest {
+                if version >= latest && mode == "wal" {
                     // Nothing to apply. This verifies the version and checksums.
                     migrate(&mut connection).await.map_err(io::Error::other)?;
                     break connection;
@@ -98,6 +102,13 @@ impl Store {
             }
             if granted(lock.try_lock())? {
                 let mut connection = connect(&path).await?;
+                let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
+                    .fetch_one(&mut connection)
+                    .await
+                    .map_err(io::Error::other)?;
+                if mode != "wal" {
+                    return Err(io::Error::other("SQLite could not enable WAL mode"));
+                }
                 migrate(&mut connection).await.map_err(io::Error::other)?;
                 connection.close().await.map_err(io::Error::other)?;
                 lock.unlock()?;
@@ -126,11 +137,10 @@ impl Store {
 }
 
 async fn connect(path: &Path) -> io::Result<SqliteConnection> {
-    use sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
+    use sqlx::sqlite::SqliteSynchronous;
     SqliteConnectOptions::new()
         .filename(path)
         .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(5))
         .connect()

@@ -21,7 +21,7 @@ use std::{
 };
 
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
-use naive_core::Settings;
+use naive_core::OptionDefaults;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Provider {
@@ -35,7 +35,7 @@ pub struct Provider {
 pub struct Registry {
     pub default: String,
     /// Option values from init.lua, by backend.
-    pub options: HashMap<String, Settings>,
+    pub options: HashMap<String, OptionDefaults>,
     providers: HashMap<String, Provider>,
 }
 
@@ -47,7 +47,6 @@ const EVERY: &str = "*";
 #[derive(Default)]
 struct Defaults(HashMap<String, BTreeMap<String, Setting>>);
 
-#[derive(Clone)]
 enum Setting {
     Choice(String),
     Flag(bool),
@@ -175,18 +174,22 @@ impl Registry {
         if let Some(name) = defaults.keys().find(|name| !providers.contains_key(*name)) {
             return Err(mlua::Error::runtime(format!("Unknown backend · {name}")));
         }
-        let mut options = HashMap::<String, Settings>::new();
+        let mut options = HashMap::<String, OptionDefaults>::new();
         for (name, provider) in &mut providers {
             // Resolve precedence before separating connection flags from session choices.
-            let mut settings = shared.clone();
-            settings.extend(defaults.remove(name).unwrap_or_default());
-            for (id, setting) in settings {
+            let specific = defaults.remove(name).unwrap_or_default();
+            let fallback = shared.iter().filter(|(id, _)| !specific.contains_key(*id));
+            for (id, setting) in specific.iter().chain(fallback) {
                 match setting {
                     Setting::Choice(value) => {
-                        options.entry(name.clone()).or_default().insert(id, value);
+                        let choices = options.entry(name.clone()).or_default();
+                        if !specific.contains_key(id) {
+                            choices.inherited.insert(id.clone());
+                        }
+                        choices.values.insert(id.clone(), value.clone());
                     }
                     Setting::Flag(value) => {
-                        provider.flags.insert(id, value);
+                        provider.flags.insert(id.clone(), *value);
                     }
                 }
             }

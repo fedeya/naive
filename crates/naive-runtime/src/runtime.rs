@@ -39,10 +39,7 @@ struct ToolReader {
 
 impl ToolReader {
     fn expired(&self, app: &App) -> bool {
-        let caller = &app.sessions()[self.run.session.index()];
-        caller.deleted
-            || app.read_only(caller.id)
-            || caller.active_turn().is_none_or(|turn| turn.id != self.run)
+        crate::agent::tool_run(app, self.run.session) != Some(self.run)
             || Instant::now() >= self.deadline
     }
 }

@@ -103,6 +103,7 @@ t.it("finds the epic of nested tasks and leaves side chats out", function()
   local coordinator, id = epic.find(sessions, 4)
   t.eq({ 1, "a" }, { coordinator.id, id })
   t.eq(nil, epic.find(sessions, 6))
+  t.eq(nil, epic.find(sessions, 5))
   local found = {}
   for i, task in ipairs(epic.tasks(sessions, 1)) do found[i] = { task.session.id, task.state } end
   t.eq({ { 2, "done" }, { 4, "working" }, { 3, "waiting" } }, found)
@@ -121,8 +122,8 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   sessions[2].options = { { id = "reasoning", value = "high" }, { id = "model", value = "gpt-6", label = "GPT-6" } }
   t.eq("gpt-6", call(1, "read_epic", {}).tasks[1].model)
   -- Only the coordinator chooses who does the work.
-  t.eq(epic.staffing(), call(1, "read_epic", {}).staffing)
-  t.eq(nil, call(2, "read_epic", {}).staffing)
+  t.eq(epic.staffing(), call(1, "read_epic", { full = true }).staffing)
+  t.eq(nil, call(2, "read_epic", { full = true }).staffing)
   for _, args in ipairs({ { section = "Plan" }, { section = "Other", add = "A" }, { section = "Plan", add = " " },
     { section = "Plan", add = "A", path = "/etc" }, { section = "Plan", add = ("é"):rep(241) },
     { section = "Open questions", add = "Review of #12: hold, two tests fail" } }) do
@@ -147,6 +148,50 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   assert(utf8.len(text) and text:find("truncated", 1, true), text)
 end)
 
+t.it("keeps repeat reads small and recovers past owners and notes on demand", function()
+  local disk = files()
+  disk["/epics/a.md"] = notes
+  local sessions = { session(1, nil, "working", { ["epic:notes"] = "a" }), session(2, 1, "done") }
+  sessions[2].links["https://github.com/example/api/pull/1"] = "open"
+  for i = 3, 56 do sessions[i] = session(i, 1, "done") end
+  use(sessions)
+  local function read(args) return naive.tools.call(sessions[1], nil, "read_epic", args or {}) end
+  local full = read({ full = true })
+  t.eq(55, #full.tasks)
+  t.eq("s56", full.tasks[55].session_id)
+  local small = read()
+  t.eq(54, small.omitted)
+  t.eq("review", small.tasks[1].state)
+  assert(not small.notes and not small.changes and not small.staffing)
+  assert(#naive.json.encode(small) * 10 < #naive.json.encode(full))
+  disk["/epics/a.md"] = epic.edit(notes, "Decisions", "Keep /v1")
+  t.eq("- Decisions: Keep /v1", read().changes)
+  t.eq(nil, read().changes)
+  t.eq(disk["/epics/a.md"], read({ full = true }).notes)
+  assert(not pcall(read, { full = "true" }))
+  assert(not pcall(read, { bad = true }))
+end)
+
+t.it("counts reported turn usage and distinct PRs only within the epic", function()
+  local lead = session(1, nil, "working", { ["epic:notes"] = "a", ["naive:epic:started"] = "100" })
+  local sessions = { lead, session(2, 1, "done"), session(3, 2, "working"), session(4, 1, "done", {}) }
+  use(sessions)
+  local function measure() return { epic.metrics(lead, epic.tasks(sessions, 1)) } end
+  t.eq({ "", "" }, measure())
+  for _, id in ipairs({ 1, 2, 2, 3, 4 }) do
+    naive.dispatch("session.signal", { session = sessions[id], data = { kind = "token_usage", tokens = 400 } })
+  end
+  t.eq(nil, sessions[4].links["naive:epic:tokens"])
+  local url = "https://github.com/example/api/pull/1"
+  sessions[2].links[url], sessions[3].links[url] = "merged", "open"
+  naive.g.github = false
+  naive.dispatch("github.link", { session_id = 3, url = url })
+  assert(lead.links["naive:epic:first_pr"])
+  lead.links["naive:epic:first_pr"] = "230"
+  naive.dispatch("github.link", { session_id = 2, url = url })
+  t.eq({ "1 PR · first link 2m", "1.6k tokens · 400 coordinator" }, measure())
+end)
+
 t.it("tells a session what changed in the notes since it last saw them", function()
   local disk = files()
   disk["/epics/a.md"] = notes
@@ -167,12 +212,12 @@ t.it("tells a session what changed in the notes since it last saw them", functio
   update(1, "Plan", nil, "Port tokens")
   -- Not its own changes, and only once.
   t.eq("", news(1))
-  t.eq("- Decisions: Opaque tokens\n- 1 earlier note was changed or removed. Call read_epic if you relied on the old notes.", news(2))
+  t.eq("- Decisions: Opaque tokens\n- 1 earlier note was changed or removed. Call read_epic with full=true if you relied on the old notes.", news(2))
   t.eq("", news(2))
   -- A change by hand counts. One that a session has not seen survives its own.
   disk["/epics/a.md"] = disk["/epics/a.md"]:gsub("Swap middleware", "Swap  it\n  soon")
   update(2, "Open questions", "Keep /v1?")
-  t.eq("- Plan: Swap it soon\n- 1 earlier note was changed or removed. Call read_epic if you relied on the old notes.", news(2))
+  t.eq("- Plan: Swap it soon\n- 1 earlier note was changed or removed. Call read_epic with full=true if you relied on the old notes.", news(2))
   assert(news(1):find("^%- Open questions: Keep /v1%?\n%- Plan: Swap it soon\n"))
   -- Reading the notes is enough.
   update(1, "Decisions", "Keep /v1")
@@ -294,7 +339,7 @@ t.it("turns a conversation into an epic with what it already settled", function(
   t.eq(table.concat({ epic.coordinator, epic.watch.coordinator, epic.staffing() }, "\n\n"), result.instructions)
   t.eq(text, disk["/epics/" .. sessions[1].links["epic:notes"] .. ".md"])
   -- Work that it delegated before counts too.
-  t.eq("s2", naive.tools.call(sessions[1], nil, "read_epic", {}).tasks[1].session_id)
+  t.eq("s2", naive.tools.call(sessions[1], nil, "read_epic", { full = true }).tasks[1].session_id)
   assert(not pcall(start, 1, { title = "Again" }))
   assert(not pcall(start, 2, { title = "Nested" }))
 end)

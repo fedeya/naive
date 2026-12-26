@@ -277,6 +277,7 @@ async fn main() {
             id: "model".into(),
             name: "Model".into(),
             default: "0".into(),
+            strict: false,
             choices,
         }];
         b.runtime

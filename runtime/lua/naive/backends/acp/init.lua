@@ -21,7 +21,7 @@ end
 
 -- Naive publishes choices per backend. Keep the default local to the ACP
 -- session so opening a project never selects its model in another project.
-local function options(config, keys)
+local function options(config, keys, agent)
   local specs = {}
   for _, option in ipairs(config) do
     local id = keys[option.id]
@@ -35,6 +35,13 @@ local function options(config, keys)
       table.insert(specs, { id = id, name = option.name, default = "current", choices = choices })
     end
   end
+  specs[#specs + 1] = {
+    id = "permissions", name = "Permissions", default = "default", strict = true,
+    choices = {
+      { id = "default", label = "Agent rules", detail = "Show approval requests from " .. agent.name },
+      { id = "full", label = "Full access", detail = agent.full_detail },
+    },
+  }
   return specs
 end
 
@@ -86,6 +93,10 @@ local function permission(state, params, id, name)
   local actions, values = {}, {}
   local shortcuts = { allow_once = "approve", reject_once = "decline" }
   for _, option in ipairs(params.options) do
+    -- Never persist an approval, even if the provider lists "always" first.
+    if state.allow_once and option.kind == "allow_once" and type(option.optionId) == "string" then
+      return state.rpc:reply(id, { outcome = { outcome = "selected", optionId = option.optionId } })
+    end
     local action = shortcuts[option.kind] or ("choice-" .. option.optionId)
     if values[action] then action = "choice-" .. option.optionId end
     values[action] = option.optionId
@@ -112,7 +123,7 @@ local function connect(agent)
   function api.options(callback)
     publish = callback
     agent.discover(function(config)
-      if not described then publish(options(config, keys)) end
+      if not described then publish(options(config, keys, agent)) end
     end)
   end
 
@@ -121,7 +132,7 @@ local function connect(agent)
     for _, option in ipairs(config or {}) do state.settings[option.id] = option.currentValue end
     if publish and config then
       described = true
-      publish(options(config, keys))
+      publish(options(config, keys, agent))
     end
   end
 
@@ -129,7 +140,9 @@ local function connect(agent)
     state.program = agent.program
     local rpc, receive = dispatcher(function(message) state.process:send(message) end)
     rpc.jsonrpc, state.rpc = "2.0", rpc
-    state.process = worker.spawn({ agent.program, "acp" }, {
+    local argv = { agent.program, "acp" }
+    if state.full and agent.full_flag then argv[#argv + 1] = agent.full_flag end
+    state.process = worker.spawn(argv, {
       cwd = cwd,
       on_message = function(message)
         if not state.closed then receive(message) end
@@ -276,12 +289,14 @@ local function connect(agent)
   end
 
   function api.submit(run, text, cwd, native_id, chosen, integration)
-    -- A shared "full" default imposes no restrictions. The agent still checks
-    -- its own rules. Never silently discard a restriction it cannot enforce.
-    if chosen.permissions and chosen.permissions ~= "full" then
+    local level = chosen.permissions or "default"
+    if level ~= "default" and level ~= "full" then
       return run:finish("failed", name .. " cannot enforce this permissions setting · " .. chosen.permissions)
     end
-    local state = { run = run, requests = {}, tools = {}, serial = 0 }
+    local state = {
+      run = run, requests = {}, tools = {}, serial = 0,
+      full = level == "full", allow_once = level == "full" and not agent.full_flag,
+    }
     runs[run] = state
 
     local function finish(status, reason)

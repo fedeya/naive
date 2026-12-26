@@ -66,7 +66,7 @@ register("stop_task", "Stop a running task. It sends no result, but read_session
   session_id = task_id,
 }, { "session_id" }, delegation.stop)
 
-register("send_message", "Send a message to one of your tasks or to another session in this project. A running turn receives it at once if its agent allows it. An idle session starts a new turn. Your tasks report their new result to you. Other sessions do not.", {
+register("send_message", "Send a message by session UUID to another session in any project. A running turn receives it at once if its agent allows it. An idle session starts a new turn. Your tasks report their new result to you. Other sessions do not.", {
   session_id = text("From delegate_task, create_session, list_sessions or an @ mention."),
   message = text("The message. Other sessions are told that it comes from an agent."),
 }, { "session_id", "message" }, delegation.send)
