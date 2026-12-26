@@ -110,9 +110,15 @@ impl Source for Document {
     fn size(&self) -> usize {
         self.lines.last().map_or(0, Line::end)
     }
+    fn floor_boundary(&self, i: usize) -> usize {
+        if i >= self.size() {
+            return self.size();
+        }
+        let line = self.line(i);
+        line.stops[line.index(i)].0
+    }
     fn before(&self, i: usize) -> usize {
-        let l = self.line(i.saturating_sub(1));
-        l.stops[l.index(i.saturating_sub(1))].0
+        self.floor_boundary(i.saturating_sub(1))
     }
     fn after(&self, i: usize) -> usize {
         let l = self.line(i);
@@ -457,6 +463,26 @@ mod tests {
         doc.reads.set(0);
         assert_eq!(object(&doc, at, true, 'b', 1), Some((0, doc.size())));
         assert!(doc.reads.get() <= doc.lines.len() + 2);
+    }
+
+    #[test]
+    fn objects_reject_cursors_inside_a_grapheme_before_slicing() {
+        for text in ["(\u{301}keep)", "(👩‍💻)", "(🇦🇷)", "(\u{600}(keep))"] {
+            let mut doc = Document::default();
+            doc.append(text.into(), 2);
+            for (start, glyph) in text.grapheme_indices(true) {
+                for at in start..start + glyph.len() {
+                    assert_eq!(text.floor_boundary(at), start);
+                    assert_eq!(doc.floor_boundary(at), start);
+                    if at != start {
+                        for around in [true, false] {
+                            assert_eq!(object(text, at, around, '(', 1), None);
+                            assert_eq!(object(&doc, at, around, '(', 1), None);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

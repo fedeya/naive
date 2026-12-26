@@ -157,6 +157,8 @@ pub trait Source {
     /// newlines but preserving their offsets. Both ends are grapheme stops.
     fn chunks(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = (usize, &str)>;
     fn size(&self) -> usize;
+    /// Snap a byte offset to the start of its grapheme, preserving EOF.
+    fn floor_boundary(&self, i: usize) -> usize;
     fn before(&self, i: usize) -> usize;
     fn after(&self, i: usize) -> usize;
     fn glyph(&self, i: usize) -> &str;
@@ -237,6 +239,13 @@ impl Source for str {
     }
     fn size(&self) -> usize {
         self.len()
+    }
+    fn floor_boundary(&self, i: usize) -> usize {
+        if i >= self.len() {
+            return self.len();
+        }
+        // Include the scalar containing i, then find its cluster from the back.
+        prev(self, self.ceil_char_boundary(i + 1))
     }
     fn before(&self, i: usize) -> usize {
         prev(self, i)
@@ -428,6 +437,11 @@ pub fn object(
     key: char,
     count: usize,
 ) -> Option<(usize, usize)> {
+    // Splitting at an interior byte could turn decorated punctuation into
+    // a standalone delimiter in one of the borrowed slices.
+    if s.floor_boundary(i) != i {
+        return None;
+    }
     if matches!(key, 'w' | 'W') {
         let big = key == 'W';
         let mut from = word_start(s, i, big);

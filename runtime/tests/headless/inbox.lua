@@ -662,3 +662,56 @@ for _, client in ipairs { edited, vim } do
 end
 check_draft(edited, "2G0di(", '()\n' .. paired[4] .. '\n(missing')
 check_draft(edited, "u", source)
+
+-- A standalone document mark can join a draft grapheme across a block put.
+local function block_from_document(text, mark)
+  local draft = draft_with(text)
+  draft:lua(([[
+    local resource = naive.resources.create {
+      render = function(win) return naive.ui.document { key = "body", buffer = win.primary } end,
+    }
+    local buf = naive.buffers.get_or_create(resource, "sample")
+    buf:replace { { id = "sample", lines = { { id = "mark", text = %q .. " other" } } } }
+    naive.windows.open(buf, { split = "right" })
+    naive.keymap.set("n", "q", function(ctx) naive.windows.close(ctx.window.id) end, { buffer = buf })
+  ]]):format(mark))
+  draft:feed("gg0<C-v>yq<Esc>i<Esc>gg0")
+  return draft
+end
+
+local function check_register(client, text, kind)
+  client:lua(([[
+    local r = require("naive.objects").get()
+    assert(r.text == %q and r.kind == %q, r.kind .. " " .. r.text)
+  ]]):format(text, kind))
+end
+
+local accent = utf8.char(0x301)
+local joined = "(" .. accent .. "keep)"
+for _, put in ipairs { "p", "lP" } do
+  local draft = block_from_document("(keep)", accent)
+  check_register(draft, accent, "block")
+  check_draft(draft, put, joined)
+  for _, keys in ipairs { "di(", "yi(", "vi(<Esc>" } do
+    check_draft(draft, keys, joined)
+    check_register(draft, accent, "block")
+  end
+  check_draft(draft, "u", "(keep)")
+  check_draft(draft, "<C-r>di(", joined)
+  check_register(draft, accent, "block")
+  -- A failed visual object leaves the original one-grapheme selection intact.
+  check_draft(draft, "vi(y", joined)
+  check_register(draft, "(" .. accent, "character")
+  check_draft(draft, "x", "keep)")
+end
+
+local emoji = block_from_document("👩💻!", utf8.char(0x200d))
+check_draft(emoji, "pvy", "👩‍💻!")
+check_register(emoji, "👩‍💻", "character")
+check_draft(emoji, "x", "!")
+
+local replace = block_from_document("(xkeep)", accent)
+check_draft(replace, "l<C-v>pdi(", joined)
+check_register(replace, accent, "block")
+check_draft(replace, "vy", joined)
+check_register(replace, "(" .. accent, "character")

@@ -54,10 +54,12 @@ pub struct Vim {
 }
 
 fn boundary_at_or_after(s: &str, offset: usize) -> usize {
-    s.grapheme_indices(true)
-        .map(|(i, _)| i)
-        .find(|&i| i >= offset)
-        .unwrap_or(s.len())
+    let start = s.floor_boundary(offset);
+    if start < offset {
+        next(s, start)
+    } else {
+        start
+    }
 }
 
 fn vertical(s: &str, i: usize, down: bool) -> usize {
@@ -568,10 +570,7 @@ impl Vim {
         };
         if let Target::Span { first, last, .. } = cmd.target {
             let s = self.state.text.as_str();
-            if [first, last]
-                .iter()
-                .any(|&p| p > s.len() || boundary_at_or_after(s, p) != p)
-            {
+            if [first, last].iter().any(|&p| s.floor_boundary(p) != p) {
                 self.command = Some(Command::ModalError("Mapping splits a grapheme".into()));
                 return None;
             }
@@ -694,8 +693,7 @@ impl Vim {
         let count = cmd.count.max(1);
         let s = &self.state.text;
         if matches!(cmd.target, Target::Object(_) | Target::Mapping(_)) {
-            let boundary =
-                |index| index == s.len() || s.grapheme_indices(true).any(|(i, _)| i == index);
+            let boundary = |index| s.floor_boundary(index) == index;
             match self
                 .grammar
                 .as_ref()?
@@ -748,7 +746,7 @@ impl Vim {
                 );
             }
             self.replace(from, last, &text, false);
-            self.state.at = from;
+            self.state.at = self.state.text.floor_boundary(from);
         } else if let Some((pos, g)) = s[i..b].grapheme_indices(true).nth(count - 1) {
             self.replace(i, i + pos + g.len(), &ch.to_string().repeat(count), false);
             self.state.at = prev(&self.state.text, self.state.at);
@@ -770,7 +768,7 @@ impl Vim {
                 self.state.at = match ch {
                     "append" => next(s, i).min(b),
                     "end_insert" => b,
-                    "first_insert" => first,
+                    "first_insert" => s.floor_boundary(first),
                     _ => i,
                 };
                 return Some(true);
@@ -804,7 +802,7 @@ impl Vim {
                     " "
                 };
                 self.replace(b, to - trimmed.len(), space, false);
-                self.state.at = b;
+                self.state.at = self.state.text.floor_boundary(b);
             }
             "case" => {
                 let to = repeat(i, count, |p| next(s, p).min(b));
@@ -1198,6 +1196,55 @@ mod tests {
         assert_eq!(editor.text(), "> a12z\n> b34z\n> c56z");
         editor.keys("u");
         assert_eq!(editor.text(), "a12z\nb34z\nc56z");
+    }
+
+    #[test]
+    fn block_insertion_keeps_splices_exact_while_the_caret_follows_joined_emoji() {
+        for (source, start, command) in [
+            ("👩💻", "l", "jI"),
+            ("👩💻", "", "jA"),
+            ("👩x💻", "l", "jc"),
+        ] {
+            let mut editor = Editor::new();
+            let original = format!("{source}\n{source}");
+            editor.event(Event::Paste(original.clone()));
+            editor.keys("\x1bgg0");
+            editor.keys(start);
+            editor.control('v');
+            editor.keys(command);
+            editor.keys("\u{200d}");
+            assert_eq!(editor.text(), "👩‍💻\n👩‍💻");
+            assert_eq!(editor.vim.state.at, "👩‍💻".len());
+            editor.event(Event::Key(KeyEvent::from(KeyCode::Backspace)));
+            assert_eq!(editor.text(), "👩💻\n👩💻");
+            assert_eq!(editor.vim.state.at, "👩".len());
+            editor.keys("\u{200d}\x1b");
+            assert_eq!(editor.vim.state.at, 0);
+            editor.keys("u");
+            assert_eq!(editor.text(), original);
+            editor.control('r');
+            editor.keys("vy");
+            assert_eq!(editor.vim.register, "👩‍💻");
+        }
+    }
+
+    #[test]
+    fn block_delete_and_visual_replace_land_on_whole_graphemes() {
+        for (source, keys, joined) in [
+            ("🇦x🇷", "jd", "🇦🇷"),
+            ("👩x💻", "jr\u{200d}", "👩‍💻"),
+            ("(x", "jr\u{301}", "(\u{301}"),
+        ] {
+            let mut editor = Editor::new();
+            editor.event(Event::Paste(format!("{source}\n{source}")));
+            editor.keys("\x1bgg0l");
+            editor.control('v');
+            editor.keys(keys);
+            assert_eq!(editor.text(), format!("{joined}\n{joined}"));
+            assert_eq!(editor.vim.state.at, 0);
+            editor.keys("vy");
+            assert_eq!(editor.vim.register, joined);
+        }
     }
 
     #[test]
