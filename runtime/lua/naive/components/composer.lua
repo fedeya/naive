@@ -35,10 +35,7 @@ return function(ctx)
       if width < 0 then break end
       first = first - 1
     end
-    fields[first].style = "special"
-    if first == 1 and (not session.conversation_provider or session.conversation_provider == session.provider) then
-      fields[first].style = "agent." .. session.provider
-    end
+    fields[first].style = first == 1 and "agent." .. session.provider or "special"
     local right = { fields[first] }
     for i = first + 1, #fields do
       right[#right + 1] = ui.span(" · ", "muted")
