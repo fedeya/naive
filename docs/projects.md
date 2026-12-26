@@ -127,7 +127,17 @@ An epic survives a restart, with its notes, its tasks and an open `:epics` view.
 
 To keep the notes readable, `update_epic` refuses items longer than 240 characters and open questions without a question mark. The error tells the agent where the text belongs. Open questions are for what you have to decide, each with a recommendation. Results stay in the task or its pull request, and work that is left goes in the plan. You can write anything in the file yourself.
 
-An epic covers one project. Change `coordinator`, `offer`, `task`, `sections`, `folded` and `item_chars` in the plugin to try another way of working. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
+The coordinator is asked to choose an agent and a model for every task, and to have work reviewed by another provider than the one that wrote it. Agents know little about recent models, so tell it what you prefer:
+
+```lua
+require("epic").models = [[
+- Design and hard changes: claude with opus
+- Mechanical changes: codex with low reasoning
+- Reviews: codex for work by claude, claude for work by codex
+]]
+```
+
+An epic covers one project. Change `coordinator`, `staffing`, `offer`, `task`, `sections`, `folded` and `item_chars` in the plugin to try another way of working. The `/goal` command of Codex and Claude Code is different. It keeps one agent working until a condition is met.
 
 ## The sidebar
 

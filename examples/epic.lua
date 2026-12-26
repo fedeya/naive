@@ -18,6 +18,7 @@ local M = {
   order = { "Open questions", "Plan" }, -- First in the view. The others keep the order of the file.
   folded = { Decisions = true }, -- Sections that start folded.
   item_chars = 240, -- Longest item that an agent can write.
+  models = nil, ---@type string? Which agents and models you prefer for each kind of task.
   context_bytes = 16000, -- Notes sent to each new task.
   poll_ms = 1000, -- How often a visible epic checks its tasks and file.
 }
@@ -44,6 +45,19 @@ Keep the notes current with update_epic. The user reads them at a glance, so wri
 - Results, reviews, progress, commits and test counts are not notes. They stay in the task, which read_session returns, or in its pull request.
 
 An open question does not replace work. If you can find the answer or choose a sensible default, do it and note the decision. Work that is left goes in the plan. Ask the user in the conversation too, and continue with everything that does not depend on the answer.]]
+
+---How to staff tasks. Without this, agents give every task to their own model.
+---@return string
+function M.staffing()
+  local agents = naive.backends.list()
+  table.sort(agents)
+  local text = ([[
+Choose the agent and model of every task. You are not limited to your own. This workspace has %s, and list_agents returns their models. Without a choice, a task runs on your model.
+- Match the model to the work: a strong one for design and hard changes, a faster one for mechanical work.
+- Have a result reviewed by a model from another provider than the one that wrote it, because a model tends to miss its own mistakes.
+- When you propose tasks, name the agent and model of each one.]]):format(table.concat(agents, ", "))
+  return M.models and text .. "\n\nThe user prefers these. Follow them over the rules above:\n" .. M.models or text
+end
 
 M.offer = [[
 Call start_epic only when the user asks for an epic or accepts your suggestion. Suggest one when the work has grown into several tasks that will take days.]]
@@ -615,7 +629,7 @@ end
 -- Agents -----------------------------------------------------------------
 
 naive.instructions.add("epic", function(ctx)
-  if ctx.links[link] then return ctx.tools.update_epic and M.coordinator end
+  if ctx.links[link] then return ctx.tools.update_epic and M.coordinator .. "\n\n" .. M.staffing() end
   if ctx.tools.start_epic and ctx.links["naive:subagent"] ~= "spawn" then return M.offer end
 end)
 
@@ -708,7 +722,7 @@ naive.tools.register("start_epic", {
     naive.sessions.set_link(ctx.session, link, id)
     -- A running conversation only gets new instructions when it restarts.
     return {
-      notes = read(id), instructions = M.coordinator,
+      notes = read(id), instructions = M.coordinator .. "\n\n" .. M.staffing(),
       next = "Tell the user what you noted and which tasks you propose. Wait for their answer before you delegate.",
     }
   end,
@@ -728,7 +742,8 @@ naive.tools.register("read_epic", {
         state = task.state, pull_requests = pulls ~= "" and pulls or nil,
       }
     end
-    return { notes = notes, tasks = rows }
+    -- Repeat it where the next tasks are planned. The instructions can be days old.
+    return { notes = notes, tasks = rows, staffing = coordinator.id == ctx.session and M.staffing() or nil }
   end,
 })
 

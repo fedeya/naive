@@ -98,6 +98,9 @@ t.it("shares notes with tasks through tools and their first prompt", function()
   t.eq({ "s2", "codex", nil }, { result.tasks[1].session_id, result.tasks[1].agent, result.tasks[1].model })
   sessions[2].options = { { id = "reasoning", value = "high" }, { id = "model", value = "gpt-6", label = "GPT-6" } }
   t.eq("gpt-6", call(1, "read_epic", {}).tasks[1].model)
+  -- Only the coordinator chooses who does the work.
+  t.eq(epic.staffing(), call(1, "read_epic", {}).staffing)
+  t.eq(nil, call(2, "read_epic", {}).staffing)
   for _, args in ipairs({ { section = "Plan" }, { section = "Other", add = "A" }, { section = "Plan", add = " " },
     { section = "Plan", add = "A", path = "/etc" }, { section = "Plan", add = ("é"):rep(241) },
     { section = "Open questions", add = "Review of #12: hold, two tests fail" } }) do
@@ -129,6 +132,8 @@ t.it("shares notes with tasks through tools and their first prompt", function()
 end)
 
 t.it("instructs the coordinator and offers an epic elsewhere", function()
+  local agents = { "claude", "codex", "opencode" }
+  naive.backends.list = function() return { "opencode", "codex", "claude" } end
   local function text(links)
     local coordinator = session(1, nil, "new", links)
     coordinator.cwd = "/work"
@@ -136,6 +141,9 @@ t.it("instructs the coordinator and offers an epic elsewhere", function()
     return instructions
   end
   assert(text({ ["epic:notes"] = "a" }):find(epic.coordinator, 1, true))
+  assert(text({ ["epic:notes"] = "a" }):find("This workspace has " .. table.concat(agents, ", "), 1, true))
+  epic.models = "- Reviews: claude"
+  assert(text({ ["epic:notes"] = "a" }):find("The user prefers these.*\n%- Reviews: claude"))
   assert(not text({}):find(epic.coordinator, 1, true) and text({}):find(epic.offer, 1, true))
   assert(not text({ ["naive:subagent"] = "spawn" }):find(epic.offer, 1, true))
 end)
@@ -165,7 +173,7 @@ t.it("turns a conversation into an epic with what it already settled", function(
   } })
   local text = "# Move login\n\n## Plan\n\n- Port tokens\n- Test expiry\n\n## Decisions\n\n- Keep /v1\n\n## Open questions\n"
   t.eq(text, result.notes)
-  t.eq(epic.coordinator, result.instructions)
+  t.eq(epic.coordinator .. "\n\n" .. epic.staffing(), result.instructions)
   t.eq(text, disk["/epics/" .. sessions[1].links["epic:notes"] .. ".md"])
   -- Work that it delegated before counts too.
   t.eq("s2", naive.tools.call(sessions[1], nil, "read_epic", {}).tasks[1].session_id)
