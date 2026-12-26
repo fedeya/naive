@@ -791,7 +791,17 @@ end
 - [`ui.diff(patch, width, opts)`](../runtime/lua/naive/ui/diff.lua) accepts text or those parsed records. Pass `path` for bare hunks, `language` to override detection or `numbers = false` to hide the gutter. Each styled row keeps its `kind`, coordinates, one-based `source` index and wrap `part`. Use `part == 1` for a cursor target and `last` to append a discussion after a wrapped line.
 - `ui.html(fragment, width)` returns the same styled lines as `ui.markdown` for rendered HTML, such as a GitHub review or a documentation preview. Headings, lists, checklists, quotes, alerts, tables and highlighted code look the same in both. Code takes its language from `lang`, a `language-*` class or the classes that GitHub adds. Links show their labels and images show their alt text. A line containing image labels includes their source URLs in `line.images`. Treat these URLs as untrusted input. It does not run scripts, load remote resources or reproduce browser layouts. A fragment without visible content returns no lines.
   - In a boxed row with images, all wrapped lines share one `line.cells` array. Each cell gives its zero-based `column`, content `width` and `images` (URLs in that cell). The review plugin uses these bounds to fit previews below the captions. Tables with images use the same column widths as tables with the corresponding alt text.
-- `ui.image_rows(thumbnail, columns, rows)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or `ui.list`. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting.
+- `ui.image_rows(thumbnail, columns, rows, cell?)` fits a thumbnail within the given cell bounds and returns styled lines for a workspace `ui.text` or `ui.list`. Each has a `width` in cells and opaque `pixels` drawn after the text spans. Subtract any prefix width before fitting.
+  - Pass the reader's cell size in pixels, for example `{ width = 10, height = 24 }` or a dialog's `ctx.cell`. Both dimensions must be integers from 1 to 65535. Passing `nil` or omitting the argument always uses the 1:2 text aspect, independent of the active terminal.
+  - Reserve `#lines` rows and use those same lines for drawing and hit testing. If you cache the result, include both cell dimensions along with the image and the available columns and rows. A square in 39 columns and 10 rows occupies 24×10 cells at 10×24 pixels and 20×10 at 9×18.
+
+  ```lua
+  local function preview(image, columns, cell)
+    local lines = naive.ui.image_rows(image, columns, 10, cell)
+    return naive.ui.text(lines, { height = #lines }), lines[1].width, #lines
+  end
+  ```
+
   - To put several images on one line, reserve spaces in its text and set `line.graphics = { { column = 0, pixels = left[i].pixels }, { column = 24, pixels = right[i].pixels } }`. These strips draw over the text at zero-based columns. A file browser can show adjacent thumbnails and use the click column to open one.
 - `ui.image { thumbnail = image, on_click = callback }` centers a [thumbnail](transcript.md#image-previews) in the available space, preserving its aspect ratio. A plugin can use it in a full-screen viewer or next to text in a report dialog. The optional callback receives the one-based image row.
   - Set `zoom` to choose the scale in terminal pixels per pixel of the original file. `zoom = 1` shows the actual size. `x` and `y` choose the image point at the center, from 0 to 1. The view stops at the edges of the image and centers a side that fits. Without `ctx.cell` there are no pixels to measure, so the image fits the view.
