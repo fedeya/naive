@@ -11,10 +11,21 @@ return function(text)
   text.visual.o, text.operators.y = "swap", "yank"
   text.arguments = { f = "f", F = "F", t = "t", T = "T" }
   text.motions = {
-    h = "left", l = "right", gg = "first", G = "last",
-    ["0"] = "start", ["^"] = "nonblank", ["$"] = "end",
-    w = "word", W = "WORD", b = "back", B = "BACK", e = "end_word", E = "END_WORD",
-    [";"] = "again", [","] = "reverse",
+    h = "left",
+    l = "right",
+    gg = "first",
+    G = "last",
+    ["0"] = "start",
+    ["^"] = "nonblank",
+    ["$"] = "end",
+    w = "word",
+    W = "WORD",
+    b = "back",
+    B = "BACK",
+    e = "end_word",
+    E = "END_WORD",
+    [";"] = "again",
+    [","] = "reverse",
   }
   for key in ([=[wW()[]{}<>bB"']=]):gmatch(".") do
     text.objects["i" .. key], text.objects["a" .. key] = "inner:" .. key, "around:" .. key
