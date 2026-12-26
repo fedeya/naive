@@ -120,7 +120,7 @@ function M.split(sessions)
   local by_id, listed = {}, {}
   for _, session in ipairs(sessions) do by_id[session.id] = session end
   for _, session in ipairs(sessions) do
-    session.waiting = idle.waiting(session, pending)
+    session.waiting = not session.busy and idle.waiting(session, pending)
     if M.listed(session) then
       -- A task keeps the ones that started it.
       while session and not listed[session.id] do
@@ -157,7 +157,11 @@ M.sections = {
   },
   {
     name = "Working", mark = conversation.icons.working,
-    match = function(session) return session.waiting or busy[session.status] end,
+    match = function(session) return busy[session.status] end,
+  },
+  {
+    name = "Waiting", mark = conversation.icons.waiting,
+    match = function(session) return session.waiting end,
   },
   { name = "Idle", match = function() return true end },
 }

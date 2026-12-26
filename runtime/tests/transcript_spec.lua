@@ -197,6 +197,80 @@ t.describe("Activity footer", function()
     t.eq(nil, activity(ctx))
   end)
 
+  t.it("links outstanding tasks and keeps the remaining wait visible after a report", function()
+    local function child(id, title)
+      return { id = id, title = title, parent = 1, links = { ["naive:report"] = "pending" } }
+    end
+    local first, second = child(2, "Review"), child(3, "Run tests")
+    local ctx = { session = 1, width = 50, height = 10, status = "done", sessions = { { id = 1 }, first, second } }
+    local rows = activity(ctx)
+    t.eq("Waiting for 2 agents", rows[2][2].text)
+    t.eq("Review", rows[3][2].text)
+    local focused
+    naive.sessions.focus = function(id) focused = id end
+    rows[4][2].on_click()
+    t.eq(3, focused)
+    ctx.height, second.status = 2, "needs_input"
+    rows = activity(ctx)
+    t.eq("Needs your input · Run tests", rows[1][2].text)
+    t.eq(" +1", rows[1][3].text)
+    ctx.height, second.status = 10, "working"
+    first.links["naive:report"] = "sent"
+    t.eq("Waiting for Run tests", activity(ctx)[2][2].text)
+    second.status = "needs_input"
+    rows = activity(ctx)
+    t.eq("Needs your input · Run tests", rows[2][2].text)
+    t.eq(2, #rows)
+    second.links["naive:report"] = "sent"
+    t.eq(nil, activity(ctx))
+  end)
+
+  t.it("follows the current session title and ignores timers and unrelated tasks", function()
+    local session = { id = 1, links = {
+      ["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"session","key":"other","name":"Old"}}',
+      ["naive:schedule:2"] = '{"action":"prompt","next":1234}',
+    } }
+    local other = { id = 2, uuid = "other", title = "Build" }
+    local ctx = { session = 1, width = 50, height = 10, status = "done", sessions = { other, session } }
+    t.eq("Waiting for Build", activity(ctx)[2][2].text)
+    session.links["naive:schedule:1"] = nil
+    t.eq(nil, activity(ctx))
+    session.background = 2
+    t.eq("Waiting for 2 background tasks", activity(ctx)[2][2].text)
+    session.send_failed = true
+    t.eq(nil, activity(ctx))
+  end)
+
+  t.it("distinguishes merge waits, passive watches and due prompts", function()
+    local session = { id = 1, links = {} }
+    local ctx = { session = 1, width = 60, height = 10, status = "done", sessions = { session } }
+    local url = "https://github.com/demo/shop/pull/123"
+    local entry = { action = "prompt", wait = { on = "pull_request", key = url } }
+    local function draw()
+      session.links["naive:schedule:1"] = naive.json.encode(entry)
+      return activity(ctx)
+    end
+    local opened
+    require("naive.links").open = function(link) opened = link end
+    local rows = draw()
+    t.eq("Waiting for PR #123 to merge or close", rows[2][2].text)
+    t.eq("    Will resume automatically", rows[3][1].text)
+    rows[2][2].on_click()
+    t.eq(url, opened)
+    session.stage = "settled"
+    t.eq(nil, draw())
+    session.stage, entry.next = nil, 1
+    t.eq("Resuming…", draw()[2][2].text)
+    entry.next, entry.wait.on, entry.action = nil, "activity", "activity"
+    t.eq("Watching PR #123 for CI and review updates", draw()[2][2].text)
+    ctx.height, ctx.width = 2, 18
+    rows = draw()
+    t.eq(1, #rows)
+    assert(naive.str.width(rows[1][2].text) <= 14)
+    naive.g.schedules = false
+    t.eq(nil, draw())
+  end)
+
   t.it("uses elapsed time and pauses for requests without hiding stop", function()
     local ctx = { width = 24, height = 8, status = "working", elapsed_ms = 95,
       interrupt = function() end, vim = true }
