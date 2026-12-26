@@ -22,7 +22,6 @@ local function remember(key)
     recent = keep
   end
   generation = generation + 1
-  naive.transcript.invalidate()
 end
 
 local function cached(thumbnail)
@@ -32,9 +31,59 @@ local function cached(thumbnail)
   return thumbnail
 end
 
+-- A viewer can keep a decoded table after the transcript has discarded
+-- the placeholder. Remember the measured source without pinning the image.
+local files = setmetatable({}, { __mode = "k" })
+
+-- A turn can exceed the entire PNG budget. Repair each miss once across
+-- the redraws caused by this batch, then allow future evictions to recover.
+local repairs, attempts = {}, 0
+local function idle()
+  if running == 0 then repairs, attempts = {}, 0 end
+end
+
+local function finished()
+  running = running - 1
+  if attempts > 0 and running == 0 then naive.defer(100, idle) end
+  naive.transcript.invalidate()
+  ui.redraw()
+end
+
+local function recover(image, source)
+  if type(image.graphic) ~= "string" then return image end
+  local present, retained = naive.image.cached(image.graphic)
+  if present then return image end
+  local file = source and source.path and not source.video and source
+  if not retained and not file then return image end
+
+  local key = file and file.key or image.graphic
+  local entry = file and previews[key]
+  if entry and entry.failed and not retained then return image end
+  -- Bound bookkeeping even if new images keep arriving without a pause.
+  if repairs[key] == nil and attempts >= 128 then return image end
+  if repairs[key] == nil and running < 2 then
+    attempts = attempts + 1
+    running = running + 1
+    repairs[key] = true
+    naive.defer(0, function()
+      local decoded = retained and naive.image.decode(image)
+      if not decoded and file then decoded = naive.image.decode(file) end
+      if entry and not decoded then entry.failed = true end
+      repairs[key] = false
+      finished()
+    end)
+  end
+  -- Keep the samples and click target. The viewer waits on a source
+  -- until the original can be requested from the refreshed cache.
+  if file and repairs[key] ~= false then
+    return setmetatable({ source = file }, { __index = image })
+  end
+  return image
+end
+
 function M.resolve(thumbnail)
   local source = thumbnail.source
-  if not source then return thumbnail end
+  if not source then return recover(thumbnail, files[thumbnail]) end
   local key = source.key
   if not previews[key] and running < 2 then
     running = running + 1
@@ -48,15 +97,18 @@ function M.resolve(thumbnail)
         local image = naive.image.decode(source)
         if image and image.width == thumbnail.width and image.height == thumbnail.height then
           entry.image = image
+          files[image] = source
         end
       end
-      entry.done, running = true, running - 1
+      entry.done = true
       remember(key)
-      ui.redraw()
+      finished()
     end)
   end
   if previews[key] then previews[key].used = generation end
-  return cached(thumbnail)
+  local image = cached(thumbnail)
+  if image and image ~= thumbnail then return recover(image, source) end
+  return image
 end
 
 function M.action(thumbnail)

@@ -109,7 +109,7 @@ function naive.clipboard.write(text)
   pending.clipboard = text
 end
 
-naive.image = {}
+naive.image = { cached = lent.image_cached }
 local function decoded(poll)
   -- Closing a suspended task releases its result and skips queued work.
   local guard <close> = setmetatable({}, { __close = function() poll(true) end })

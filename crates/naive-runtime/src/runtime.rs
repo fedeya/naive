@@ -441,6 +441,12 @@ impl Runtime {
             })?,
         )?;
         lent.set(
+            "image_cached",
+            lua.create_function(|_, key: mlua::LuaString| {
+                Ok(naive_backend::image_cached(&key.to_str()?))
+            })?,
+        )?;
+        lent.set(
             "decode_image",
             lua.create_function(naive_backend::decode_image)?,
         )?;
