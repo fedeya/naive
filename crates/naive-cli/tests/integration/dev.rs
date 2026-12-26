@@ -86,7 +86,7 @@ fn simulations_never_start_providers_processes_or_connections() {
         .replace("PORT", &port),
     )
     .unwrap();
-    let scenario = include_str!("../../../examples/preview.json");
+    let scenario = include_str!("../../../../examples/preview.json");
     let screen = run(&["fixture", scenario]);
     assert!(screen.contains("1 awaiting input") && screen.contains("sidebar"));
     let output = run(&["--config", "config.lua", "keys", "X"]);
@@ -139,7 +139,7 @@ fn invalid_input_cannot_replace_a_working_scenario() {
 fn lua_runs_once_in_the_ui_and_replay_cannot_execute_code() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| dev(dir.path(), args);
-    let scenario = include_str!("../../../examples/preview.json");
+    let scenario = include_str!("../../../../examples/preview.json");
     let original = run(&["fixture", scenario]);
     let saved = run(&["save"]);
     let result = run(&[

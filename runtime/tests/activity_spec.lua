@@ -78,6 +78,48 @@ t.it("says that checks passed after a second look at the same commit", function(
   t.eq(nil, wake)
 end)
 
+t.it("wakes again when checks are rerun on the same commit", function()
+  local first = pull({ { id = "cr1", name = "test", conclusion = "SUCCESS", completedAt = "2026-03-02T12:01:00Z" } }, "SUCCESS")
+  local state, wake = activity.compare(start, first, "me")
+  state, wake = activity.compare(state, first, "me")
+  t.eq({ "checks passed", true }, { wake.label, wake.final })
+  -- A rerun seen while pending clears the previous pass.
+  state, wake = activity.compare(state, pull({ { name = "test" } }, "PENDING"), "me")
+  t.eq(nil, wake)
+  state, wake = activity.compare(state, first, "me")
+  t.eq(nil, wake)
+  state, wake = activity.compare(state, first, "me")
+  t.eq({ "checks passed", true }, { wake.label, wake.final })
+  state, wake = activity.compare(state, first, "me")
+  t.eq(nil, wake)
+  -- A fast rerun that finishes between polls still wakes after a second look.
+  local rerun = pull({ { id = "cr2", name = "test", conclusion = "SUCCESS", completedAt = "2026-03-02T12:02:00Z" } }, "SUCCESS")
+  state, wake = activity.compare(state, rerun, "me")
+  t.eq(nil, wake)
+  state, wake = activity.compare(state, rerun, "me")
+  t.eq({ "checks passed", true }, { wake.label, wake.final })
+  state, wake = activity.compare(state, rerun, "me")
+  t.eq(nil, wake)
+  -- Reordered or duplicated checks from both ends of the rollup do not wake again.
+  local a = { id = "cr2", name = "test", conclusion = "SUCCESS", completedAt = "2026-03-02T12:02:00Z" }
+  local b = { id = "cr3", name = "lint", conclusion = "SUCCESS", completedAt = "2026-03-02T12:02:01Z" }
+  local both = pull({ a, b }, "SUCCESS")
+  state = activity.compare(start, both, "me")
+  state, wake = activity.compare(state, both, "me")
+  t.eq("checks passed", wake.label)
+  local flipped = pull({ b, a }, "SUCCESS")
+  flipped.commits.nodes[1].commit.statusCheckRollup.rest = { nodes = { a, b } }
+  t.eq(nil, select(2, activity.compare(state, flipped, "me")))
+  -- Saved state from an older version upgrades silently without waking twice.
+  local legacy = { since = start.since, head = "aaaaaaa1", green = true, passed = true }
+  state, wake = activity.compare(legacy, first, "me")
+  t.eq(nil, wake)
+  state, wake = activity.compare(state, rerun, "me")
+  t.eq(nil, wake)
+  state, wake = activity.compare(state, rerun, "me")
+  t.eq({ "checks passed", true }, { wake.label, wake.final })
+end)
+
 t.it("gives up on checks that fail on several commits in a row", function()
   local state, wake, notice = start, nil, nil
   for i = 1, 3 do
