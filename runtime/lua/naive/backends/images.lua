@@ -1,4 +1,3 @@
--- Only completed assistant messages can introduce local illustrations.
 local worker = naive --[[@as Naive.Worker]]
 local target = require("naive.link_target")
 local extensions = { png = true, jpg = true, jpeg = true, gif = true, webp = true }
@@ -42,6 +41,25 @@ local function poster(path, restored)
 end
 
 local M = {}
+
+-- One collector per result, including replacements of an ACP tool's content.
+-- Keep the first preview inline and retain block positions even for repeats.
+function M.tool()
+  local attempts, count = 0, 0
+  return function(data, index, encoded)
+    if type(encoded) ~= "string" or attempts == 8 or count == 4 then return end
+    attempts = attempts + 1
+    local thumbnail = worker.thumbnail { base64 = encoded }
+    if not thumbnail then return end
+    count = count + 1
+    if count == 1 then
+      data.thumbnail, data.thumbnail_index, data.images = thumbnail, index, nil
+    else
+      data.images = data.images or {}
+      data.images[#data.images + 1] = { index = index, thumbnail = thumbnail }
+    end
+  end
+end
 
 function M.file(path, restored)
   return worker.thumbnail { path = path, placeholder = restored and { 128, 128, 128, 48 } or nil }

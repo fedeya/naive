@@ -713,6 +713,9 @@ mod tests {
         image::RgbImage::new(37, 29)
             .save(dir.join("chart.png"))
             .unwrap();
+        image::RgbImage::new(29, 37)
+            .save(dir.join("other.png"))
+            .unwrap();
         std::fs::write(
             dir.join("sample.lua"),
             r#"
@@ -720,18 +723,21 @@ mod tests {
                 submit = function(run)
                     run:started("thread")
                     local image = naive.thumbnail { path = "CHART" }
-                    for i = 1, 3 do
+                    local other = naive.thumbnail { path = "OTHER" }
+                    for i = 1, 4 do
                         run:item { id = "chart", title = tostring(i), kind = "tool",
-                            status = "completed", data = { thumbnail = image } }
+                            status = "completed", data = { thumbnail = image, thumbnail_index = 1,
+                                images = { { index = 2, thumbnail = image }, { index = 3, thumbnail = other } } } }
                     end
                 end,
             } end }
             "#
-            .replace("CHART", dir.join("chart.png").to_str().unwrap()),
+            .replace("CHART", dir.join("chart.png").to_str().unwrap())
+            .replace("OTHER", dir.join("other.png").to_str().unwrap()),
         )
         .unwrap();
         let mut client = fixture.submit().await;
-        for hit in [false, true, false] {
+        for hits in [0, 2, 1, 0] {
             let keys = loop {
                 match next(&mut client).await {
                     Reply::Capabilities(..)
@@ -746,28 +752,31 @@ mod tests {
                     other => panic!("unexpected {other:?}"),
                 }
             };
-            assert_eq!(keys.len(), 1);
-            ask(
-                &mut client,
-                Request::CachedImages(if hit { keys } else { vec![] }),
-            )
-            .await;
-            if !hit {
+            assert_eq!(keys.len(), 2);
+            assert_ne!(keys[0], keys[1]);
+            ask(&mut client, Request::CachedImages(keys[..hits].to_vec())).await;
+            for _ in hits..keys.len() {
                 let Reply::Image(header) = next(&mut client).await else {
                     panic!("missing image")
                 };
                 header.receive(&mut client).await.unwrap();
             }
-            assert!(matches!(
-                next(&mut client).await,
-                Reply::Agent(
-                    _,
-                    AgentEvent::Turn {
-                        change: Change::Item(_),
-                        ..
-                    }
-                )
-            ));
+            let Reply::Agent(
+                _,
+                AgentEvent::Turn {
+                    change: Change::Item(item),
+                    ..
+                },
+            ) = next(&mut client).await
+            else {
+                panic!("missing tool result")
+            };
+            let data = &item.info.data;
+            assert_eq!(data["images"][0]["thumbnail"], data["thumbnail"]);
+            assert_eq!(data["images"][1]["index"], 3);
+            for thumbnail in [&data["thumbnail"], &data["images"][1]["thumbnail"]] {
+                assert!(keys.iter().any(|key| thumbnail["graphic"] == *key));
+            }
         }
         ask(&mut client, Request::Stop).await;
         fixture.exits().await;

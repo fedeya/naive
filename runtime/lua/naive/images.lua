@@ -79,9 +79,9 @@ local function collect(turns)
     for _, item in ipairs(turn.items) do
       local data = type(item.data) == "table" and item.data or {}
       add(data.thumbnail)
-      if item.kind == "message" and type(data.images) == "table" then
+      if (item.kind == "message" or data.thumbnail) and type(data.images) == "table" then
         for _, image in ipairs(data.images) do
-          if not image.video then add(image.thumbnail) end
+          if type(image) == "table" and not image.video then add(image.thumbnail) end
         end
       end
     end

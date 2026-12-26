@@ -435,6 +435,37 @@ t.describe("Image previews", function()
     t.eq("No images in this session", app:notice())
   end)
 
+  t.it("opens one inline tool preview and browses distinct results in order", function(app)
+    app:open("/work/project")
+    local images = require("naive.images")
+    local old = { graphic = "old" }
+    local first, second = { graphic = "a" }, { graphic = "b" }
+    local tool = { kind = "tool", status = "completed", data = {
+      thumbnail = first, thumbnail_index = 2, images = {
+        { index = 3, thumbnail = first }, { index = 5, thumbnail = second },
+      },
+    } }
+    local turns = {
+      { items = { { kind = "tool", data = { thumbnail = old } } } },
+      { items = { tool, { kind = "message", data = { images = { { offset = 9, thumbnail = first } } } } } },
+    }
+    naive.windows.session = function() return 1 end
+    naive.sessions.turns = function() return turns end
+    local opened, index
+    images.show = function(list, at) opened, index = list, at end
+    local body = transcript.bodies.tool(tool, { expanded = true })
+    t.eq("image:a", body.value)
+    transcript.on_click(body.value)
+    t.eq({ old, first, second }, opened)
+    t.eq(2, index)
+    app:feed(":")
+    app:filter("images")
+    app:feed("<CR>")
+    t.eq(3, index)
+    t.eq({ old, first, second }, opened)
+    t.eq(2, #tool.data.images)
+  end)
+
   t.it("uses one thumbnail size for live previews and manual expansion", function()
     local thumbnail = { width = 640, height = 480 }
     local item = { status = "completed", title = "View    sample.png", data = { thumbnail = thumbnail } }

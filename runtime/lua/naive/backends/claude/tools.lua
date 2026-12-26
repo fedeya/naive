@@ -1,6 +1,7 @@
 -- Transcript items for the tools of Claude Code.
 local worker = naive --[[@as Naive.Worker]]
 local diffs = require("naive.backends.diff")
+local images = require("naive.backends.images")
 local session = require("naive.backends.session")
 local M = {}
 
@@ -168,14 +169,14 @@ function M.text(content, data)
   if not worker.json.is_array(content) then return "" end
   ---@type string[]
   local parts = {}
-  for _, block in ipairs(content --[[@as Naive.ClaudeBlock[] ]]) do
-    if block.type == "text" and type(block.text) == "string" then
+  local add = images.tool()
+  for index, block in ipairs(content --[[@as Naive.ClaudeBlock[] ]]) do
+    if type(block) == "table" and block.type == "text" and type(block.text) == "string" then
       parts[#parts + 1] = block.text
-    elseif block.type == "image" then
+    elseif type(block) == "table" and block.type == "image" then
       local source = block.source
-      if data and not data.thumbnail and type(source) == "table" and source.type == "base64"
-          and type(source.data) == "string" then
-        data.thumbnail = worker.thumbnail { base64 = source.data }
+      if data and type(source) == "table" and source.type == "base64" then
+        add(data, index, source.data)
       end
       parts[#parts + 1] = "[Image]"
     end

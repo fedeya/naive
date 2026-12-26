@@ -1,5 +1,8 @@
 //! Replay API and ACP messages from OpenCode and Antigravity without starting the CLI or using an account.
-use super::{Output, Protocol};
+use super::{
+    Output, Protocol,
+    replay::{TALL_PNG, WIDE_PNG},
+};
 use crate::{Provider, process};
 use naive_core::{
     Action, AgentEvent, ConversationRef, ItemStatus, Outcome, Record, Response, Status, Workspace,
@@ -357,13 +360,17 @@ fn configure_stream_approve_and_cancel() {
         &mut ws,
         json!({"sessionUpdate":"tool_call_update","toolCallId":"shell","status":"completed","content":[{"type":"content","content":{"type":"text","text":"/project"}}]}),
     );
-    update(
-        &mut p,
-        &mut ws,
-        json!({"sessionUpdate":"tool_call","toolCallId":"read","title":"sample.png","status":"completed",
-            "content":[{"type":"content","content":{"type":"image","mimeType":"image/png",
-                "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAIAAAAW4yFwAAAADUlEQVR4nGP4zwAC/wEIAAH/2ZC7NQAAAABJRU5ErkJggg=="}}]}),
-    );
+    let image = |data: &str| json!({"type":"content","content":{"type":"image","mimeType":"image/png","data":data}});
+    let first = image(TALL_PNG);
+    let second = image(WIDE_PNG);
+    for status in ["in_progress", "completed"] {
+        update(
+            &mut p,
+            &mut ws,
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"read","title":"sample.png","status":status,
+                "content":[image("!"),first,first,second]}),
+        );
+    }
     for change in [
         json!({"sessionUpdate":"tool_call","toolCallId":"task","title":"naive_delegate_task","status":"pending","rawInput":{}}),
         json!({"sessionUpdate":"tool_call_update","toolCallId":"task","status":"in_progress","rawInput":{"task":"Review"}}),
@@ -394,7 +401,12 @@ fn configure_stream_approve_and_cancel() {
     assert_eq!(turn.items[0].info.status, ItemStatus::Completed);
     assert_eq!(turn.items[1].info.kind, "command");
     assert_eq!(turn.items[1].text, "/project");
-    assert_eq!(turn.items[2].info.data["thumbnail"]["height"], 2);
+    let data = &turn.items[2].info.data;
+    assert_eq!(data["thumbnail_index"], 2);
+    assert_eq!(data["images"].as_array().unwrap().len(), 2);
+    assert_eq!(data["images"][0]["thumbnail"], data["thumbnail"]);
+    assert_eq!(data["images"][1]["thumbnail"]["width"], 2);
+    assert_eq!(data["images"][1]["index"], 4);
     assert_eq!(turn.items[3].info.kind, "agent");
     assert_eq!(turn.items[3].info.title, "Agent   Review · claude");
     assert_eq!(turn.items[3].info.data["agent"]["session"], "0a-1");
@@ -455,6 +467,31 @@ fn page(p: &mut Protocol, id: u64, data: Value, next: Value) -> Vec<Output> {
         }),
     )
     .unwrap()
+}
+
+#[test]
+fn history_maps_inline_files_to_acp_image_blocks() {
+    let (mut ws, id) = saved_session();
+    let mut p = connect();
+    let first = p.command(ws.load_history(id).unwrap()).unwrap();
+    let request = page_request(&first, "order=desc&limit=3");
+    let file = |uri: &str| json!({"type":"file","mime":"image/png","uri":uri});
+    let image = file(&format!("data:image/png;base64,{TALL_PNG}"));
+    let other = file(&format!("data:image/png;base64,{WIDE_PNG}"));
+    let messages = json!([
+        {"id":"idle","type":"idle","outcome":"succeeded"},
+        {"id":"work","type":"assistant","content":[{"type":"tool","name":"read","id":"a",
+         "state":{"status":"completed","input":{},"content":[
+            file("file:///missing"),file("data:image/png;base64,!"),image,other,image,other,image]}}]},
+        {"id":"u","type":"user","text":"inspect"}
+    ]);
+    apply(&mut ws, page(&mut p, request, messages, Value::Null));
+    let data = &ws.get(id).unwrap().turns[0].items[0].info.data;
+    assert_eq!(data["thumbnail_index"], 3);
+    assert_eq!(data["images"].as_array().unwrap().len(), 3);
+    assert_eq!(data["images"][0]["thumbnail"]["width"], 2);
+    assert_eq!(data["images"][1]["thumbnail"], data["thumbnail"]);
+    assert_eq!(data["images"][2]["index"], 6);
 }
 
 #[test]
