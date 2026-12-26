@@ -179,7 +179,7 @@ fn separators_never_take_the_place_of_a_word() {
         let anchor = naive_client::Anchor {
             turn: 0,
             item: 1,
-            offset: text.find(word).unwrap() + 1,
+            offset: text.find(word).unwrap() as u64 + 1,
         };
         let command = Command::Read {
             window: pair.right,

@@ -749,6 +749,48 @@ async fn reading_a_session_saves_its_position_without_taking_or_reverting_it() {
     assert_eq!((row.draft.as_str(), row.anchor), ("newest", anchor));
 }
 
+/// Text keeps the number of its byte, as in the databases from before rows
+/// without text had a position of their own.
+#[tokio::test]
+async fn positions_in_a_long_text_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::open(dir.path()).await;
+    client.app.open("/work".into());
+    client.save().await;
+    drop(client);
+    let bytes = [1, 8192, 8193, 8194, (1 << 20) + 1, (1 << 20) + 2];
+    let mut offsets = vec![0];
+    for byte in bytes {
+        offsets.extend([0, 1, 999].map(|row| Anchor::before(byte, row)));
+        offsets.push(byte as u64);
+    }
+    offsets.push(Anchor::END);
+    let mut loaded = vec![];
+    for offset in offsets {
+        let anchor = Anchor {
+            turn: 0,
+            item: 1,
+            offset,
+        };
+        let mut client = Client::open(dir.path()).await;
+        let mut state = client.app.saved_state();
+        state.sessions[0].anchor = Some(anchor);
+        client.db.save(&client.saved, &state).await.unwrap();
+        drop(client);
+        let mut db = connect(dir.path()).await;
+        let saved: i64 = sqlx::query_scalar("SELECT anchor_offset FROM sessions")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        assert_eq!(saved, i64::try_from(offset).unwrap());
+        db.close().await.unwrap();
+        let state = Store::open(dir.path()).await.unwrap().load().await.unwrap();
+        assert_eq!(state.sessions[0].anchor, Some(anchor));
+        loaded.push(state.sessions[0].anchor.unwrap());
+    }
+    assert!(loaded.is_sorted_by(|a, b| a < b), "{loaded:x?}");
+}
+
 #[tokio::test]
 async fn a_visible_session_reloads_after_another_client_finishes_a_turn() {
     let dir = tempfile::tempdir().unwrap();

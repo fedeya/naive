@@ -89,20 +89,17 @@ enum Part {
 }
 
 impl Row {
-    fn plain(anchor: Anchor, text: String) -> Self {
-        Self {
-            anchor,
-            line: TextRow::plain(anchor.offset, text),
-            part: Part::Tool,
-        }
+    /// The heading of a block.
+    fn heading(anchor: Anchor, text: String) -> Self {
+        placed(anchor, TextRow::plain(0, text), Part::Tool)
     }
 }
 
 /// The position of a formatted row inside its item.
-fn place(line: &TextRow) -> usize {
+fn place(line: &TextRow) -> u64 {
     match line.filler {
         Some(row) => Anchor::before(line.offset, row),
-        None => line.offset,
+        None => line.offset as u64,
     }
 }
 
@@ -390,7 +387,10 @@ fn append_item(
         .map(|code| format!(" · exit {code}"))
         .unwrap_or_default();
     let title = single_line(&item.info.title, width);
-    rows.push(Row::plain(anchor, format!("{icon} {title}{status}{exit}")));
+    rows.push(Row::heading(
+        anchor,
+        format!("{icon} {title}{status}{exit}"),
+    ));
     if item.info.status == ItemStatus::Completed {
         let formatter = ui.transcript_body(item, mode, width);
         if matches!(formatter, ToolBody::Image(_)) {
@@ -404,13 +404,10 @@ fn append_item(
         let hidden = diff.len().saturating_sub(DIFF_PREVIEW);
         if hidden > 1 {
             // The label stands for the lines it hides.
-            let offset = diff[DIFF_PREVIEW].anchor.offset;
+            let offset = diff[DIFF_PREVIEW].line.offset;
             diff.truncate(DIFF_PREVIEW);
-            diff.push(Row {
-                anchor: Anchor { offset, ..anchor },
-                line: TextRow::muted(offset, format!("… {hidden} more lines")),
-                part: Part::Tool,
-            });
+            let label = TextRow::muted(offset, format!("… {hidden} more lines"));
+            diff.push(placed(anchor, label, Part::Tool));
         }
         rows.extend(diff);
     } else if matches!(
@@ -428,12 +425,8 @@ fn append_item(
             let preview = TextFormat::Plain.rows(tail, width.saturating_sub(2));
             let skip = preview.len().saturating_sub(2);
             for row in preview.into_iter().skip(skip) {
-                let offset = start + row.offset;
-                rows.push(Row {
-                    anchor: Anchor { offset, ..anchor },
-                    line: TextRow::muted(offset, format!("  {}", row.text)),
-                    part: Part::Tool,
-                });
+                let line = TextRow::muted(start + row.offset, format!("  {}", row.text));
+                rows.push(placed(anchor, line, Part::Tool));
             }
             return;
         }
@@ -450,10 +443,8 @@ fn append_item(
         let mut offset = 1 + start + from;
         for line in tail[from..].split('\n') {
             if !line.is_empty() {
-                rows.push(Row::plain(
-                    Anchor { offset, ..anchor },
-                    format!("  {}", single_line(line, width)),
-                ));
+                let line = TextRow::plain(offset, format!("  {}", single_line(line, width)));
+                rows.push(placed(anchor, line, Part::Tool));
             }
             offset += line.len() + 1;
         }
@@ -977,7 +968,7 @@ impl Transcripts {
             } else if source.is_display()
                 && let Content::Lines(lines) = &projection.content(row.anchor).content
             {
-                let styled = &lines[row.anchor.offset];
+                let styled = &lines[row.line.offset];
                 let line = palette.line(&styled.spans);
                 match &styled.background {
                     Some(name) => line.bg(palette.bg(name)),
@@ -1464,7 +1455,7 @@ mod tests {
         let anchor = Anchor {
             turn: 0,
             item: 0,
-            offset: prompt.find("w018").unwrap() + 1,
+            offset: prompt.find("w018").unwrap() as u64 + 1,
         };
         app.dispatch(Command::Read {
             window,
@@ -1761,6 +1752,27 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn rows_without_text_stay_in_order_in_a_long_reply() {
+        use naive_client::{ItemInfo, ItemSnapshot};
+        let text = "A paragraph that wraps.\n\n| A | B |\n|---|---|\n| c | d |\n\n".repeat(20_000);
+        assert!(text.len() > 1 << 20);
+        let item = || ItemSnapshot {
+            id: "reply".into(),
+            text: Some(text.clone()),
+            info: ItemInfo::message(ItemStatus::Completed),
+        };
+        let rows = turns("", 1, "Inspect", item)(0, 20);
+        assert_ordered(&rows);
+        let chunk = Rows {
+            chunks: vec![(0, &rows)],
+            len: rows.len(),
+        };
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(chunk.position(row.anchor), index);
         }
     }
 

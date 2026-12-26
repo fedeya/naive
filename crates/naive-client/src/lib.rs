@@ -98,7 +98,8 @@ pub type Listener = Box<dyn Fn(Event) -> Result<Vec<String>, String>>;
 pub struct Anchor {
     pub turn: usize,
     pub item: usize,
-    pub offset: usize,
+    /// The same number on every system, whatever the size of its pointers.
+    pub offset: u64,
 }
 
 impl Anchor {
@@ -120,19 +121,19 @@ impl Anchor {
 
     // Saved as one number, so no text can reach this bit. The low bits count
     // the rows that share a byte. An image has at most 1000. The bits between
-    // hold the byte, enough for 32 TiB of text on a 64-bit system.
-    const FILLER: usize = 1 << (usize::BITS - 3);
+    // hold the byte, enough for 32 TiB of text.
+    const FILLER: u64 = 1 << 61;
     const FILLER_ROWS: u32 = 16;
 
-    /// The offset after everything in an item.
-    pub const END: usize = usize::MAX;
+    /// The offset after everything in an item, and the last one SQLite can keep.
+    pub const END: u64 = i64::MAX as u64;
 
     /// The offset of a row without text. It comes before this byte and after
     /// all the earlier ones, so it never takes the place of any text. Values
     /// that do not fit stop at the last one.
-    pub fn before(byte: usize, row: usize) -> usize {
-        let byte = byte.min((Self::FILLER - 1) >> Self::FILLER_ROWS);
-        let row = row.min((1 << Self::FILLER_ROWS) - 1);
+    pub fn before(byte: usize, row: usize) -> u64 {
+        let byte = (byte as u64).min((Self::FILLER - 1) >> Self::FILLER_ROWS);
+        let row = (row as u64).min((1 << Self::FILLER_ROWS) - 1);
         Self::FILLER | byte << Self::FILLER_ROWS | row
     }
 
@@ -147,7 +148,7 @@ impl Anchor {
     }
 
     /// Reading order.
-    fn key(self) -> (usize, usize, usize, bool, usize) {
+    fn key(self) -> (usize, usize, u64, bool, u64) {
         let (byte, row) = if self.is_filler() {
             let place = self.offset & (Self::FILLER - 1);
             let rows = (1 << Self::FILLER_ROWS) - 1;
@@ -2262,7 +2263,7 @@ mod tests {
             at(1, Anchor::before(35, 0)),
             at(1, 35),
             at(1, last_byte - 1),
-            at(1, Anchor::before(last_byte, 0)),
+            at(1, Anchor::before(usize::MAX, 0)),
             at(1, Anchor::before(usize::MAX, usize::MAX)),
             at(1, last_byte),
             at(1, Anchor::FILLER - 1),
@@ -2283,8 +2284,32 @@ mod tests {
         assert_eq!(fillers.count(), 5);
         assert!(at(1, 0).is_text() && at(1, last_byte).is_text());
         assert!(!at(1, Anchor::END).is_text() && !at(1, Anchor::END).is_filler());
-        // SQLite keeps it as a signed integer.
-        assert!(i64::try_from(Anchor::before(usize::MAX, usize::MAX)).is_ok());
+    }
+
+    /// These numbers are in the database of the user, on any system.
+    #[test]
+    fn rows_without_text_keep_their_order_and_number_in_a_long_text() {
+        assert_eq!(Anchor::before(1, 7), 0x2000_0000_0001_0007);
+        assert_eq!(Anchor::before(8193, 0), 0x2000_0000_2001_0000);
+        assert_eq!(Anchor::before((1 << 20) + 1, 999), 0x2000_0010_0001_03e7);
+        assert_eq!(Anchor::END, 0x7fff_ffff_ffff_ffff);
+        let at = |offset| Anchor {
+            turn: 0,
+            item: 1,
+            offset,
+        };
+        for start in [8 << 10, 1 << 20, (1 << 31) + 1] {
+            let places: Vec<_> = (start..start + 4)
+                .flat_map(|byte| {
+                    let gap = [0, 1, 999].map(|row| at(Anchor::before(byte, row)));
+                    gap.into_iter().chain([at(byte as u64)])
+                })
+                .collect();
+            assert!(places.is_sorted_by(|a, b| a < b), "{places:x?}");
+            for (i, place) in places.iter().enumerate() {
+                assert_eq!(places.partition_point(|row| row <= place), i + 1);
+            }
+        }
     }
 
     #[test]

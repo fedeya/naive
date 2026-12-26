@@ -9,6 +9,12 @@ use ratatui::{Terminal, backend::TestBackend};
 
 mod positions;
 
+/// A position in a text.
+fn byte(anchor: naive_client::Anchor) -> usize {
+    assert!(anchor.is_text());
+    anchor.offset.try_into().unwrap()
+}
+
 struct Screen {
     app: App,
     runtime: Runtime,
@@ -200,7 +206,7 @@ fn transcript_pages_by_visible_height_and_arrows_move_one_row() {
     let mut step = |event| {
         let (hits, _) = screen.render(120);
         screen.event(&hits, event);
-        screen.app.view_anchor(panel, run.session).map(|a| a.offset)
+        screen.app.view_anchor(panel, run.session).map(byte)
     };
     let row = "line 00\n".len();
     let first = step(Event::Key(KeyCode::Up.into())).unwrap();
@@ -924,7 +930,7 @@ async fn transcript_scroll_moves_a_quarter_page_per_keypress() {
             let cmd = tui.next_command(&mut app).await.unwrap();
             app.dispatch(cmd);
             tui.draw(&mut app, &mut runtime);
-            offsets.push(app.anchor(session).map(|a| a.offset));
+            offsets.push(app.anchor(session).map(byte));
         }
         let first = offsets[0].unwrap();
         assert_eq!(offsets[1], Some(first - rows * "line 100\n".len()));
@@ -953,7 +959,7 @@ async fn waiting_wheel_steps_share_one_frame_and_stop_at_other_input() {
         tui.draw(app, &mut runtime);
         command
     };
-    let top = |app: &App| app.anchor(session).unwrap().offset;
+    let top = |app: &App| byte(app.anchor(session).unwrap());
 
     // One at a time.
     for _ in 0..4 {

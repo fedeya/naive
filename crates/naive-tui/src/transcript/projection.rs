@@ -369,7 +369,7 @@ pub(super) fn measure_block(
             let lines = block.format.message_rows(&block.text, inner, &actions);
             rows.extend(body(anchor, lines));
             if rows.is_empty() {
-                rows.push(Row::plain(anchor, String::new()));
+                rows.push(Row::heading(anchor, String::new()));
             }
             if guide {
                 frame_rows(&mut rows);
@@ -379,12 +379,12 @@ pub(super) fn measure_block(
         Content::Lines(lines) => {
             rows.extend(
                 (0..lines.len())
-                    .map(|offset| Row::plain(Anchor { offset, ..anchor }, String::new())),
+                    .map(|line| placed(anchor, TextRow::plain(line, String::new()), Part::Tool)),
             );
         }
         Content::Fold(_) => rows.push(Row {
             part: Part::Fold,
-            ..Row::plain(anchor, String::new())
+            ..Row::heading(anchor, String::new())
         }),
     }
     rows
