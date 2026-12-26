@@ -484,3 +484,36 @@ fn binary_output_can_be_decoded_and_drawn_in_lists_and_workspace_text() {
         assert!(row.graphic.is_some());
     }
 }
+
+#[test]
+fn background_callbacks_can_skip_a_frame_but_visible_actions_and_errors_win() {
+    let (mut rt, mut app, key) = setup(
+        r#"
+        naive.keymap.set("n", "P", function()
+          naive.defer(0, function()
+            naive.ui.skip_redraw()
+            naive.system({"git"}, {}, function()
+              naive.ui.skip_redraw()
+              naive.system({"gh"}, {}, function()
+                naive.ui.skip_redraw()
+                naive.notify("Updated")
+              end)
+            end)
+          end)
+        end)
+    "#,
+    );
+    run(&mut rt, &mut app, key);
+    assert!(!rt.update(&mut app, Msg::Timer).redraw);
+    let id = start(&mut rt)[0].0;
+    assert!(!rt.update(&mut app, exit(id, "", None)).redraw);
+    let id = start(&mut rt)[0].0;
+    assert!(rt.update(&mut app, exit(id, "", None)).redraw);
+    assert_eq!(notification(&rt).as_deref(), Some("Updated"));
+    rt.lua
+        .load("naive.defer(0, function() naive.ui.skip_redraw() error('failed') end)")
+        .exec()
+        .unwrap();
+    assert!(rt.update(&mut app, Msg::Timer).redraw);
+    assert!(app.notice().unwrap().contains("failed"));
+}

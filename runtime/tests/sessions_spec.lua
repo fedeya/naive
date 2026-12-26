@@ -357,3 +357,20 @@ t.it("filters sessions by literal link prefix and keeps all matching owners' lin
   t.eq("kept", matching[1].links.other)
   t.eq(3, matching[2].id)
 end)
+
+t.it("groups the sidebar and settled list once per snapshot", function()
+  local organize = require("naive.sessions")
+  local calls = 0
+  local outline = organize.outline
+  organize.outline = function(sessions)
+    calls = calls + 1
+    return outline(sessions)
+  end
+  local ctx = { height = 24, sessions = { { id = 1, stage = "settled", root = "/work", project = "work" } } }
+  require("naive.components.sidebar")(ctx)
+  assert(require("naive.components.settled")(ctx))
+  t.eq(1, calls)
+  ctx.sessions = {}
+  assert(not require("naive.components.settled")(ctx))
+  t.eq(2, calls)
+end)

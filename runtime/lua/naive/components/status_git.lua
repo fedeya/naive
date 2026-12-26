@@ -3,11 +3,16 @@
 local current
 
 local function refresh()
+  naive.ui.skip_redraw()
   local snapshot = current
   -- Later steps get nothing when a command fails.
   local function git(args, done)
     naive.system({ "git", table.unpack(args) }, { cwd = snapshot.cwd, timeout = 2000 }, function(result)
-      if current == snapshot then done(not result.error and result.code == 0 and result.stdout or nil) end
+      if current ~= snapshot then return naive.ui.skip_redraw() end
+      local branch, added, removed, ahead = snapshot.branch, snapshot.added, snapshot.removed, snapshot.ahead
+      done(not result.error and result.code == 0 and result.stdout or nil)
+      if branch == snapshot.branch and added == snapshot.added and removed == snapshot.removed
+        and ahead == snapshot.ahead then naive.ui.skip_redraw() end
     end)
   end
   local function finish(delay)

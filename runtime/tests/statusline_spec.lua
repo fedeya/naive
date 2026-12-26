@@ -63,7 +63,8 @@ end)
 
 t.it("ignores late Git output and counts only numeric unstaged changes", function()
   local git = require("naive.components.status_git")
-  local timers, calls = {}, {}
+  local timers, calls, skipped = {}, {}, 0
+  naive.ui.skip_redraw = function() skipped = skipped + 1 end
   naive.defer = function(ms, callback) timers[ms] = callback end
   naive.system = function(command, opts, callback)
     calls[#calls + 1] = { cmd = command[2], cwd = opts.cwd, done = callback }
@@ -78,6 +79,7 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   t.eq("diff", calls[3].cmd)
   t.eq("/new", calls[3].cwd)
   calls[3].done({ code = 0, stdout = "4\t1\ta\n-\t-\tb\n3\t5\tc\n" })
+  t.eq(4, skipped) -- Both launches, stale output and the intermediate branch result.
   local repo = git("/new")
   t.eq({ "feature", 7, 6 }, { repo.branch, repo.added, repo.removed })
   t.eq("for-each-ref", calls[4].cmd)
@@ -85,6 +87,7 @@ t.it("ignores late Git output and counts only numeric unstaged changes", functio
   t.eq("rev-list", calls[5].cmd)
   calls[5].done({ code = 0, stdout = "2\n" })
   t.eq(2, git("/new").ahead)
+  t.eq(5, skipped) -- Reading the remote alone has no visible effect.
 
   -- Without remotes there is nothing to push, and a failure clears the segment.
   local function refresh()

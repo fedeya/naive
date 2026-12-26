@@ -330,6 +330,18 @@ function M.outline(sessions)
   return { projects = list, rooted = rooted, root = rooted and by_key[current] or nil, settled = settled, done = done }
 end
 
+-- Both halves of the sidebar render the same snapshot. Each composition
+-- gets a fresh sessions array, even when only the focus changed.
+local outlines = setmetatable({}, { __mode = "k" })
+
+---@param ctx Naive.Context
+---@return Naive.SessionOutline
+function M.sidebar_outline(ctx)
+  local sessions = ctx.sessions
+  if not outlines[sessions] then outlines[sessions] = M.outline(sessions) end
+  return outlines[sessions]
+end
+
 ---The sessions that the sidebar shows as rows, in its order. The current
 ---session is always one of them.
 ---@param outline Naive.SessionOutline

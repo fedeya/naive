@@ -530,9 +530,18 @@ end, "Rename session")
 
 Use `naive.sessions.list({ link_prefix = "my-plugin:", writable = true })` to check only sessions with at least one link key starting with the literal prefix. The filter runs before the ownership check. Each matching session still includes all its links. Both options are independent.
 
-The session may have changed by the time a background lookup returns. Check `naive.sessions.list({ writable = true })` for the ID again before applying a change. This omits sessions held by another workspace. Each snapshot includes `busy` and `has_draft`.
+The session may have changed by the time a background lookup returns. Read `naive.sessions.list({ id = id, writable = true })[1]` before applying a change. The ID filter selects a single local slot before checking ownership or copying session data. The result is empty if the session is missing, deleted, held by another workspace or excluded by `link_prefix`. Each snapshot includes `busy` and `has_draft`.
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
+
+Timer and process callbacks normally request a frame. Call `naive.ui.skip_redraw()` when the callback has no visible changes, for example while chaining commands or discarding a stale response. This skips only that callback’s frame. Errors, staged UI actions and previously requested frames still reach the screen. Leave the default in place when changing Lua state that a component displays.
+
+```lua
+naive.system({ "git", "branch", "--show-current" }, { cwd = cwd }, function(result)
+  if result.stdout == branch then return naive.ui.skip_redraw() end
+  branch = result.stdout
+end)
+```
 
 ### Schedules
 
@@ -1346,7 +1355,7 @@ To build a session launcher or agent switcher, call `naive.sessions.connect("cla
 
 Apply the choices with `naive.sessions.create({ cwd = path, backend = "claude", options = { model = id } })` or `naive.sessions.set_backend("claude", { model = id })`. A child that inherits its directory accepts `options` too. They replace the inherited choices. The host checks all supplied choices together against the latest catalog before applying any of them.
 
-`naive.sessions.options()` lists the [options](backends.md#session-options) of the active session with their current values. `ctx.session.options` holds the same list inside a component. `naive.sessions.set_option(id, value)` changes one from a callback, which can set several in order. This mapping switches to a careful setup.
+`naive.sessions.options()` lists the [options](backends.md#session-options) of the active session with their current values. `ctx.session.options` holds the same list inside a component. Workspace and list snapshots materialize each session’s options on first access. Use `session.options` or `pairs(session)` to read them. Raw table operations such as `next` or `rawget` can miss this field until it has been read. `naive.sessions.set_option(id, value)` changes one from a callback, which can set several in order. This mapping switches to a careful setup.
 
 ```lua
 naive.keymap.set("n", "<leader>ac", function()

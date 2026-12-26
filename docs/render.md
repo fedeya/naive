@@ -42,9 +42,11 @@ The [scheduler test](../crates/naive-cli/src/main.rs) simulates 100 redraw reque
 
 ## Keeping frames short
 
-Every command draws a frame, so a slow frame makes input wait in line. These rules keep that line short.
+Input waits for the current frame to finish. These rules keep that line short.
 
 - **Session entry skips unrelated locks.** Steering only checks ownership for a running turn that accepts input. Schedule listeners use [a link prefix](ui.md#session-links-and-timers) to filter sessions before checking ownership.
+- **Background callbacks can skip a frame.** Git and pull request checks call [`naive.ui.skip_redraw()`](ui.md#session-links-and-timers) while their results leave the display unchanged. The host spawns external programs on a blocking worker.
+- **Session lists share option templates.** Sessions with the same backend and settings share a template within a snapshot. Only sessions whose options a plugin reads allocate their own choice tables.
 - **Wheel events share a frame.** The [TUI](../crates/naive-tui/src/lib.rs) takes the steps that are already waiting and moves up to a page at once.
 - **The session picker formats a conversation once.** It reads the turns again when their [revision](ui.md#lua-pickers) changes. While an agent writes, only the reply that changed is formatted again.
 - **Development builds optimize what runs in every frame.** The [workspace manifest](../Cargo.toml) lists those dependencies. Add a new one there if it takes part in drawing.
@@ -53,4 +55,11 @@ The [latency benchmark](../crates/naive-tui/examples/latency.rs) times scrolling
 
 ```sh
 cargo run --locked -p naive-tui --example latency
+```
+
+Pass a session count to measure 40 keystrokes in the prompt with a synthetic 24-choice model catalog. This mode leaves histories unloaded and checks that every key reached the draft.
+
+```sh
+cargo run --locked -p naive-tui --example latency -- 500
+cargo run --locked -p naive-tui --example latency -- 1000
 ```

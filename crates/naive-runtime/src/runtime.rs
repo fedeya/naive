@@ -453,6 +453,10 @@ impl Runtime {
             .load(include_str!("runtime.lua"))
             .set_name("naive.runtime")
             .call(&lent)?;
+        lua.set_named_registry_value(
+            "naive.option_snapshot",
+            lent.get::<Function>("option_snapshot")?,
+        )?;
         api.get::<Table>("projects")?.set(
             "current",
             lua.create_function(|lua, ()| {
@@ -786,7 +790,12 @@ impl Runtime {
 
     pub fn update(&mut self, app: &mut App, msg: Msg) -> Update {
         self.bind_hooks(app);
-        self.scene.invalidate(app, &msg);
+        // Timer and process callbacks can opt out after seeing the result.
+        // Leave a previous message's pending invalidation intact.
+        let background_callback = matches!(msg, Msg::Timer | Msg::Process(..));
+        if !background_callback {
+            self.scene.invalidate(app, &msg);
+        }
         let version = |app: &App| {
             let current = app.current().map(|s| {
                 (
@@ -907,7 +916,7 @@ impl Runtime {
                         event,
                         UiEvent::Process(..) | UiEvent::Net(..) | UiEvent::Timer
                     );
-                    (self.handle(app, event), background)
+                    (self.handle(app, event, &mut update.redraw), background)
                 }
                 Effect::Agent(naive_client::Action::Submit(submit)) => {
                     let run = submit.run;
@@ -934,6 +943,7 @@ impl Runtime {
                 _ => break,
             };
             update.effect = result.unwrap_or_else(|err| {
+                update.redraw = true;
                 if !background {
                     app.close_float();
                 }
@@ -956,6 +966,12 @@ impl Runtime {
         }
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);
+        if background_callback {
+            update.redraw |= update.persist || update.effect != Effect::None;
+            if update.redraw {
+                self.scene.refresh();
+            }
+        }
         update
     }
 
@@ -1251,7 +1267,7 @@ impl Runtime {
         Some(Ok(Effect::None))
     }
 
-    fn handle(&mut self, app: &mut App, event: UiEvent) -> mlua::Result<Effect> {
+    fn handle(&mut self, app: &mut App, event: UiEvent, redraw: &mut bool) -> mlua::Result<Effect> {
         match event {
             UiEvent::Input(panel, action) => {
                 let Some(handler) = self.scene.input_handler(panel, action) else {
@@ -1350,11 +1366,11 @@ impl Runtime {
             UiEvent::Timer => {
                 let timer = self.lua.app_data_mut::<Vec<Timer>>().unwrap().pop();
                 match timer {
-                    Some(timer) => self.call(app, timer.callback, ()),
+                    Some(timer) => self.background_call(app, timer.callback, (), redraw),
                     None => Ok(Effect::None),
                 }
             }
-            UiEvent::Process(id, event) => self.process(app, id, event),
+            UiEvent::Process(id, event) => self.process(app, id, event, redraw),
             UiEvent::Net(id, event) => self.net(app, id, event),
             UiEvent::Discovered(mut paths) => {
                 let Some(done) = self.discovery.take() else {
@@ -1419,7 +1435,29 @@ impl Runtime {
         Ok(table)
     }
 
-    fn process(&mut self, app: &mut App, id: u64, event: ProcessEvent) -> mlua::Result<Effect> {
+    fn background_call(
+        &mut self,
+        app: &mut App,
+        callback: Function,
+        args: impl IntoLuaMulti,
+        redraw: &mut bool,
+    ) -> mlua::Result<Effect> {
+        let pending = self.invoke(app, callback, false, args)?;
+        let skip = pending.get::<bool>("skip_redraw")?;
+        let effect = self.apply(app, pending)?;
+        if skip {
+            *redraw = false;
+        }
+        Ok(effect)
+    }
+
+    fn process(
+        &mut self,
+        app: &mut App,
+        id: u64,
+        event: ProcessEvent,
+        redraw: &mut bool,
+    ) -> mlua::Result<Effect> {
         match event {
             ProcessEvent::Output(stream, lines) => {
                 let callback = self.processes.get(&id).and_then(|c| match stream {
@@ -1427,7 +1465,7 @@ impl Runtime {
                     Stream::Stderr => c.stderr.clone(),
                 });
                 match callback {
-                    Some(callback) => self.call(app, callback, lines),
+                    Some(callback) => self.background_call(app, callback, lines, redraw),
                     None => Ok(Effect::None),
                 }
             }
@@ -1435,7 +1473,7 @@ impl Runtime {
                 match self.processes.get(&id).and_then(|c| c.stdout.clone()) {
                     Some(callback) => {
                         let data = self.lua.create_string(data)?;
-                        self.call(app, callback, data)
+                        self.background_call(app, callback, data, redraw)
                     }
                     None => Ok(Effect::None),
                 }
@@ -1459,7 +1497,7 @@ impl Runtime {
                 }
                 exit.set("stderr", result.stderr)?;
                 exit.set("error", result.error)?;
-                self.call(app, callback, exit)
+                self.background_call(app, callback, exit, redraw)
             }
         }
     }

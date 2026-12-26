@@ -229,10 +229,16 @@ impl Scene {
         let sessions = (app.sessions().len(), app.live_sessions().count());
         if self.labeled != sessions {
             self.labeled = sessions;
+            let labels = app.project_labels();
             self.projects = app
                 .sessions()
                 .iter()
-                .map(|s| app.label(s).into_owned())
+                .map(|s| {
+                    labels
+                        .get(s.project())
+                        .map(ToString::to_string)
+                        .unwrap_or_default()
+                })
                 .collect();
         }
         let ctx = context(lua, app, &self.projects, width, height)?;
@@ -1231,10 +1237,18 @@ pub(super) fn lend<R>(
         session.ok_or_else(|| Error::runtime("Unknown session"))
     };
     lua.scope(|scope| {
-        let sessions =
-            scope.create_function(|lua, (writable, prefix): (bool, Option<String>)| {
-                let mut labels = HashMap::new();
-                app.live_sessions()
+        let sessions = scope.create_function(
+            |lua, (writable, prefix, id): (bool, Option<String>, Option<usize>)| {
+                let mut options = OptionSnapshots::default();
+                let mut labels = None;
+                let slots = match id {
+                    None => app.sessions(),
+                    Some(0) => &[],
+                    Some(id) => app.sessions().get(id - 1..id).unwrap_or_default(),
+                };
+                slots
+                    .iter()
+                    .filter(|s| !s.deleted)
                     // Check in-memory links before probing ownership on disk.
                     .filter(|s| {
                         prefix
@@ -1243,11 +1257,15 @@ pub(super) fn lend<R>(
                     })
                     .filter(|s| !writable || !app.read_only(s.id))
                     .map(|s| {
-                        let label = labels.entry(s.project()).or_insert_with(|| app.label(s));
-                        session_item(lua, app, s, label)
+                        if id.is_some() {
+                            return session_item(lua, app, s, &app.label(s));
+                        }
+                        let labels = labels.get_or_insert_with(|| app.project_labels());
+                        options.item(lua, app, s, &labels[s.project()])
                     })
                     .collect::<Result<Vec<_>>>()
-            })?;
+            },
+        )?;
         lent.set("sessions", sessions)?;
         lent.set(
             "options",
@@ -1424,8 +1442,39 @@ fn turns(
     Ok((Some(list), None))
 }
 
+/// Scoped to one list, so catalog changes and new defaults take effect
+/// on the next read without invalidating snapshots held by callbacks.
+#[derive(Default)]
+struct OptionSnapshots<'a>(HashMap<(&'a str, &'a naive_client::Settings), Table>);
+
+impl<'a> OptionSnapshots<'a> {
+    fn item(&mut self, lua: &Lua, app: &'a App, s: &'a Session, project: &str) -> Result<Table> {
+        let item = session_fields(lua, app, s, project)?;
+        let meta = match self.0.entry((app.backend(s.id), &s.options)) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let build: Function = lua.named_registry_value("naive.option_snapshot")?;
+                entry.insert(build.call(session_options(lua, app, s)?)?)
+            }
+        };
+        item.set_metatable(Some(meta.clone()))?;
+        Ok(item)
+    }
+}
+
+fn session_options(lua: &Lua, app: &App, s: &Session) -> Result<Table> {
+    let options = app.options(s.id);
+    option_list(lua, options.iter().map(|(o, c)| (*o, c.id.as_str())))
+}
+
 /// Outlives a frame in Lua, so it only has plain values and stable handles.
 pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Table> {
+    let item = session_fields(lua, app, s, project)?;
+    item.set("options", session_options(lua, app, s)?)?;
+    Ok(item)
+}
+
+fn session_fields(lua: &Lua, app: &App, s: &Session, project: &str) -> Result<Table> {
     let active = app.current().is_some_and(|current| current.id == s.id);
     // Reserve the common fields up front for each session in the workspace.
     let item = lua.create_table_with_capacity(0, 32)?;
@@ -1462,9 +1511,6 @@ pub(super) fn session_item(lua: &Lua, app: &App, s: &Session, project: &str) -> 
         None => lua.create_table()?,
     };
     item.set("requests", requests)?;
-    let options = app.options(s.id);
-    let options = options.iter().map(|(o, c)| (*o, c.id.as_str()));
-    item.set("options", option_list(lua, options)?)?;
     item.set("title", s.title.as_deref())?;
     item.set("project", project)?;
     item.set("root", s.project())?;
@@ -1565,9 +1611,10 @@ fn context(lua: &Lua, app: &App, projects: &[String], width: u16, height: u16) -
     let active = app.current().map(|s| s.id);
     ctx.set("active", active.map(|id| id.index() + 1))?;
     let sessions = lua.create_table_with_capacity(projects.len(), 0)?;
+    let mut options = OptionSnapshots::default();
     let slots = app.sessions().iter().zip(projects);
     for (s, project) in slots.filter(|(s, _)| !s.deleted) {
-        let item = session_item(lua, app, s, project)?;
+        let item = options.item(lua, app, s, project)?;
         if Some(s.id) == active {
             ctx.set("session", item.clone())?;
         }

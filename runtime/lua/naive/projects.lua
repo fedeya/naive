@@ -12,6 +12,7 @@ local length = #prefix + 8 -- Random characters from naive.fs.tempdir.
 ---@param path string
 ---@return boolean
 local function scratch(path)
+  if not path:find(prefix, 1, true) then return false end
   local name = path:match("([^/]+)/?$")
   return name ~= nil and #name == length and name:sub(1, #prefix) == prefix
 end

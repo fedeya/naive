@@ -11,7 +11,8 @@
 ---@field title? fun(resource: Naive.TerminalResource): string?
 ---@field passive function[]
 ---@field options? fun(backend?: string, overrides?: table<string,string>, session?: integer): Naive.SessionOption[]
----@field sessions? fun(writable: boolean, link_prefix?: string): Naive.Session[]
+---@field option_snapshot fun(template: Naive.SessionOption[]): table
+---@field sessions? fun(writable: boolean, link_prefix?: string, id?: integer): Naive.Session[]
 ---@field turns? fun(id: integer, last: integer, items: integer, output: boolean, through: integer): Naive.Turn[]?, string?
 ---@field draft? fun(id: integer): string
 ---@field revision? fun(id: integer): integer
@@ -35,6 +36,7 @@ local lent = ...
 ---@field wait? {ms: integer, done: fun()}
 ---@field commit? function[]
 ---@field redraw? boolean
+---@field skip_redraw? boolean
 ---@field clipboard? string
 ---@field edit? boolean
 ---@field release? string
@@ -166,6 +168,11 @@ function naive.ui.float(spec)
   end
   if not spec.render then spec.render = render end
   request("float", spec)
+end
+---This timer or process callback only does background work.
+function naive.ui.skip_redraw()
+  assert(pending, "call this function from an action callback")
+  pending.skip_redraw = true
 end
 function naive.ui.close()
   assert(pending, "call this function from an action callback")
@@ -604,11 +611,37 @@ function naive.requests.list()
   return displayed or {}
 end
 
----@param opts? {writable?: boolean, link_prefix?: string}
+-- The sidebar usually reads only the active session's options. Keep one
+-- template per selection, but give each reader its own mutable snapshot.
+function lent.option_snapshot(template)
+  local function options(session)
+    local list = {}
+    for i, item in ipairs(template) do
+      local choices = {}
+      for j, choice in ipairs(item.choices) do
+        choices[j] = { id = choice.id, label = choice.label, detail = choice.detail }
+      end
+      list[i] = { id = item.id, name = item.name, value = item.value, label = item.label, choices = choices }
+    end
+    rawset(session, "options", list)
+    return list
+  end
+  return {
+    __index = function(session, key)
+      if key == "options" then return options(session) end
+    end,
+    __pairs = function(session)
+      if rawget(session, "options") == nil then options(session) end
+      return next, session, nil
+    end,
+  }
+end
+
+---@param opts? {writable?: boolean, link_prefix?: string, id?: integer}
 ---@return Naive.Session[]
 function naive.sessions.list(opts)
   local list = assert(lent.sessions, "sessions are only available while a callback runs")
-  return list(opts and opts.writable or false, opts and opts.link_prefix)
+  return list(opts and opts.writable or false, opts and opts.link_prefix, opts and opts.id)
 end
 
 ---@param item Naive.Request
@@ -955,6 +988,15 @@ local function invoke(callback, requests, float, tool, ...)
     naive.emit("terminal.open_requested", { session_id = lent.session })
   end
   for _, commit in ipairs(result.commit or {}) do commit() end
+  -- A visible action always wins, even if a nested callback opted out.
+  if result.skip_redraw then
+    for key in pairs(result) do
+      if key ~= "skip_redraw" and key ~= "processes" and key ~= "net" then
+        result.skip_redraw = nil
+        break
+      end
+    end
+  end
   result.value = value
   return result
 end
