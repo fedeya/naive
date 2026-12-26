@@ -700,7 +700,7 @@ impl Runtime {
         Ok((update, value))
     }
 
-    fn emit_session(&self, app: &mut App, name: &str, index: usize, value: Option<String>) {
+    fn emit_session(&self, app: &mut App, name: &str, index: usize, value: impl IntoLua) {
         let session = &app.sessions()[index];
         let snapshot = crate::workspace::session_item(&self.lua, app, session, &app.label(session));
         if let Err(error) =
@@ -786,6 +786,17 @@ impl Runtime {
             }
         }
         let event = turn_event(app, &msg);
+        if let Msg::Agent(naive_client::AgentEvent::Signal { run, data }) = &msg
+            && app
+                .sessions()
+                .get(run.session.index())
+                .is_some_and(|s| !s.deleted && s.is_latest_run(*run))
+        {
+            match self.lua.to_value(data) {
+                Ok(value) => self.emit_session(app, "session.signal", run.session.index(), value),
+                Err(error) => app.notify(format!("Lua · {error}")),
+            }
+        }
         // Only the latest run knows where the agent is.
         let reported = match &msg {
             Msg::Agent(naive_client::AgentEvent::Directory { run, path }) => app
@@ -807,7 +818,7 @@ impl Runtime {
         if let Some((index, before)) = background
             && app.sessions()[index].background() != before
         {
-            self.emit_session(app, "session.background", index, None);
+            self.emit_session(app, "session.background", index, Value::Nil);
         }
         if let Some((index, path)) = reported {
             self.emit_session(app, "session.directory", index, Some(path));
@@ -899,13 +910,13 @@ impl Runtime {
         }
         if let Some(start) = created_from {
             for index in start..app.sessions().len() {
-                self.emit_session(app, "session.create", index, None);
+                self.emit_session(app, "session.create", index, Value::Nil);
             }
         }
         if let Some(id) = app.current().map(|s| s.id)
             && previous.0.as_ref().map(|s| s.0) != Some(id)
         {
-            self.emit_session(app, "session.enter", id.index(), None);
+            self.emit_session(app, "session.enter", id.index(), Value::Nil);
         }
         update = self.process_submissions(app, update);
         update.persist |= previous != version(app);

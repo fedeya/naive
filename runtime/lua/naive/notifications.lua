@@ -1,5 +1,4 @@
 local ui = require("naive.ui")
-local idle = require("naive.idle")
 local active, slots = {}, {}
 local limit = 3
 local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
@@ -117,8 +116,7 @@ local function label(session)
 end
 
 naive.group("notifications", { clear = true }):on("session.idle", function(event)
-  -- The parent calls the user back when it is done with the result.
-  if event.outcome ~= "completed" or event.delegated then return end
+  if not event.announce then return end
   local session = event.session
   local message = "Agent finished"
   if not session.active then
@@ -126,14 +124,6 @@ naive.group("notifications", { clear = true }):on("session.idle", function(event
   end
   naive.notify(message, { kind = "success" })
 end, { desc = "Show agents that finished" })
-
-naive.group("notifications"):on("session.finish", function(event)
-  local session = event.session
-  if event.outcome ~= "completed" or (session.background or 0) == 0 or idle.delegated(session) then return end
-  local message = "Agent waiting on background work"
-  if not session.active then message = message .. " · " .. label(session) end
-  naive.notify(message)
-end, { desc = "Show agents with background work" })
 
 naive.group("notifications"):on("terminal.notification", function(event)
   -- Whoever is typing in that program already sees it.

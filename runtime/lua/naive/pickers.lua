@@ -92,10 +92,7 @@ function M.choose_session(sessions, header)
   if M.session_order then
     table.sort(sessions, M.session_order)
   else
-    local open, settled, done = organize.split(sessions)
-    table.move(settled, 1, #settled, #open + 1, open)
-    table.move(done, 1, #done, #open + 1, open)
-    sessions = open
+    sessions = organize.ordered(sessions)
   end
 
   naive.ui.select(sessions, {

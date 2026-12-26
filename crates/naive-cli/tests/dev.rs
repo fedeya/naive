@@ -177,12 +177,33 @@ fn scripts_drive_independent_clients_without_saving() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "runtime/tests/headless.lua",
+        "runtime/tests/headless/activity.lua",
         "runtime/tests/headless/selection.lua",
+        "runtime/tests/headless/sidebar.lua",
         "examples/headless.lua",
     ] {
         dev(dir.path(), &["run", root.join(file).to_str().unwrap()]);
     }
     assert!(!dir.path().join("data/previews").exists());
+}
+
+#[test]
+fn epics_follow_their_tasks_and_share_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = dir.path().join("epic.lua");
+    fs::write(&config, "require('naive.epic').setup()").unwrap();
+    dev(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "run",
+            root.join("runtime/tests/headless/epic.lua")
+                .to_str()
+                .unwrap(),
+        ],
+    );
 }
 
 #[test]

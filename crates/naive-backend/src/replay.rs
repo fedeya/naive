@@ -11,8 +11,15 @@ struct Protocol(Connection);
 
 impl Default for Protocol {
     fn default() -> Self {
+        Self::with_suggestions(false)
+    }
+}
+
+impl Protocol {
+    fn with_suggestions(enabled: bool) -> Self {
         let mut conn = Connection::new(&Provider {
             name: "codex".into(),
+            flags: [("prompt_suggestions".into(), enabled)].into(),
             module: "naive.backends.codex".into(),
             path: String::new(),
             dirs: Vec::new(),
@@ -20,7 +27,8 @@ impl Default for Protocol {
         .unwrap();
         assert!(!conn.ready());
         assert!(
-            matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0)
+            matches!(&conn.drain()[..], [Output::Send(req)] if req["method"]=="initialize" && req["id"]==0
+                && req["params"]["capabilities"]["experimentalApi"].as_bool().unwrap_or(false) == enabled)
         );
         let init = conn.receive(json!({"id":0, "result":{}})).unwrap();
         assert!(
@@ -29,15 +37,60 @@ impl Default for Protocol {
         assert!(conn.ready());
         Self(conn)
     }
-}
 
-impl Protocol {
     fn command(&mut self, action: Action) -> Vec<Output> {
         self.0.command(action).unwrap()
     }
     fn receive(&mut self, message: Value) -> Vec<Output> {
         self.0.receive(message).unwrap()
     }
+}
+
+#[test]
+fn setup_delivers_boolean_flags_to_plugins_before_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("demo.lua"),
+        r#"
+        return { connect = function(rpc, flags)
+            assert(flags.streaming == true and flags.prompt_suggestions == false)
+            assert(flags.model == nil and flags.unset == nil)
+            return { submit = function() end }
+        end }
+    "#,
+    )
+    .unwrap();
+    let lua = mlua::Lua::new();
+    lua.load("naive = { g = {} }").exec().unwrap();
+    crate::Registry::install(&lua).unwrap();
+    lua.globals()
+        .get::<mlua::Table>("package")
+        .unwrap()
+        .set("path", dir.path().join("?.lua"))
+        .unwrap();
+    lua.load(
+        r#"
+        naive.backends.register("demo", "demo")
+        naive.backends.setup("demo", { prompt_suggestions = false, model = "small" })
+        naive.backends.setup("*", { prompt_suggestions = true, streaming = true })
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let registry = crate::Registry::finish(&lua).unwrap();
+    assert_eq!(
+        registry.options["demo"],
+        [("model".into(), "small".into())].into()
+    );
+    assert!(!registry.options.contains_key("codex"));
+    assert!(
+        Connection::new(registry.get("demo").unwrap())
+            .unwrap()
+            .ready()
+    );
+    let mut codex = Connection::new(registry.get("codex").unwrap()).unwrap();
+    assert!(matches!(&codex.drain()[..], [Output::Send(req)]
+        if req["params"]["capabilities"]["experimentalApi"] == true));
 }
 
 fn submit(ws: &mut Workspace, session: SessionId, protocol: &mut Protocol) -> (RunId, Value) {
@@ -142,6 +195,55 @@ fn starting() -> (Protocol, RunId) {
     let (run, _) = submit(&mut ws, id, &mut p);
     p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
     (p, run)
+}
+
+#[test]
+fn sample_only_after_an_opted_in_draft_completes() {
+    for (enabled, draft, status) in [
+        (true, true, "completed"),
+        (false, true, "completed"),
+        (true, false, "completed"),
+        (true, true, "interrupted"),
+    ] {
+        let mut p = Protocol::with_suggestions(enabled);
+        let mut ws = Workspace::default();
+        let id = ws.open("/a".into());
+        ws.set_draft(id, "Review".into()).unwrap();
+        let mut submission = ws.submit(id).unwrap();
+        let run = submission.run;
+        assert!(submission.from_draft);
+        submission.from_draft = draft;
+        p.command(Action::Submit(submission));
+        p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}}));
+        let out = p.receive(json!({"method":"turn/completed","params":{
+            "threadId":"a","turn":{"id":"current","status":status}
+        }}));
+        assert!(matches!(
+            out.first(),
+            Some(Output::Event(AgentEvent::Turn {
+                change: Change::Finished(_),
+                ..
+            }))
+        ));
+        if !enabled || !draft || status != "completed" {
+            assert_eq!(out.len(), 1);
+            continue;
+        }
+        let Output::Send(req) = &out[1] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(req["method"], "thread/sample");
+        assert_eq!(req["params"]["threadId"], "a");
+        assert_eq!(req["params"]["expectedTurnId"], "current");
+        assert_eq!(req["params"]["effort"], "low");
+        let out =
+            p.receive(json!({"id":req["id"],"result":{"sourceTurnId":"current","text":"Fix it"}}));
+        assert!(
+            matches!(&out[..], [Output::Event(AgentEvent::Signal {run: id, data})]
+            if *id == run && data == &json!({"kind":"prompt_suggestion","text":"Fix it"}))
+        );
+    }
 }
 
 #[test]
@@ -709,6 +811,7 @@ fn local_adapter(source: &str) -> (Protocol, RunId, Vec<Output>) {
     let mut protocol = Protocol(
         Connection::new(&Provider {
             name: "example".into(),
+            flags: Default::default(),
             module: "example".into(),
             path: dir.path().join("?.lua").to_str().unwrap().into(),
             dirs: Vec::new(),
@@ -929,6 +1032,70 @@ fn reasoning_streams_only_summary_parts_and_restores_the_final_snapshot() {
 
 fn item_event(method: &str, item: &Value) -> Value {
     json!({"method":method,"params":{"threadId":"a","turnId":"current","item":item}})
+}
+
+#[test]
+fn retry_and_compaction_are_temporary_and_leave_notices_alone() {
+    let mut ws = Workspace::default();
+    let mut p = Protocol::default();
+    let session = ws.open("/app".into());
+    submit(&mut ws, session, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"a"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"current"}}})),
+    );
+    let error = |retry: bool, message: &str| {
+        json!({"method":"error","params":{"threadId":"a","turnId":"current",
+            "willRetry":retry,"error":{"message":message}}})
+    };
+    fn turn(ws: &Workspace) -> &naive_core::Turn {
+        ws.sessions()[0].active_turn().unwrap()
+    }
+    apply(&mut ws, p.receive(error(false, "Check permissions")));
+    apply(&mut ws, p.receive(error(true, "Waiting for the network")));
+    assert!(p.receive(error(true, "Reconnecting…")).is_empty());
+    assert_eq!(turn(&ws).activity.as_deref(), Some("reconnecting"));
+    assert_eq!(turn(&ws).notice.as_deref(), Some("Check permissions"));
+    let delta = |method: &str, id: &str| {
+        json!({"method":method,"params":{
+            "threadId":"a","turnId":"current","itemId":id,"delta":"ok"
+        }})
+    };
+    apply(
+        &mut ws,
+        p.receive(delta("item/commandExecution/outputDelta", "cmd")),
+    );
+    assert_eq!(turn(&ws).activity.as_deref(), Some("reconnecting"));
+    apply(&mut ws, p.receive(delta("item/agentMessage/delta", "m")));
+    assert_eq!(turn(&ws).activity, None);
+
+    let compact = json!({"type":"contextCompaction","id":"c"});
+    apply(&mut ws, p.receive(item_event("item/started", &compact)));
+    assert_eq!(turn(&ws).activity.as_deref(), Some("compacting"));
+    assert_eq!(turn(&ws).items.len(), 2);
+    apply(&mut ws, p.receive(item_event("item/completed", &compact)));
+    apply(&mut ws, p.receive(item_event("item/completed", &compact)));
+    assert_eq!(turn(&ws).activity, None);
+    assert_eq!(turn(&ws).notice.as_deref(), Some("Check permissions"));
+    assert_eq!(turn(&ws).items.len(), 3);
+    let marker = &turn(&ws).items[2];
+    assert_eq!(marker.info.kind, "compaction");
+
+    let (mut saved, id, mut p) = restored();
+    apply(
+        &mut saved,
+        p.receive(
+            json!({"id":1,"result":{"data":[{"status":"completed","items":[
+                {"type":"agentMessage","id":"before","text":"before"},compact,
+                {"type":"agentMessage","id":"after","text":"after"}
+            ]}]}}),
+        ),
+    );
+    let items = &saved.get(id).unwrap().turns[0].items;
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[1].info, marker.info);
+    assert_eq!(items[1].id, marker.id);
 }
 
 #[test]

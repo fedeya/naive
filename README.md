@@ -99,7 +99,7 @@ Ask Codex to read a file in your project. The [transcript](docs/transcript.md) s
 
 ## Agent sounds
 
-Naive plays a sound when an agent asks for approval or input and a different one when a turn succeeds. Both work across sessions. If Claude Code leaves commands or subagents running, the sound waits until it answers the last one. A [delegated task](docs/agent-tools.md#delegate-tasks) that finishes makes no sound, since it reports to its parent. Failed and interrupted turns stay quiet.
+Naive plays a sound when an agent asks for approval or input and a different one when the main session finishes successfully. Subagent results stay silent. The main session waits for background work, delegated results and [prompts that depend on a PR or another session](docs/agent-tools.md#wait-for-a-pull-request-or-another-session). Failed and interrupted turns stay quiet.
 
 Completions play two soft rising notes. Requests play two falling ones. Try another completion sound with `:sounds tap`, `:sounds marimba`, `:sounds rise` or `:sounds bowl`. The command plays it, turns sounds on and uses it until the workspace stops. Keep your choice in `~/.config/naive/init.lua`:
 
@@ -146,7 +146,7 @@ Use **Ctrl-h/j/k/l** to move focus left, down, up, or right. The status line sho
 
 In insert mode, start a prompt with `/` to browse Naive commands. Type to filter, move with `Ctrl-n` / `Ctrl-p` or `↓` / `↑`, and press `Tab` to complete. Press `Enter` on a complete command to run it. Try `/side` or `/set model=`.
 
-You can also ask an agent to [delegate tasks to other agents and models](docs/agent-tools.md#delegate-tasks). Try "have Claude Opus review this diff" from a Codex session. The result comes back to the same chat, and `Enter` on the task's row opens its session. An agent can also give a task its own worktree, message other sessions and [schedule prompts](docs/agent-tools.md#scheduled-prompts).
+You can also ask an agent to [delegate tasks to other agents and models](docs/agent-tools.md#delegate-tasks). Try "have Claude Opus review this diff" from a Codex session. The result comes back to the same chat, and `Enter` on the task's row opens its session. An agent can also give a task its own worktree, message other sessions and [schedule prompts](docs/agent-tools.md#scheduled-prompts). When work depends on a PR or on another session, tell the agent to [wait for it](docs/agent-tools.md#wait-for-a-pull-request-or-another-session). Naive wakes it when the PR merges or the other turn ends.
 
 | Normal mode | Action |
 |---|---|
@@ -163,7 +163,8 @@ You can also ask an agent to [delegate tasks to other agents and models](docs/ag
 | `<leader><leader>` | Switch to the previous session. Click a sidebar row to focus it directly. |
 | `<leader>d` | [Settle the session](docs/projects.md#clean-up-the-sidebar) and open the next one. In **Sessions**, it applies to the highlighted row. Press it on a settled session to reopen it. |
 | `<leader>D` | Delete the session after confirming. |
-| `[s` / `]s` | Move to the previous or next session in sidebar order, skipping settled ones. |
+| `[s` / `]s` | Move to the previous or next session row of the [sidebar](docs/projects.md#the-sidebar), skipping what is folded. |
+| `[p` / `]p` | Unfold the previous or next project in the sidebar without leaving the session. |
 | `i` | In a terminal window, send keys to the program. Elsewhere, edit the [prompt](docs/ui.md#draft-inputs). `Enter` sends, `Ctrl-n` inserts a newline when the completion menu is closed and `Esc` keeps focus in the prompt in normal mode. |
 | `k` / `j` | Move between prompts, replies, tools and thinking blocks in the transcript. In the draft or session list, move by line or session. |
 | `Ctrl-u` / `Ctrl-d` | Move up or down a quarter page in the transcript or half a page in the session list. |
@@ -305,6 +306,8 @@ cargo run --locked -- --config examples/run.lua
 cargo run --locked -- --config examples/net.lua
 cargo run --locked -- --config examples/websocket.lua
 ```
+
+Naive also has optional plugins that you turn on in `init.lua`. `require("naive.epic").setup()` lets you turn a session into the [coordinator of a larger piece of work](docs/projects.md#coordinate-an-epic). It delegates the work and keeps shared notes. Tell the agent to turn the conversation into an epic, or type `:epic` and what you want done in a new session.
 
 ### Panel focus
 

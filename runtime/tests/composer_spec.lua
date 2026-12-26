@@ -187,7 +187,7 @@ t.describe("Background tasks", function()
       t.eq(notice, app:notice())
       t.eq(text, app:current().preview)
       t.eq(false, app:current().busy)
-      t.eq({ 1 }, app:list_ids("sessions"))
+      t.eq({ 1 }, t.sessions(app))
     end
   end)
 end)

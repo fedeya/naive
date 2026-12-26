@@ -85,7 +85,7 @@ pub struct Session {
     // backends have no cursor, so remember how many newest turns to skip.
     parked: std::collections::HashMap<usize, (Option<String>, usize)>,
     // Hold newer pages until the entire saved reading window is available.
-    newer: Vec<HistoricalTurn>,
+    newer: Vec<Turn>,
     pub loading_older: bool,
     /// Wait for manual scrolling before retrying an unavailable page.
     pub older_failed: bool,
@@ -268,9 +268,9 @@ impl Session {
     fn take_page(
         &mut self,
         index: usize,
-        page: &mut Vec<HistoricalTurn>,
+        mut page: Vec<HistoricalTurn>,
         older: &mut Option<String>,
-    ) {
+    ) -> Vec<Turn> {
         if index != self.segment {
             self.segment = index;
             self.segment_read = 0;
@@ -286,6 +286,28 @@ impl Session {
             }
         }
         self.segment_read += page.len();
+        // Prepending history must keep the IDs of already visible runs stable.
+        let mut turns: Vec<_> = page
+            .into_iter()
+            .enumerate()
+            .map(|(i, source)| {
+                let id = RunId {
+                    session: self.id,
+                    index: self.turns.len() + i,
+                };
+                Turn::historical(id, source)
+            })
+            .collect();
+        // Only the oldest page of a segment starts a new conversation.
+        if older.is_none()
+            && index > 0
+            && let Some(first) = turns.first_mut()
+            && let Some(current) = self.segment_ref(index)
+        {
+            let previous = &self.previous_conversations[index - 1].conversation;
+            first.provider_change = Some((previous.provider.clone(), current.provider.clone()));
+        }
+        turns
     }
 
     /// Finish restoring a reading window that spans several native threads.
@@ -311,23 +333,21 @@ impl Session {
         }
     }
 
-    fn finish_window(&mut self, history: Vec<HistoricalTurn>, older: Option<String>) {
-        let session = self.id;
+    fn finish_window(&mut self, history: Vec<Turn>, older: Option<String>) {
         self.restore_limit = None;
         self.older = older;
         self.history = History::Ready;
         if self.summary.result.is_none()
             && self.seen_activity == self.activity
-            && let Some(last) = history.last()
+            && let Some(Status::Finished(outcome)) = history.last().map(|turn| &turn.status)
         {
             // Legacy sessions have no reliable unread marker.
-            self.summary.result = Some((&last.outcome).into());
+            self.summary.result = Some(outcome.into());
         }
-        self.turns = history
-            .into_iter()
-            .enumerate()
-            .map(|(index, turn)| Turn::historical(RunId { session, index }, turn))
-            .collect();
+        self.turns = history;
+        for (index, turn) in self.turns.iter_mut().enumerate() {
+            turn.id.index = index;
+        }
         if self.title.is_none() && !self.has_older() {
             self.title = self.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
         }
@@ -874,7 +894,7 @@ impl Workspace {
                 .get_mut(run.session.0)
                 .is_some_and(|s| s.apply(run, change)),
             // Lua decides whether the session follows its agent.
-            AgentEvent::Directory { .. } => false,
+            AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => false,
             AgentEvent::Background { run, count } => self
                 .sessions
                 .get_mut(run.session.0)
@@ -905,22 +925,9 @@ impl Workspace {
                     }
                     s.loading_older = false;
                     s.older_failed = result.is_err();
-                    if let Ok(mut history) = result {
-                        s.take_page(index, &mut history, &mut older);
-                        let base = s.turns.len();
-                        // A running turn keeps its ID when earlier turns arrive.
-                        s.turns.splice(
-                            ..0,
-                            history.into_iter().enumerate().map(|(i, turn)| {
-                                Turn::historical(
-                                    RunId {
-                                        session,
-                                        index: base + i,
-                                    },
-                                    turn,
-                                )
-                            }),
-                        );
+                    if let Ok(history) = result {
+                        let turns = s.take_page(index, history, &mut older);
+                        s.turns.splice(..0, turns);
                         s.older = older;
                         if !s.has_older() && s.title.is_none() {
                             s.title = s.turns.iter().find_map(|t| title_from_prompt(&t.prompt));
@@ -935,8 +942,8 @@ impl Workspace {
                     return false;
                 }
                 match result {
-                    Ok(mut history) => {
-                        s.take_page(s.segment, &mut history, &mut older);
+                    Ok(history) => {
+                        let mut history = s.take_page(s.segment, history, &mut older);
                         history.append(&mut s.newer);
                         if older.is_none()
                             && s.segment > 0
@@ -1040,6 +1047,10 @@ mod tests {
         let s = ws.get(session).unwrap();
         assert_eq!(s.history, History::Ready);
         assert_eq!(s.turns[0].prompt, "new");
+        assert_eq!(
+            s.turns[0].provider_change,
+            Some(("codex".into(), "claude".into()))
+        );
         assert!(s.older_failed);
         assert!(
             matches!(ws.load_older(session), Some(Action::LoadHistory { conversation, cursor: None, .. }) if conversation == previous)
@@ -1050,6 +1061,7 @@ mod tests {
             Ok(vec![turn("old")]),
         ));
         assert_eq!(ws.get(session).unwrap().turns[0].prompt, "old");
+        assert_eq!(ws.get(session).unwrap().turns[0].provider_change, None);
         assert!(
             matches!(ws.load_older(session), Some(Action::LoadHistory { conversation, cursor: Some(token), .. }) if conversation == previous && token == "more")
         );
@@ -1059,6 +1071,53 @@ mod tests {
                 .conversation,
             Some(current)
         );
+    }
+
+    #[test]
+    fn a_provider_change_belongs_only_to_the_first_prompt_across_pages() {
+        let mut ws = Workspace::default();
+        let current = ConversationRef {
+            provider: "claude".into(),
+            native_id: "two".into(),
+        };
+        let session = ws.restore(
+            "/work".into(),
+            Record {
+                conversation: Some(current.clone()),
+                previous_conversations: vec![Segment {
+                    conversation: ConversationRef {
+                        provider: "codex".into(),
+                        native_id: "one".into(),
+                    },
+                    end: 1,
+                }],
+                ..Record::default()
+            },
+        );
+        let page = |prompt: &str, older| AgentEvent::History {
+            session,
+            conversation: current.clone(),
+            older,
+            result: Ok(vec![HistoricalTurn {
+                prompt: prompt.into(),
+                items: vec![],
+                outcome: Outcome::Completed,
+            }]),
+        };
+        ws.load_history(session).unwrap();
+        assert!(ws.apply(page("second", Some("older".into()))));
+        let latest = ws.get(session).unwrap().latest().unwrap();
+        assert_eq!(latest.provider_change, None);
+        let id = latest.id;
+        ws.load_older(session).unwrap();
+        assert!(ws.apply(page("first", None)));
+        let turns = &ws.get(session).unwrap().turns;
+        assert_eq!(
+            turns[0].provider_change,
+            Some(("codex".into(), "claude".into()))
+        );
+        assert_eq!(turns[1].provider_change, None);
+        assert_eq!(turns[1].id, id);
     }
 
     #[test]
@@ -1119,6 +1178,12 @@ mod tests {
         assert_eq!(
             turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
             ["1", "2", "3", "4", "5"]
+        );
+        let ab = Some(("a".to_owned(), "b".to_owned()));
+        let ba = Some(("b".to_owned(), "a".to_owned()));
+        assert_eq!(
+            turns.iter().map(|t| &t.provider_change).collect::<Vec<_>>(),
+            [&None, &ab, &ba, &ab, &ba]
         );
     }
 

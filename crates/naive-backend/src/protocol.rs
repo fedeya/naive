@@ -149,6 +149,7 @@ struct Run {
     provider: String,
     expected: Option<String>,
     title_seed: Option<String>,
+    from_draft: bool,
     respond: bool,
     legacy_decline: bool,
     // Empty entries reserve answered IDs until the end of the run.
@@ -268,6 +269,7 @@ impl Run {
 impl UserData for Run {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("session", |_, run| Ok(run.id.session.index()));
+        fields.add_field_method_get("from_draft", |_, run| Ok(run.from_draft));
         fields.add_field_method_get("wants_title", |_, run| Ok(run.title_seed.is_some()));
     }
 
@@ -277,6 +279,12 @@ impl UserData for Run {
                 return Err(mlua::Error::runtime("Expected a progress key"));
             }
             run.emit(lua, Change::Progress(key))
+        });
+        methods.add_method("activity", |lua, run, key: Option<String>| {
+            if key.as_ref().is_some_and(|key| key.trim().is_empty()) {
+                return Err(mlua::Error::runtime("Expected an activity key"));
+            }
+            run.emit(lua, Change::Activity(key))
         });
         methods.add_method_mut("started", |lua, run, native_id: String| {
             if native_id.is_empty() || run.expected.as_ref().is_some_and(|id| id != &native_id) {
@@ -407,6 +415,11 @@ impl UserData for Run {
             push(lua, Output::Event(AgentEvent::Background { run, count }));
             Ok(())
         });
+        methods.add_method("signal", |lua, run, data: Table| {
+            let data = lua.from_value(mlua::Value::Table(data))?;
+            push(lua, Output::Event(AgentEvent::Signal { run: run.id, data }));
+            Ok(())
+        });
         methods.add_method("directory", |lua, run, path: String| {
             if !std::path::Path::new(&path).is_absolute() {
                 return Err(mlua::Error::runtime("Expected an absolute directory"));
@@ -499,6 +512,7 @@ impl InMemory {
             module,
             path,
             dirs: crate::runtimepath::dirs(&lua),
+            flags: Default::default(),
         };
         let mut backend = Protocol::connect(&provider, provider.load_in(lua)?)?;
         if backend.command.is_some() || !backend.ready() || !backend.drain().is_empty() {
@@ -574,7 +588,9 @@ impl Protocol {
             .call::<Function>("naive.rpc")?
             .call(send)?;
         let command = module.get("command")?;
-        let api = module.get::<Function>("connect")?.call::<Table>(rpc)?;
+        let api = module
+            .get::<Function>("connect")?
+            .call::<Table>((rpc, provider.flags.clone()))?;
         api.get::<Function>("submit")?;
         let declared = module.get::<Option<Table>>("capabilities")?;
         let check = |name: &str| {
@@ -702,6 +718,7 @@ impl Protocol {
                     provider: self.provider.clone(),
                     expected: native_id.clone(),
                     title_seed: s.title_seed,
+                    from_draft: s.from_draft,
                     requests: HashMap::new(),
                     respond: self.capabilities.respond,
                     legacy_decline: self.legacy_decline,
@@ -758,6 +775,7 @@ impl Protocol {
                                 provider: conversation.provider.clone(),
                                 expected: Some(conversation.native_id.clone()),
                                 title_seed: None,
+                                from_draft: false,
                                 respond,
                                 legacy_decline,
                                 requests: HashMap::new(),

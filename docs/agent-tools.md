@@ -68,7 +68,7 @@ Ask an agent to use another agent or model. For example, tell Codex to "have Cla
 - A report says if the task left commands running in the background. It does not wait for them, because some never end.
 - Naive attempts each report once. If the provider refuses it, `read_session` still returns the result.
 
-Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. `:children` and `<leader>as` also list it with its current status, and the sidebar shows it [until it is done](projects.md#subagents-in-the-sidebar).
+Each task is a row in the parent's transcript. Select it with `j` or `k` and press `Enter` to [open its session](projects.md#subagents), `<leader>wv` to open it on the right or `<leader>ws` below. `:children` and `<leader>as` list it with its current status even when it is [hidden from the sidebar](projects.md#subagents-in-the-sidebar).
 
 Each result comes back as one row, such as `▸ ✓ Review the parser  Claude · completed`. Press `za` to read it in place or `Enter` to open its session. A message from another agent also takes one row, with its sender. The parent agent still receives the full text. The [reports module](../runtime/lua/naive/reports.lua) writes these prompts and [draws them](transcript.md#prompts-from-plugins) in Lua.
 
@@ -118,21 +118,72 @@ If a custom backend uses its own permission IDs, rank them in `delegation.levels
 
 ## Scheduled prompts
 
-Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on weekdays at 9". It can only schedule prompts for its own session.
+Ask an agent to "check the CI every 10 minutes" or "summarize the open PRs on weekdays at 9". It can also [wait for other work](#wait-for-a-pull-request-or-another-session), as in "when #130 merges, rebase and finish this". It can only schedule prompts for its own session.
 
 | Tool | Arguments and results |
 | --- | --- |
-| `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7) or `run_at` (`YYYY-MM-DD HH:MM`). Times are local. |
-| `list_schedules` | Returns this session's schedules, their next run and the current time. |
+| `schedule_prompt` | Requires `prompt` and one of `every_minutes`, `time` (`HH:MM`, with optional `days` from 1 for Monday to 7), `run_at` (`YYYY-MM-DD HH:MM`), `pull_request` (a full GitHub URL) or `session_id`. Times are local. |
+| `watch_pull_request` | Pass a full GitHub `url`. [Wakes the session](#watch-a-pull-request) each time the PR needs it. |
+| `list_schedules` | Returns this session's schedules and the current time. Each one has its `action`, which is `prompt` for these, `what` it does, `when` and its next run. A wait has no next run. `problem` says why nobody can tell yet whether it happened, such as a PR lookup that keeps failing. |
 | `cancel_schedule` | Pass a `schedule_id`. |
 
-Run `:schedules` to see the schedules of every session. Press `Enter` on one to delete it.
+Run `:schedules` to see the schedules of every session, with their session and what they wait for. Press `Enter` on one to delete it.
 
 - Each run is a normal turn in the session and uses its options. Its prompt takes one row in the transcript. Press `za` to read it. A run that is due during a turn starts when the turn ends.
 - Schedules survive a restart. They keep a detached workspace running, but nothing runs while Naive is stopped. Afterwards a missed schedule runs once.
 - [Settling a session](projects.md#clean-up-the-sidebar) pauses its schedules. Deleting it removes them.
 
 Set `naive.g.schedules = false` in `init.lua` to disable them.
+
+### Wait for a pull request or another session
+
+Work often depends on a PR that has not merged or on what another session is building. Tell the agent what it waits for and what to do afterwards. It schedules that prompt and ends its turn. Nothing runs and no quota is used until Naive wakes it. The sidebar shows `waits #130` or `waits` and the other session's title in the meantime.
+
+| Argument | When the prompt runs | What the agent is told |
+| --- | --- | --- |
+| `pull_request` | Once, when the PR merges or closes. One that already ended counts. | Whether it merged or closed without merging. |
+| `session_id` | Once, when that session's turn ends. An idle session counts from its next turn. | The session and whether the turn completed, failed or was interrupted, so it can call `read_session`. |
+
+- Any GitHub PR works, also one that no session has linked. Naive asks your signed-in GitHub CLI about once a minute while it runs, also [detached](server.md#attach-detach-and-stop). The session that tracks the PR hears of a merge at once. After three failed lookups Naive tells you and stops keeping a detached workspace up. `naive.g.github = false` refuses these waits.
+- A session whose own PR merges [stays active](projects.md#track-github-pull-requests) if a prompt waited for that merge.
+- Use `@` to [name the other session](#session-references). It can belong to another project. A session that [delegated tasks](#delegate-tasks) counts once it has heard their results. If the session is deleted, the prompt runs and says so.
+- The turn that ends may only have asked a question. The agent reads the result and can wait again.
+
+To change how often GitHub is asked, set the interval in `init.lua`.
+
+```lua
+require("naive.waits.pull_request").poll_seconds = 300
+```
+
+### Watch a pull request
+
+Tell the agent to "see this PR through" or "fix the CI until it passes". It calls `watch_pull_request` and ends its turn. Naive then starts a turn when something changes, until the PR merges or closes.
+
+| What happened | When the agent hears |
+| --- | --- |
+| Checks failed | Once per check and commit, with their names and links. After three commits in a row that fail, Naive tells you instead of waking it again. |
+| Checks passed | Once per commit, after two looks in a row, so that a check that starts late counts. |
+| A comment or a review | Every new one, with the text and the inline comments. |
+| A conflict with the base | Once, until it is gone. |
+
+- **Whose comments count.** Only those of the owner, members and collaborators of the repository, because anyone can comment on a public PR and the agent acts on what it reads. Comments from your own account never count, since agents write with it too. Add review bots by name. After five wakes in a row that only bots caused, their comments stop waking the agent until a person comments.
+- **During a turn.** Naive looks again when the turn ends. Several changes arrive in one prompt.
+- **Delegated tasks.** A task can watch the PR that it opened and fix its checks. The session that delegated it hears when the checks pass, or when the third commit in a row fails. A task that its parent stopped does not wake up.
+- **Limits.** Naive asks about once a minute and does not merge. A check that was cancelled or that waits for a person does not count as failed. Edited comments are not noticed. Each wake is a normal turn and uses your provider's quota.
+
+The sidebar shows `waits CI/review`. Cancel the watch from `:schedules` or ask the agent to. A merge can [settle the session](projects.md#track-github-pull-requests) as usual. To continue after the merge, [wait for it](#wait-for-a-pull-request-or-another-session) as well.
+
+```lua
+local activity = require("naive.waits.activity")
+activity.bots = { "coderabbitai" } -- Also wake the agent for this review bot.
+activity.trusted.COLLABORATOR = nil -- Only owners and members.
+activity.max_fixes = 5
+activity.poll_seconds = 120
+```
+
+### Schedule something else
+
+These tools are one use of [`naive.schedules`](ui.md#schedules). A plugin can make a schedule do something other than send a prompt, such as tell you, start a session or run a program. It can also make a prompt wait for a build, an issue or a file. `list_schedules` shows everything that the session has scheduled, and `cancel_schedule` cancels any of it.
 
 ## Session titles
 

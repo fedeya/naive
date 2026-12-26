@@ -658,7 +658,7 @@ impl App {
                             persist: changed,
                         };
                     }
-                    AgentEvent::Directory { .. } => {
+                    AgentEvent::Directory { .. } | AgentEvent::Signal { .. } => {
                         return Update {
                             effect: Effect::None,
                             redraw: false,

@@ -1,5 +1,7 @@
 -- How sessions are organized. The host only stores the name of a stage.
 local conversation = require("naive.conversation")
+local idle = require("naive.idle")
+local projects = require("naive.projects")
 
 local M = {}
 
@@ -92,27 +94,33 @@ end
 ---@type table<Naive.Status, true>
 local busy = { preparing = true, sending = true, working = true, needs_input = true }
 
----Whether a session belongs in the sidebar. A subagent leaves when it is done,
----and its parent still opens it. Replace this function to change the rule.
+---Show subagents on demand or when the user has to intervene.
 ---@param session Naive.Session
 ---@return boolean
 function M.listed(session)
-  if not session.parent or not session.links["naive:subagent"] then return true end
-  if session.active or busy[session.status] or session.queued or session.has_draft
-    or (session.background or 0) > 0 then return true end
-  -- Only the user hears about a task that does not report to its parent.
-  return not session.links["naive:report"] and (session.unread or session.send_failed)
+  return not idle.subagent(session) or session.active or session.status == "needs_input" or session.send_failed == true
 end
+
+---@class Naive.Decoration
+---@field mark? Naive.Span Shown before the title.
+---@field detail? string Shown at the end of the row.
+
+---Named functions that add to a session's row in the sidebar. They run while
+---it draws, so keep them quick and free of side effects.
+---@type table<string, fun(session: Naive.Session, sessions: Naive.Session[]): Naive.Decoration?>
+M.decorators = {}
 
 ---The lists follow the order of the sidebar, which leaves out the last one.
 ---@param sessions Naive.Session[]
 ---@return Naive.Session[] open
 ---@return Naive.Session[] settled
----@return Naive.Session[] done Subagents that are done.
+---@return Naive.Session[] done Sessions left out of the sidebar.
 function M.split(sessions)
+  local pending = idle.pending(sessions)
   local by_id, listed = {}, {}
   for _, session in ipairs(sessions) do by_id[session.id] = session end
   for _, session in ipairs(sessions) do
+    session.waiting = idle.waiting(session, pending)
     if M.listed(session) then
       -- A task keeps the ones that started it.
       while session and not listed[session.id] do
@@ -130,6 +138,231 @@ function M.split(sessions)
   return nested(open), nested(settled), nested(done)
 end
 
+---@class Naive.SessionSection
+---@field name string
+---@field match? fun(session: Naive.Session): boolean
+---@field folded? boolean Start folded. The current session stays visible.
+---@field mark? Naive.Span Count its sessions on the row of a folded project.
+
+---Where the open sessions of a project go, in display order. A session joins
+---the first section that matches. Edit the list or call `add_section`.
+---@type Naive.SessionSection[]
+M.sections = {
+  {
+    name = "Needs you", mark = conversation.icons.needs_input,
+    match = function(session)
+      if session.send_failed or (session.unread and not session.waiting) then return true end
+      return not session.finished and (session.status == "needs_input" or session.status == "error")
+    end,
+  },
+  {
+    name = "Working", mark = conversation.icons.working,
+    match = function(session) return session.waiting or busy[session.status] end,
+  },
+  { name = "Idle", match = function() return true end },
+}
+
+---Sessions that you settled, in a list of their own.
+---@type Naive.SessionSection
+M.settled = { name = "Settled", folded = true }
+
+local unmatched = { name = "Other" }
+
+---Add a section before the one called `before`, or at the end. A section
+---with the same name is replaced, so a module can load again.
+---@param section Naive.SessionSection
+---@param before? string
+function M.add_section(section, before)
+  for i, other in ipairs(M.sections) do
+    if other.name == section.name then table.remove(M.sections, i) break end
+  end
+  for i, other in ipairs(M.sections) do
+    if other.name == before then return table.insert(M.sections, i, section) end
+  end
+  table.insert(M.sections, section)
+end
+
+---What open sessions share a heading in the sidebar. Replace it to group
+---them by something other than their project.
+---@param session Naive.Session
+---@return string key
+---@return string label
+function M.group(session)
+  return projects.key(session), projects.label(session)
+end
+
+---@class Naive.SessionGroup
+---@field section Naive.SessionSection
+---@field sessions Naive.Session[]
+
+---@class Naive.ProjectGroup
+---@field key string
+---@field label string
+---@field folded boolean Until you fold or unfold it. Every project starts folded but the one on view.
+---@field viewed boolean The sidebar is showing it: the current project, or the one you moved the view to.
+---@field groups Naive.SessionGroup[] Sections that have sessions.
+---@field sessions Naive.Session[] In the order of its sections.
+
+local folds = {}
+
+---@param target Naive.SessionSection|Naive.ProjectGroup
+local function fold_key(target)
+  return target.key and "project:" .. target.key or "section:" .. target.name
+end
+
+---@param target Naive.SessionSection|Naive.ProjectGroup
+---@return boolean
+function M.folded(target)
+  local fold = folds[fold_key(target)]
+  if fold == nil then return target.folded == true end
+  return fold
+end
+
+---Fold or unfold a section or a project. Without a value, toggle it.
+---@param target Naive.SessionSection|Naive.ProjectGroup
+---@param fold? boolean
+function M.fold(target, fold)
+  if fold == nil then fold = not M.folded(target) end
+  folds[fold_key(target)] = fold
+end
+
+-- A session and the tasks below it stay together, in the section of the one
+-- that matches first. An epic that waits for you shows up whole.
+---@param sessions Naive.Session[] Open sessions.
+---@return Naive.SessionGroup[]
+local function sectioned(sessions)
+  local last = #M.sections + 1
+  ---@type table<Naive.SessionId, Naive.Session>, table<Naive.SessionId, integer>
+  local by_id, own = {}, {}
+  for _, session in ipairs(sessions) do
+    by_id[session.id], own[session.id] = session, last
+    for i, section in ipairs(M.sections) do
+      if section.match(session) then own[session.id] = i break end
+    end
+    session.section = M.sections[own[session.id]] or unmatched
+  end
+  ---@type table<Naive.SessionId, Naive.SessionId>, table<Naive.SessionId, integer>
+  local roots, first = {}, {}
+  for _, session in ipairs(sessions) do
+    local root = session
+    while root.parent and by_id[root.parent] do root = by_id[root.parent] end
+    roots[session.id] = root.id
+    first[root.id] = math.min(first[root.id] or last, own[session.id])
+  end
+  local lists = {}
+  for _, session in ipairs(sessions) do
+    local index = first[roots[session.id]]
+    lists[index] = lists[index] or {}
+    table.insert(lists[index], session)
+  end
+  local groups = {}
+  for i = 1, last do
+    if lists[i] then groups[#groups + 1] = { section = M.sections[i] or unmatched, sessions = nested(lists[i]) } end
+  end
+  return groups
+end
+
+---@class Naive.SessionOutline
+---@field projects Naive.ProjectGroup[] Those with open sessions, by name.
+---@field rooted boolean The sidebar shows one project alone.
+---@field root? Naive.ProjectGroup That project, while it has open sessions.
+---@field settled Naive.Session[]
+---@field done Naive.Session[] Sessions left out of the sidebar.
+
+-- The project that the sidebar unfolds, when it is not the current one.
+---@type string?
+local viewing
+-- Whether that project fills the sidebar, like the root of a file tree.
+local rooted = false
+
+---Show one project alone. Without a key, go back to all of them.
+---@param key? string
+function M.root(key)
+  rooted = key ~= nil
+  if key then viewing = key end
+end
+
+-- Follow the focus to another project. Moving within one keeps the view.
+local entered
+naive.group("session_view", { clear = true }):on("session.enter", function(event)
+  local key = M.group(event.session)
+  if key ~= entered then viewing = nil end
+  entered = key
+end)
+
+---What the sidebar shows, from the top.
+---@param sessions Naive.Session[]
+---@return Naive.SessionOutline
+function M.outline(sessions)
+  local current = viewing
+  for _, session in ipairs(sessions) do
+    if current then break end
+    if session.active then current = M.group(session) end
+  end
+  local open, settled, done = M.split(sessions)
+  ---@type table<string, Naive.ProjectGroup>, Naive.ProjectGroup[]
+  local by_key, list = {}, {}
+  for _, session in ipairs(open) do
+    local key, label = M.group(session)
+    if not by_key[key] then
+      by_key[key] = {
+        key = key, label = label, folded = key ~= current, viewed = key == current, groups = {}, sessions = {},
+      }
+      list[#list + 1] = by_key[key]
+    end
+    table.insert(by_key[key].sessions, session)
+  end
+  for _, project in ipairs(list) do
+    project.groups, project.sessions = sectioned(project.sessions), {}
+    for _, group in ipairs(project.groups) do
+      table.move(group.sessions, 1, #group.sessions, #project.sessions + 1, project.sessions)
+    end
+  end
+  -- Keep each project in its place when the focus moves to another one.
+  table.sort(list, function(a, b)
+    if a.label ~= b.label then return a.label < b.label end
+    return a.key < b.key
+  end)
+  return { projects = list, rooted = rooted, root = rooted and by_key[current] or nil, settled = settled, done = done }
+end
+
+---The sessions that the sidebar shows as rows, in its order. The current
+---session is always one of them.
+---@param outline Naive.SessionOutline
+---@return Naive.Session[]
+local function visible(outline)
+  local rows = {}
+  for _, project in ipairs(outline.projects) do
+    local closed = M.folded(project)
+    if outline.rooted then closed = project ~= outline.root end
+    for _, group in ipairs(project.groups) do
+      local folded = closed or M.folded(group.section)
+      for _, session in ipairs(group.sessions) do
+        if session.active or not folded then rows[#rows + 1] = session end
+      end
+    end
+  end
+  local folded = M.folded(M.settled)
+  for _, session in ipairs(outline.settled) do
+    if session.active or not folded then rows[#rows + 1] = session end
+  end
+  return rows
+end
+
+---Group open sessions by section across all projects in the picker.
+---@param sessions Naive.Session[]
+---@return Naive.Session[]
+function M.ordered(sessions)
+  local open, settled, done = M.split(sessions)
+  ---@type Naive.Session[]
+  local rows = {}
+  local function append(list) table.move(list, 1, #list, #rows + 1, rows) end
+  for _, group in ipairs(sectioned(open)) do append(group.sessions) end
+  append(settled)
+  append(done)
+  return rows
+end
+
 function M.interrupt()
   if not naive.sessions.interrupt() then naive.notify("No interruptible turn in the current session") end
 end
@@ -138,7 +371,7 @@ end
 ---@return Naive.Session?
 local function target()
   local cursor = naive.ui.cursor()
-  local browsing = cursor ~= nil and cursor.list == "sessions"
+  local browsing = cursor ~= nil and (cursor.list == "sessions" or cursor.list == "settled")
   for _, session in ipairs(naive.sessions.list()) do
     if browsing and session.id == cursor.id or not browsing and session.active then
       return session
@@ -160,15 +393,20 @@ end
 ---@param session Naive.Session
 local function leave(session)
   if not session.active then return end
-  local open = M.split(naive.sessions.list())
-  for i, other in ipairs(open) do
+  local outline = M.outline(naive.sessions.list())
+  local rows = visible(outline)
+  for i, other in ipairs(rows) do
     if other.id == session.id then
-      local next = open[i + 1] or open[i - 1]
-      if next then naive.sessions.focus(next.id) end
-      return
+      local next = rows[i + 1] or rows[i - 1]
+      if next then return naive.sessions.focus(next.id) end
     end
   end
-  if open[1] then naive.sessions.focus(open[1].id) end
+  -- Nothing else is on screen. Move on to another project.
+  for _, project in ipairs(outline.projects) do
+    for _, other in ipairs(project.sessions) do
+      if other.id ~= session.id then return naive.sessions.focus(other.id) end
+    end
+  end
 end
 
 ---Settle a session, or reopen it if it already is.
@@ -214,17 +452,10 @@ function M.delete()
   end)
 end
 
--- Cycle through open sessions in sidebar order.
+-- Cycle through the rows of the sidebar, which leaves out folded sections.
 ---@param step 1|-1
 local function cycle(step)
-  local sessions, settled = M.split(naive.sessions.list())
-  -- An active settled session appears below the open ones.
-  for _, session in ipairs(settled) do
-    if session.active then
-      sessions[#sessions + 1] = session
-      break
-    end
-  end
+  local sessions = visible(M.outline(naive.sessions.list()))
   if #sessions < 2 then return end
   for i, session in ipairs(sessions) do
     if session.active then
@@ -235,5 +466,25 @@ end
 
 function M.next() cycle(1) end
 function M.previous() cycle(-1) end
+
+-- Unfold the project next to the one on view and fold the others. The focus
+-- stays in the current session.
+---@param step 1|-1
+local function view(step)
+  local list = M.outline(naive.sessions.list()).projects
+  if #list == 0 then return end
+  local at = step > 0 and 0 or 1
+  for i, project in ipairs(list) do
+    if project.viewed then at = i break end
+  end
+  viewing = list[(at - 1 + step) % #list + 1].key
+  -- Drop what you folded by hand, so that only this project is open.
+  for key in pairs(folds) do
+    if key:sub(1, 8) == "project:" then folds[key] = nil end
+  end
+end
+
+function M.next_project() view(1) end
+function M.previous_project() view(-1) end
 
 return M

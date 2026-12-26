@@ -378,7 +378,7 @@ end)
 
 ### Notifications
 
-Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. One that ended its turn with work still running says that it is waiting. A [delegated task](agent-tools.md#delegate-tasks) shows neither, because its parent hears about it. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
+Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. Subagents and [sessions waiting for work to finish](projects.md#the-sidebar) stay quiet. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
 
 The default provider accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
 
@@ -441,7 +441,7 @@ Passive floats paint in registration order above the workspace and any dialog. C
 
 ### Session stages
 
-A stage is any name you choose. The host saves it as `stage` and gives it no meaning. The bundled sidebar folds sessions whose stage is `settled`, and the bundled composer clears that stage when you send a prompt. A custom composer can do the same by calling `set_stage(id)` before `submit(id)`. This shortcut marks the current session for review.
+A stage is any name you choose. The host saves it as `stage` and gives it no meaning. The bundled sidebar moves sessions whose stage is `settled` to a folded list at the bottom, and the bundled composer clears that stage when you send a prompt. A custom composer can do the same by calling `set_stage(id)` before `submit(id)`. This shortcut marks the current session for review.
 
 ```lua
 naive.keymap.set("n", "gr", function()
@@ -476,6 +476,66 @@ The session may have changed by the time a background lookup returns. Check `nai
 
 `naive.defer(ms, callback, keep_alive)` schedules an action callback once. Scheduling the same function again resets its timer. Pass `true` for the optional third argument to keep the shared workspace running until the callback even if all terminals detach.
 
+### Schedules
+
+A reminder, a nightly report in a new session and a deploy after a merge all need to do something later, after a restart too. [`naive.schedules`](../runtime/lua/naive/schedules.lua) keeps what to do as a link of the session that owns it and runs it at a time, repeatedly or once something happens. The [prompts that agents schedule](agent-tools.md#scheduled-prompts) are one action on it.
+
+```lua
+local schedules = require("naive.schedules")
+
+schedules.register("notify", {
+  run = function(entry) naive.notify(entry.args.text) end,
+  describe = function(entry) return "Tell me: " .. entry.args.text end,
+})
+
+local id = naive.windows.session()
+schedules.add(id, { action = "notify", args = { text = "Stand-up" }, time = "09:55", days = { 1, 2, 3, 4, 5 } })
+schedules.add(id, { action = "notify", args = { text = "Publish the notes" },
+  wait = require("naive.waits.pull_request").wait("https://github.com/owner/repo/pull/12") })
+```
+
+| Action field | Purpose |
+| --- | --- |
+| `run(entry, session)` | Required. Does it with `entry.args` and, after a wait, with `entry.event`. Naive records the run first, so an error does not repeat it. Return a number of seconds to try again instead. |
+| `ready(entry, session)` | Whether it can run now. The [prompt action](../runtime/lua/naive/scheduled_prompts.lua) waits for the turn to end this way. Naive asks again every five seconds. |
+| `describe(entry)` | What it does, for `:schedules` and `list_schedules`. |
+
+Registering a name again replaces the action, also a bundled one. The name is saved with each schedule. A schedule whose action is not registered stays in `:schedules` and runs after the plugin loads again.
+
+`add(session, spec)` takes an `action`, its `args` as a JSON table and exactly one of the following. It returns the schedule with its `id`.
+
+| Field | When it runs |
+| --- | --- |
+| `every` | Every that many minutes. Runs that were missed while Naive was stopped count once. |
+| `time`, `days` | At a local `HH:MM`, every day or on the given days from 1 for Monday to 7. |
+| `at` | Once, at a Unix time in seconds. |
+| `wait` | Once, when a plugin reports what it describes. |
+
+Other calls are `list(session)`, `describe(entry)`, `cancel(session, id)`, `label(session)` for the sidebar and `check()` to run what is due now, for example after registering an action late. `:schedules` lists the schedules of every session.
+
+- A schedule belongs to a session. Deleting the session removes it, and [settling it](projects.md#clean-up-the-sidebar) pauses it. Replace `schedules.paused = function(session) return false end` to change that.
+- A schedule keeps a detached workspace running until it is due. A wait does not, unless the plugin that watches it does.
+
+#### Wait for something
+
+A build server, an issue tracker and a file watcher each know about events that work can depend on. A `wait` names the kind of thing in `on` and which one in `key`. `name` is what the sidebar shows after `waits`, and `when` what the lists say, as in `when the build of app ends`. The plugin that watches reports it, and each schedule that waited becomes due with the event for its action.
+
+```lua
+schedules.add(id, { action = "prompt", args = { prompt = "Deploy the app" },
+  wait = { on = "build", key = "app", name = "build app", when = "when the build of app ends" } })
+
+naive.on("build.finished", function(event)
+  schedules.happened("build", event.target, { text = "The build of " .. event.target .. " " .. event.result .. ".",
+    label = event.target .. " " .. event.result, result = event.result })
+end)
+```
+
+- `happened(on, match, event)` returns how many schedules it made due. `match` is a key or a function of the schedule and its session. The prompt action puts `event.text` before the prompt and names the transcript row after `event.label`.
+- `waiting(on)` returns the schedules that still wait, each with its `session`, for a plugin that has to ask a server or look after a restart. Paused sessions are left out. Change `entry.wait.state` or `entry.wait.problem` and call `save(entry.session.id, entry)`. The state comes back after a restart, and the problem tells the agent and the user why nobody can tell yet.
+- A plugin that polls runs its own timer with `naive.defer`. For pull requests, [`naive.waits.poll`](../runtime/lua/naive/waits/poll.lua) asks about each one in turn, reports lookups that keep failing and stops when nothing waits.
+
+The bundled waits have no other access. [`naive.waits.pull_request`](../runtime/lua/naive/waits/pull_request.lua) offers `wait(url)` and reports `url`, `merged`, `text` and `label`. [`naive.waits.session`](../runtime/lua/naive/waits/session.lua) offers `wait(uuid)` and reports `session_id`, `outcome`, `text` and `label`. [`naive.waits.activity`](../runtime/lua/naive/waits/activity.lua) is the action behind [`watch_pull_request`](agent-tools.md#watch-a-pull-request). It adds its schedule again after each run to keep watching.
+
 ### Event listeners
 
 Run `:events` to search active listeners by event, group or description. Register your own with `naive.on(name, callback, opts)` or put related listeners in a named group. This example replaces the [bundled sounds](../runtime/lua/naive/sounds.lua) with a visual alert for background requests.
@@ -503,6 +563,7 @@ Each call to `naive.group(name)` addresses the same set of listeners. Pass `{ cl
 | `github` | Automatic PR scans, verification after a link and refreshes after turns. Manual `:pr` still works. |
 | `empty_sessions` | Removing [unused new sessions](projects.md#starting-and-returning) the first time you switch away. |
 | `auto_settle` | Moving a session to Settled after its last open PR merges. PR tracking continues. |
+| `schedules` | Resuming [schedules](#schedules) when you open Naive, and running those that wait for a turn or a merged PR. |
 
 Listeners share a table. Treat the following notifications as read-only. Session snapshots include the one-based `event.session.id` and reflect the state at emission, even for background sessions. Loading history emits no turn events.
 
@@ -521,8 +582,9 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.finish` | `session`, `outcome` | A turn ends with `"completed"`, `"interrupted"` or `"failed"`. Work that it started can go on. |
 | `session.background` | `session` | `session.background` changed. It counts the commands and subagents that the latest turn left running, as far as its [backend reports them](backends.md#turn-events). |
 | `session.directory` | `session`, `cwd` | An agent [reports](backends.md#turn-events) that it works in `cwd` now. The session is still in `session.cwd`. |
+| `session.signal` | `session`, `data` | A backend sent [temporary data](backends.md#turn-events) from the session’s latest run. |
 | `session.moved` | `session`, `from`, `followed` | A session changed its directory from `from` to `session.cwd`. `followed` is true if its agent was already there. |
-| `session.idle` | `session`, `outcome`, `delegated` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back, unless `delegated` is true. In that case the parent session was waiting for the turn. |
+| `session.idle` | `session`, `outcome`, `delegated`, `announce` | A turn ended and its backend reports no background work. `delegated` records whether the parent expected a report. Use `event.announce` for completion alerts. It is true for successful results outside subagents with no pending reports or prompts waiting on events. Timers and recurring PR watches can outlive a task and do not delay the alert. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
 | `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |
@@ -1386,7 +1448,7 @@ naive.transcript.spinner = {
 }
 ```
 
-Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress key](backends.md#turn-events) can have a string or an array of spans. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read them through `turn.progress`.
+Set `naive.transcript.progress` entries in `init.lua` to customize the activity row. Each [backend progress or activity key](backends.md#turn-events) can have a string or an array of spans. Keys without an entry have no label. [Custom projections](transcript.md#choosing-which-blocks-to-show) can still read delivery progress through `turn.progress` and temporary activity through `turn.activity`. The default footer shows `reconnecting`, `retrying` or `compacting` beside the spinner when no prompt is awaiting delivery.
 
 ```lua
 naive.transcript.progress.resuming = { naive.ui.span("Reopening session…", "info") }
@@ -1406,7 +1468,7 @@ naive.transcript.footer = function(ctx)
 end
 ```
 
-The callback runs on each draw with the latest turn's `status`, `progress`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
+The callback runs on each draw with the latest turn's `status`, `progress`, `activity`, `error` and `waiting` (pending requests). It also receives `session`, `window`, available `width` and `height`, input `mode` and `vim` (a modal input has focus). `ctx.interrupt` is available when the backend supports interrupting the active turn. It only targets the turn shown when the callback ran.
 
 When a window is anchored in history, `ctx.follow` is a callback that returns that window to live output. It is absent while the window already follows output or shows its latest row. During rendering, `local turn, id, bytes = ctx.latest_item("message")` returns an opaque token for the latest turn and the ID and text byte count of its last item of that kind. The last two values are `nil` if there is no match. A footer can also use this with `"command"` to track shell output without copying bodies.
 
@@ -1516,6 +1578,16 @@ Type `/` at the start of a draft to see the [registered commands](#command-line)
 
 Try `/si` followed by `Tab` to start a side question or `/set model=` to browse the active agent's models.
 
+To suggest the next message after a reply, add this to `init.lua` and restart the workspace.
+
+```lua
+naive.backends.setup("*", { prompt_suggestions = true })
+```
+
+Replace `"*"` with `"codex"` or `"claude"` to enable just one agent. Suggestions are off by default and can use additional model quota. Codex needs App Server with `thread/sample`. Claude Code needs `--prompt-suggestions`. OpenCode has no built-in predictions.
+
+After a successful turn from the draft, a prediction may appear in gray in the empty input. In insert mode, press `Tab` to make it an editable draft or `Esc` to dismiss it. Typing your own message also dismisses it. Only an accepted suggestion becomes part of the draft. You can undo the insertion with `Esc` then `u`. Press `Enter` to send an edited or accepted draft.
+
 Type `@` after a space or newline, or at the start of the draft, to complete an agent name. Mentions stay in the message as written, including the first word. For example, `@claude Compare this with @codex` goes to the current chat. Use [`/spawn <agent> <task>`](projects.md#delegate-a-task) to start a background task.
 
 | Keys in the default prompt | Action |
@@ -1581,7 +1653,8 @@ require("naive.defaults").setup {
 - A modal input can supply `conceal(text)` to display shorter labels for ranges of the draft, such as session mentions or Markdown links. Return sorted, non-overlapping `{ start, finish, text? }` records. Use zero-based UTF-8 byte offsets with an exclusive end. Omitting `text` hides the range. Return `nil` or an empty list to leave the draft unchanged. Wrapping and cursor placement follow the visible text. By default, moving the cursor into a range reveals its source. See [draft display options](#draft-display-options). Visual mode reveals all ranges so selections, yanks and edits use the original text. Saving and submitting always use the full draft.
 - A draft's `on_submit` can return `"consume"` after handling a local command. This clears the originating draft before applying the command's requests, even when the command opens a picker or switches sessions. A callback error leaves the draft in place.
 - In `init.lua` or an action callback, use `naive.keymap.set("i", "jk", "<Esc>")` to leave insert mode in any modal draft. The action can also be a Lua function, for example `naive.keymap.set("i", ";;", require("naive.pickers").projects)`. Only printable sequences are supported. A partial match waits up to `naive.g.insert_timeout` milliseconds (default 300) for each next key. Unmatched characters become draft text. Pasting bypasses mappings. Remove a mapping with `naive.keymap.del("i", "jk")`. Normal mappings, dialogs, plain fields and terminals are independent.
-- `insert_keys` maps control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. They take precedence over panel navigation while editing. Ctrl-c, Tab and Enter are reserved. The picker and embedded terminals keep their own input handling.
+- `insert_keys` maps `<Tab>`, `<Esc>` and control chords such as `["<C-r>"] = function(text) ... end` to callbacks for this field in insert mode. A completion menu handles Tab first. Ctrl-c, Ctrl-i and Enter (Ctrl-m) are reserved. The picker and embedded terminals keep their own input handling.
+- For a suggestion or a draft history entry, use `placeholder` to preview text in an empty input. A modal input wraps it up to `max_rows`. Bind `<Tab>` only while the preview is available. Compare `session.updated_at` with the timestamp you captured earlier to detect intervening edits, even if the draft is empty again. The [suggestions plugin](../runtime/lua/naive/suggestions.lua) provides the placeholder and bindings together through `require("naive.suggestions").for_draft(ctx.session)`.
 - `title` names the panel in the status line and supplies the default placeholder. Set `border = true` for a frame with optional `label`, `badge = ui.span(...)` and right-aligned `hint`. The border adds two rows and four columns. Leave at least one cell for editing after all decorations.
 
 The [review composer](../examples/composer.lua) uses `Ctrl-r` to add a prefix without sending. See [sessions, resources and views](resources.md) for the ownership model.
@@ -1683,7 +1756,7 @@ Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) be
 
 ### Customize the defaults
 
-Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `transcript`, `queued`, `requests`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
+Call `require("naive.defaults").setup { sidebar = false }` to hide the sidebar. Each call starts from the bundled defaults. Each of `header`, `sidebar`, `settled`, `transcript`, `queued`, `requests`, `composer` and `statusline` accepts a function taking the render context or `false` to hide it. A component can return `nil` to hide itself for one layout.
 
 The header is hidden by default. To move the project path back to the top, use `require("naive.defaults").setup { header = require("naive.components.header") }`. Clicking the project opens the same picker in either layout. The status line omits the built-in labels `Prompt`, `Transcript`, `Sessions`, `Requests` and `Terminal`. Custom panel titles appear on the right when space permits.
 
@@ -1691,22 +1764,34 @@ The [status line](../runtime/lua/naive/components/statusline.lua) combines nativ
 
 Click the activity indicator to open sessions or pending requests. The composer shows the agent and its options. The default layout uses one global status line for the focused conversation, including in splits. Terminal tabs and zoomed terminals pass `"workspace"` as the second argument. A custom `transcript(ctx, render)` can pass the default `render` callback to one group to include the draft and requests, or supply its own layout.
 
-The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Its default width is 30 cells. This example keeps its actions and styling while showing the newest sessions first.
+The [bundled sidebar](../runtime/lua/naive/components/sidebar.lua) appears alongside a conversation at 72 columns or wider. Its default width is 30 cells. This example keeps its rows and actions, makes it wider and shows the newest sessions first.
 
 ```lua
 local sidebar = require("naive.components.sidebar")
 
+require("naive.sessions").by_activity = function(a, b) return a.id > b.id end
 require("naive.defaults").setup {
   sidebar = function(ctx)
     local view = sidebar(ctx)
-    table.sort(view.items, function(a, b) return a.id > b.id end)
     view.width = 0.34
     return view
   end,
 }
 ```
 
-The **Settled** heading is one of `view.items`, with `id = 0`. It only exists while there are settled sessions. Skip it if you replace `view.render`.
+A plugin can add to the rows of both lists without replacing them. Each entry of `decorators` receives a session and the list of all sessions, and returns an optional `mark` before the title and `detail` at the end of the row. Keep the detail to a few characters, because a narrow row drops it. This example shows the agent of each session. The [epic plugin](../runtime/lua/naive/epic.lua) uses it to count tasks.
+
+```lua
+require("naive.sessions").decorators.agent = function(session)
+  return { detail = require("naive.conversation").agent(session.provider) }
+end
+```
+
+Entries run in name order while the sidebar draws, so keep them quick and free of side effects. Set one to nil to remove it.
+
+`view.items` holds sessions and the [headings above them](projects.md#the-sidebar). A heading has a text `id` and a `kind` of `project`, `section` or `up`, so skip those if you replace `view.render`. The same page covers sections and groups of your own.
+
+The settled sessions are a second list, the `settled` component, which the layout places below the sidebar. It returns `nil` while nothing is settled. Pass `settled = false` to leave it out. Both lists draw their rows with [`naive.session_rows`](../runtime/lua/naive/session_rows.lua), which a list of your own can use too.
 
 Use `naive.keymap.hint(fn)` or a built-in name such as `naive.keymap.hint("transcript.follow")` during rendering to show the configured shortcut after remapping and leader expansion. An unmapped function returns `nil`. The command line uses this to show the shortcut for each suggestion.
 
@@ -1786,7 +1871,7 @@ end
 - Set `title` for the status line, `heading` for an optional first line, and `button` with `on_button` for a clickable action. The button shares the heading row, aligned to the right. Only its text and any spaces you include are clickable.
 - Set `active` to highlight an item by ID. With `follow_active = true`, the cursor returns to the active item on blur or when the active ID changes.
 - The renderer receives `state.width`, `state.focused`, `state.selected`, `state.active` and `state.marked`, which is true for rows in a visual selection. The frontend shades those rows with `text.selected`. Return a string or an array of lines. Each line can be a string or an array of `ui.span(text, style)` values. Use any [highlight group](#colors-and-message-layout). Set `background` on the returned array of lines to override the entire row background. A line’s `background` shades that line when no row background, cursor or active highlight takes precedence. Rows have a fixed `row_height` that defaults to one. The frontend clips excess lines and text.
-- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. Return an item ID synchronously from `on_activate` to focus the list and select that row. Global `[s` and `]s` cycle through open sessions in sidebar order.
+- Use `Ctrl-h/j/k/l` to focus neighboring panes. Within a list, `j`, `k`, the arrow keys, and the mouse wheel move by item. `gg` and `G` jump to the first and last items. `Ctrl-u` and `Ctrl-d` move half a page, and `Ctrl-b` and `Ctrl-f` move a full page. A page counts complete items below the header row. Enter and a left click invoke the same callback. Return an item ID synchronously from `on_activate` to focus the list and select that row. Global `[s` and `]s` cycle through the session rows of the bundled sidebar.
 - Optional `keys` map printable normal-mode sequences and `<Tab>` to callbacks while this list has focus. A local match takes precedence over a workspace binding. The callback receives the selected item, or nil for an empty list. Return an item ID synchronously to move the cursor on the next draw, including to a row you just expanded. Return nil to keep the cursor. For example, `keys = { ["]g"] = function(item) return item and item.next_group_id end }` can jump between groups in a session list. The [PR review](../runtime/lua/naive/review/init.lua) uses the same mechanism to jump between hunks.
 - Every list supports [visual selection](#select-rows-in-a-list). Optional `copy(items)` returns the text for a yank. By default, Naive joins the rendered rows. `naive.ui.selection(list?)` returns the selected `items`, or the one under the cursor, with the positions `cursor` and `anchor` in `all` and a `text(items)` function that applies `copy`.
 - Layout and render functions run synchronously. Keep them free of side effects and use action callbacks for changes. A layout or render error restores a fallback with a status notice, transcript, and prompt when a session is open. Start with `--clean` to bypass a broken user configuration.

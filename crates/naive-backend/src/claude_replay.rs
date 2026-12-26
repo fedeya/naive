@@ -25,11 +25,16 @@ struct Agent {
 
 impl Agent {
     fn new() -> Self {
+        Self::with_suggestions(false)
+    }
+
+    fn with_suggestions(enabled: bool) -> Self {
         let protocol = Protocol::new(&Provider {
             name: "claude".into(),
             module: "naive.backends.claude".into(),
             path: String::new(),
             dirs: Vec::new(),
+            flags: [("prompt_suggestions".into(), enabled)].into(),
         })
         .unwrap();
         assert!(protocol.ready() && protocol.command.is_none());
@@ -184,6 +189,76 @@ impl Agent {
 fn pair<'a>(spec: &'a Spec, flag: &str) -> Option<&'a str> {
     let at = spec.argv.iter().position(|arg| arg == flag)?;
     spec.argv.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn claude_suggestion_follows_the_result_once() {
+    let mut agent = Agent::with_suggestions(true);
+    let run = agent.submit("Review");
+    assert_eq!(
+        pair(&agent.started[0], "--prompt-suggestions"),
+        Some("true")
+    );
+    agent.begin();
+    let suggestion =
+        json!({"type":"prompt_suggestion","session_id":CONVERSATION,"suggestion":"Fix it"});
+    agent.receive(suggestion.clone());
+    agent.finish();
+    let out = agent
+        .protocol
+        .process(agent.process, Event::Message(suggestion.clone()))
+        .unwrap();
+    assert!(
+        matches!(&out[..], [Output::Event(AgentEvent::Signal {run: id, data})]
+        if *id == run && data == &json!({"kind":"prompt_suggestion","text":"Fix it"}))
+    );
+    agent.receive(suggestion);
+
+    // A follow-up should not kill a background process just to turn suggestions off.
+    agent.receive(json!({"type":"system","subtype":"background_tasks_changed",
+        "tasks":[{"task_id":"server"}]}));
+    let next = agent
+        .workspace
+        .follow_up(agent.session, "Continue".into(), None)
+        .unwrap();
+    agent.act(Action::Submit(next));
+    assert!(agent.killed.is_empty());
+    agent.begin();
+    agent.finish();
+    agent.receive(json!({"type":"prompt_suggestion","suggestion":"Ignore this"}));
+}
+
+#[test]
+fn temporary_activity_clears_before_the_turn_ends() {
+    let mut agent = Agent::new();
+    agent.submit("review");
+    agent.begin();
+    let compact = json!({"type":"system","subtype":"status","status":"compacting"});
+    agent.receive(compact.clone());
+    assert_eq!(agent.turn().activity.as_deref(), Some("compacting"));
+    assert!(agent.turn().notice.is_none());
+    agent.receive(json!({"type":"system","subtype":"status","status":null}));
+    assert_eq!(agent.turn().activity, None);
+    assert!(agent.turn().items.is_empty());
+    agent.receive(compact);
+    agent.receive(json!({"type":"system","subtype":"compact_boundary"}));
+    assert_eq!(agent.turn().activity, None);
+    assert_eq!(agent.turn().items.len(), 1);
+    assert_eq!(agent.turn().items[0].info.kind, "compaction");
+
+    agent.receive(json!({"type":"system","subtype":"api_retry","attempt":1,"max_retries":3}));
+    agent.receive(json!({"type":"stream_event","event":{"type":"ping"}}));
+    assert_eq!(agent.turn().activity.as_deref(), Some("retrying"));
+    agent.receive(
+        json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}),
+    );
+    assert_eq!(agent.turn().activity, None);
+    assert!(agent.turn().notice.is_none());
+    assert_eq!(agent.turn().status, Status::Running);
+
+    agent.receive(json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":3}));
+    agent.finish();
+    assert_eq!(agent.turn().activity, None);
 }
 
 #[test]

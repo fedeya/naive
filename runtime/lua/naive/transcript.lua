@@ -154,11 +154,60 @@ local items = {}
 ---@type table<string, Naive.ItemRenderer>
 local origins = {}
 
+local function columns(view)
+  return math.max(1, view.width - 2 * naive.transcript.gutter)
+end
+
+local function separator(key, line, width)
+  local room = width
+  for _, span in ipairs(line) do room = room - naive.str.width(span.text) end
+  if room >= 2 then
+    local pad = room >= 12 and "  " or " "
+    local left = room // 2
+    table.insert(line, 1, ui.span(string.rep("─", left - #pad) .. pad, "border"))
+    line[#line + 1] = ui.span(pad .. string.rep("─", room - left - #pad), "border")
+  end
+  return ui.text({ line }, { key = key })
+end
+
+function items.compaction(item, view)
+  local width = columns(view)
+  local label = width < naive.str.width(item.title) and "Compacted" or item.title
+  local line = { ui.span(naive.str.truncate(label, width), "special") }
+  return { separator("compaction", line, width) }
+end
+
 function items.prompt(item, view)
-  local origin = type(item.data) == "table" and item.data.origin
+  local data = type(item.data) == "table" and item.data
+  if not data then return end
+  local origin = data.origin
   local render = origin and origins[origin.kind]
   -- Never hide the text of a prompt that did not arrive.
-  if render and (item.status == "running" or item.status == "completed") then return render(item, view) end
+  if item.status ~= "running" and item.status ~= "completed" then return end
+  local blocks = render and render(item, view)
+  if data.previous_provider and data.provider and data.previous_provider ~= data.provider then
+    local agent = require("naive.conversation").agent
+    local width = columns(view)
+    local from, to = agent(data.previous_provider), agent(data.provider)
+    local line = {}
+    if width >= 7 then
+      local room = width - 3
+      local left = math.max(room // 2, room - naive.str.width(to))
+      from = naive.str.truncate(from, left)
+      to = naive.str.truncate(to, room - naive.str.width(from))
+      line = {
+        ui.span(from, "agent." .. data.previous_provider),
+        ui.span(" → ", "muted"),
+        ui.span(to, "agent." .. data.provider),
+      }
+    else
+      line = { ui.span(naive.str.truncate(to, width), "agent." .. data.provider) }
+    end
+    local result = { separator("naive.handoff", line, width) }
+    blocks = blocks or { ui.item(item) }
+    return table.move(blocks, 1, #blocks, 2, result)
+  end
+  return blocks
 end
 
 -- Adjacent gaps collapse to the larger of the two.
@@ -221,5 +270,8 @@ return {
     connecting = { ui.span("Connecting…", "muted") },
     resuming = { ui.span("Resuming…", "muted") },
     working = { ui.span("Working…", "muted") },
+    reconnecting = { ui.span("Reconnecting…", "muted") },
+    retrying = { ui.span("Retrying…", "muted") },
+    compacting = { ui.span("Compacting…", "muted") },
   },
 }

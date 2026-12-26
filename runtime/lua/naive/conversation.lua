@@ -20,6 +20,7 @@ M.icons = {
 ---@param session Naive.Session
 ---@return Naive.Span
 function M.icon(session)
+  if session.waiting then return M.icons.working end
   if session.finished and not session.unread then return M.icons.saved end
   return M.icons[session.status]
 end
@@ -137,31 +138,37 @@ local function preview(session, width)
   end
   ---@param item Naive.TranscriptItem
   ---@param text string
-  local function prompt(item, text)
-    local compose = naive.transcript.items.prompt
+  local function composed(item, text)
+    local compose = naive.transcript.items[item.kind]
+    local function original()
+      if item.kind == "prompt" then return add("❯ " .. text, "accent", true) end
+      lines[#lines + 1] = summary(item)
+    end
     local view = { width = width, session = session.id, text = function() return text end }
     local ok, parts = pcall(compose or function() end, item, view)
     if not ok or not parts then
-      block("prompt")
-      return add("❯ " .. text, "accent", true)
+      block(item.kind)
+      return original()
     end
     for _, part in ipairs(parts) do
       block("tool")
       if part.kind == "fold" then
         local row = type(part.summary) == "string" and { ui.span(part.summary) } or part.summary
         lines[#lines + 1] = { ui.span("▸ ", "muted"), table.unpack(row) }
+      elseif part.kind == "text" and type(part.text) == "table" then
+        table.move(part.text, 1, #part.text, #lines + 1, lines)
       elseif part.kind == "text" then
         add(part.text, "text")
       else
-        add("❯ " .. text, "accent", true)
+        original()
       end
     end
   end
   for _, turn in ipairs(turns) do
-    prompt(turn.prompt_item, turn.prompt)
+    composed(turn.prompt_item, turn.prompt)
     for _, item in ipairs(turn.items) do
-      if item.kind == "prompt" then
-        prompt(item, item.text or "")
+      if item.kind == "prompt" or item.kind == "compaction" then
+        composed(item, item.text or "")
       elseif item.kind ~= "message" then
         block("tool")
         lines[#lines + 1] = summary(item)

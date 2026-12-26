@@ -82,8 +82,10 @@ assert(after.dialog == original.dialog and after.focused == original.focused)
 sidebar:click(28, 0)
 assert(sidebar:screen():find("Choose project"))
 
--- Four two-line sessions fit below the header row. Only Enter changes sessions.
+-- Nine rows fit below the header row: a project, its section and seven of
+-- its sessions. Only Enter changes sessions.
 local sessions = naive.headless.new({ width = 80, height = 11 })
+sessions:lua("require('naive.sessions').group = function() return 'work', 'work' end")
 for i = 1, 9 do
   sessions:open("/work/project-" .. i)
   sessions:submit("Task " .. i)
@@ -91,11 +93,12 @@ for i = 1, 9 do
 end
 sessions:feed("<Esc><C-h>")
 for _, step in ipairs {
-  { "G", 1 }, { "gg", 9 }, { "<C-d>", 7 }, { "<C-f>", 3 }, { "<C-u>", 5 },
-  { "<C-b>", 9 }, { "j", 8 }, { "k", 9 }, { "G", 1 },
+  { "G", 1 }, { "gg", "project:work" }, { "<C-d>", 7 }, { "<C-f>", 1 }, { "<C-u>", 5 },
+  { "<C-b>", "project:work" }, { "j", "section:work:Idle" }, { "k", "project:work" }, { "G", 1 },
 } do
   sessions:feed(step[1])
-  assert(sessions:lua("=naive.ui.cursor().id") == tostring(step[2]), step[1] .. "\n" .. sessions:screen())
+  local at = sessions:lua("=naive.ui.cursor().id"):gsub('[%s"]', "")
+  assert(at == tostring(step[2]), step[1] .. " " .. at .. "\n" .. sessions:screen())
   assert(sessions:inspect().session == 9)
 end
 sessions:feed("<CR>")
@@ -371,10 +374,21 @@ eventually(chat, function()
 end)
 assert(chat:lua("=submissions") == "0")
 chat:submit("One more check")
+assert(not chat:screen():find("Codex → Claude", 1, true), chat:screen())
 chat:notify("reply", { session = 1, text = "Parser is ready" })
 chat:feed("<Esc><leader>agclaude<CR>")
 assert(chat:lua("=calls") == "0")
 chat:submit("Continue")
+assert(chat:screen():find("─  Codex → Claude  ─", 1, true), chat:screen())
+assert(chat:lua([[
+  local session = naive.sessions.list()[1]
+  local lines = require("naive.conversation").preview(session, { width = 50, height = 30 })
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and line[4] and line[4].text == "Claude" then
+      return line[4].style
+    end
+  end
+]]) == '"agent.claude"')
 assert(chat:lua("=calls") == "1")
 assert(chat:lua("=captured"):find("Check unicode 🍊"))
 assert(chat:lua("=captured"):find("Parser is ready"))
@@ -384,6 +398,7 @@ chat:feed("<Esc><leader>agcodex<CR>")
 assert(chat:screen():find("Claude → Codex · resume"), chat:screen())
 assert(chat:lua("=calls") == "1")
 chat:submit("Review those tests")
+assert(chat:screen():find("─  Claude → Codex  ─", 1, true), chat:screen())
 assert(chat:lua("=calls") == "2")
 local delta = chat:lua("=captured")
 assert(delta:find("Added parser checks") and not delta:find("Parser is ready"), delta)
@@ -405,9 +420,10 @@ chat:lua([[
   end)
 ]])
 chat:feed("<Esc><leader>agclaude<CR>")
-assert(not chat:screen():find("Codex → Claude"))
+-- The earlier handoff stays in the transcript. Check the composer label.
+assert(chat:screen():find(" Codex *\n") and not chat:screen():find("Codex → Claude *\n"), chat:screen())
 chat:feed("<leader>agclaude<CR>")
-assert(chat:screen():find("Codex → Claude") and not chat:screen():find("· resume"))
+assert(chat:screen():find("Codex → Claude *\n") and not chat:screen():find("· resume"), chat:screen())
 assert(chat:lua("=replacement") == "nil")
 chat:submit("With my own plugin")
 assert(chat:lua("=replacement") == '"claude"')
@@ -1167,7 +1183,7 @@ tasks:lua([[
   assert(child.parent == parent.id and naive.sessions.turns(child.id)[1].prompt == "Check tests")
 ]])
 
--- A finished task leaves the sidebar. Its result is one row that opens it.
+-- Only the parent appears while it waits. Open the task from its result.
 do
   local app = naive.headless.new({ width = 130, height = 30 })
   app:open("/work/project")
@@ -1177,7 +1193,9 @@ do
       links = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" } })
   ]])
   app:notify("reply", { session = 1, text = "Waiting" })
-  assert(app:screen():find("↳ ● Subtask", 1, true), app:screen())
+  local waiting = app:screen()
+  assert(waiting:find("Working  1") and waiting:find("● Delegate", 1, true), waiting)
+  assert(not waiting:find("Subtask") and not waiting:find("Agent finished") and not waiting:find("✓ Done"), waiting)
   app:notify("reply", { session = 2, text = "**Result**" })
   eventually(app, function() return app:lua("=naive.sessions.list()[1].busy") == "true" end)
   app:notify("reply", { session = 1, text = "Merged" })
