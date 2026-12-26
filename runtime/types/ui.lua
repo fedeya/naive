@@ -242,7 +242,15 @@
 ---@field width integer
 ---@field height integer
 
+---@class Naive.ConversationContext: Naive.Context
+---@field window Naive.WindowLeaf
+---@field session Naive.Session
+---@field owns_draft boolean True in one visible copy of this session.
+---@field statusline boolean Whether the workspace has a status line.
+---@field draft_part fun(name: "queued"|"requests"|"composer"): Naive.Node?
+
 ---@class Naive.Components
+---@field conversation? fun(ctx: Naive.ConversationContext, parts: Naive.Parts): Naive.Node
 ---@field header? Naive.Component|false
 ---@field tabs? Naive.Component|false
 ---@field sidebar? Naive.Component|false
@@ -380,6 +388,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.UI
+---@field parts fun(entries: table[]): Naive.Parts
 ---@field cells fun(value: Naive.Extent, available: integer): integer
 ---@field compose Naive.Root
 ---@field window_tab fun(ctx: Naive.Context, window: Naive.Node): Naive.Node

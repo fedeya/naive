@@ -1062,7 +1062,7 @@ ui.root(function(ctx)
 end)
 ```
 
-`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [default layout](../runtime/lua/naive/defaults/layout.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
+`render(win, visible)` runs once per visible window in tree order. `win:view()` calls the resource provider. Each window has a stable `id`, a `resource`, its `uri`, a `focused` flag, a local `state` table and its available `width` and `height`. The second argument lists those same windows, including `win`. The [conversation renderer](../runtime/lua/naive/defaults/conversation.lua) uses it with `ctx.last_conversation` to choose one composer for each visible session. Each leaf also reports `zoomed`, and conversations expose `following`, `cursor` and `selection_start`.
 
 Mount `win:view()` once in each layout. Surround it with ordinary rows, columns, text, lists and inputs. Keep other window groups and native surfaces in the outer layout. Widget keys inside a window are local to that window. Use `win:key("heading")` to qualify a local key for an action. Group keys and draft keys remain workspace-wide. Give each session’s draft a distinct key. Use `projection` for a custom transcript projection.
 
@@ -1701,7 +1701,47 @@ A source waiting on I/O can return `{}, "Loading…", true`. Schedule work with 
 
 ## Lua workspace
 
-Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) before loading your `init.lua`. There are two ways to customize it.
+Naive installs the [default layout](../runtime/lua/naive/defaults/layout.lua) before loading your `init.lua`.
+
+### Compose a conversation
+
+Each visible conversation gets its own [column of named parts](../runtime/lua/naive/components/conversation.lua). The default order is `subagents`, `position`, `transcript`, `queued`, `requests`, `composer`. The first two can appear together. A plugin can change the order or add a row without taking over the window group.
+
+```lua
+local conversation = require("naive.components.conversation")
+
+conversation:before("transcript", "composer")
+conversation:after("composer", "project", function(ctx)
+  if not ctx.owns_draft then return end
+  return naive.ui.text(ctx.session.root, { height = 1 })
+end)
+```
+
+The [example](../examples/conversation.lua) puts the editor above history and leaves pending approvals below it. Split with `<leader>wv` and switch back with `Ctrl-h`. Both windows show history. Only the window that owns the draft shows the editor, project, queue and approvals.
+
+Each part receives a render context scoped to the window. `ctx.window` is the leaf, `width` and `height` are its size, and `session`, `active` and `draft` refer to its session. `ctx.statusline` says whether the workspace has a status line. The [window renderer](../runtime/lua/naive/defaults/conversation.lua) chooses one draft owner per visible session. Use `ctx.owns_draft` for rows that follow it. The bundled draft parts call `ctx.draft_part(name)` to reuse the corresponding `setup` callback on that window.
+
+To own the layout of a window, supply `conversation(ctx, parts)`. Rendering all parts respects changes from other plugins. Naming parts explicitly chooses a subset and its order for this window.
+
+```lua
+local ui = naive.ui
+require("naive.defaults").setup {
+  conversation = function(ctx, parts)
+    if ctx.height < 12 then
+      return ui.column(parts:render(ctx, "transcript", "requests", "composer"))
+    end
+    return ui.column(parts:render(ctx))
+  end,
+}
+```
+
+Include `transcript` exactly once to mount `ctx.window:view()`. This is the history of one window, including its [activity footer](#conversation-footer). The outer `setup { transcript = ... }` controls the whole window group. [Turn projections](transcript.md#choosing-which-blocks-to-show) control the messages inside history.
+
+Create an independent collection for another view with `ui.parts { { "title", title }, { "body", body } }`. Configure it before rendering.
+
+- `parts:before(anchor, name, render)` and `parts:after(anchor, name, render)` insert a named renderer or replace and reposition an existing one. Omit the renderer to move a part. Unknown anchors raise an error.
+- `parts:remove(name)` removes a part. A renderer that returns `nil` hides the part for this draw and keeps its name available as an anchor.
+- `parts:render(ctx, ...)` calls the renderers with the same context and returns a dense array for `ui.row` or `ui.column`. With no names it uses the configured order.
 
 ### Customize the defaults
 
