@@ -413,7 +413,13 @@ Files that a hook copies can take most of that time. Worktrunk's `copy-ignored` 
 step.copy-ignored.exclude = ["target/"]
 ```
 
- Worktrunk hooks run without a terminal, so [approve project hooks](https://worktrunk.dev/hook/) beforehand. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
+When Worktrunk needs [approval](https://worktrunk.dev/hook/) but cannot prompt in a terminal, Naive shows all pending project commands. These can include commands for other operations, such as merging. Use `Ctrl-f` and `Ctrl-b` to page through long commands, then choose with the arrow keys and press `Enter`.
+
+- **Cancel** (or `Esc`) returns the prompt to the composer.
+- **Continue without hooks** skips project and user hooks for this worktree only.
+- **Approve and remember** saves all the displayed commands in Worktrunk after checking that they have not changed.
+
+Both ways to continue retry the original checkout and send the queued prompt when it is ready. If Naive cannot read the approval list, run `wt config approvals add` in a terminal from the project directory to review it manually. Hooks that open tmux sessions or editors run too. Use `opts.env` to tell them to skip that.
 
 Use the optional [Worktrees plugin](#worktrees) to inspect disk usage or run a project’s cache cleaner. Naive never removes a worktree or its branch. Use `wt remove`, `wt merge` or `git worktree remove` when you finish. The session remains in the list, but its agent cannot start without the directory.
 

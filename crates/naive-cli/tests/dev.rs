@@ -198,6 +198,7 @@ headless!(footer, "runtime/tests/headless/footer.lua");
 headless!(preview, "runtime/tests/headless/preview.lua");
 headless!(plugins, "runtime/tests/headless/plugins.lua");
 headless!(sidebar, "runtime/tests/headless/sidebar.lua");
+headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");
 headless!(example, "examples/headless.lua");
 
 #[test]
