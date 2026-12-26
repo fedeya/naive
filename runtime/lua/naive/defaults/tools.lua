@@ -7,7 +7,9 @@ local schema = {
 
 naive.tools.register("link_pull_request", {
   description = "Link a GitHub pull request to this Naive session. Status is verified separately.",
-  instructions = [[After creating or pushing to a GitHub pull request, immediately call link_pull_request with its full URL. Link each PR you worked on. Skip PRs mentioned only as context. Report linking failures.]],
+  instructions = [[After creating or pushing to a GitHub pull request, immediately call link_pull_request with its full URL. Link each PR you worked on. Skip PRs mentioned only as context. Report linking failures.
+
+For dependent GitHub PRs, prefer native stacks. Use gh stack link with the PR URLs from bottom to top, or gh stack submit for a locally tracked stack after checking which branches it will push. Keep independent PRs separate. If stacks are unavailable, chain the bases and report the fallback. Only merge on explicit request.]],
   input_schema = schema,
   run = github.link,
 })

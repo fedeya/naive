@@ -1,6 +1,7 @@
 local diff = require("naive.review.diff")
 local order = require("naive.review.order")
 local ui = require("naive.ui")
+local checks = require("naive.review.checks")
 local compact = require("naive.review.bots")
 local span, width, truncate = ui.span, naive.str.width, naive.str.truncate
 
@@ -155,14 +156,14 @@ end
 -- List the stack in the order it can merge. Enter on a row opens that pull request.
 local function stack(pr, add, cells)
   local entries = pr.stack and pr.stack.entries or {}
-  if #entries < 2 then return end
+  if #entries < 2 and not (pr.stack and pr.stack.number) then return end
   local position = 0
   for index, entry in ipairs(entries) do
     if entry.current then position = index end
   end
   add("")
   add(aligned(cells, {
-    span("Stack", "info", true), span(" on " .. text(pr.stack.base, "the base"), "muted"),
+    span(pr.stack.number and "GitHub stack #" .. pr.stack.number or "PR chain", "info", true), span(" on " .. text(pr.stack.base, "the base"), "muted"),
   }, { span(position .. " of " .. #entries .. (pr.stack.more and "+" or ""), "muted") }), nil, nil, "Stack")
   for _, entry in ipairs(entries) do
     local right = {}
@@ -323,6 +324,38 @@ local function files(pr, add, cells, buffer)
   if #pr.files < pr.data.changedFiles then add("    More files on GitHub", "warning") end
 end
 
+local function commits(pr, add, cells, buffer)
+  add({ span("Commits", "info", true), span("   Enter toggles diff", "muted") }, nil, nil, "Commits")
+  if not pr.commits then return add(pr.errors.commits or "Loading commits…", "muted") end
+  if #pr.commits == 0 then return add("No commits", "muted") end
+  for _, commit in ipairs(pr.commits) do
+    local oid = commit.oid
+    local open = pr.commit == oid
+    local label = (open and "▾ " or "▸ ") .. oid:sub(1, 7) .. "  "
+    local name = text(list(commit.author).name, "Unknown author"):gsub("%c", " ")
+    local row = add({
+      span(label, "accent"), span(truncate(name, math.max(1, cells - width(label))), "muted"),
+    }, nil, nil, "commit:" .. oid)
+    row.commit = oid
+    for _, line in ipairs(wrap(commit.messageHeadline, math.max(1, cells - 2))) do
+      add("  " .. line).commit = oid
+    end
+    if open then
+      local patch = pr.patches[oid]
+      if not patch.files then add(patch.error or "Loading diff…", "muted")
+      elseif #patch.files == 0 then add("No changed files", "muted")
+      else
+        for _, file in ipairs(patch.files) do
+          add(aligned(cells, { span(truncate(file.filename, cells), "info", true) }, stats(file)))
+          if type(file.patch) == "string" then
+            buffer:append(ui.diff(file.patch, cells, { path = file.filename }))
+          else add("Patch unavailable on GitHub", "muted") end
+        end
+      end
+    end
+  end
+end
+
 return function(pr, columns)
   local data = pr.data
   local cells = math.max(1, columns - 4)
@@ -337,6 +370,8 @@ return function(pr, columns)
   if not data then
     add(pr.error and "Could not load pull request" or "Loading pull request…", "muted")
     if pr.error then buffer:append(ui.markdown(pr.error, cells)) end
+  elseif pr.tab == "Commits" then
+    commits(pr, add, cells, buffer)
   elseif pr.tab == "Diff" then
     local open = buffer:open("Changes")
     buffer:fold("Changes", aligned(cells, {
@@ -347,7 +382,7 @@ return function(pr, columns)
     comments(pr, add, cells, buffer)
   elseif pr.tab == "Checks" then
     add(aligned(cells, { span("  CI results", "info", true) }, { pr.checks.summary }), nil, nil, "Checks")
-    for _, line in ipairs(pr.checks.lines) do add({ table.unpack(line) }) end
+    checks.render(pr.checks, buffer, cells)
   else
     for index, line in ipairs(ui.markdown(data.title, cells, { bold = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
@@ -363,7 +398,12 @@ return function(pr, columns)
     add(aligned(cells, changes, { review_status(pr) }))
     local merge = merge_status(data)
     if merge then add({ merge }) end
+    if pr.branch_action then
+      local label = pr.branch_action == "fix" and "f  Resolve with agent…" or "u  Update branch…"
+      add(label, "info", nil, "branch").action = pr.branch_action
+    end
     stack(pr, add, cells)
+    if pr.errors and pr.errors.stack then add(pr.errors.stack, "warning") end
     add("")
     local lines = body_rows(data, cells)
     if #lines == 0 then add("No description.", "muted") end
