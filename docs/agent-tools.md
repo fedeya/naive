@@ -99,7 +99,7 @@ It uses the same `delegation.checkout` as [delegated tasks](#give-a-task-its-own
 
 ### Messages between sessions
 
-`send_message` reaches the agent's own tasks and any other session of the same project.
+`send_message` reaches another writable session in any project of this workspace by its exact `session_id`. Use a session mention or find the UUID with `list_sessions` or `search_sessions`. Those tools default to the current project. Once you have the UUID, send only `session_id` and `message`.
 
 - A running turn receives the message at once if its agent allows it. Otherwise the message waits for the turn to end.
 - An idle session starts a new turn. A task then reports its new result. Other sessions do not reply by themselves, but their agent can send a message back.
