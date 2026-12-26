@@ -2253,7 +2253,8 @@ mod tests {
             item,
             offset,
         };
-        let last_byte = (Anchor::FILLER - 1) >> Anchor::FILLER_ROWS;
+        // The last byte that the number can hold, or that this system can count.
+        let last_byte = ((Anchor::FILLER - 1) >> Anchor::FILLER_ROWS).min(usize::MAX as u64);
         let sorted = [
             at(1, 0),
             at(1, Anchor::before(1, 0)),
