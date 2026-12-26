@@ -65,6 +65,9 @@ struct Renderer<'a> {
     /// The whole message, to tell whether a fence at its end can still grow.
     /// Without it, code never ends at a checkpoint.
     source: &'a str,
+    /// Whether the last block that opened is HTML or code. They keep their line
+    /// breaks, so one that arrives later can add a row to the end of a quote.
+    literal: bool,
 }
 
 struct Code<'a> {
@@ -335,15 +338,14 @@ impl<'a> Renderer<'a> {
         match event {
             Event::Start(tag) => {
                 self.depth += 1;
+                self.literal = matches!(tag, Tag::HtmlBlock | Tag::CodeBlock(_));
                 self.start(tag, range);
             }
             Event::End(tag) => {
                 let safe = self.depth == 1
                     && match tag {
-                        TagEnd::Paragraph
-                        | TagEnd::Heading(_)
-                        | TagEnd::Table
-                        | TagEnd::BlockQuote(_) => true,
+                        TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Table => true,
+                        TagEnd::BlockQuote(_) => !self.literal,
                         // The parser also ends an open fence, at the end of the text.
                         TagEnd::CodeBlock => {
                             self.source.get(range.clone()).is_some_and(closed_fence)
@@ -1436,21 +1438,60 @@ mod tests {
         }
     }
 
+    /// The cuts of the last layout that the cache kept.
+    fn cuts() -> Vec<usize> {
+        PREFIXES.with(|cache| {
+            let cache = cache.borrow();
+            let cuts = cache.last().unwrap().checkpoints.iter();
+            cuts.map(|cut| cut.byte_end).collect()
+        })
+    }
+
     #[test]
     fn a_closed_fence_is_still_reused() {
         let text = format!("```\n{}\n```", "code ".repeat(60));
         rows(&text, 60, &[]);
-        let ends = || {
-            PREFIXES.with(|cache| {
-                let cache = cache.borrow();
-                let cuts = cache.last().unwrap().checkpoints.iter();
-                cuts.map(|cut| cut.byte_end).collect::<Vec<_>>()
-            })
-        };
-        assert_eq!(ends(), [text.len()]);
+        assert_eq!(cuts(), [text.len()]);
         let more = text.clone() + "\n\nend";
         assert_fresh(&more, 60, &[]);
-        assert_eq!(ends(), [text.len(), more.len()]);
+        assert_eq!(cuts(), [text.len(), more.len()]);
+    }
+
+    #[test]
+    fn a_quote_that_ends_in_html_or_code_is_laid_out_again() {
+        let prose = "See src/a.rs. ".repeat(20);
+        let stream = |quote: &str| {
+            PREFIXES.with(|cache| cache.borrow_mut().clear());
+            let text = format!("{prose}\n\n{quote}");
+            rows(&text, 60, &[]);
+            let reused = cuts().contains(&text.len());
+            assert_streams(&format!("{text}\n\nmore src/a.rs"));
+            reused
+        };
+        for quote in [
+            "> <!--",
+            "> <!--foo-->",
+            "> <pre>ok</pre>",
+            "> <div>",
+            "> > <!--",
+            "> text\n> <pre>",
+            "> - <div>",
+            "> [!NOTE]\n> <?xml",
+            "> ```\n>  ",
+            "> > ~~~\n> > a\n> >\n> >",
+        ] {
+            assert!(!stream(quote), "{quote:?}");
+        }
+        for quote in [
+            "> text",
+            "> a Vec<T> and <b>",
+            "> > deep",
+            "> <div>\n>\n> text",
+            "> <!--foo-->\n> - item",
+            "> ```\n> a\n> ```\n> text",
+        ] {
+            assert!(stream(quote), "{quote:?}");
+        }
     }
 
     #[test]
