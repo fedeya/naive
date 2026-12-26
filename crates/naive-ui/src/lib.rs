@@ -69,7 +69,7 @@ pub struct TranscriptView {
 }
 
 /// A folded tool can preview the latest result while its turn is active.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolMode {
     Folded,
     LivePreview,

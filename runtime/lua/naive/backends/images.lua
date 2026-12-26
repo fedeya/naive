@@ -47,8 +47,19 @@ function M.file(path, restored)
   return worker.thumbnail { path = path, placeholder = restored and { 128, 128, 128, 48 } or nil }
 end
 
+local function has_media_ext(text)
+  local lower = text:lower()
+  for ext in pairs(extensions) do
+    if lower:find("." .. ext, 1, true) then return true end
+  end
+  for _, ext in ipairs({ ".mp4", ".m4v", ".mov", ".mkv", ".webm" }) do
+    if lower:find(ext, 1, true) then return true end
+  end
+  return false
+end
+
 function M.message(text, cwd, restored)
-  if not text:find("[", 1, true) then return end
+  if not text:find("[", 1, true) or not has_media_ext(text) then return end
   local images, seen, attempts = {}, {}, 0
   for _, link in ipairs(worker.markdown_links(text)) do
     local path = target(link.url, true)

@@ -73,7 +73,7 @@ impl LiveTurn {
         self.turn
             .items
             .iter()
-            .map(|item| &item.info.data)
+            .map(|item| item.info.data.as_value())
             .chain(self.turn.requests.iter().map(|request| &request.data))
     }
 

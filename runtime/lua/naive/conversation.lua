@@ -90,29 +90,49 @@ function M.excerpt(turns, budget)
   return text
 end
 
+local summary_view = { expanded = false, width = 80 }
+local summary_cache = { renderers = {}, rows = {}, count = 0 }
+
 ---@param item Naive.TurnItem
 ---@return Naive.Line
 local function summary(item)
   local render = naive.transcript.renderers[item.kind]
-  if render then
-    local ok, view = pcall(render, item, { expanded = false, width = 80 })
-    if ok and view.summary then return view.summary end
+  if not render then return { ui.span("▸ " .. item.title, "muted") } end
+  local cacheable = item.status ~= "running" and item.kind ~= "agent"
+  local key
+  if cacheable then
+    if summary_cache.renderers[item.kind] ~= render then
+      summary_cache = { renderers = { [item.kind] = render }, rows = {}, count = 0 }
+    end
+    key = item.id .. "\0" .. item.kind .. "\0" .. item.status .. "\0" .. item.title
+    local cached = summary_cache.rows[key]
+    if cached then return cached end
   end
-  return { ui.span("▸ " .. item.title, "muted") }
+  local ok, view = pcall(render, item, summary_view)
+  local row = ok and view and view.summary or { ui.span("▸ " .. item.title, "muted") }
+  if cacheable then
+    if summary_cache.count >= 512 then
+      summary_cache = { renderers = { [item.kind] = render }, rows = {}, count = 0 }
+    end
+    summary_cache.rows[key] = row
+    summary_cache.count = summary_cache.count + 1
+  end
+  return row
 end
 
 -- A dialog renders in every frame, also while an agent writes. Formatting takes
--- most of that time, so keep the rows of the replies in the latest preview.
----@type {width: integer, format: string?, rows: table<string, Naive.Line[]>}
-local formatted = { width = 0, rows = {} }
+-- most of that time, so keep the rows of recent previews and messages.
+---@type {width: integer, format: string?, rows: table<string, Naive.Line[]>, count: integer}
+local formatted = { width = 0, rows = {}, count = 0 }
 
 ---@param session Naive.Session
 ---@param width integer
 ---@return Naive.Lines
 local function preview(session, width)
   local format = naive.transcript.formats.message
-  local known = formatted.width == width and formatted.format == format and formatted.rows or {}
-  formatted = { width = width, format = format, rows = {} }
+  if formatted.width ~= width or formatted.format ~= format then
+    formatted = { width = width, format = format, rows = {}, count = 0 }
+  end
   ---@type Naive.Line[]
   local lines = {}
   ---@param text string
@@ -145,8 +165,12 @@ local function preview(session, width)
       if item.kind == "prompt" then return add("❯ " .. text, "accent", true) end
       lines[#lines + 1] = summary(item)
     end
+    if not compose then
+      block(item.kind)
+      return original()
+    end
     local view = { width = width, session = session.id, text = function() return text end }
-    local ok, parts = pcall(compose or function() end, item, view)
+    local ok, parts = pcall(compose, item, view)
     if not ok or not parts then
       block(item.kind)
       return original()
@@ -176,8 +200,15 @@ local function preview(session, width)
       elseif item.text and item.text:find("%S") then
         block("message")
         if format == "markdown" then
-          local rows = formatted.rows[item.text] or known[item.text] or ui.markdown(item.text, width)
-          formatted.rows[item.text] = rows
+          local rows = formatted.rows[item.text]
+          if not rows then
+            rows = ui.markdown(item.text, width, { tail = 500 })
+            if formatted.count >= 256 then
+              formatted = { width = width, format = format, rows = {}, count = 0 }
+            end
+            formatted.rows[item.text] = rows
+            formatted.count = formatted.count + 1
+          end
           table.move(rows, 1, #rows, #lines + 1, lines)
         else
           add(item.text, "text")
@@ -199,8 +230,9 @@ local function preview(session, width)
   return table.move(lines, math.max(1, #lines - 499), #lines, 1, {})
 end
 
----@type {id: Naive.SessionId, revision: integer, width: integer, lines: Naive.Lines}?
-local latest
+---@type table<Naive.SessionId, {revision: integer, width: integer, format: string?, lines: Naive.Lines}>
+local previews = {}
+local preview_count = 0
 
 -- The end of a conversation, with each tool on one line. The result stays the
 -- same table until the conversation changes.
@@ -209,10 +241,20 @@ local latest
 ---@return Naive.Lines
 function M.preview(session, size)
   local id, width, revision = session.id, size.width, naive.sessions.revision(session.id)
-  if not latest or latest.id ~= id or latest.revision ~= revision or latest.width ~= width then
-    latest = { id = id, revision = revision, width = width, lines = preview(session, width) }
+  local format = naive.transcript.formats.message
+  local cached = previews[id]
+  if not cached or cached.revision ~= revision or cached.width ~= width or cached.format ~= format then
+    if not cached then
+      if preview_count >= 32 then
+        previews = {}
+        preview_count = 0
+      end
+      preview_count = preview_count + 1
+    end
+    cached = { revision = revision, width = width, format = format, lines = preview(session, width) }
+    previews[id] = cached
   end
-  return latest.lines
+  return cached.lines
 end
 
 return M

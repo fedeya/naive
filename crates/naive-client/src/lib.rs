@@ -29,7 +29,8 @@ pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
     History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice,
     OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment,
-    Session, SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid, valid_title,
+    Session, SessionId, Settings, Setup, SharedValue, Status, Submission, Summary, Turn, Uuid,
+    valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -337,6 +338,7 @@ pub struct App {
     previous: Option<SessionId>,
     /// When each session last had focus, as a count of visits.
     visits: HashMap<SessionId, u64>,
+    visit_serial: u64,
     history_cache: Vec<SessionId>,
     picker_target: Option<SessionId>,
     prefetching: Option<SessionId>,
@@ -1535,8 +1537,8 @@ impl App {
     }
 
     pub(crate) fn visit(&mut self, id: SessionId) {
-        let latest = self.visits.values().max().map_or(1, |n| n + 1);
-        self.visits.insert(id, latest);
+        self.visit_serial += 1;
+        self.visits.insert(id, self.visit_serial);
     }
 
     /// Higher for sessions used more recently. Zero before the first visit.
@@ -1673,7 +1675,10 @@ impl App {
         self.notice = if self.reserved(id) {
             Some("Agent in shared workspace · read only".into())
         } else {
-            self.read_only(id).then(|| state::IN_USE.into())
+            self.locks
+                .as_ref()
+                .is_some_and(|locks| locks.busy(id.index()))
+                .then(|| state::IN_USE.into())
         };
         let start = self
             .on_enter

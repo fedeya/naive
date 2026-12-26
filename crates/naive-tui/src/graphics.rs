@@ -71,12 +71,13 @@ pub(crate) fn line(
     row: &PixelRow,
     palette: &crate::palette::Palette,
 ) -> ratatui::text::Line<'static> {
+    use crate::palette::Palette;
     use ratatui::style::Stylize;
-    ratatui::text::Line::from_iter(
-        row.cells
-            .iter()
-            .map(|&[top, bottom]| "▀".fg(palette.pixel(top)).bg(palette.pixel(bottom))),
-    )
+    let base = palette.base_rgb();
+    ratatui::text::Line::from_iter(row.cells.iter().map(|&[top, bottom]| {
+        "▀".fg(Palette::pixel_on(base, top))
+            .bg(Palette::pixel_on(base, bottom))
+    }))
 }
 
 pub(crate) fn draw_line(

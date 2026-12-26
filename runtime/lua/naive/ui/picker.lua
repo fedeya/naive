@@ -8,6 +8,7 @@ local M = {}
 ---@class Naive.PickerEntry
 ---@field item any
 ---@field label string
+---@field label_len integer
 ---@field detail string
 ---@field marked boolean
 ---@field icon Naive.Span
@@ -137,7 +138,7 @@ function Picker:entry(item)
   if not entry then
     local label, detail, marked = (self.opts.format_item or tostring)(item)
     entry = {
-      item = item, label = label, detail = detail or "", marked = marked == true,
+      item = item, label = label, label_len = utf8.len(label) or #label, detail = detail or "", marked = marked == true,
       icon = type(marked) == "table" and marked or ui.span(marked and "●" or " ", "info"),
       text = fuzzy.prepare(self.opts.search_detail and detail and label .. " " .. detail or label),
       positions = {},
@@ -150,18 +151,19 @@ end
 function Picker:filter()
   local opts, query = self.opts, self.query
   local custom = opts.filter and opts.filter(self.items, query)
+  local compiled = fuzzy.compile(query)
   ---@type Naive.PickerEntry[], table<Naive.PickerEntry, {score: number, index: integer}>
   local matches, ranks = {}, {}
   for index, item in ipairs(custom or self.items) do
     local entry = self:entry(item)
-    local score, positions = fuzzy.match(entry.text, query)
+    local score, positions = fuzzy.match(entry.text, compiled)
     if score or custom then
       entry.positions = positions
       matches[#matches + 1] = entry
       ranks[entry] = { score = score or 0, index = index }
     end
   end
-  if not custom and query:find("%S") then
+  if not custom and #compiled > 0 then
     table.sort(matches, function(a, b)
       local left, right = ranks[a], ranks[b]
       if left.score ~= right.score then return left.score > right.score end
@@ -264,19 +266,21 @@ end
 ---@param style Naive.Style
 ---@param bold boolean
 local function highlight(line, text, entry, offset, style, bold)
-  local run, matched = "", false
+  if not next(entry.positions) then
+    if text ~= "" then line[#line + 1] = ui.span(text, style, bold) end
+    return
+  end
+  local chunks, matched = {}, false
   local function flush()
-    if run ~= "" then
-      line[#line + 1] = ui.span(run, matched and "picker.match" or style, matched or bold)
+    if #chunks > 0 then
+      line[#line + 1] = ui.span(table.concat(chunks), matched and "picker.match" or style, matched or bold)
+      chunks = {}
     end
   end
   for i, char in ipairs(fuzzy.chars(text)) do
     local hit = entry.positions[offset + i] == true
-    if hit ~= matched then
-      flush()
-      run = ""
-    end
-    run, matched = run .. char, hit
+    if hit ~= matched then flush() end
+    chunks[#chunks + 1], matched = char, hit
   end
   flush()
 end
@@ -305,7 +309,7 @@ function M.row(entry, selected, columns, label_width, stacked)
     local detail = naive.str.truncate(entry.detail, room - label_width - 2, from)
     -- Positions no longer line up once the start is gone.
     local offset = detail:sub(1, 1) == entry.detail:sub(1, 1)
-      and #fuzzy.chars(entry.label) + 1 or math.maxinteger // 2
+      and entry.label_len + 1 or math.maxinteger // 2
     highlight(line, detail, entry, offset, "muted", false)
   end
   return line
@@ -320,7 +324,7 @@ local function detail_row(entry, selected, columns)
   local line = { ui.span(selected and "▌   " or "    ", "accent") }
   line.background = selected and "picker.selected" or nil
   local detail = naive.str.truncate(entry.detail, math.max(0, columns - 5))
-  highlight(line, detail, entry, #fuzzy.chars(entry.label) + 1, "muted", false)
+  highlight(line, detail, entry, entry.label_len + 1, "muted", false)
   return line
 end
 

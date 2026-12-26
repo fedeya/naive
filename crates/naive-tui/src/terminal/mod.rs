@@ -51,6 +51,8 @@ struct Hold {
     renderer: render::Renderer,
     visible: bool,
     shot: Option<(Instant, render::Shot)>,
+    cached: Option<render::Shot>,
+    dirty: bool,
 }
 
 /// What a frame needs to know about a terminal after drawing it.
@@ -78,6 +80,7 @@ pub(super) struct Terminal {
     cell: Option<(u16, u16)>,
     warning: Option<String>,
     focused: bool,
+    default_colors: Option<(Option<RgbColor>, Option<RgbColor>)>,
     scheme: Option<ColorScheme>,
     alerts: Vec<TerminalAlert>,
     last_bell: Option<Instant>,
@@ -216,6 +219,7 @@ impl Terminal {
             cell,
             warning: None,
             focused: false,
+            default_colors: None,
             scheme: None,
             alerts: Vec::new(),
             last_bell: None,
@@ -257,7 +261,11 @@ impl Terminal {
     }
 
     pub fn process(&mut self, bytes: &[u8], visible: bool) {
-        self.hold.borrow_mut().visible = visible;
+        {
+            let mut hold = self.hold.borrow_mut();
+            hold.visible = visible;
+            hold.dirty = true;
+        }
         self.emulator.vt_write(bytes);
         self.flush_replies();
     }
@@ -266,8 +274,13 @@ impl Terminal {
     /// draws no images leaves the pixels as they were. Outer terminals that
     /// share those cells can receive only the part of an image that changed.
     pub fn set_cell(&mut self, cell: Option<(u16, u16)>, shared: bool) {
+        let changed = self.cell != cell.or(self.cell);
         self.cell = cell.or(self.cell);
-        self.hold.borrow_mut().renderer.set_image_parts(shared);
+        let mut hold = self.hold.borrow_mut();
+        hold.renderer.set_image_parts(shared);
+        if changed {
+            hold.dirty = true;
+        }
     }
 
     /// Bells and notifications since the last call.
@@ -318,6 +331,7 @@ impl Terminal {
             TerminalScroll::Top => ScrollViewport::Top,
             TerminalScroll::Bottom => ScrollViewport::Bottom,
         });
+        self.hold.borrow_mut().dirty = true;
     }
 
     /// Programs that ask for colors should see those of the pane they are in.
@@ -326,9 +340,15 @@ impl Terminal {
             Color::Rgb(r, g, b) => Some(RgbColor { r, g, b }),
             _ => None,
         };
+        let fg = color(palette.fg("text"));
         let bg = color(palette.bg("base"));
+        if self.default_colors == Some((fg, bg)) {
+            return Ok(());
+        }
+        self.default_colors = Some((fg, bg));
+        self.hold.borrow_mut().dirty = true;
         self.emulator
-            .set_default_fg_color(color(palette.fg("text")))?
+            .set_default_fg_color(fg)?
             .set_default_bg_color(bg)?;
         let scheme = bg.map(|RgbColor { r, g, b }| {
             let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
@@ -386,6 +406,7 @@ impl Terminal {
             images::enable(&mut self.emulator).map_err(io::Error::other)?;
         }
         self.size = size;
+        self.hold.borrow_mut().dirty = true;
         self.flush_replies();
         Ok(())
     }
@@ -423,30 +444,48 @@ impl Terminal {
     ) -> ghostty_vt::error::Result<()> {
         // Without stored images there is nothing to play.
         let now = self.started.elapsed();
-        if let Ok(Some(due)) = self.emulator.tick_kitty_animations(now.as_millis() as u64) {
-            drawn.redraw = Some(Duration::from_millis(due).saturating_sub(now).max(FRAME));
-        }
+        let animated = match self.emulator.tick_kitty_animations(now.as_millis() as u64) {
+            Ok(Some(due)) => {
+                drawn.redraw = Some(Duration::from_millis(due).saturating_sub(now).max(FRAME));
+                true
+            }
+            _ => false,
+        };
         let mut hold = self.hold.borrow_mut();
+        if animated {
+            hold.dirty = true;
+        }
         if let Some((since, _)) = &hold.shot
             && since.elapsed() >= HOLD
         {
             hold.shot = None;
+            hold.dirty = true;
             // The callback borrows the same state.
             drop(hold);
             self.emulator.set_mode(Mode::SYNC_OUTPUT, false)?;
             hold = self.hold.borrow_mut();
         }
-        let fresh;
-        let shot = match &hold.shot {
-            Some((since, shot)) if shot.fits(self.size.cols, self.size.rows) => {
-                let held = HOLD.saturating_sub(since.elapsed());
-                drawn.redraw = Some(drawn.redraw.map_or(held, |frame| frame.min(held)));
-                shot
+        let held = hold
+            .shot
+            .as_ref()
+            .filter(|(_, shot)| shot.fits(self.size.cols, self.size.rows))
+            .map(|(since, _)| *since);
+        let shot = if let Some(since) = held {
+            let remaining = HOLD.saturating_sub(since.elapsed());
+            drawn.redraw = Some(drawn.redraw.map_or(remaining, |frame| frame.min(remaining)));
+            &hold.shot.as_ref().unwrap().1
+        } else {
+            let needs_capture = hold.dirty
+                || hold
+                    .cached
+                    .as_ref()
+                    .is_none_or(|shot| !shot.fits(self.size.cols, self.size.rows));
+            if needs_capture {
+                let fresh = hold.renderer.capture(&self.emulator)?;
+                hold.cached = Some(fresh);
+                hold.dirty = false;
             }
-            _ => {
-                fresh = hold.renderer.capture(&self.emulator)?;
-                &fresh
-            }
+            hold.cached.as_ref().unwrap()
         };
         drawn.cursor_shape = shot.draw(frame, area, cursor, &mut drawn.decorations);
         drawn.graphics = shot.images(area);
@@ -473,10 +512,16 @@ impl Terminal {
                 self.warning = Some("Terminal busy · input not sent".into());
                 return Action::Redraw;
             }
+            if scrolled {
+                self.hold.borrow_mut().dirty = true;
+            }
             if self.warning.take().is_some() || scrolled {
                 return Action::Redraw;
             }
             return Action::Ignore;
+        }
+        if matches!(action, Action::Redraw) {
+            self.hold.borrow_mut().dirty = true;
         }
         action
     }
@@ -487,6 +532,8 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
         renderer: render::Renderer::new()?,
         visible: true,
         shot: None,
+        cached: None,
+        dirty: true,
     }));
     let state = hold.clone();
     term.set_render_hold(Some(Box::new(move |term, held| {
@@ -494,6 +541,7 @@ fn hold(term: &mut Emulator) -> ghostty_vt::error::Result<Rc<RefCell<Hold>>> {
             return;
         };
         hold.shot = None;
+        hold.dirty = true;
         if held && hold.visible {
             // Without a capture the pane shows the unfinished frame instead.
             hold.shot = hold

@@ -126,9 +126,13 @@ impl Store {
 }
 
 async fn connect(path: &Path) -> io::Result<SqliteConnection> {
+    use sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
     SqliteConnectOptions::new()
         .filename(path)
         .foreign_keys(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(Duration::from_secs(5))
         .connect()
         .await
         .map_err(io::Error::other)
