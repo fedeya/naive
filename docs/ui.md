@@ -977,7 +977,7 @@ end)
 naive.keymap.set("n", "<leader>il", function() account:sign_in() end)
 ```
 
-Call `account:token()` only to authorize a request to the resource. Never print it. Use `account:sign_in({ challenge = header })` with the service's WWW-Authenticate value, `account:refresh(true)` after a rejection, and `account:sign_out()` to forget the account. A watcher keeps automatic renewal active until you call `unwatch()`. See [configuration and storage](agent-tools.md#sign-in-to-a-server).
+Call `account:token()` only to authorize a request to the resource. Never print it. Use `account:sign_in({ challenge = header })` with the service's WWW-Authenticate value, `account:refresh(true)` after a rejection, and `account:sign_out()` to forget the account. The second return from `refresh` is the shared renewal task when available. Call `:join()` to wait for it. A watcher keeps automatic renewal active until you call `unwatch()`. See [configuration and storage](agent-tools.md#sign-in-to-a-server).
 
 `naive.crypto.random(n)` returns 1–4096 unpredictable bytes from the operating system, suitable for a nonce or a WebSocket mask. `naive.crypto.sha256(bytes)` returns the 32 raw bytes of the digest, useful for PKCE or checking a download. Both use binary Lua strings. Encode them before putting them in a URL.
 

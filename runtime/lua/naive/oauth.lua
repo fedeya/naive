@@ -34,6 +34,7 @@ function M.open(url) require("naive.links").external(url) end
 
 ---@class Naive.OAuthStatus
 ---@field state "signed_out"|"signing_in"|"signed_in"
+---@field retry_at? integer Earliest automatic retry after a failed renewal.
 ---@field retrying? boolean A refresh grant is available while the access token is unusable.
 ---@field renewing? boolean A renewal is in progress.
 ---@field problem? string Why the last sign-in or renewal failed.
@@ -223,6 +224,8 @@ end
 ---@field private attempt? table
 ---@field private problem? string
 ---@field private renewing? boolean
+---@field private retry? {record: table, at: integer}
+---@field private renewal? Naive.Task
 ---@field private watchers table<function, boolean>
 ---@field private renew function
 local Account = {}
@@ -286,9 +289,10 @@ end
 ---@param after? integer Seconds to wait instead.
 local function schedule(self, after)
   local record = self.record
+  if after and record then self.retry = { record = record, at = M.now() + after } end
   if not (record and next(self.watchers)) then return end
-  if after then
-    naive.defer(after * 1000, self.renew)
+  if self.retry and self.retry.record == record then
+    naive.defer(math.max(1, self.retry.at - M.now()) * 1000, self.renew)
     return
   end
   if not record.expires_at then return end
@@ -673,7 +677,7 @@ local function sign_in(self, attempt, asked)
     revoke(self, found.meta.revocation_endpoint, app, tokens, previous)
     fail("could not save the sign-in")
   end
-  self.blocked = nil
+  self.blocked, self.retry = nil, nil
   schedule(self)
 end
 
@@ -775,15 +779,17 @@ end
 
 ---Renew the token now. Calls made while one is running join it.
 ---@return boolean started False without a way to renew, which needs a new sign-in.
+---@return Naive.Task? renewal Join to wait for this renewal.
 ---@param rejected? boolean The service has already refused this token.
 function Account:refresh(rejected)
   if not (self.record and self.record.refresh_token) then return false end
   if rejected then self.rejected = true end
-  if self.renewing then return true end
-  self.renewing = true
+  if self.renewing then return true, self.renewal end
+  self.renewing, self.retry = true, nil
   local previous = self.record
-  naive.task.spawn(function()
+  local task = naive.task.spawn(function()
     local ok, problem = pcall(renew, self)
+    self.renewal = nil
     self.renewing = nil
     local refused = self.rejected
     self.rejected = nil
@@ -804,7 +810,8 @@ function Account:refresh(rejected)
     end
     changed(self)
   end)
-  return true
+  if self.renewing then self.renewal = task end
+  return true, task
 end
 
 ---Forget the tokens and keep the rest, for a service that refuses them.
@@ -836,7 +843,7 @@ function Account:reload()
   if self.attempt or self.renewing then return end
   local saved, record = read(self), self.record
   if saved == record or same_grant(saved, record) then return end
-  self.record, self.problem = saved, nil
+  self.record, self.problem, self.retry, self.blocked = saved, nil, nil, nil
   schedule(self)
   changed(self)
 end
@@ -849,7 +856,7 @@ function Account:sign_out()
   local removed, _, why = naive.fs.remove(self.file)
   if not removed and why ~= "not_found" then self.problem = "could not remove the saved sign-in" end
   changed(self)
-  self.blocked = nil
+  self.blocked, self.retry = nil, nil
   if record then revoke(self, record.revocation_endpoint, record.client, record) end
 end
 
@@ -868,6 +875,7 @@ function Account:status()
   local signed = self:token() ~= nil
   return {
     state = attempt and "signing_in" or signed and "signed_in" or "signed_out",
+    retry_at = self.retry and self.retry.record == record and self.retry.at or nil,
     retrying = not signed and record and record.refresh_token and true or nil,
     renewing = self.renewing, problem = self.problem, url = attempt and attempt.url or nil,
     expires_at = signed and record.expires_at or nil, renewed_at = signed and record.renewed_at or nil,

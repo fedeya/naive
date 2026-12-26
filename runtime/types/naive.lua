@@ -576,6 +576,7 @@
 
 ---One MCP server. Set `command` for a local program or `url` for streamable HTTP.
 ---@class Naive.McpServer
+---@field revision? string Change to reconnect on the next turn. Never sent to the provider.
 ---@field oauth? boolean|Naive.McpOAuth Sign in through Naive. Requires url and a relay.
 ---@field command? string Program to run. The provider looks it up in its PATH.
 ---@field args? string[]
