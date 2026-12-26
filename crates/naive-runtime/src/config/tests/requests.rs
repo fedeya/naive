@@ -289,7 +289,6 @@ fn agents_are_idle_once_their_background_work_ends() {
     );
     assert_eq!(settle(&mut rt, &mut app), "background/0 idle/0");
 
-    // The next prompt starts over and ignores what the previous one reports.
     let second = submit(&mut rt, &mut app);
     rt.update(
         &mut app,

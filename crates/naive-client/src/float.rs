@@ -154,7 +154,6 @@ pub fn key_name(base: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String
             name.push_str(flag);
         }
     }
-    // Terminals report Ctrl-n and Ctrl-N alike.
     name.push_str(&if ctrl && !named {
         base.to_lowercase()
     } else {

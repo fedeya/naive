@@ -48,10 +48,33 @@ app:lua([[
 ]])
 expect("w", "local w")
 expect("gx", "local gx")
+app:lua([[
+  local ui, map = naive.ui, naive.keymap
+  local setup = map.after_setup
+  local stop = setup(function() end)
+  local root = ui.root()
+  ui.root(function(ctx)
+    local function blocked(fn, ...)
+      local ok, err = pcall(fn, ...)
+      assert(not ok and tostring(err):find("during render"), tostring(err))
+    end
+    blocked(setup, function() end)
+    blocked(stop)
+    blocked(map.del, "n", "gx", {buffer = words})
+    checked_render = true
+    return root(ctx)
+  end)
+  function restore_root()
+    assert(checked_render)
+    ui.root(root)
+    stop()
+  end
+]])
+app:lua("restore_root()")
+expect("gx", "local gx")
 expect("gg0ywX", "one:0")
 app:lua([[assert(require("naive.objects").get().text == "one ")]])
 
--- A higher layer can delay an operator without stealing its suffix.
 app:lua([[
   local map = naive.keymap.set
   map("n", "ys", function() hit = "ys" end)
@@ -151,8 +174,6 @@ draft:lua([[assert(snapshot.count==4 and snapshot.count_given and snapshot.regis
 draft:feed("gg0ra")
 draft:lua([[check("aed green blue\nnext\nend")]])
 
--- Post-setup overrides are independent of load order. A returned object
--- can be selected and yanked across mode transitions inside a single RHS.
 app:lua([[
   local map = naive.keymap.set
   local calls = 0
@@ -196,7 +217,6 @@ draft:lua([[
 draft:feed(",m")
 draft:lua([[assert(marked)]])
 
--- The reader handle operates on the published projection only.
 app:lua([[
   naive.keymap.set("n","L",function(ctx)
     local last = ctx.document:advance_bytes(ctx.cursor,3)
@@ -207,7 +227,6 @@ app:lua([[
 ]])
 app:feed("Ly")
 app:lua([[copied("new"); assert(not pcall(stale.folded,stale,"new"))]])
--- A focus change cancels an operator, including when the same draft returns.
 draft:feed("0d<C-h><C-l><C-j>w")
 draft:lua([[check("aed green blue\nnext\nend")]])
 draft:feed("gg0")
@@ -248,12 +267,11 @@ wrapped:lua([[assert(byte==row)]])
 wrapped:feed("gg01jZ")
 wrapped:lua([[assert(byte==122)]])
 
--- Insert literals belong to the draft, even when the mapping is recursive.
 local edit = naive.headless.new { width = 90, height = 22 }
 edit:open("/work/change")
 edit:lua([[
   local map = naive.keymap.set
-  naive.keymap.del("n", "w") -- The fixture binds w to a callback.
+  naive.keymap.del("n", "w")
   map("n", "Z", "ciwNEW<Esc>")
   map("n", "B", "A!<Esc>")
   map("n", "H", "iabc<Esc>", { remap = true })
@@ -290,7 +308,6 @@ changed("完<Esc>u", original)
 changed("0P", "!" .. original)
 changed("<C-h>", "!" .. original)
 
--- A read-only reader consumes the edit attempt and its whole suffix.
 app:lua([[
   local map = naive.keymap.set
   map("n", "Z", "ciwNEW<Esc>", { buffer = words, remap = true })
@@ -308,7 +325,6 @@ expect("<CR>X", "new:4")
 expect("<Tab>X", "new:0")
 app:lua([[copied("new")]])
 
--- Indexed lists still own their movement when an expression remaps text.
 local list = naive.headless.new()
 list:open("/work/list")
 list:feed("<Esc>")
@@ -330,7 +346,6 @@ list:lua([[
 list:feed("j<CR>")
 list:lua([[assert(activated == "b" and not called, tostring(activated))]])
 
--- A failed motion must not answer a request, even via a default shortcut.
 local safe = naive.headless.new { width = 110, height = 25 }
 safe:open("/work/chat")
 safe:submit("Check build")
@@ -340,7 +355,7 @@ local clipboard = safe:inspect().clipboard
 assert(clipboard == "abc")
 safe:lua([[
   local map = naive.keymap.set
-  naive.keymap.del("n", "w") -- Exercise the native motion instead of the fixture callback.
+  naive.keymap.del("n", "w")
   map("n", "Q", function() landed = true end)
   function pending()
     local request = naive.requests.list()[1]
@@ -362,8 +377,6 @@ local function failed(rhs)
   safe:lua("pending()")
   assert(safe:inspect().clipboard == clipboard, rhs)
 end
--- Relative cursor motions must make progress before their suffix is safe.
--- These checks run against both the draft and a read-only document.
 local function check_edges(adjacent)
   for _, rhs in ipairs {
     "hn",
@@ -395,7 +408,6 @@ local function check_edges(adjacent)
       safe:feed("<Esc>")
     end
   end
-  -- Absolute destinations and a successful adjacent till may keep the cursor still.
   for _, motion in ipairs { "gg0", "0", "^", "$$", "t" .. adjacent, "l", "lh", "9l", "e", "w", "$b" } do
     safe:feed("gg0")
     safe:lua(('landed = false; naive.keymap.set("n", "Z", %q, { remap = true })'):format(motion .. "Q"))
@@ -449,13 +461,12 @@ end
 safe:lua([[naive.keymap.set("n","Z","feyiw")]])
 safe:feed("Z")
 safe:lua([[assert(require("naive.objects").get().text == "one")]])
-safe:feed("gg0hyl") -- A manual yank is independent of the blocked step.
+safe:feed("gg0hyl")
 safe:lua([[assert(require("naive.objects").get().text == "o")]])
 safe:lua([[naive.keymap.set("n", "Z", "gg0vly")]])
 safe:feed("Z")
 safe:lua([[assert(require("naive.objects").get().text == "on")]])
 
--- Dot refreshes successful Lua visual targets but never a replacement binding.
 local repeat_edit = naive.headless.new()
 repeat_edit:open("/work/dot")
 repeat_edit:lua([[
@@ -488,7 +499,6 @@ repeat_edit:lua([[naive.keymap.set("x","]w",function() error("stale mapping") en
 repeat_edit:feed(".")
 repeat_edit:lua([[check("three\nred green blue\nlast")]])
 
--- A suspended action cannot resume in a later command on the same draft.
 local delayed = naive.headless.new()
 delayed:open("/work/delayed")
 delayed:lua([[
@@ -540,7 +550,6 @@ chat:feed("kkkkkkkk")
 assert(not chat:screen():find("bottom"), chat:screen())
 chat:lua([[assert(not called)]])
 
--- Operator ranges can reach the exclusive end past the last cursor cell.
 local edge = naive.headless.new()
 edge:open("/work/edge")
 edge:feed("iabc<Esc>")

@@ -9,7 +9,6 @@ struct Stream {
     prefix: String,
     mode: Mode,
     last_put: Option<ModalAction>,
-    // A workspace adapter can serve multiple windows with independent selections.
     selected_objects: HashMap<Option<usize>, String>,
 }
 

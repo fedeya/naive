@@ -1,7 +1,5 @@
 local M = {}
 
--- Turn displayed rows into text. Padding exists for the layout, so remove
--- what every row shares. A string is source text and keeps its indentation.
 ---@param rows Naive.Lines
 ---@return string
 function M.plain(rows)
@@ -50,8 +48,6 @@ end
 
 ---@param mounted fun(key: string): Naive.List?, integer?, table?
 function M.new(mounted)
-  -- Movement borrows the current items synchronously. Only a public
-  -- selection needs detached arrays that can outlive this scene.
   local function position()
     local at = naive.ui.cursor()
     local spec = at and mounted(at.list)
@@ -78,8 +74,6 @@ function M.new(mounted)
     if not cursor then return end
     local first, last = math.min(cursor, anchor or cursor), math.max(cursor, anchor or cursor)
     local all = table.move(spec.items, 1, #spec.items, 1, {})
-    -- Document layout rows are shared by subsequent frames. Never expose
-    -- the cached identity or text tables to mutations through a selection.
     if spec.document then
       for i, row in ipairs(all) do
         local detached = {}
@@ -89,7 +83,6 @@ function M.new(mounted)
     end
     return {
       list = key, cursor = cursor, anchor = anchor,
-      -- The sequence may also be a ui.buffer with local action closures.
       all = all,
       items = table.move(all, first, last, 1, {}),
       text = function(items)

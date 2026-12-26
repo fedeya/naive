@@ -18,7 +18,6 @@ local function author(user)
   return "@" .. (list(user).login or "ghost")
 end
 
--- Source is independent of the window. Let the reader wrap long labels.
 local function join(left, right)
   if #right > 0 then
     left[#left + 1] = span("  ")
@@ -31,8 +30,6 @@ local function stats(file)
   return { span("+" .. file.additions, "accent"), span("  −" .. file.deletions, "removed") }
 end
 
--- Mark the sections of a long description with a band across the panel, and
--- give code a background that stands out from it.
 local function decorate(lines)
   for _, line in ipairs(lines) do
     if line.background == "code" then
@@ -138,11 +135,9 @@ local function merge_status(data)
   local base = text(data.baseRefName, "the base")
   if data.mergeable == "CONFLICTING" then return span("✗ Conflicts with " .. base, "removed") end
   if data.mergeable == "MERGEABLE" then return span("✓ No conflicts with " .. base, "accent") end
-  -- GitHub works this out in the background after each push.
   if data.mergeable == "UNKNOWN" then return span("◷ Checking conflicts with " .. base, "muted") end
 end
 
--- List the stack in the order it can merge. Enter on a row opens that pull request.
 local function stack(pr, add)
   local entries = pr.stack and pr.stack.entries or {}
   if #entries < 2 and not (pr.stack and pr.stack.number) then return end
@@ -199,8 +194,6 @@ local function comments(pr, add)
       local report = key and { preview = preview, links = links }
       message(item, function(line, part)
         if not key then add(line, nil, nil, "message:" .. (item.id or item.url or index) .. ":" .. part) return end
-        -- Two sibling folds share one toggle. The author owns the summary
-        -- and the separator below it owns the full comment.
         local id = part == "author" and key or key .. ":" .. part
         local row = add(line, nil, part == "author" and key or nil, id)
         row.report, row.url = key, line.url
@@ -216,8 +209,6 @@ local function attach(buffer, row, threads)
   for _, thread in ipairs(threads or {}) do buffer:mark(thread.id, row) end
 end
 
--- The indexed patch belongs to one revision. Both orders and thread
--- updates can reuse its immutable syntax spans.
 local function highlighted(file, part)
   if not part.highlighted or part.renderer ~= ui.diff then
     part.highlighted = ui.diff(part.lines, nil, { path = file.filename, logical = true })
@@ -337,8 +328,6 @@ local function commits(pr, add, buffer)
   end
 end
 
--- Build every child once, including folded ones. The document reader owns
--- visibility. Marks connect GitHub discussions to their original patch lines.
 return function(pr)
   local data = pr.data
   local buffer = { marks = {}, ids = {} }
@@ -392,7 +381,6 @@ return function(pr)
     for index, line in ipairs(ui.markdown(data.title, nil, { bold = true, logical = true })) do
       add(line, nil, nil, index == 1 and "Overview" or nil)
     end
-    -- Set the title apart from the facts about the pull request.
     add("")
     add(join({
       span(author(data.author) .. "  ", "muted"), span(data.headRefName, "special"),

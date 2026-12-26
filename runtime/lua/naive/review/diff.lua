@@ -1,9 +1,6 @@
--- File and hunk folds inherit the detail level until explicitly toggled.
 local order = require("naive.review.order")
 local M = {}
 
--- The parser normalizes CRLF for display. Line exports also need the
--- original bytes between LF separators, including trailing CRs.
 function M.parse(patch)
   local lines = naive.diff.parse(patch)
   if patch:find("\r", 1, true) then
@@ -17,8 +14,6 @@ function M.parse(patch)
   return lines
 end
 
--- A new revision must get fresh source records and thread targets. Only
--- the presentation of byte-identical hunks can cross that boundary.
 local function reusable(hunk, old)
   if not old or not old.highlighted or #old.lines ~= #hunk.lines then return false end
   for i, line in ipairs(hunk.lines) do
@@ -85,8 +80,6 @@ local function reveal(pr, target)
   return target.key
 end
 
--- Use the range on GitHub's side of the patch. A deletion and its replacement
--- can have the same line number but refer to different rows.
 function M.reveal_thread(pr, thread)
   if thread.isOutdated then return nil, "Outdated thread · no current line" end
   for position, file in ipairs(pr.files or {}) do
@@ -103,7 +96,6 @@ function M.reveal_thread(pr, thread)
   return nil, "Line unavailable in this patch · open on GitHub"
 end
 
--- Jump in the order on screen even when the destination file is folded.
 function M.jump(pr, item, step)
   local changes, rank = {}, {}
   for index, position in ipairs(order.positions(pr)) do

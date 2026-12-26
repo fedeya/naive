@@ -1,4 +1,3 @@
--- A saved child session with an image in its previous turn.
 local backend = require("naive.preview.backend")
 local connect = backend.connect
 function backend.connect(rpc)

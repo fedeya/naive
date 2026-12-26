@@ -1,5 +1,3 @@
--- Codex lists its own threads. By default that leaves out subagents and
--- archived threads.
 local json = naive.json
 
 ---@type Naive.Importer

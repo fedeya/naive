@@ -1,3 +1,4 @@
+local api = require("naive.review.api")
 local ui = require("naive.ui")
 local images = require("naive.review.images")
 local checks = require("naive.review.checks")
@@ -32,8 +33,6 @@ local function gutter(row, parts)
   return { open = ui.span(prefix, row.line.background or "muted") }
 end
 
--- Git paths and patch bodies may contain control bytes. Only sanitize
--- the presentation. Keys and structured copies use the original values.
 local function display(text)
   return (text:gsub("[%z\1-\8\10-\31\127]", "�"):gsub("\194[\128-\159]", "�"))
 end
@@ -74,7 +73,6 @@ function M.get(pr)
     local source = row.source and (row.source.raw or row.source.text)
     if source then
       doc.ends[row.hunk] = row.id
-      -- Syntax presentation can expand tabs. Keep the exact patch bytes.
       local body = row.line.body
       local text = {}
       for j, part in ipairs(parts) do
@@ -130,15 +128,7 @@ function M.get(pr)
 end
 
 function M.same_revision(pr, data)
-  return pr.data == data
-    or (
-      pr.data
-      and data
-      and pr.data.headRefOid == data.headRefOid
-      and pr.data.baseRefOid == data.baseRefOid
-      and pr.data.baseRefName == data.baseRefName
-      and pr.data.headRefName == data.headRefName
-    )
+  return pr.data == data or (pr.data and data and api.same_revision(pr.data, data))
 end
 
 function M.same_thread(old, new)
@@ -152,8 +142,6 @@ function M.same_thread(old, new)
     and new.isOutdated == old.isOutdated
 end
 
--- A refresh can complete between presentation and dispatch. Compare the
--- destination independently of unrelated status, title or clock updates.
 function M.current(pr, doc, item)
   if not item or not M.same_revision(pr, doc.data) then
     return false
@@ -209,8 +197,12 @@ function M.hunk(ctx, doc)
 end
 
 function M.mount(pr)
-  local doc = M.get(pr)
+  local doc = pr.documents[M.key(pr)]
   pr.document = doc
+  if not doc then
+    pr.prepare(pr.id, pr)
+    return ui.text { { ui.span("Loading pull request…", "muted") } }
+  end
   return ui.document {
     key = "review",
     title = "Pull request",

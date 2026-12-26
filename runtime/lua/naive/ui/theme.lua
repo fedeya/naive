@@ -71,7 +71,6 @@ local function resolve(state, plugins)
     return paint
   end
   for name in pairs(groups) do get(name) end
-  -- Powerline edges use the final surface color, including local overrides.
   for _, section in ipairs({ "panel", "statusline.git" }) do
     result[section .. ".edge"] = { fg = get(section).bg }
   end

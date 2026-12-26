@@ -1,5 +1,3 @@
--- Keep failed submissions for this client run. Only primitive destination
--- fields and the text outlive a window, never the PR, buffer or thread tree.
 local ui = require("naive.ui")
 local document = require("naive.review.document")
 local M = {}

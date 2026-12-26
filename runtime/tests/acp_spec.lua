@@ -1,6 +1,5 @@
 local t = require("test")
 
--- Backend modules normally run in a separate Lua state.
 package.path = package.path .. ";" .. package.path:match("^(.*)/%?%.lua") .. "/../lua/?.lua"
 local transcript = require("naive.backends.acp.transcript")
 

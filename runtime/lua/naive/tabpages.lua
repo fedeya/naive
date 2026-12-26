@@ -1,10 +1,6 @@
--- Entries have stable identity even when a shell to their left exits.
--- Session zero is Home. A nil key displays the regular workspace.
 local M = {}
 local sessions = {}
 local hidden = false
--- Explicit navigation restores a tab selection. Moving between leaves
--- (including conversations from other projects) leaves it alone.
 local selected, entering
 local function root_key(id) return "workspace:" .. id end
 
@@ -24,11 +20,15 @@ local function find(set, key)
   end
 end
 
-local function select(set, item)
+local function activate(set, item)
   if item and set.current ~= item then
     set.previous, set.current = set.current, item
-    naive.ui.redraw()
+    return true
   end
+end
+
+local function select(set, item)
+  if activate(set, item) then naive.ui.redraw() end
 end
 
 local function remove(set, index)
@@ -119,7 +119,7 @@ function naive.ui.compose(ctx)
     local set = sessions[selected]
     local current = ctx.selected[M.key() or root_key(selected)]
     if set and current and current.session and current.session ~= selected then
-      select(set, find(set, nil))
+      activate(set, find(set, nil))
       local root = ctx.selected[root_key(selected)]
       ctx.reveal_conversation = root and root.session and root.session ~= selected
     end
@@ -131,7 +131,6 @@ function naive.ui.compose(ctx)
   return naive.ui.window_tab(ctx, window)
 end
 
--- Reading or cycling tabs during checkout must not pin a workspace tab.
 local function current() return sessions[selected or naive.windows.session()] or initial() end
 
 function M.workspace(ctx)
@@ -155,7 +154,6 @@ function M.is_terminal()
   return resource ~= nil and resource.kind == "terminal"
 end
 
--- Selecting a hidden leaf also reveals its group in the bundled layout.
 naive.windows.on_reveal(function(win)
   local id, set, item = locate(win.group)
   if item then naive.after_action(function()

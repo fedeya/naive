@@ -31,6 +31,6 @@ Use a complete target block when most of the structure is new or an omission wou
 
 Capture visible changes with [naive-preview](../../naive-preview/SKILL.md) and synthetic data. A frame illustrates a state. State the gesture that produces it and whether providers or replies were simulated. Label a mockup as a proposal.
 
-A text screen from `scripts/preview screen` fits in a `text` block when layout is the point. An image needs a URL the reviewer can open, and a local path is not one. If you cannot attach the image to GitHub, give the local file to the user and say so. Do not commit captures or create hosting, releases or tags for them without authorization.
+A text screen from `scripts/preview screen` fits in a `text` block when layout is the point. An image needs a URL the reviewer can open, and a local path is not one. Check `gh pr edit --help` for `--attach`. For an authorized upload, put `![Preview](./preview.png)` in the body and run `gh pr edit NUMBER --body-file body.md --attach ./preview.png`. Verify that GitHub rewrote the reference to a hosted URL. If you cannot attach the image to GitHub, give the local file to the user and say so. Do not commit captures or create hosting, releases or tags for them without authorization.
 
 For behavior that depends on motion, timing or the outer terminal, record the built executable in a real PTY and name the source SHA. Keep the actual output and timings. Inspect frames extracted from the final video before sharing it.

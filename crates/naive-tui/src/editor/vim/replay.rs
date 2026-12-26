@@ -28,7 +28,6 @@ impl Vim {
             self.changes.edited = false;
         }
         if insert && self.changes.recording.is_empty() {
-            // Focus may have entered insert mode from outside this editor.
             self.changes.edited = false;
             self.changes.recording.push(Recorded::Event(
                 false,

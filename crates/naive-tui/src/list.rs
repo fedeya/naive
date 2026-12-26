@@ -81,8 +81,6 @@ pub fn draw(
             area.width,
             list.row_height,
         );
-        // A text cursor or range supplies its own highlight. Keep the
-        // surrounding cells on the background chosen by the renderer.
         let highlight_row = row.cursor.is_none() && row.selection.is_none();
         let selected = highlight_row && focused && nav.selected == row.key;
         let active = highlight_row && row.active;
@@ -127,7 +125,6 @@ pub fn draw(
             }
             crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);
         }
-        // Show which end moves while extending a selection.
         if row.marked && selected && !area.is_empty() {
             frame.buffer_mut()[(area.x, area.y)].set_bg(palette.fg("visual"));
         }

@@ -1,0 +1,303 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["tree-sitter==0.27.0", "tree-sitter-lua==0.5.0", "tree-sitter-rust==0.24.2"]
+# ///
+"""Check tracked Rust and Lua sources and workspace dependency boundaries."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import tree_sitter_lua
+import tree_sitter_rust
+from tree_sitter import Language, Parser, Query, QueryCursor
+
+
+def grammar(module, query):
+    language = Language(module.language())
+    return Parser(language), Query(language, query)
+
+
+GRAMMARS = {
+    ".rs": grammar(
+        tree_sitter_rust,
+        """
+        [(line_comment) (block_comment)] @comment
+        [(attribute_item) (inner_attribute_item)] @attribute
+        (macro_invocation macro: (_) @macro)
+        (token_tree (identifier) @macro . "!" . (token_tree))
+        (call_expression function: [
+            (field_expression field: (field_identifier) @blocking)
+            (scoped_identifier name: (identifier) @blocking)
+            (identifier) @blocking
+        ] (#match? @blocking "^(block_on|sleep)$"))
+    """,
+    ),
+    ".lua": grammar(
+        tree_sitter_lua,
+        """
+        (comment) @comment
+        (for_statement clause: (for_generic_clause) body: (block)) @loop
+        (function_call name: (identifier) @name
+            arguments: (arguments . (string content: (string_content) @module))
+            (#eq? @name "require"))
+    """,
+    ),
+}
+
+EDGES = {
+    "core": set(),
+    "pty": set(),
+    "backend": {"core"},
+    "client": {"core"},
+    "mcp": {"core"},
+    "protocol": {"core"},
+    "store": {"client"},
+    "ui": {"client"},
+    "runtime": {"backend", "client", "ui"},
+    "tui": {"client", "pty", "ui"},
+    "cli": {"backend", "client", "core", "mcp", "runtime", "store", "tui"},
+}
+
+
+def check_graph(packages):
+    workspace = {p["name"] for p in packages}
+    for package in packages:
+        name = package["name"].removeprefix("naive-")
+        path = package["manifest_path"]
+        if name not in EDGES:
+            yield f"{path}: declare the new crate's boundaries in scripts/check-policy"
+            continue
+        for dep in package["dependencies"]:
+            if dep["name"] not in workspace:
+                continue
+            target = dep["name"].removeprefix("naive-")
+            if (name, target, dep["kind"]) == ("tui", "runtime", "dev"):
+                continue
+            if target not in EDGES[name]:
+                yield f"{path}: {name} cannot depend on {target} ({dep['kind'] or 'normal'})"
+
+
+def lua_docs(comments):
+    group = []
+    for node in sorted(comments, key=lambda n: n.start_byte):
+        if not node.text.startswith(b"---"):
+            continue
+        group.append(node)
+        after = node.next_named_sibling
+        adjacent = after and after.start_point.row == node.end_point.row + 1
+        if adjacent and after.type == "comment" and after.text.startswith(b"---"):
+            continue
+        if (adjacent and after.type == "function_declaration") or any(
+            n.text.startswith(b"---@") for n in group
+        ):
+            yield from group
+        group.clear()
+
+
+def check_comment(path, node, docs):
+    text = node.text.decode()
+    if re.search(r"\b(TODO|FIXME|HACK|XXX)\b", text, re.IGNORECASE):
+        return "resolve unfinished work or track it outside the source"
+    if node.child_by_field_name("doc"):
+        return
+    if path.suffix == ".lua":
+        if node in docs or re.fullmatch(r"--\[(=*)\[@as .+\]\1\]", text):
+            return
+        if (
+            node.start_byte == 0
+            and path.match("runtime/pack/opt/*/init.lua")
+            and text.startswith("-- ")
+        ):
+            return
+    if re.fullmatch(r"// SAFETY: \S.*", text):
+        return
+    if re.match(r"^(//|--) https?://\S+", text):
+        return
+    return "remove narrative comment or move the explanation to docs"
+
+
+def check_attribute(node):
+    attr = next(c for c in node.children if c.type == "attribute")
+    text = re.sub(r"\s+", "", attr.text.decode())
+    if re.match(r"ignore\b|cfg_attr\(.*[,\(]ignore\b", text):
+        value = attr.child_by_field_name("value")
+        if not value or value.type != "string_literal" or not value.text[1:-1].strip():
+            return 'ignored tests require #[ignore = "reason"]'
+    if re.match(r"(?:cfg_attr\(.*,)?(?:allow|expect)\(", text):
+        if re.search(
+            r"[(,](warnings|clippy::(all|cargo|pedantic|nursery|restriction|style|complexity|correctness|perf|suspicious))[,)]",
+            text,
+        ):
+            return "do not suppress entire lint groups"
+        if not re.search(r'[,()]reason="[^"]+"', text):
+            return 'explain the local lint exception with reason = "..."'
+        if node.type == "inner_attribute_item" and "clippy::" in text:
+            return "scope Clippy exceptions to the affected item"
+
+
+def check_import(path, node):
+    if path.parts[0] not in ("runtime", "examples", "integrations") or path.is_relative_to(
+        "runtime/tests"
+    ):
+        return
+    name = node.text.decode().replace("/", ".")
+    if name == "naive.resources_restart" and path == Path("runtime/lua/naive/resources.lua"):
+        return
+    if name in {
+        "naive.pack",
+        "naive.resources",
+        "naive.resources_restart",
+        "naive.internal",
+    } or name.startswith(("naive._", "naive.internal.")):
+        return f"use the public API instead of importing {name}"
+
+
+def check_blocking(path, name):
+    call = name.parent
+    node = call
+    while node and node.type not in ("function_item", "async_block", "closure_expression"):
+        node = node.parent
+    if name.text == b"sleep":
+        if not re.search(rb"\bthread\s*::\s*sleep$", call.text):
+            return
+        if node and (
+            node.type == "async_block"
+            or (node.type == "closure_expression" and node.text.startswith(b"async"))
+            or any(c.type == "function_modifiers" and b"async" in c.text for c in node.children)
+        ):
+            return "use a nonblocking delay in async code"
+        return
+    worker = False
+    while node and node.type not in ("function_item", "async_block"):
+        if node.type == "closure_expression" and node.parent.type == "arguments":
+            function = node.parent.parent.child_by_field_name("function")
+            if (
+                function
+                and function.text.endswith(b".spawn")
+                and b"thread::Builder" in function.text
+            ):
+                worker = True
+        node = node.parent
+    if worker and node and node.type == "function_item":
+        entry = (path.as_posix(), node.child_by_field_name("name").text)
+        if entry in {
+            ("crates/naive-backend/src/transport.rs", b"connect"),
+            ("crates/naive-backend/src/process.rs", b"capture"),
+        }:
+            return
+    return "await the future instead of driving a runtime with block_on"
+
+
+def check_scan(loop):
+    clause = loop.child_by_field_name("clause")
+    match = re.fullmatch(
+        rb"_,(\w+)inipairs\(naive\.sessions\.list(?:\(\)|\(\{writable=true,?\}\)|\{writable=true,?\})\)",
+        re.sub(rb"\s+", b"", clause.text),
+    )
+    if not match:
+        return
+    statements = loop.child_by_field_name("body").named_children
+    if (
+        len(statements) != 1
+        or statements[0].type != "if_statement"
+        or statements[0].child_by_field_name("alternative")
+    ):
+        return
+    condition = statements[0].child_by_field_name("condition").text
+    if re.search(rb"\bor\b", condition):
+        return
+    if re.match(match[1] + rb"\s*\.\s*(?:active\b(?!\s*[=~])|(?:id|uuid)\s*==)", condition):
+        return "filter naive.sessions.list by id, uuid or active before copying session snapshots"
+
+
+def check_source(path, data):
+    parser, query = GRAMMARS[path.suffix]
+    root = parser.parse(data).root_node
+    if root.has_error:
+        yield f"{path}: cannot parse source for policy checks"
+        return
+    captures = QueryCursor(query).captures(root)
+    docs = set(lua_docs(captures.get("comment", []))) if path.suffix == ".lua" else set()
+    for kind, nodes in captures.items():
+        for node in nodes:
+            problem = None
+            if kind == "comment":
+                problem = check_comment(path, node, docs)
+            elif kind == "attribute":
+                problem = check_attribute(node)
+            elif kind == "macro" and node.text.split(b"::")[-1].strip() in (
+                b"todo",
+                b"unimplemented",
+            ):
+                problem = "replace placeholder macro with working code"
+            elif kind == "blocking":
+                problem = check_blocking(path, node)
+            elif kind == "loop":
+                problem = check_scan(node)
+            elif kind == "module":
+                problem = check_import(path, node)
+            if problem:
+                yield f"{path}:{node.start_point.row + 1}: {problem}"
+
+
+def check():
+    files = subprocess.check_output(["git", "ls-files", "-z", "*.rs", "*.lua"])
+    for filename in files.split(b"\0"):
+        if filename:
+            path = Path(os.fsdecode(filename))
+            yield from check_source(path, path.read_bytes())
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+    )
+    yield from check_graph(json.loads(metadata)["packages"])
+
+
+def review(base):
+    def changed(*args):
+        return subprocess.check_output(["git", "diff", "--name-only", "-z", base, *args]).count(
+            b"\0"
+        )
+
+    if changed(
+        "--",
+        ".github/workflows",
+        "scripts/check-*",
+        "scripts/test-policy.py",
+        "hk.pkl",
+        "clippy.toml",
+        "mise.toml",
+        ".config/nextest.toml",
+        "runtime/tests/test.lua",
+    ):
+        yield "Verification infrastructure changed. Review the checks independently of the implementation."
+    diff = subprocess.check_output(
+        ["git", "diff", "--no-color", "-U0", base, "--", "*.rs", "runtime/tests"]
+    )
+    if re.search(rb"^-[ \t]*(assert(?:_\w+)?!|t\.(?:eq|ok|it)\(|#\[test\])", diff, re.MULTILINE):
+        yield "Test or assertion lines were removed or edited. Check for lost coverage."
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--test", action="store_true")
+    mode.add_argument("--review", metavar="BASE")
+    args = cli.parse_args()
+    if args.test:
+        import runpy
+
+        runpy.run_path("scripts/test-policy.py", run_name="__main__")
+    elif args.review:
+        for message in review(args.review):
+            print(f"::warning::{message}")
+    else:
+        errors = sorted(check())
+        for error in errors:
+            print(error, file=sys.stderr)
+        sys.exit(bool(errors))

@@ -38,7 +38,6 @@ t.describe("Commands", function()
     t.eq(70, large.width)
     t.eq(12, large.height)
     assert(small.width <= 46 and small.height <= 14)
-    -- Scrolling keeps the selection visible past the first page.
     for _ = 1, 10 do app:feed("<Down>") end
     local rows = table.concat(app:dialog(200, 50).rows, "\n")
     assert(rows:find("▌", 1, true), rows)

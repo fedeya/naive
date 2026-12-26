@@ -234,7 +234,6 @@ async fn run(
         stdin: child.stdin.take().expect("piped stdin"),
         lines: BufReader::new(child.stdout.take().expect("piped stdout")).lines(),
     };
-    // Dropping the UI must also cancel a blocked write to a stalled child.
     let result = tokio::select! {
         _ = events.closed() => Ok(()),
         result = communicate(&provider.name, protocol, Some(pipes), &mut processes, inbox, events) => result,
@@ -297,7 +296,6 @@ async fn communicate(
                 "Backend initialization did not signal ready",
             ));
         }
-        // Only RPC acknowledgments expire. A turn may wait for a user indefinitely.
         let deadline = pending.first_key_value().map(|(_, (when, _))| *when);
         output = tokio::select! {
             _ = events.closed() => return Ok(()),
@@ -306,7 +304,6 @@ async fn communicate(
                 return Err(io::Error::new(io::ErrorKind::TimedOut,format!("Request timed out · {method}")));
             }
             Ok(_) = inbox.retiring.wait_for(|retiring| *retiring), if protocol.ready() && !retired => {
-                // A queued submission can still need a cached conversation.
                 if let Ok(action) = inbox.actions.try_recv() {
                     protocol.command(action).map_err(lua_error)?
                 } else {

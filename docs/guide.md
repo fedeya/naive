@@ -327,7 +327,7 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 
 ### Choose an agent
 
-New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](backends.md#opencode), [Antigravity](backends.md#antigravity) or another registered agent. The status line shows the pending change, for example `Codex → Claude`. When space is tight, the agent moves to the composer. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
+New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](backends.md#opencode), [Antigravity](backends.md#antigravity) or another registered agent. The composer shows the selected agent. After you send, the spinner shows `Handing off…` until the new agent accepts the prompt. The transcript then marks the switch, for example `Codex → Claude`. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
 
 Use [command arguments](ui.md#command-arguments) to skip the pickers. For example, `:new agent=claude, project=naive` opens a new session in the named project. In an existing session, type `:agent claude model=` to see Claude's models. Press `Tab` to complete a value or `Enter` to apply the selection.
 
@@ -399,7 +399,7 @@ Naive saves a local title from the first accepted prompt and replaces it when th
 - Claude Code uses Haiku even when the conversation uses Opus.
 - OpenCode generates its own title in the background. Configure `small_model` in OpenCode to choose a lightweight model. Naive uses the title OpenCode sends over ACP without making a second title request.
 
-Each new Codex or Claude Code conversation [asks its agent](ui.md#ask-an-agent) once, with the project name and up to 8,000 characters of the first prompt. With automatic [worktree naming](projects.md#where-new-sessions-run), the request starts during checkout and includes the branch name. This can consume account quota. Codex skips user configuration, including custom provider settings.
+Each new Codex or Claude Code conversation [asks its agent](ui.md#ask-an-agent) once, with the project name and up to 8,000 characters of the first prompt. With automatic [worktree naming](projects.md#where-new-sessions-run), the request starts during checkout and includes the branch name. Creating a worktree for an already titled session sends the title in a separate request for an English branch name. This can consume account quota. Codex skips user configuration, including custom provider settings.
 
 The [titles plugin](../runtime/lua/naive/titles.lua) holds the prompt. The models are the ones for every question to an agent. Change them in `init.lua`.
 
@@ -415,15 +415,17 @@ naive.g.titles = false
 
 ## Development
 
-The monorepo uses a [Cargo workspace](../Cargo.toml) with nine crates and one executable, `naive`. Run development commands from the repository root. See [Contributing](../CONTRIBUTING.md) for tool versions, hooks and cached builds.
+The monorepo uses a [Cargo workspace](../Cargo.toml) with one executable, `naive`. Run development commands from the repository root. See [Contributing](../CONTRIBUTING.md) for tool versions, hooks and cached builds.
 
 | Crate | Responsibility |
 | --- | --- |
 | [naive-core](../crates/naive-core/src/lib.rs) | Tracks session identity, working directories, draft revisions, turns, transcript items and pending requests. Uses `serde_json` for backend-defined item metadata. |
+| [naive-protocol](../crates/naive-protocol/src/lib.rs) | Defines the workspace daemon protocol for local and remote clients, including JSON frames and binary image, terminal and file payloads. |
 | [naive-client](../crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, dialog input, and commands. Depends only on `naive-core`. |
 | [naive-runtime](../crates/naive-runtime/src/lib.rs) | Loads Lua 5.4 configuration and bundled modules, runs callbacks and composes workspace views. |
 | [naive-ui](../crates/naive-ui/src/lib.rs) | Computes pane geometry with Taffy and defines list navigation and visible content for frontends. |
-| [naive-tui](../crates/naive-tui/src/lib.rs) | Renders with Ratatui, hosts [interactive terminals](../crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
+| [naive-pty](../crates/naive-pty/src/lib.rs) | Runs terminal processes, tracks foreground jobs and retains bounded output for replay. |
+| [naive-tui](../crates/naive-tui/src/lib.rs) | Renders with Ratatui, emulates [interactive terminals](../crates/naive-tui/src/terminal), handles input and restores the terminal on exit. |
 | [naive-cli](../crates/naive-cli/src/main.rs) | Runs the [shared workspace](server.md) and attaches terminals to it, starts Tokio and [plugin processes](../crates/naive-cli/src/process.rs), handles signals, schedules frames, and resolves [local projects](../crates/naive-cli/src/projects.rs). |
 | [naive-mcp](../crates/naive-mcp/src/lib.rs) | Connects agents to workspace tools over MCP. |
 | [naive-store](../crates/naive-store/src/lib.rs) | Stores session metadata, drafts, reading positions, and conversation references in SQLite. |
