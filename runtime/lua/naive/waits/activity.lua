@@ -23,8 +23,8 @@ local pattern = require("naive.github.api").pull_url
 ---@field since string When the last known comment was written, in ISO 8601.
 ---@field head? string Commit that the fields below belong to.
 ---@field failed? string Names of its failed checks, one per line.
----@field green? boolean Its checks passed once. A second look confirms that no other check started late.
----@field passed? boolean The agent knows that they passed.
+---@field green? string|boolean Check signature that passed once (boolean in older state). A second look confirms that no other check started late.
+---@field passed? string|boolean Check signature the agent knows passed (boolean in older state).
 ---@field counted? string Commit that `fixes` counted last.
 ---@field fixes? integer Commits in a row that failed.
 ---@field bots? integer Wakes in a row that only bots caused.
@@ -38,6 +38,22 @@ local function nodes(connection)
   return type(connection) == "table" and type(connection.nodes) == "table" and connection.nodes or {}
 end
 local function plural(count, one, many) return count == 1 and one or many end
+
+-- Stable fingerprint of the commit's checks so a rerun on the same commit
+-- registers even when it starts and finishes between two polls.
+local function signature(rollup)
+  local items, seen = {}, {}
+  for _, list in ipairs({ nodes(rollup.contexts), nodes(rollup.rest) }) do
+    for _, check in ipairs(list) do
+      local key = text(check.id) ~= "" and text(check.id) or text(check.url)
+      local entry = table.concat({ text(check.name), text(check.conclusion), key, text(check.completedAt) }, "\t")
+      if not seen[entry] then seen[entry], items[#items + 1] = true, entry end
+    end
+  end
+  table.sort(items)
+  local total = type(rollup.contexts) == "table" and rollup.contexts.totalCount
+  return (math.type(total) and tostring(total) or "") .. "\n" .. table.concat(items, "\n")
+end
 
 local function quote(body)
   if #body > M.comment_bytes then
@@ -144,14 +160,21 @@ function M.compare(old, pull, viewer)
         notice = "checks still fail after " .. M.max_fixes .. " attempts"
       end
     elseif rollup.state == "SUCCESS" then
-      if state.green and not state.passed then
-        state.passed, state.fixes, final = true, nil, true
-        labels[#labels + 1] = "checks passed"
-        parts[#parts + 1] = "All checks passed on commit " .. state.head:sub(1, 7) .. "."
+      local sig = signature(rollup)
+      if state.passed == true then
+        state.passed = sig
+      elseif state.passed ~= sig then
+        if state.green == sig or state.green == true then
+          state.passed, state.fixes, final = sig, nil, true
+          labels[#labels + 1] = "checks passed"
+          parts[#parts + 1] = "All checks passed on commit " .. state.head:sub(1, 7) .. "."
+        else
+          state.passed = nil
+        end
       end
-      state.green = true
+      state.green = sig
     else
-      state.green = nil
+      state.green, state.passed = nil, nil
     end
   end
 
