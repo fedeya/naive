@@ -1183,7 +1183,7 @@ tasks:lua([[
   assert(child.parent == parent.id and naive.sessions.turns(child.id)[1].prompt == "Check tests")
 ]])
 
--- A finished task leaves the sidebar. Its result is one row that opens it.
+-- Only the parent appears while it waits. Open the task from its result.
 do
   local app = naive.headless.new({ width = 130, height = 30 })
   app:open("/work/project")
@@ -1193,7 +1193,9 @@ do
       links = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" } })
   ]])
   app:notify("reply", { session = 1, text = "Waiting" })
-  assert(app:screen():find("↳ ● Subtask", 1, true), app:screen())
+  local waiting = app:screen()
+  assert(waiting:find("Working  1") and waiting:find("● Delegate", 1, true), waiting)
+  assert(not waiting:find("Subtask") and not waiting:find("Agent finished") and not waiting:find("✓ Done"), waiting)
   app:notify("reply", { session = 2, text = "**Result**" })
   eventually(app, function() return app:lua("=naive.sessions.list()[1].busy") == "true" end)
   app:notify("reply", { session = 1, text = "Merged" })

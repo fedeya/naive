@@ -85,6 +85,7 @@ t.describe("Event listeners", function()
   end)
 
   t.it("reads sound commands and honors individual mutes and group removal", function()
+    naive.sessions.list = function() return {} end
     local sounds = require("naive.sounds")
     naive.group("github"):clear()
     naive.group("delegation"):clear()

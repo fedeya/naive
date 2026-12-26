@@ -1,4 +1,5 @@
 local ui = require("naive.ui")
+local idle = require("naive.idle")
 local conversation = require("naive.conversation")
 local github = require("naive.github")
 local git = require("naive.components.status_git")
@@ -35,7 +36,7 @@ return function(ctx, scope)
   for _, other in ipairs(ctx.sessions) do
     if not other.active then
       if other.status == "needs_input" then pending = pending + 1
-      elseif other.busy then running = running + 1 end
+      elseif other.busy and not idle.subagent(other) then running = running + 1 end
     end
   end
   local budget = ctx.width - 31 - (pending > 0 and 19 or 0) - (#ctx.terminals > 0 and 16 or 0)
@@ -60,9 +61,11 @@ return function(ctx, scope)
   end
 
   if position then add("activity", { ui.span(position, "normal") }) end
-  local label = labels[s.status]
+  local status = s.status
+  if not s.busy and idle.waiting(s, idle.pending(ctx.sessions)) then status = "working" end
+  local label = labels[status]
   if scope ~= "workspace" and label and not (naive.tabs.key() and s.busy) then
-    local icon = conversation.icons[s.status]
+    local icon = conversation.icons[status]
     local action = s.status == "needs_input" and pickers.requests or pickers.sessions
     add("activity", { link(icon.text .. " " .. label, icon.style, action) })
   end

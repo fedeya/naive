@@ -52,26 +52,21 @@ t.describe("Subagents in the sidebar", function()
     return result
   end
 
-  t.it("leave when they are done and stay while they need attention", function()
-    t.eq({ { 1, 3 }, {}, { 2 } }, lists { {}, { parent = 1, links = delegated }, { parent = 1 } })
-    for _, state in ipairs({ { status = "working" }, { status = "needs_input" }, { active = true },
-      { has_draft = true }, { queued = true }, { background = 1 } }) do
+  t.it("hide background work and results, including nested and manually spawned tasks", function()
+    for _, state in ipairs({ { status = "working" }, { unread = true }, { has_draft = true },
+      { queued = true }, { background = 1 } }) do
+      state.parent, state.links = 2, spawned
+      t.eq({ { 1 }, {}, { 2, 3 } }, lists { {}, { parent = 1, links = delegated }, state })
+    end
+    -- Ordinary child sessions and tasks without a parent remain accessible.
+    t.eq({ { 1, 2 }, {}, {} }, lists { { links = delegated }, { parent = 1 } })
+  end)
+
+  t.it("show the current task and requests that need a person", function()
+    for _, state in ipairs({ { status = "needs_input" }, { active = true }, { send_failed = true } }) do
       state.parent, state.links = 1, delegated
       t.eq({ { 1, 2 }, {}, {} }, lists { {}, state })
     end
-    -- Without a parent there is nowhere else to find it.
-    t.eq({ { 1 }, {}, {} }, lists { { links = delegated } })
-  end)
-
-  t.it("keep a task of the user until its result is read", function()
-    t.eq({ { 1, 2 }, {}, {} }, lists { {}, { parent = 1, links = spawned, unread = true } })
-    t.eq({ { 1 }, {}, { 2 } }, lists { {}, { parent = 1, links = spawned } })
-    t.eq({ { 1 }, {}, { 2 } }, lists { {}, { parent = 1, links = delegated, unread = true } })
-  end)
-
-  t.it("stay while a task below them is running", function()
-    t.eq({ { 1, 2, 3 }, {}, {} }, lists { {}, { parent = 1, links = delegated },
-      { parent = 2, links = delegated, status = "working" } })
   end)
 
   t.it("follow a rule that a plugin can replace", function()
@@ -124,6 +119,23 @@ t.describe("Projects and sections in the sidebar", function()
       { "Needs you", { 3, 4, 8 } }, { "Working", { 2 } }, { "In review", { 5 } }, { "Idle", { 1, 6 } },
     } }, projects)
     t.eq({ 7 }, settled)
+  end)
+
+  t.it("keep automatic waits in Working even when an intermediate reply is unread", function()
+    local wait = { ["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"session","key":"other"}}' }
+    local timer = { ["naive:schedule:1"] = '{"action":"prompt","next":1234}' }
+    local child = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" }
+    local sessions = {
+      { unread = true }, { parent = 1, links = child, root = "/b", status = "working" },
+      { links = wait, unread = true }, { background = 1 }, { links = timer },
+      { links = wait, status = "needs_input" }, { links = wait, send_failed = true },
+    }
+    t.eq({ { "a", true, { "Needs you", { 6, 7 } }, { "Working", { 1, 3, 4 } }, { "Idle", { 5 } } } },
+      (shape(sessions)))
+    t.eq({ 6, 7, 1, 3, 4, 5, 2 }, ids(organize.ordered(sessions)))
+    child["naive:report"] = "sent"
+    sessions[3].links, sessions[4].background = {}, 0
+    t.eq({ { "a", true, { "Needs you", { 1, 3, 6, 7 } }, { "Idle", { 4, 5 } } } }, (shape(sessions)))
   end)
 
   t.it("keep a session with the tasks below it", function()
