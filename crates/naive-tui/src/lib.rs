@@ -359,6 +359,7 @@ impl Tui {
 
     pub fn draw(&mut self, app: &mut App, workspace: &mut impl naive_ui::Workspace) {
         self.hits.redraw_at = None;
+        workspace.set_focus(app, self.is_attached().then_some(self.focused));
         if self.screen.is_empty() {
             // A half-typed sequence belongs to whoever left.
             self.reset_input();
@@ -683,13 +684,14 @@ impl Tui {
                     self.repeat_until = None;
                     self.focused = event == Event::FocusGained;
                     self.focus_terminals(app);
-                    continue;
+                    return None;
                 }
                 // Typing proves it, also after moving to another window or to
                 // a terminal that does not report its focus.
                 Event::Key(_) | Event::Paste(_) if !self.focused => {
                     self.focused = true;
                     self.focus_terminals(app);
+                    self.hits.redraw_after(Duration::ZERO);
                 }
                 _ => {}
             }

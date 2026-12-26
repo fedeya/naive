@@ -549,7 +549,12 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
             "\x1b[<0;1;2m",
         ),
     ] {
+        let focus_change = matches!(event, Event::FocusLost | Event::FocusGained);
         tx.try_send(Input::Event(1, event)).ok().unwrap();
+        if focus_change {
+            assert!(next(&mut tui, &mut app).await.is_none());
+            tui.draw(&mut app, &mut runtime);
+        }
         let echo = tokio::select! {
             echo = rx.recv() => echo.unwrap(),
             command = tui.next_command(&mut app) => panic!("unexpected {command:?}"),
@@ -558,12 +563,17 @@ async fn a_split_learns_about_focus_and_drags_and_scrolls_from_the_keyboard() {
     }
     // Typing means that some window has the focus, even if it never said so.
     tx.try_send(Input::Event(1, Event::FocusLost)).ok().unwrap();
+    assert!(next(&mut tui, &mut app).await.is_none());
+    tui.draw(&mut app, &mut runtime);
     key(&tx, KeyCode::Char('x'));
     let mut echo = Vec::new();
     while !echo.ends_with(b"x") {
         tokio::select! {
             chunk = rx.recv() => echo.extend(chunk.unwrap().bytes),
-            command = tui.next_command(&mut app) => panic!("unexpected {command:?}"),
+            command = tui.next_command(&mut app) => {
+                assert!(command.is_none());
+                tui.draw(&mut app, &mut runtime);
+            }
         }
     }
     assert_eq!(echo, b"\x1b[O\x1b[Ix");

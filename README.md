@@ -383,6 +383,12 @@ naive.backends.setup("opencode", { mode = "plan" })
 
 A session follows these defaults until you choose a value for it. Without a default, the model and reasoning come from the configuration of each agent, and so do the permissions for Claude Code. If a model lacks the chosen reasoning level, Naive uses the next valid default. Naive sends these values with every turn, so they take priority over a project's own settings for Codex or Claude Code. [Other backends](docs/backends.md#session-options) can publish their own options.
 
+### Session recaps
+
+After three turns, Naive can [prepare a short recap](docs/ui.md#session-recaps) when you switch away. It waits until three minutes after the last completed turn and shows the recap above the prompt when you return. Type `/recap` to ask for one at any time between turns.
+
+This uses the session agent and can consume quota. Set `naive.g.recap = false` in `init.lua` to turn off automatic recaps.
+
 ### AI session titles
 
 Naive saves a local title from the first accepted prompt and replaces it when the agent suggests a short title. If generation fails, the local title stays in place.

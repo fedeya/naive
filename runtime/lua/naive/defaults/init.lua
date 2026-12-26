@@ -7,6 +7,7 @@ require("naive.idle")
 require("naive.moves")
 require("naive.opencode_moves")
 require("naive.titles")
+require("naive.recap")
 require("naive.notifications")
 require("naive.clipboard")
 
