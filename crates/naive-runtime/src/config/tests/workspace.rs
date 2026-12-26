@@ -52,7 +52,7 @@ fn board_uses_three_lanes_and_can_restore_the_default_layout_at_runtime() {
     assert_eq!(panes[3].list.as_ref().unwrap().rows.len(), 1);
     run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
     let panes = runtime.compose(&mut app, 120, 24);
-    assert_eq!(panes.len(), 5);
+    assert_eq!(panes.len(), 6);
     assert_eq!(panes[4].bounds.y, 23);
     assert_eq!(
         panes[0].bounds,
@@ -227,7 +227,7 @@ fn broken_views_leave_usable_native_surfaces_and_can_recover() {
         run(runtime, &mut app, Command::FocusPanel(prompt));
         assert_eq!(runtime.compose(&mut app, 100, 12).len(), 3);
         run(runtime, &mut app, leader_callback(&config.keymap, 'b'));
-        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 4);
+        assert_eq!(runtime.compose(&mut app, 100, 12).len(), 5);
     }
 }
 
@@ -963,10 +963,13 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(resized.y + 3, before.y);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
-    assert!(
-        rt.try_window_action(&mut app, ResizeCells(Left, 2))
-            .is_err()
-    );
+    // Zoom hides the inner divider, leaving the workspace divider available.
+    rt.try_window_action(&mut app, ResizeCells(Left, 2))
+        .unwrap();
+    assert_eq!(bounds(&mut rt, &mut app).width, full.width + 2);
+    rt.try_window_action(&mut app, ResizeCells(naive_client::Direction::Right, 2))
+        .unwrap();
+    bounds(&mut rt, &mut app);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), resized);
     rt.try_window_action(&mut app, ResizeCells(Down, u16::MAX))
@@ -1617,7 +1620,7 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
         run(&mut rt, &mut app, Command::Normal);
         assert_eq!(run(&mut rt, &mut app, open()), Effect::None);
         rt.compose(&mut app, 120, 30);
-        assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
+        assert_eq!(app.window_leaves().len(), 3, "{:?}", app.notice());
         assert_eq!(app.window_terminal(app.panel()).unwrap().resource, resource);
         assert_eq!(app.mode(), Mode::Terminal);
     }
@@ -1628,13 +1631,13 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
     assert_ne!(first, app.panel());
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, resource);
     assert_eq!(app.terminals().len(), 1);
-    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 1);
+    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 2);
     app.terminal_exited(resource);
     rt.compose(&mut app, 120, 30);
     assert_eq!(app.panel(), home);
     run(&mut rt, &mut app, open());
     assert!(app.notice().unwrap().contains("Terminal has exited"));
-    assert_eq!(app.window_leaves().len(), 1);
+    assert_eq!(app.window_leaves().len(), 2);
 }
 
 #[test]
@@ -1695,7 +1698,7 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
         rt.lua.globals().get::<String>("restored").unwrap(),
         "Reopened"
     );
-    assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
+    assert_eq!(app.window_leaves().len(), 3, "{:?}", app.notice());
     assert!(app.panels.get(app.panel()).unwrap().list.is_some());
 }
 
@@ -1820,7 +1823,7 @@ fn cross_session_windows_keep_the_tree_and_reject_stale_draft_submissions() {
     assert_eq!(app.sessions()[second.index()].draft, "two");
     assert!(app.delete(first));
     rt.compose(&mut app, 141, 30);
-    assert_eq!(app.window_leaves().len(), 1);
+    assert_eq!(app.window_leaves().len(), 2);
     assert!(app.panels.get(other_input).is_none());
     assert_eq!(app.panels.prompt(), parent_input);
 }

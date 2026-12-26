@@ -439,6 +439,7 @@ impl App {
     pub fn reconcile_focus(&mut self, visible: impl Iterator<Item = PanelId>) {
         self.remember_capture();
         let visible: Vec<_> = visible.collect();
+        let previous = std::mem::take(&mut self.windows.visible);
         self.windows.visible = visible
             .iter()
             .copied()
@@ -459,7 +460,7 @@ impl App {
         if let (Some(session), Some(id)) = (self.active, preferred) {
             self.windows.last.insert(session, id);
         }
-        self.restore_focus(&visible);
+        self.restore_focus(&visible, &previous);
         let owner = self.panels.owner(self.panel());
         if !visible.contains(&self.panel()) && self.windows.visible.contains(&owner) {
             let saved = self.panels.window(owner).and_then(|view| view.child);
@@ -1498,7 +1499,7 @@ impl App {
             self.picker_target?
         } else {
             let panel = self.panels.get(self.panel())?;
-            if panel.key.as_deref() != Some("sessions") {
+            if panel.local_key() != Some("sessions") {
                 return None;
             }
             let ItemId::Integer(n) = panel.list.as_ref()?.cursor.as_ref()? else {

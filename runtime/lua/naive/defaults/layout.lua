@@ -1,6 +1,28 @@
 local ui = require("naive.ui")
 local conversation = require("naive.defaults.conversation")
 
+-- Keep the navigator independent of the current tab. Other views of this
+-- resource use the same components and get their own list cursors.
+local navigator
+local function sessions(win)
+  win.state.sessions = win:key("sessions")
+  win.state.settled = win:key("settled")
+  return navigator()
+end
+
+local resource = naive.resources.get_or_create {
+  uri = "sessions://all", scope = "client", title = "Sessions", render = sessions,
+}
+
+local function navigation(ctx, components)
+  local sidebar = components.sidebar and components.sidebar(ctx)
+  if not sidebar then return end
+  local width = sidebar.width
+  sidebar.width = nil
+  local settled = components.settled and components.settled(ctx)
+  return settled and ui.column { sidebar, settled } or sidebar, width
+end
+
 ---@param ctx Naive.Context
 ---@param components Naive.Components
 ---@param window? Naive.Node
@@ -26,27 +48,30 @@ return function(ctx, components, window)
   ---@type Naive.Node[], Naive.Node[]
   local columns, main = {}, {}
   if content then main[1] = content end
-  local sidebar_width = math.max(72, 30 + 2 * (content and ctx.collapse_below[content.key] or 0))
-  if not naive.g.hide_sidebar and components.sidebar and (#main == 0 or (ctx.active and ctx.width >= sidebar_width)) then
-    local sidebar = components.sidebar(ctx)
-    if sidebar then
-      -- What is settled stays at the bottom, out of the way.
-      local settled = components.settled and components.settled(ctx)
-      if settled then
-        local width = sidebar.width
-        sidebar.width = nil
-        sidebar = ui.column { sidebar, settled }
-        sidebar.width = width
-      end
-      if #main > 0 then sidebar.width = sidebar.width or 30 end
-      columns[#columns + 1] = sidebar
-    end
-  end
+  local body
   if #main > 0 then
     local bar = components.tabs and components.tabs(ctx)
     if bar then table.insert(main, 1, bar) end
-    columns[#columns + 1] = ui.column(main)
+    body = ui.column(main)
   end
+  local view, width
+  navigator = function()
+    if not view then view, width = navigation(ctx, components) end
+    return view
+  end
+  local sidebar_width = math.max(72, 31 + 2 * (key and ctx.collapse_below[key] or 0))
+  if not naive.g.hide_sidebar and (not body or (ctx.active and ctx.width >= sidebar_width)) and navigator() then
+    if body then
+      body = ui.split {
+        key = "naive:sidebar-divider", direction = "right", primary = 2, minimum = { 12, 30 },
+        ui.windows { key = "sidebar", title = "Sessions", resource = resource, width = width or 30 },
+        body,
+      }
+    else
+      body = view
+    end
+  end
+  columns[1] = body
   if not window and ctx.active and ctx.width >= 98 and height >= 3 and #ctx.panels > 0 then
     ---@type Naive.Children
     local panels = { width = 0.26 }

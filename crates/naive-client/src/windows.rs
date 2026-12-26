@@ -33,7 +33,10 @@ pub enum WindowAction {
 
 /// One leaf on each side identifies a split even when focus is elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Divider(WindowId, WindowId);
+pub enum Divider {
+    Windows(WindowId, WindowId),
+    Region(usize),
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WindowLayout {
@@ -46,6 +49,7 @@ pub struct WindowLeaf<'a> {
     pub independent: bool,
     pub id: WindowId,
     pub visible: bool,
+    pub resizable: bool,
 }
 
 pub struct ViewState {
@@ -132,6 +136,7 @@ impl ViewState {
 pub(crate) struct Windows {
     tabs: HashMap<String, Tabpage>,
     next_tab: u64,
+    layout: layout::Layout,
     pub pending_prompt: bool,
     // Persist the reading position of the last view of each conversation.
     pub last: HashMap<SessionId, WindowId>,
@@ -151,6 +156,7 @@ struct Tabpage {
 }
 
 mod groups;
+mod layout;
 
 impl Tabpage {
     fn select(&mut self, id: WindowId) {
@@ -445,22 +451,12 @@ impl Tree {
                 } - 1;
                 let (min, max) = Self::limits(children, *side_by_side, length);
                 let cut = share.of(length).clamp(min, max);
-                let (mut a, mut divider, mut b) = (area, area, area);
-                if *side_by_side {
-                    a.width = cut;
-                    divider.x += cut;
-                    divider.width = 1;
-                    b.x = divider.x + 1;
-                    b.width = length - cut;
-                } else {
-                    a.height = cut;
-                    divider.y += cut;
-                    divider.height = 1;
-                    b.y = divider.y + 1;
-                    b.height = length - cut;
-                }
+                let [a, divider, b] = area.divide(*side_by_side, cut);
                 out.separators.push(divider);
-                dividers.push((Divider(children[0].first(), children[1].first()), divider));
+                dividers.push((
+                    Divider::Windows(children[0].first(), children[1].first()),
+                    divider,
+                ));
                 children[0].layout(a, out, dividers);
                 children[1].layout(b, out, dividers);
             }
@@ -639,15 +635,20 @@ impl App {
             .tabs
             .values()
             .filter(|tab| !tab.zoom && self.windows.visible.contains(&tab.selected))
-            .flat_map(|tab| &tab.dividers)
+            .flat_map(|tab| tab.dividers.iter().copied())
+            .chain(self.windows.layout.dividers())
             .find(|(_, r)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
-            .map(|&(divider, _)| divider)
+            .map(|(divider, _)| divider)
     }
 
     pub fn window_action(&mut self, action: WindowAction) -> Result<(), &'static str> {
         use WindowAction::*;
         let id = match action {
-            DragDivider(Divider(first, second), ..) => {
+            DragDivider(Divider::Region(index), x, y) => {
+                self.windows.layout.drag(index, x, y);
+                return Ok(());
+            }
+            DragDivider(Divider::Windows(first, second), ..) => {
                 if !self.windows.visible.contains(&first) || !self.windows.visible.contains(&second)
                 {
                     return Ok(());
@@ -710,6 +711,9 @@ impl App {
                 self.panels.window_mut(id).unwrap().zoomed = group.zoom;
             }
             DragDivider(divider, x, y) => {
+                let Divider::Windows(_, second) = divider else {
+                    unreachable!()
+                };
                 let Some((_, area)) = group.dividers.iter().find(|(d, _)| *d == divider) else {
                     return Ok(());
                 };
@@ -721,14 +725,10 @@ impl App {
                 };
                 group
                     .tree
-                    .resize_cells(id, horizontal, length, ResizeTarget::To(divider.1, cell));
+                    .resize_cells(id, horizontal, length, ResizeTarget::To(second, cell));
                 return Ok(());
             }
             ResizeCells(direction, cells) => {
-                let (width, height) = group.tree.minimum();
-                if group.zoom || group.area.width < width || group.area.height < height {
-                    return Err("Split is not visible");
-                }
                 let horizontal = matches!(direction, Direction::Left | Direction::Right);
                 let length = if horizontal {
                     group.area.width
@@ -739,15 +739,24 @@ impl App {
                     Direction::Up | Direction::Left => -i32::from(cells),
                     Direction::Down | Direction::Right => i32::from(cells),
                 };
-                match group
-                    .tree
-                    .resize_cells(id, horizontal, length, ResizeTarget::By(delta))
-                {
+                let area = group.area;
+                let changed = if group.zoom || group.dividers.is_empty() {
+                    None
+                } else {
+                    group
+                        .tree
+                        .resize_cells(id, horizontal, length, ResizeTarget::By(delta))
+                };
+                match changed {
                     // Moving a divider leaves the focused input and its mode intact.
                     Some(true) => return Ok(()),
                     Some(false) => return Err("Split reached its minimum size"),
-                    None => return Err("No divider on that axis"),
+                    None => return self.windows.layout.shift(area, Some(horizontal), delta),
                 }
+            }
+            Resize(amount) if matches!(group.tree, Tree::Leaf(_)) => {
+                let area = group.area;
+                return self.windows.layout.shift(area, None, amount.into());
             }
             Swap | Resize(_) => {
                 let (parent, side) = group.tree.parent(id).ok_or("Only one window")?;

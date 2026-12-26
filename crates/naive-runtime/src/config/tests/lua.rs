@@ -382,7 +382,7 @@ impl UserData for TestApp {
                 .app
                 .panels
                 .iter()
-                .find(|(_, p)| p.key.as_deref() == Some(&key) && p.list.is_some())
+                .find(|(_, p)| p.local_key() == Some(&key) && p.list.is_some())
                 .map(|(id, _)| id)
                 .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
             this.dispatch(Command::FocusPanel(panel))?;
@@ -405,7 +405,7 @@ impl UserData for TestApp {
                     let panel = this.app.panels.get(pane.id)?;
                     pane.list
                         .as_ref()
-                        .filter(|_| panel.key.as_deref() == Some(&key))
+                        .filter(|_| panel.local_key() == Some(&key))
                 })
                 .ok_or_else(|| Error::runtime(format!("missing list: {key}")))?;
             let ids = lua.create_table()?;

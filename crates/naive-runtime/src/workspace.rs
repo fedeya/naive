@@ -263,6 +263,10 @@ impl Scene {
             })
             .map(|(id, _)| (id.get(), id))
             .collect();
+        app.begin_layout();
+        let mut separators = Vec::new();
+        let focused = app.panels.owner(app.panel());
+        let mut window_areas = Vec::new();
         let mut sources = Vec::new();
         let mut drafts = HashSet::new();
         let mut terminals = HashSet::new();
@@ -277,6 +281,37 @@ impl Scene {
             let mut styled = None;
             let mut input = None;
             let (id, list, actions) = match leaf {
+                Leaf::Split {
+                    key,
+                    across,
+                    initial,
+                    minimum,
+                    second_primary,
+                    children,
+                } => {
+                    let length = if across { bounds.width } else { bounds.height };
+                    let [first, divider, second] = app
+                        .mount_split(
+                            key,
+                            bounds,
+                            across,
+                            initial.resolve(length.saturating_sub(1)),
+                            minimum,
+                            second_primary,
+                        )
+                        .map_err(Error::runtime)?;
+                    separators.push(divider);
+                    for (node, region) in (*children).into_iter().zip([first, second]).rev() {
+                        let nodes =
+                            layout_nodes(app, node, region.width, region.height, self.cursor)?;
+                        for (child, mut rect) in nodes.into_iter().rev() {
+                            rect.x += region.x;
+                            rect.y += region.y;
+                            layout.push((child, rect, None));
+                        }
+                    }
+                    continue;
+                }
                 Leaf::Windows {
                     resource,
                     key,
@@ -296,35 +331,15 @@ impl Scene {
                         .mount_group(root, key.clone(), title, follow, bounds)
                         .map_err(Error::runtime)?;
                     if !group.separators.is_empty() {
-                        let focused = app.panels.owner(app.panel());
                         self.split_focus = Some(focused);
-                        let focused = group.windows.iter().find(|(id, _)| *id == focused);
-                        let lines = separator_lines(
-                            lua,
-                            &ui,
-                            &group.separators,
-                            focused.map(|(_, area)| area),
-                        )?;
-                        for (i, area) in group.separators.into_iter().enumerate() {
-                            let key = format!("@separator:{key}:{i}");
-                            if !seen.insert(key.clone()) {
-                                return Err(Error::runtime("Repeated separator key"));
-                            }
-                            let leaf = Leaf::Text {
-                                key,
-                                title: String::new(),
-                                text: Value::Table(lines.raw_get(i + 1)?),
-                                scroll: false,
-                                context: None,
-                            };
-                            layout.push((leaf, area, None));
-                        }
                     }
+                    separators.extend(group.separators);
                     let windows = group.windows;
                     let visible = lua.create_table()?;
                     for &(id, area) in &windows {
                         let win = window_snapshot(lua, app, id, app.panels.window(id).unwrap())?;
-                        win.set("focused", app.panels.owner(app.panel()) == id)?;
+                        window_areas.push((id, area));
+                        win.set("focused", focused == id)?;
                         win.set("width", area.width)?;
                         win.set("height", area.height)?;
                         visible.raw_push(win)?;
@@ -466,6 +481,22 @@ impl Scene {
                 input,
             });
         }
+        let edges = sources.len();
+        for (i, &bounds) in separators.iter().enumerate() {
+            let key = format!("@separator:{i}");
+            if !seen.insert(key.clone()) {
+                return Err(Error::runtime("Repeated separator key"));
+            }
+            sources.push(Source {
+                id: app.panels.text(&key, String::new(), None, false),
+                bounds,
+                text: None,
+                view: WindowView::default(),
+                list: None,
+                actions: None,
+                input: None,
+            });
+        }
         if !sources.iter().any(|s| app.panels.focusable(s.id)) {
             return Err(Error::runtime("ui.root needs at least one focusable view"));
         }
@@ -478,6 +509,23 @@ impl Scene {
             .filter_map(|source| Some((source.list.as_ref()?, source.bounds.width)));
         let lists = lists.map(|(list, width)| (list.key.clone(), (list.spec.clone(), width)));
         lua.set_app_data(Lists(lists.collect()));
+        // Resolve focus after mounting drafts. Draw all edges together so
+        // dividers can meet across groups, including the first frame of a tab.
+        app.reconcile_focus(sources.iter().map(|s| s.id));
+        if !separators.is_empty() {
+            let owner = app.panels.owner(app.panel());
+            self.split_focus.get_or_insert(owner);
+            let focused_area = window_areas
+                .iter()
+                .find(|(id, _)| *id == owner)
+                .map(|(_, area)| area);
+            let lines = separator_lines(lua, &ui, &separators, focused_area)?;
+            for (i, source) in sources[edges..].iter_mut().enumerate() {
+                source.text = Some(TextSource::Content(TextSpec::new(Value::Table(
+                    lines.raw_get(i + 1)?,
+                ))));
+            }
+        }
         self.sources = sources;
         Ok(())
     }
@@ -520,7 +568,6 @@ impl Scene {
     }
 
     fn render(&mut self, lua: &Lua, app: &mut App) -> Result<()> {
-        app.reconcile_focus(self.sources.iter().map(|s| s.id));
         self.panes.clear();
         for source in &self.sources {
             let id = source.id;
@@ -832,6 +879,7 @@ impl Workspace for Runtime {
             let result = if scene.size != size {
                 scene.rebuild(&self.lua, app, width, height)
             } else {
+                app.reconcile_focus(scene.sources.iter().map(|s| s.id));
                 Ok(())
             }
             .and_then(|()| scene.render(&self.lua, app))
@@ -852,6 +900,7 @@ impl Workspace for Runtime {
             if let Err(error) = result {
                 // A broken plugin must leave a usable composer and a way to quit.
                 app.notify(format!("Lua · {error}"));
+                app.begin_layout();
                 app.panels.retain_views(None, |_| false);
                 scene.sources.clear();
                 scene.requests = None;
@@ -1183,6 +1232,7 @@ pub(super) fn lend<R>(
                     snapshot.set("anchor_key", key)?;
                     snapshot.set("group", leaf.group)?;
                     snapshot.set("independent", leaf.independent)?;
+                    snapshot.set("resizable", leaf.resizable)?;
                     snapshot.set("visible", leaf.visible)?;
                     snapshot.set("focused", focused == id)?;
                     items.raw_push(snapshot)?;
@@ -1481,6 +1531,14 @@ struct WindowView {
 enum Leaf {
     Mounted(PanelId, WindowView),
     Surface(u64, WindowView),
+    Split {
+        key: String,
+        across: bool,
+        initial: Extent,
+        minimum: [u16; 2],
+        second_primary: bool,
+        children: Box<[Node<Leaf>; 2]>,
+    },
     Windows {
         resource: AnyUserData,
         key: String,
@@ -1656,6 +1714,38 @@ fn parse_node(app: &App, node: Table, seen: &mut HashSet<String>, depth: u8) -> 
                 footer: node.get("footer")?,
             },
         )),
+        "split" => {
+            let key = node.get::<String>("key")?;
+            if key.is_empty() || !seen.insert(key.clone()) || node.raw_len() != 2 {
+                return Err(Error::runtime(
+                    "A split needs a unique key and two children",
+                ));
+            }
+            let across = match node.get::<String>("direction")?.as_str() {
+                "right" => true,
+                "down" => false,
+                _ => return Err(Error::runtime("Expected right or down")),
+            };
+            let first = parse_node(app, node.raw_get(1)?, seen, depth + 1)?;
+            let second = parse_node(app, node.raw_get(2)?, seen, depth + 1)?;
+            let initial =
+                if across { first.width } else { first.height }.unwrap_or(Extent::Fraction(0.5));
+            let second_primary = match node.get::<Option<u8>>("primary")? {
+                None | Some(1) => false,
+                Some(2) => true,
+                _ => return Err(Error::runtime("Expected primary child 1 or 2")),
+            };
+            View::Leaf(Leaf::Split {
+                key,
+                across,
+                initial,
+                second_primary,
+                minimum: node
+                    .get::<Option<[u16; 2]>>("minimum")?
+                    .unwrap_or(if across { [12, 12] } else { [4, 4] }),
+                children: Box::new([first, second]),
+            })
+        }
         "list" | "text" | "input" | "windows" => {
             let key = match node.get::<Option<String>>("key")? {
                 Some(key) if !key.is_empty() => key,

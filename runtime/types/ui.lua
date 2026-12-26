@@ -65,12 +65,18 @@
 ---@field resource? Naive.WindowResource
 ---@field id? integer
 ---@field text? Naive.Lines|Naive.TextRenderer
----@field kind "row"|"column"|"text"|"surface"|"list"|"input"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
+---@field kind "row"|"column"|"split"|"text"|"surface"|"list"|"input"|"windows"|"frame"|"rule"|"field"|"item"|"fold"|"image"
 ---@field key? string
 ---@field title? string
 
 ---@class Naive.Children: Naive.Size
 ---@field [integer] Naive.Node
+
+---@class Naive.LayoutSplit: Naive.Children
+---@field key string Stable client-wide divider key.
+---@field direction Naive.Split
+---@field minimum? integer[] Minimum cells per child, in order.
+---@field primary? 1|2 Preferred child for focus recovery and terminal layout.
 
 ---@class Naive.Stack: Naive.Children
 ---@field active? integer
@@ -401,6 +407,7 @@
 ---@field color Naive.Color
 ---@field panel fun(spec: {title: string, text: string}): integer
 ---@field root (fun(): Naive.Root)|(fun(render: Naive.Root))
+---@field split fun(spec: Naive.LayoutSplit): Naive.Node
 ---@field row fun(spec: Naive.Children): Naive.Node
 ---@field column fun(spec: Naive.Children): Naive.Node
 ---@field stack fun(spec: Naive.Stack): Naive.Node
@@ -417,7 +424,7 @@
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node
----@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when it is in the group.
+---@field window_separators fun(rects: Naive.WindowSeparator[], focused: Naive.WindowSeparator?): Naive.Line[][] `focused` is the rectangle of the focused window, when one has focus.
 ---@field windows fun(spec: Naive.WindowsSpec): Naive.Node
 ---@field command_line fun(complete: fun(text: string): Naive.Completion[], string?)
 ---@field float (fun(spec: Naive.PassiveFloat): fun())|(fun(spec: Naive.StaticFloat): (fun())?)|(fun(spec: Naive.Float)) Passive floats return a removal function.

@@ -213,13 +213,16 @@ impl App {
     }
 
     pub fn terminal_layout(&self) -> bool {
-        !self.windows.visible.is_empty()
-            && self.windows.visible.iter().all(|&id| {
-                self.windows
-                    .tabs
-                    .values()
-                    .any(|tab| matches!(tab.root, ResourceId::Terminal(_)) && tab.tree.contains(id))
+        let mut groups = self
+            .windows
+            .tabs
+            .values()
+            .filter(|tab| {
+                self.windows.visible.contains(&tab.selected)
+                    && self.windows.layout.priority(tab.area) == 0
             })
+            .peekable();
+        groups.peek().is_some() && groups.all(|tab| matches!(tab.root, ResourceId::Terminal(_)))
     }
 
     // Save focus before the layout retires temporary inputs. A remounted
@@ -243,7 +246,7 @@ impl App {
         }
     }
 
-    pub(crate) fn restore_focus(&mut self, visible: &[WindowId]) {
+    pub(crate) fn restore_focus(&mut self, visible: &[WindowId], previous: &[WindowId]) {
         let owner = self.panels.owner(self.panel());
         if visible.contains(&self.panels.prompt())
             && std::mem::take(&mut self.windows.pending_prompt)
@@ -252,17 +255,33 @@ impl App {
             self.mode = Mode::Insert;
             return;
         }
-        if visible.contains(&self.panel()) || self.windows.visible.contains(&owner) {
+        // An explicit switch of the primary group takes focus even when
+        // the previously focused window stays mounted beside it.
+        let keep = visible.contains(&self.panel()) || self.windows.visible.contains(&owner);
+        if keep
+            && !self
+                .windows
+                .tabs
+                .values()
+                .any(|tab| tab.selected == owner && self.windows.layout.priority(tab.area) != 0)
+        {
             return;
         }
         let Some(tab) = self
             .windows
             .visible
             .iter()
-            .find_map(|id| self.windows.tabs.values().find(|tab| tab.selected == *id))
+            .filter_map(|id| self.windows.tabs.values().find(|tab| tab.selected == *id))
+            .min_by_key(|tab| self.windows.layout.priority(tab.area))
         else {
             return;
         };
+        if keep
+            && (self.windows.layout.priority(tab.area) != 0
+                || previous.iter().any(|id| tab.tree.contains(*id)))
+        {
+            return;
+        }
         let selected = tab.selected;
         let (mut target, mode) = tab.resume.unwrap_or((selected, Mode::Normal));
         if target == self.panels.native_prompt() {
@@ -421,6 +440,8 @@ impl App {
                 leaves.push(WindowLeaf {
                     group: key,
                     independent: group.independent,
+                    resizable: self.windows.visible.contains(&id)
+                        && (!group.dividers.is_empty() || self.windows.layout.contains(group.area)),
                     id,
                     visible: self.windows.visible.contains(&id),
                 })

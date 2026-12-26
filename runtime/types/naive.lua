@@ -347,6 +347,7 @@
 ---@field focused boolean
 ---@field visible boolean
 ---@field group string
+---@field resizable boolean Whether a visible divider can resize this window.
 ---@field independent boolean Whether the group has its own tab in the default layout.
 ---@field uri string
 ---@field state table Local state for this window.

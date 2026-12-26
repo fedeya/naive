@@ -1228,7 +1228,7 @@ pub(super) mod tests {
         press(&mut app, &hits, Char('h'), KeyModifiers::CONTROL);
         let sessions = app.panel();
         assert_eq!(
-            app.panels.get(sessions).unwrap().key.as_deref(),
+            app.panels.get(sessions).unwrap().local_key(),
             Some("sessions")
         );
         assert_eq!(app.mode(), Mode::Normal);

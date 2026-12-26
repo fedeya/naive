@@ -9,7 +9,7 @@ local function session(path, prompt, result)
 end
 local function shows(text) return app:screen():find(text, 1, true) ~= nil end
 local function cursor()
-  return (app:lua("local at = naive.ui.cursor() return at.list .. ' ' .. tostring(at.id)"):gsub('[\n"]', ""))
+  return (app:lua("local at = naive.ui.cursor() return at.list:match('[^:]+$') .. ' ' .. tostring(at.id)"):gsub('[\n"]', ""))
 end
 
 session("/work/alpha", "Fix the parser", "reply")
@@ -61,3 +61,46 @@ app:feed("<C-h><C-j>")
 assert(cursor() == "settled section", cursor())
 app:feed("<CR>")
 assert(app:screen():find("▾ Settled  1[^\n]*\n[^\n]*Fix the parser +alpha"), app:screen())
+
+-- Resize the workspace without changing the selected tab or its splits.
+local layout = naive.headless.new({ width = 114, height = 24 })
+layout:open("/work/alpha")
+local function width()
+  for _, pane in ipairs(layout:inspect().windows) do
+    if pane.title == "Sessions" then return pane.bounds[3] end
+  end
+end
+layout:feed("<Esc><C-h>")
+layout:lua([[
+  nav = naive.windows.current()
+  assert(nav.uri == "sessions://all" and nav.resizable)
+]])
+layout:feed(":resize<CR>l<Esc>")
+assert(width() == 40, layout:screen())
+layout:feed("<C-l><leader>ws")
+assert(layout:screen():find("├", 1, true), layout:screen())
+layout:drag(40, 4, 33, 4)
+assert(width() == 33, layout:screen())
+layout:feed("<prefix>wrh<Esc>")
+assert(width() == 28, layout:screen())
+layout:feed("<leader>wz<leader>c")
+assert(layout:inspect().mode == "Terminal" and width() == 28, layout:screen())
+layout:feed("<prefix>[")
+layout:lua("assert(naive.windows.current().zoomed)")
+layout:resize(65, 24)
+layout:lua("assert(not naive.windows.visible(nav.id))")
+layout:resize(114, 24)
+layout:feed("<C-h><leader>wc")
+assert(not width(), layout:screen())
+layout:feed("<leader>b")
+layout:lua("assert(naive.windows.visible(nav.id))")
+assert(width() == 28)
+
+-- Opening a tab from the persistent navigator still enters its terminal.
+layout:feed("<C-h>")
+layout:lua("assert(naive.windows.current().id == nav.id)")
+layout:feed("<leader>c")
+assert(layout:inspect().mode == "Terminal", layout:screen())
+layout:feed("<prefix>b")
+layout:lua("assert(not naive.windows.visible(nav.id)); naive.windows.focus(nav.id)")
+layout:lua("assert(naive.windows.current().id == nav.id and naive.windows.visible(nav.id))")

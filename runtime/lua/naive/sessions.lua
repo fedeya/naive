@@ -371,7 +371,10 @@ end
 ---@return Naive.Session?
 local function target()
   local cursor = naive.ui.cursor()
-  local browsing = cursor ~= nil and (cursor.list == "sessions" or cursor.list == "settled")
+  local win = cursor and naive.windows.current()
+  local state = win and win.uri == "sessions://all" and win.state
+  local browsing = cursor ~= nil and (cursor.list == "sessions" or cursor.list == "settled"
+    or (state and (cursor.list == state.sessions or cursor.list == state.settled)))
   for _, session in ipairs(naive.sessions.list()) do
     if browsing and session.id == cursor.id or not browsing and session.active then
       return session
