@@ -458,12 +458,55 @@ t.describe("Image previews", function()
     transcript.on_click(body.value)
     t.eq({ old, first, second }, opened)
     t.eq(2, index)
+    opened, index = nil, nil
     app:feed(":")
     app:filter("images")
     app:feed("<CR>")
-    t.eq(3, index)
+    t.eq(2, index)
     t.eq({ old, first, second }, opened)
     t.eq(2, #tool.data.images)
+  end)
+
+  t.it("opens the last occurrence before and after a restored file matches an earlier graphic", function(app)
+    app:open("/work/project")
+    local images = require("naive.images")
+    local first = { graphic = "a", width = 1, height = 2 }
+    local second = { graphic = "b", width = 2, height = 1 }
+    local file = { source = { key = "file" }, width = 1, height = 2 }
+    local tool = { kind = "tool", status = "completed", data = { thumbnail = second } }
+    local turns = { { items = {
+      { kind = "tool", data = { thumbnail = first } },
+      tool,
+      { kind = "message", data = { images = {
+        { offset = 4, thumbnail = file },
+        { offset = 8, thumbnail = second, video = "clip.mp4" },
+        { offset = 12, thumbnail = {} },
+      } } },
+    } } }
+    naive.windows.session = function() return 1 end
+    naive.sessions.turns = function() return turns end
+    local pending, opened, index
+    naive.defer = function(_, run) pending = run end
+    naive.image.decode = function() return first end
+    images.show = function(list, at) opened, index = list, at end
+    local function command()
+      opened, index = nil, nil
+      app:feed(":")
+      app:filter("images")
+      app:feed("<CR>")
+    end
+    command()
+    t.eq({ first, second, file }, opened)
+    t.eq(3, index)
+    t.eq(nil, pending)
+    images.resolve(file)
+    pending()
+    command()
+    t.eq({ first, second }, opened)
+    t.eq(1, index)
+    transcript.on_click(transcript.bodies.tool(tool, { expanded = true }).value)
+    t.eq(2, index)
+    t.eq({ first, second }, opened)
   end)
 
   t.it("uses one thumbnail size for live previews and manual expansion", function()

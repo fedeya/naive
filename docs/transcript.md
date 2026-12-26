@@ -286,7 +286,9 @@ Choose `shell`, `search`, `code`, `markdown`, `diff` or `text`. For source code,
 
 ## Image previews
 
-Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to start at the last distinct image in the loaded conversation. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position. The [viewer](../runtime/lua/naive/images.lua) shows identical images only once.
+Click a preview to open it full screen. The underlined text above it still opens the original with the default app. Run `:images` to open the last available image in the loaded conversation, even if it appeared earlier. Use `←` and `→` or `h` and `l` to browse. Press `Esc` or `q` to return to the same reading position.
+
+The [viewer](../runtime/lua/naive/images.lua) lists each distinct image in order of first appearance. If the conversation shows A, B, then A again, `:images` opens A and `→` moves to B. Clicking B opens B directly. When a restored file finishes loading and matches an earlier image, reopening the viewer can show a smaller count while still opening the same image.
 
 Opening or browsing to an image fits the whole image to the window, enlarging small images as needed. Resize the window and the image follows it. On text terminals the viewer always fits the image.
 

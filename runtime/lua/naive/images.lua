@@ -65,14 +65,18 @@ end
 
 local function collect(turns)
   local images, positions = {}, {}
+  local last
   local function add(thumbnail)
     if type(thumbnail) ~= "table" then return end
     thumbnail = cached(thumbnail)
     if not thumbnail then return end
     local key = thumbnail.graphic or (thumbnail.source and thumbnail.source.key)
-    if not key or positions[key] then return end
-    images[#images + 1] = thumbnail
-    positions[key] = #images
+    if not key then return end
+    if not positions[key] then
+      images[#images + 1] = thumbnail
+      positions[key] = #images
+    end
+    last = positions[key]
   end
   for _, turn in ipairs(turns) do
     for _, item in ipairs(turn.items) do
@@ -85,7 +89,7 @@ local function collect(turns)
       end
     end
   end
-  return images, positions
+  return images, positions, last
 end
 
 function M.open(key)
@@ -93,10 +97,10 @@ function M.open(key)
   if session == 0 then return naive.notify("Open a session first") end
   local turns = naive.sessions.turns(session)
   if not turns then return naive.notify("History unavailable") end
-  local images, positions = collect(turns)
+  local images, positions, last = collect(turns)
   if #images == 0 then return naive.notify("No images in this session") end
   if key and not positions[key] then return naive.notify("Image unavailable") end
-  return M.show(images, key and positions[key] or #images)
+  return M.show(images, key and positions[key] or last)
 end
 
 M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
