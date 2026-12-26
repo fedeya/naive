@@ -728,10 +728,20 @@ impl Workspace for Runtime {
             let (api, render) = self.projection(window)?;
             api.get::<Function>("_version")?.call(render)
         };
+        let actions = || -> Result<u64> {
+            let api: Table = self.lua.globals().get("naive")?;
+            let transcript: Table = api.get("transcript")?;
+            let Some(find) = transcript.get::<Option<Function>>("actions")? else {
+                return Ok(0);
+            };
+            transcript.get::<Function>("_version")?.call(find)
+        };
         let (version, custom) = version().unwrap_or_default();
         naive_ui::TranscriptView {
+            runtime: self.id,
             version,
             custom,
+            actions: actions().unwrap_or_default(),
             cell: self.cell,
         }
     }

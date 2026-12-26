@@ -2213,3 +2213,192 @@ fn a_window_opened_at_the_first_turn_stays_there_until_the_user_moves() {
     assert!(text.contains("First prompt"), "{text}");
     assert!(!text.contains("Last line"), "{text}");
 }
+
+/// Two or three windows on one conversation. Each target says which call found
+/// it, and a click runs its value as Lua so that a test can change the hook.
+fn linked_screen(setup: &str) -> Screen {
+    let source = r#"
+        local ui = naive.ui
+        local calls = 0
+        function finder(name)
+          return function(kind, text)
+            if kind ~= "message" then return {} end
+            calls = calls + 1
+            local call, ranges = calls, {}
+            if swap then swap(call) end
+            for first, last in text:gmatch("()#%d+()") do
+              ranges[#ranges + 1] = {
+                first = first, last = last - 1, underline = true,
+                value = name .. call .. text:sub(first, last - 1),
+              }
+            end
+            return ranges
+          end
+        end
+        naive.transcript.actions = finder("a")
+        naive.transcript.on_click = function(code) assert(load(code))() end
+        function outline(turn)
+          local blocks = { ui.text("Outline", { key = "label" }) }
+          for _, item in ipairs(turn.items) do blocks[#blocks + 1] = ui.item(item) end
+          return blocks
+        end
+        right = {}
+        SETUP
+        require("naive.defaults").setup {
+          sidebar = false,
+          transcript = function(ctx)
+            if not ctx.session then return nil end
+            local resource = ctx.session.conversation
+            return ui.row {
+              ui.windows { key = "left", resource = resource, width = 50 },
+              ui.windows { key = "right", resource = resource, projection = right.projection },
+            }
+          end,
+        }
+    "#;
+    projected_screen(&source.replace("SETUP", setup))
+}
+
+impl Screen {
+    fn change(&mut self, run: naive_client::RunId, change: Change) {
+        let event = AgentEvent::Turn { run, change };
+        self.runtime.update(&mut self.app, Msg::Agent(event));
+    }
+
+    fn delta(&mut self, run: naive_client::RunId, item: &str, text: &str) {
+        let (item, text) = (item.into(), text.into());
+        self.change(run, Change::Delta { item, text });
+    }
+
+    fn lua(&mut self, code: &str) {
+        let session = self.app.current().unwrap().id;
+        let command = Command::TranscriptAction(session, code.into());
+        self.runtime.update(&mut self.app, Msg::Command(command));
+    }
+
+    /// The targets on screen, in the window on the left and on the right.
+    fn links(&mut self) -> [Vec<String>; 2] {
+        let hits = self.render(120).0;
+        let mut found = [vec![], vec![]];
+        for (rect, command) in hits.targets {
+            if let Command::TranscriptAction(_, value) = command {
+                found[usize::from(rect.x >= 50)].push(value.to_string());
+            }
+        }
+        found
+    }
+}
+
+#[test]
+fn windows_find_the_targets_of_a_message_once_per_change() {
+    let mut screen = linked_screen("");
+    let run = screen.start("Look at #0");
+    screen.delta(run, "one", "See #1");
+    assert_eq!(screen.links(), [["a1#1"], ["a1#1"]]);
+    // Nothing changed.
+    assert_eq!(screen.links(), [["a1#1"], ["a1#1"]]);
+
+    screen.delta(run, "one", " and #2");
+    assert_eq!(screen.links(), [["a2#1", "a2#2"], ["a2#1", "a2#2"]]);
+    // The final text can repeat the stream, or replace it at the same length.
+    for (item, last, found) in [
+        ("one", "See #1 and #2", ["#1", "#2"]),
+        ("two", "#8 See and #9", ["#8", "#9"]),
+    ] {
+        if item == "two" {
+            screen.delta(run, item, "See #3 and #4");
+            screen.links();
+        }
+        let (item, text) = (item.into(), last.into());
+        screen.change(run, Change::Final { item, text });
+        let [left, right] = screen.links();
+        assert_eq!(left, right);
+        let last: Vec<_> = left[left.len() - 2..].iter().map(|v| &v[2..]).collect();
+        assert_eq!(last, found, "{left:?}");
+    }
+}
+
+#[test]
+fn equal_messages_and_other_projections_find_their_own_targets() {
+    let mut screen = linked_screen("");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See #1");
+    screen.delta(run, "two", "See #1");
+    assert_eq!(screen.links(), [["a1#1", "a2#1"], ["a1#1", "a2#1"]]);
+
+    let mut screen = linked_screen("right.projection = outline");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See #1");
+    // The heading of the projection is a call too.
+    assert_eq!(screen.links(), [["a1#1"], ["a3#1"]]);
+}
+
+#[test]
+fn another_finder_never_leaves_old_targets() {
+    let mut screen = linked_screen("");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See #1");
+    assert_eq!(screen.links(), [["a1#1"], ["a1#1"]]);
+    let mut wrap = |code: &str| {
+        screen.lua(code);
+        screen.links()
+    };
+    assert_eq!(
+        wrap("naive.transcript.actions = finder('b')"),
+        [["b2#1"], ["b2#1"]]
+    );
+    // A wrapper that keeps the function it replaces.
+    let code = "local old = naive.transcript.actions
+        naive.transcript.actions = function(...)
+          local found = old(...)
+          for _, range in ipairs(found) do range.value = 'w' .. range.value end
+          return found
+        end";
+    assert_eq!(wrap(code), [["wb3#1"], ["wb3#1"]]);
+    let none: [Vec<String>; 2] = [vec![], vec![]];
+    assert_eq!(wrap("naive.transcript.actions = nil"), none);
+    assert_eq!(wrap("naive.transcript.actions = error"), none);
+    assert_eq!(
+        wrap("naive.transcript.actions = finder('c')"),
+        [["c4#1"], ["c4#1"]]
+    );
+    // The same function can depend on something else.
+    assert_eq!(wrap("naive.transcript.invalidate()"), [["c5#1"], ["c5#1"]]);
+}
+
+#[test]
+fn a_finder_that_changes_during_a_frame_is_not_shared() {
+    // The first call assigns another function. The next frame settles.
+    let mut screen = linked_screen(
+        "function swap(call)
+          if call == 1 then naive.transcript.actions = finder('b') end
+        end",
+    );
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See #1");
+    assert_eq!(screen.links(), [["a1#1"], ["b2#1"]]);
+    let settled = screen.links();
+    assert_eq!(settled, [["b3#1"], ["b2#1"]]);
+    assert_eq!(screen.links(), settled);
+
+    // The second message is read by a function that then puts the first back.
+    let mut screen = linked_screen(
+        "local a, b = naive.transcript.actions, finder('b')
+        function swap(call) naive.transcript.actions = call % 2 == 1 and b or a end",
+    );
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See #1");
+    screen.delta(run, "two", "See #2");
+    assert_eq!(screen.links(), [["a1#1", "b2#2"], ["a3#1", "b4#2"]]);
+}
+
+#[test]
+fn another_lua_state_finds_the_targets_again() {
+    let mut screen = linked_screen("");
+    let run = screen.start("Look");
+    screen.delta(run, "one", "See #1");
+    assert_eq!(screen.links(), [["a1#1"], ["a1#1"]]);
+    // Both states number their functions alike.
+    screen.runtime = linked_screen("naive.transcript.actions = finder('n')").runtime;
+    assert_eq!(screen.links(), [["n1#1"], ["n1#1"]]);
+}

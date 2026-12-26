@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -65,6 +66,8 @@ struct Timer {
 }
 
 pub struct Runtime {
+    /// Tells this Lua state from any other of the process.
+    pub(crate) id: u64,
     pub(crate) modal: std::rc::Rc<crate::modal::Grammar>,
     pub(crate) expressions: std::rc::Rc<crate::expression::Expressions>,
     pub(crate) started: Instant,
@@ -197,6 +200,7 @@ fn turn_event(app: &App, msg: &Msg) -> Option<(&'static str, usize, String)> {
 
 impl Runtime {
     pub fn load(lua: Lua) -> mlua::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         install_modules(&lua)?;
         let api: Table = lua.globals().get("naive")?;
         let modal = crate::modal::install(&lua, &api)?;
@@ -514,6 +518,7 @@ impl Runtime {
         lua.load("require('naive.defaults').setup()").exec()?;
         let expressions = crate::expression::Expressions::new(lua.clone(), lent.clone());
         Ok(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             modal,
             expressions: expressions.into(),
             started: Instant::now(),

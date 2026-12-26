@@ -59,7 +59,9 @@ To open files some other way, [register a link handler](ui.md#open-a-resource-fr
 
 ### Clickable ranges for plugins
 
-Set `naive.transcript.actions(kind, text)` in `init.lua` to mark ranges in the original text of a `message` or `prompt`. Return sorted, non-overlapping ranges with one-based inclusive byte indices, a string value and an optional underline. The layout maps them to visible cells after Markdown formatting and wrapping. It caches the result with the message. A left click calls `naive.transcript.on_click(value)` as a Lua action. Set `actions` to nil to disable the targets.
+Set `naive.transcript.actions(kind, text)` in `init.lua` to mark ranges in the original text of a `message` or `prompt`. Return sorted, non-overlapping ranges with one-based inclusive byte indices, a string value and an optional underline. The layout maps them to visible cells after Markdown formatting and wrapping. A left click calls `naive.transcript.on_click(value)` as a Lua action. Set `actions` to nil to disable the targets.
+
+Naive always passes the whole text and calls the function again when it changes. Windows that show the same message through the same `render` function share one call per frame, whatever their width or position. Two messages never share one, even if their text is equal, and neither does the text that a projection adds with `ui.text`. The function doesn't know which window asks, so the ranges should only depend on its arguments. Assigning another function, or nil, replaces the targets of every message in the next frame. If the function reads something else that changed, call `naive.transcript.invalidate()`.
 
 For example, this replaces the link plugin's click behavior with issue references.
 
