@@ -183,6 +183,24 @@ local function connect(rpc, flags)
   local config = {}
   local api = {}
 
+  -- A replacement host can resume one conversation while this connection
+  -- still serves approvals and streams for other turns.
+  local retiring = false
+  local subscribed = {}
+
+  ---@param thread string
+  local function release(thread)
+    if retiring and subscribed[thread] and not active[thread] then
+      subscribed[thread] = nil
+      rpc:request("thread/unsubscribe", { threadId = thread }, function() end)
+    end
+  end
+
+  function api.retire()
+    retiring = true
+    for thread in pairs(subscribed) do release(thread) end
+  end
+
   ---@param ready fun()
   function api.initialize(ready)
     rpc:request("initialize", {
@@ -216,13 +234,18 @@ local function connect(rpc, flags)
           or not worker.json.is_array(child.turns) then
         return done(nil, error_message(err, "Could not resume Codex thread"))
       end
+      subscribed[thread] = true
+      local function finish(turns, reason)
+        release(thread)
+        done(turns, reason)
+      end
       local turns = {}
       for i, turn in ipairs(child.turns) do
         local running = i == #child.turns and turn.status == "inProgress"
-        if running and type(turn.id) ~= "string" then return done(nil, "Missing active turn ID") end
+        if running and type(turn.id) ~= "string" then return finish(nil, "Missing active turn ID") end
         local live = running and {} or nil
         local snapshot = history.decode(turn, cwd, live)
-        if not snapshot then return done(nil, "Missing turn messages") end
+        if not snapshot then return finish(nil, "Missing turn messages") end
         if live then
           return done(turns, nil, nil, function(run)
             threads[run.session] = thread
@@ -232,7 +255,7 @@ local function connect(rpc, flags)
         end
         turns[#turns + 1] = snapshot
       end
-      done(turns)
+      finish(turns)
     end)
   end
 
@@ -371,9 +394,10 @@ local function connect(rpc, flags)
       run:notice(error_message(p.error, "Codex error"))
     elseif method == "turn/completed" then
       active[thread] = nil
+      release(thread)
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status)
-        if flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
+        if not retiring and flags.prompt_suggestions and run.from_draft and turn.status == "completed" then
           rpc:request("thread/sample", {
             threadId = thread, expectedTurnId = a.turn, turnTrigger = "automation", effort = "low",
             prompt = "Predict what the user would type next in their language and style. "
@@ -463,6 +487,7 @@ local function connect(rpc, flags)
       local id = type(result) == "table" and type(result.turn) == "table" and result.turn.id
       if type(id) ~= "string" or id == "" then
         active[thread] = nil
+        release(thread)
         return run:finish("failed", error_message(err, "Codex did not return a turn ID"))
       end
       a.turn = id
@@ -513,7 +538,9 @@ local function connect(rpc, flags)
     ---@type Naive.CodexOpening
     local opening = { run = run }
     pending[session] = opening
-    rpc:request(native_id and "thread/resume" or "thread/start", params, function(result, err)
+    ---@param result table?
+    ---@param err Naive.RpcError?
+    local function opened(result, err)
       pending[session] = nil
       ---@type {id: string, ephemeral?: boolean}?
       local thread = type(result) == "table" and result.thread or nil
@@ -525,9 +552,31 @@ local function connect(rpc, flags)
           or (active[id] and active[id].run.session ~= session) then
         return run:finish("failed", "Codex did not confirm the requested thread")
       end
+      subscribed[id] = true
       threads[session] = id
-      if opening.cancelled then return run:finish("interrupted") end
+      if opening.cancelled then
+        release(id)
+        return run:finish("interrupted")
+      end
       start_turn(run, id, text, chosen, cwd)
+    end
+    if not native_id then return rpc:request("thread/start", params, opened) end
+    rpc:request("thread/resume", params, function(result, err)
+      -- Unloading is asynchronous. Retry only a refused resume, before
+      -- submitting any input, and leave a persistent writer alone.
+      if error_message(err, "") ~= "thread " .. native_id .. " already has an active writer" then
+        return opened(result, err)
+      end
+      worker.spawn({ "sleep", "0.5" }, {
+        on_line = function() end,
+        on_exit = function()
+          if opening.cancelled then
+            pending[session] = nil
+            return run:finish("interrupted")
+          end
+          rpc:request("thread/resume", params, opened)
+        end,
+      })
     end)
   end
   return api
@@ -536,7 +585,8 @@ end
 ---@type Naive.Backend
 local backend = {
   connect = connect,
-  command = { "codex", "app-server", "--stdio" },
+  -- Release the writer as soon as the last subscriber leaves.
+  command = { "codex", "app-server", "--stdio", "-c", "thread_unload_delay_secs=0" },
   capabilities = { history = true, interrupt = true, steer = true, respond = true },
 }
 
