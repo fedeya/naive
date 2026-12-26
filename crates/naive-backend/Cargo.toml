@@ -10,6 +10,7 @@ fast_image_resize.workspace = true
 image.workspace = true
 imagesize.workspace = true
 naive-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tempfile.workspace = true

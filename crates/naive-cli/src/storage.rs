@@ -13,8 +13,26 @@ use tokio::{
 
 const POLL: Duration = Duration::from_millis(250);
 
-pub type Saves = watch::Sender<Arc<SavedState>>;
-pub type Synced = mpsc::UnboundedReceiver<Vec<(i64, SavedSession)>>;
+pub struct Saves(watch::Sender<(u64, Arc<SavedState>)>);
+
+impl Saves {
+    pub fn queue(&self, app: &App) -> u64 {
+        let revision = self.0.borrow().0 + 1;
+        self.0.send_replace((revision, Arc::new(app.saved_state())));
+        revision
+    }
+
+    pub async fn closed(&self) {
+        self.0.closed().await
+    }
+}
+
+pub enum SyncEvent {
+    Rows(Vec<(i64, SavedSession)>),
+    Committed(u64),
+}
+
+pub type Synced = mpsc::UnboundedReceiver<SyncEvent>;
 
 pub struct LocalWorkspace {
     pub app: App,
@@ -29,13 +47,13 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
     let (mut app, first) = App::restore(store.load().await.map_err(io::Error::other)?);
     app.locks = Some(Box::new(store.locks()));
     let state = Arc::new(app.saved_state());
-    let (saves, rx) = watch::channel(state.clone());
+    let (saves, rx) = watch::channel((0, state.clone()));
     let (tx, synced) = mpsc::unbounded_channel();
     let writer = tokio::spawn(write(store, state, rx, tx));
     Ok(LocalWorkspace {
         app,
         first,
-        saves,
+        saves: Saves(saves),
         synced,
         writer,
     })
@@ -44,8 +62,8 @@ pub async fn open(dir: &Path) -> io::Result<LocalWorkspace> {
 async fn write(
     mut store: Store,
     mut previous: Arc<SavedState>,
-    mut rx: watch::Receiver<Arc<SavedState>>,
-    tx: mpsc::UnboundedSender<Vec<(i64, SavedSession)>>,
+    mut rx: watch::Receiver<(u64, Arc<SavedState>)>,
+    tx: mpsc::UnboundedSender<SyncEvent>,
 ) -> io::Result<()> {
     let mut poll = interval(POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -55,22 +73,22 @@ async fn write(
             _ = poll.tick() => {
                 if let Some(rows) = store.poll().await.map_err(io::Error::other)? {
                     // The UI is gone during shutdown, but its last edit still needs saving.
-                    let _ = tx.send(rows);
+                    let _ = tx.send(SyncEvent::Rows(rows));
                 }
                 continue;
             }
         }
         // A fixed window bounds the delay even when edits never stop.
         tokio::time::sleep(Duration::from_millis(75)).await;
-        let latest = rx.borrow_and_update().clone();
-        if previous == latest {
-            continue;
+        let (revision, latest) = rx.borrow_and_update().clone();
+        if previous != latest {
+            store
+                .save(&previous, &latest)
+                .await
+                .map_err(io::Error::other)?;
+            previous = latest;
         }
-        store
-            .save(&previous, &latest)
-            .await
-            .map_err(io::Error::other)?;
-        previous = latest;
+        let _ = tx.send(SyncEvent::Committed(revision));
     }
 }
 
@@ -85,6 +103,7 @@ mod tests {
             mut app,
             saves,
             writer,
+            mut synced,
             ..
         } = open(dir.path()).await.unwrap();
         app.open("/work".into());
@@ -94,10 +113,12 @@ mod tests {
                 session,
                 text: text.into(),
             });
-            saves.send_replace(Arc::new(app.saved_state()));
+            saves.queue(&app);
         }
+        assert!(synced.try_recv().is_err());
         drop(saves);
         writer.await.unwrap().unwrap();
+        assert!(matches!(synced.recv().await, Some(SyncEvent::Committed(3))));
         let mut store = Store::open(dir.path()).await.unwrap();
         assert_eq!(store.load().await.unwrap(), app.saved_state());
     }

@@ -49,6 +49,8 @@ pub struct SavedSession {
 /// Several clients can display a session, but only one can write to it. Calls
 /// must return immediately because they run inside an update.
 pub trait SessionLocks {
+    /// A host still has a turn for this session, even between workspaces.
+    fn reserved(&self, uuid: Uuid) -> bool;
     /// Take ownership until this client exits. Return false if another has it.
     fn acquire(&self, session: usize) -> bool;
     fn owned(&self, session: usize) -> bool;
@@ -200,7 +202,25 @@ impl App {
     }
 
     /// Only the client that owns a session can edit its draft or start a turn.
+    pub(super) fn reserved(&self, id: SessionId) -> bool {
+        self.locks.as_ref().is_some_and(|locks| {
+            !locks.owned(id.index())
+                && self
+                    .workspace
+                    .get(id)
+                    .is_some_and(|s| locks.reserved(s.uuid))
+        })
+    }
+
     pub(super) fn claim(&mut self, session: SessionId) -> bool {
+        if self.reserved(session) {
+            self.notice = Some(IN_USE.into());
+            return false;
+        }
+        self.claim_row(session)
+    }
+
+    pub(super) fn claim_row(&mut self, session: SessionId) -> bool {
         let owned = self
             .locks
             .as_ref()

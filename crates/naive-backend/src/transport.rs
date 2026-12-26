@@ -40,7 +40,8 @@ pub struct Host {
     events: mpsc::Sender<Event>,
 }
 
-fn failure(action: Action, reason: String) -> Box<AgentEvent> {
+/// Report an action that could not reach its agent.
+pub fn failure(action: Action, reason: String) -> Box<AgentEvent> {
     Box::new(match action {
         Action::LoadHistory {
             session,

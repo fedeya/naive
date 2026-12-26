@@ -2179,6 +2179,7 @@ dependencies = [
  "naive-core",
  "pulldown-cmark",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -2195,6 +2196,7 @@ dependencies = [
  "mlua",
  "naive-backend",
  "naive-client",
+ "naive-core",
  "naive-mcp",
  "naive-runtime",
  "naive-store",
@@ -2224,6 +2226,7 @@ dependencies = [
 name = "naive-core"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "uuid",
 ]
@@ -4527,6 +4530,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

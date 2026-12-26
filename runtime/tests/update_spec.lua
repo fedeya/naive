@@ -18,6 +18,8 @@ end
 t.it("updates the executable checkout once and restarts only after building", function(app)
   app:open("/work/other")
   naive.executable = "/work/naive app/target/release/naive"
+  -- The test finishes each command itself, outside any callback.
+  naive.sessions.list = function() return {} end
   local calls, finish, restarted = {}, nil, false
   naive.restart = function(opts) t.eq(false, opts.force) restarted = true end
   naive.system = function(argv, opts)
@@ -109,6 +111,29 @@ t.it("forces only after a successful build and carries only running threads", fu
   fail = false
   update(app, "update!")
   t.eq({ force = true, data = "update:running" }, restart)
+end)
+
+t.it("updates around working agents when they survive a restart", function(app)
+  naive.executable = "/src/target/debug/naive"
+  naive.keeps_agents = true
+  local restart, notice
+  local sessions = {
+    { busy = true, uuid = "running", saved = true, status = "working" },
+    { busy = true, uuid = "approval", saved = true, status = "needs_input" },
+  }
+  naive.sessions.list = function() return sessions end
+  naive.restart = function(opts) restart = opts end
+  naive.notify = function(text) notice = text end
+  naive.system = function() return { code = 0, stdout = "## main\n" } end
+  update(app)
+  -- The IDs only matter if the new version cannot continue a turn.
+  t.eq({ force = false, data = "update:running" }, restart)
+
+  restart = nil
+  sessions[3] = { busy = true, uuid = "new", status = "preparing" }
+  update(app)
+  t.eq("Active sessions · use :update! to force", notice)
+  t.eq(nil, restart)
 end)
 
 t.it("sends progress and failures to a provider without handles", function(app)

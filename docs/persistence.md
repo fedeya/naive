@@ -89,7 +89,7 @@ The [version 16 migration](../crates/naive-store/migrations/016_session_context.
 3. The next explicit submission calls [`thread/resume`](https://learn.chatgpt.com/docs/app-server) with the saved native ID, project directory, model and permissions. The [router](../runtime/lua/naive/backends/codex/init.lua) checks the returned ID before sending `turn/start`. A missing or mismatched thread leaves the draft and reference intact. A failed history read can be retried with `Enter`.
 4. The [writer](../crates/naive-cli/src/storage.rs) batches edits in 75 ms windows. A transaction saves the changed fields, conversation links, and navigation together. Streamed text stays out of SQLite. On normal exit the host waits for the last snapshot. A crash can lose uncommitted edits. A write failure displays a warning and produces an error on exit.
 
-Detaching a terminal [keeps the workspace and its agents running](server.md). Stopping the workspace closes App Server. The next start reads saved turns and treats any unfinished turn as interrupted. An ordinary launch sends nothing automatically. A [forced update](server.md#update-and-restart) can send a new follow-up to interrupted conversations. Earlier builds requested ephemeral threads and kept no database, so they left no references to migrate.
+Detaching a terminal [keeps the workspace and its agents running](server.md). Stopping the workspace closes App Server. The next start reads saved turns and treats any unfinished turn as interrupted. An ordinary launch sends nothing automatically. A [restart](server.md#agents-keep-working) leaves running turns alone. Earlier builds requested ephemeral threads and kept no database, so they left no references to migrate.
 
 ## Verification
 
