@@ -130,8 +130,8 @@ pub struct RelaySpec {
     pub claim: Vec<String>,
     /// The largest request body.
     pub max_bytes: usize,
-    /// The one-based ID of the session that this relay ends with.
-    pub session: Option<usize>,
+    /// How long the upstream has to start its answer.
+    pub timeout: Duration,
 }
 
 /// Where the caller reaches a relay and the credential that it has to send.
@@ -155,8 +155,10 @@ pub struct RelayResult {
 /// The local HTTP relay of the host. A caller needs the address before it
 /// returns, so these run at once instead of waiting in the request queue.
 pub trait Relay {
-    fn open(&self, id: u64, spec: RelaySpec) -> Result<RelayEntry, String>;
-    /// Replace what an open relay forwards. Its address and credential stay.
+    /// The relay ends with `session`, a one-based ID, for as long as it is open.
+    fn open(&self, id: u64, spec: RelaySpec, session: Option<usize>) -> Result<RelayEntry, String>;
+    /// Replace what an open relay forwards. Its address, credential and session
+    /// stay. Another `url` forgets the values that the earlier one issued.
     fn set(&self, id: u64, spec: RelaySpec) -> Result<(), String>;
     fn close(&self, id: u64);
 }

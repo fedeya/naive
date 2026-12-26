@@ -418,7 +418,7 @@ local relay_defaults = { forward = { "accept", "content-type" }, methods = { "PO
 local function relay_request(spec)
   assert(type(spec) == "table" and type(spec.url) == "string", "expected a table with a url")
   assert(spec.paths == nil or type(spec.paths) == "boolean", "paths must be true or false")
-  local request = { url = spec.url, headers = spec.headers, session = spec.session, paths = spec.paths == true }
+  local request = { url = spec.url, headers = spec.headers, paths = spec.paths == true }
   for field, default in pairs(relay_defaults) do
     local names = {}
     for i, name in ipairs(spec[field] or default) do
@@ -429,16 +429,19 @@ local function relay_request(spec)
   end
   request.max_bytes = spec.max_bytes or 8 * 1024 * 1024
   assert(math.type(request.max_bytes) == "integer" and request.max_bytes >= 0, "max_bytes must be a size in bytes")
+  request.timeout = spec.timeout or 30000
+  assert(math.type(request.timeout) == "integer" and request.timeout > 0, "timeout must be in milliseconds")
   return request
 end
 
----Replace what the relay forwards and adds. Its address, credential and
----handlers stay.
+---Replace what the relay forwards and adds. Its address, credential, session
+---and handlers stay.
 ---@param self Naive.Relay
 ---@param spec Naive.RelayOptions
 ---@return boolean ok, string? reason
 function Relay.set(self, spec)
   if self.closed then return false, "The relay is closed" end
+  assert(type(spec) ~= "table" or spec.session == nil or spec.session == self.session, "a relay keeps its session")
   local entry, reason = lent.relay("set", self.id, relay_request(spec))
   return entry ~= nil, reason
 end
@@ -458,10 +461,11 @@ function naive.net.relay(spec)
   check_handlers(spec, handlers)
   for name in pairs(handlers) do handlers[name] = spec[name] end
   local request = relay_request(spec)
+  request.session = spec.session
   local entry, reason = lent.relay("open", opened_sockets + 1, request)
   if not entry then return nil, reason end
   opened_sockets = opened_sockets + 1
-  local relay = setmetatable({ id = opened_sockets, url = entry.url, token = entry.token }, Relay)
+  local relay = setmetatable({ id = opened_sockets, url = entry.url, token = entry.token, session = spec.session }, Relay)
   sockets[relay.id] = { socket = relay, handlers = handlers }
   return relay
 end

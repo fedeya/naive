@@ -496,12 +496,13 @@
 ---@class Naive.RelayOptions
 ---@field url string The only address that receives requests, unless `paths` is set.
 ---@field paths? boolean Also forward the path and query that the caller adds after the relay's address. The path always stays below `url`. Defaults to false.
----@field headers? table<string, string> Added on the last hop. Whoever calls the relay never sees them.
+---@field headers? table<string, string> Added on the last hop. Whoever calls the relay does not receive them, unless the upstream repeats them in its answer.
 ---@field forward? string[] Headers that pass in both directions. A name ending in `*` matches by prefix. Defaults to accept and content-type.
 ---@field methods? string[] Defaults to POST.
----@field claim? string[] Headers whose values the upstream issues. A request can only send a value that came back through this relay.
+---@field claim? string[] Headers whose values the upstream issues. A request can only send a value that came back through this relay. Another `url` forgets them.
 ---@field max_bytes? integer Largest request body. Defaults to 8 MiB.
----@field session? integer The relay closes when this session is deleted.
+---@field timeout? integer Milliseconds for the upstream to start its answer. Defaults to 30 seconds.
+---@field session? integer The relay closes when this session is deleted. It stays the same for as long as the relay is open.
 ---@field on_result? fun(result: Naive.RelayResult) After each forwarded request.
 ---@field on_close? fun() Naive closed it because its session was deleted.
 
@@ -514,7 +515,8 @@
 ---@class Naive.Relay
 ---@field url string A local address. Give it to the program that calls the upstream.
 ---@field token string Its credential, sent as `Authorization: Bearer <token>`.
----@field set fun(self: Naive.Relay, options: Naive.RelayOptions): boolean, string? Replace what it forwards. The address and credential stay.
+---@field session? integer
+---@field set fun(self: Naive.Relay, options: Naive.RelayOptions): boolean, string? Replace what it forwards. The address, credential, session and handlers stay.
 ---@field closed? boolean
 ---@field close fun(self: Naive.Relay) Stop answering and end open requests.
 

@@ -11,6 +11,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, Weak},
     task::{Context, Poll},
+    time::Duration,
 };
 
 use http_body_util::{BodyExt, Either, Full, Limited};
@@ -26,16 +27,21 @@ use naive_client::{NetEvent, Relay, RelayEntry, RelayResult, RelaySpec};
 use reqwest::{Client, Url};
 use tokio::{
     net::TcpListener,
-    sync::{OnceCell, Semaphore, mpsc, oneshot, watch},
+    sync::{Notify, OnceCell, Semaphore, oneshot, watch},
+    time::timeout,
 };
 
 use super::{
     Report, Reports,
-    http::{client, describe},
+    http::{client, describe, limit},
 };
 
 /// A caller that opens more connections than this waits for one to close.
 const CONNECTIONS: usize = 256;
+/// How long a caller has to send its request. It is on this machine.
+const UPLOAD: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+/// The results that wait for Lua at most.
+const EVENTS: usize = 1024;
 /// The values kept for each claimed header. An older one has to start again.
 const CLAIMS: usize = 64;
 /// These describe one connection or belong to the relay itself.
@@ -60,7 +66,7 @@ struct Target {
     methods: Vec<Method>,
     claim: Vec<HeaderName>,
     max_bytes: usize,
-    session: Option<usize>,
+    timeout: Duration,
 }
 
 impl Target {
@@ -101,7 +107,7 @@ impl Target {
                 .map(claimed)
                 .collect::<Result<_, _>>()?,
             max_bytes: spec.max_bytes,
-            session: spec.session,
+            timeout: spec.timeout,
         })
     }
 
@@ -116,13 +122,62 @@ impl Target {
     }
 }
 
+/// Values that one upstream issued, by header.
+type Claims = HashMap<HeaderName, VecDeque<HeaderValue>>;
+
 struct Route {
     token: String,
     target: Arc<Target>,
-    /// Values that the upstream issued through this route, by header.
-    claimed: HashMap<HeaderName, VecDeque<HeaderValue>>,
+    /// The one-based ID of the session that this relay ends with.
+    session: Option<usize>,
+    /// Another upstream gets another list, so an answer that is still on its
+    /// way from the earlier one adds nothing to it.
+    claimed: Arc<Mutex<Claims>>,
     /// Dropping it ends the requests and streams that are still open.
     open: watch::Sender<()>,
+}
+
+/// What Lua has not heard yet, in the order of the answers. A request never
+/// waits for Lua, so the oldest results go when there are too many.
+#[derive(Default)]
+struct Events {
+    queue: Mutex<VecDeque<(u64, NetEvent)>>,
+    ready: Notify,
+}
+
+impl Events {
+    fn push(&self, id: u64, event: NetEvent) {
+        let mut queue = self.queue.lock().unwrap();
+        if queue.len() >= EVENTS && matches!(event, NetEvent::Relayed(_)) {
+            let result = |(_, event): &(u64, NetEvent)| matches!(event, NetEvent::Relayed(_));
+            // A busy relay does not push out the last answer of a quiet one.
+            let own = queue.iter().position(|item| item.0 == id && result(item));
+            if let Some(oldest) = own.or_else(|| queue.iter().position(result)) {
+                queue.remove(oldest);
+            }
+        }
+        queue.push_back((id, event));
+        drop(queue);
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> Option<(u64, NetEvent)> {
+        self.queue.lock().unwrap().pop_front()
+    }
+
+    async fn report(&self, reports: Reports) {
+        loop {
+            tokio::select! {
+                _ = self.ready.notified() => {}
+                _ = reports.closed() => return,
+            }
+            while let Some((id, event)) = self.pop() {
+                if reports.send((id, Report::Event(event))).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 struct Shared {
@@ -131,8 +186,7 @@ struct Shared {
     /// Reading the system's certificates and proxy takes a moment, so wait
     /// for the first request and stay off the thread that draws.
     client: OnceCell<Result<Client, String>>,
-    /// In the order of the answers. A forwarded request never waits for Lua.
-    events: mpsc::UnboundedSender<(u64, NetEvent)>,
+    events: Arc<Events>,
     /// Dropping it stops the listener.
     stop: Mutex<Option<oneshot::Sender<()>>>,
 }
@@ -143,14 +197,9 @@ pub struct Relays(Arc<Shared>);
 
 impl Relays {
     pub(super) fn new(reports: Reports) -> Self {
-        let (events, mut received) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some((id, event)) = received.recv().await {
-                if reports.send((id, Report::Event(event))).await.is_err() {
-                    break;
-                }
-            }
-        });
+        let events = Arc::new(Events::default());
+        let queue = events.clone();
+        tokio::spawn(async move { queue.report(reports).await });
         Self(Arc::new(Shared {
             routes: Mutex::default(),
             address: Mutex::default(),
@@ -164,9 +213,9 @@ impl Relays {
     pub fn retain(&self, live: impl Fn(usize) -> bool) {
         let mut routes = self.0.routes.lock().unwrap();
         routes.retain(|id, route| {
-            let keep = route.target.session.is_none_or(&live);
+            let keep = route.session.is_none_or(&live);
             if !keep {
-                let _ = self.0.events.send((*id, NetEvent::Closed(None)));
+                self.0.events.push(*id, NetEvent::Closed(None));
             }
             keep
         });
@@ -194,7 +243,7 @@ impl Relays {
 }
 
 impl Relay for Relays {
-    fn open(&self, id: u64, spec: RelaySpec) -> Result<RelayEntry, String> {
+    fn open(&self, id: u64, spec: RelaySpec, session: Option<usize>) -> Result<RelayEntry, String> {
         let target = Arc::new(Target::parse(spec)?);
         let address = self.address()?;
         let mut bytes = [0u8; 32];
@@ -203,7 +252,8 @@ impl Relay for Relays {
         let route = Route {
             token: token.clone(),
             target,
-            claimed: HashMap::new(),
+            session,
+            claimed: Arc::default(),
             open: watch::channel(()).0,
         };
         self.0.routes.lock().unwrap().insert(id, route);
@@ -217,6 +267,9 @@ impl Relay for Relays {
         let target = Arc::new(Target::parse(spec)?);
         let mut routes = self.0.routes.lock().unwrap();
         let route = routes.get_mut(&id).ok_or("The relay is closed")?;
+        if route.target.url != target.url {
+            route.claimed = Arc::default();
+        }
         route.target = target;
         Ok(())
     }
@@ -382,7 +435,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
-    let (target, mut closed) = {
+    let (target, claimed, mut closed) = {
         let routes = shared.routes.lock().unwrap();
         let route = id.and_then(|id| routes.get(&id));
         // An unknown relay and a wrong credential look the same from outside.
@@ -396,17 +449,35 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
                 "This relay needs its own credential",
             );
         };
+        let claimed = route.claimed.lock().unwrap();
         for name in &route.target.claim {
-            let issued = route.claimed.get(name);
+            let issued = claimed.get(name);
             let owned = |value| issued.is_some_and(|values| values.contains(value));
             if !request.headers().get_all(name).iter().all(owned) {
                 // Whoever holds a session of another relay starts its own.
                 return refuse(StatusCode::NOT_FOUND, "Unknown session");
             }
         }
-        (route.target.clone(), route.open.subscribe())
+        let claims = route.claimed.clone();
+        (route.target.clone(), claims, route.open.subscribe())
     };
-    let id = id.unwrap();
+    // Until the body of the answer, everything ends with the relay.
+    let ends = closed.clone();
+    tokio::select! {
+        reply = forward(shared, id.unwrap(), &target, &claimed, ends, rest, request) => reply,
+        _ = closed.changed() => refuse(StatusCode::NOT_FOUND, "The relay is closed"),
+    }
+}
+
+async fn forward(
+    shared: &Shared,
+    id: u64,
+    target: &Target,
+    claimed: &Mutex<Claims>,
+    mut closed: watch::Receiver<()>,
+    rest: String,
+    request: Request<Incoming>,
+) -> Reply {
     if !target.methods.contains(request.method()) {
         let mut response = refuse(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
         let allow = target
@@ -434,10 +505,11 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
     if body.size_hint().lower() > target.max_bytes as u64 {
         return large();
     }
-    let Ok(body) = Limited::new(body, target.max_bytes).collect().await else {
-        return large();
+    let body = match timeout(UPLOAD, Limited::new(body, target.max_bytes).collect()).await {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(_)) => return large(),
+        Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT, "The request took too long"),
     };
-    let body = body.to_bytes();
 
     let mut headers = HeaderMap::new();
     for (name, value) in &head.headers {
@@ -456,7 +528,7 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
             status,
             error,
         };
-        let _ = shared.events.send((id, NetEvent::Relayed(result)));
+        shared.events.push(id, NetEvent::Relayed(result));
     };
     let client = shared
         .client
@@ -475,10 +547,11 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
             if !body.is_empty() {
                 upstream = upstream.body(body);
             }
-            tokio::select! {
-                sent = upstream.send() => sent.map_err(describe),
-                _ = closed.changed() => return refuse(StatusCode::NOT_FOUND, "The relay is closed"),
-            }
+            // Only the start of the answer has a deadline. A stream can last.
+            limit(target.timeout, async {
+                upstream.send().await.map_err(describe)
+            })
+            .await
         }
         Err(error) => Err(error.clone()),
     };
@@ -499,12 +572,9 @@ async fn exchange(shared: &Shared, request: Request<Incoming>) -> Reply {
         );
     }
     if status.is_success() {
-        let mut routes = shared.routes.lock().unwrap();
-        let Some(route) = routes.get_mut(&id) else {
-            return refuse(StatusCode::NOT_FOUND, "The relay is closed");
-        };
+        let mut claimed = claimed.lock().unwrap();
         for name in &target.claim {
-            let values = route.claimed.entry(name.clone()).or_default();
+            let values = claimed.entry(name.clone()).or_default();
             for value in upstream.headers().get_all(name) {
                 if !values.contains(value) {
                     values.push_back(value.clone());

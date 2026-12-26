@@ -313,7 +313,7 @@ mod tests {
             spec.headers,
             [("Authorization".into(), "Bearer key".into())]
         );
-        assert_eq!(spec.session, Some(id.index() + 1));
+        assert_eq!(relay.1.borrow()[&1], Some(id.index() + 1));
         // The next turn keeps the address that the provider already has.
         assert_eq!(rt.agent_config(&app, id).unwrap().servers, config.servers);
         assert_eq!(
