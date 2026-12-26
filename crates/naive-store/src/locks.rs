@@ -25,8 +25,6 @@ pub struct Locks(Arc<Mutex<Inner>>);
 
 struct Inner {
     dir: PathBuf,
-    // Clients can create sessions at the same time. The position in this list
-    // is local to the process and the value is the durable row ID.
     keys: Vec<Option<i64>>,
     by_key: HashMap<i64, usize>,
     held: HashMap<i64, File>,
@@ -104,7 +102,6 @@ impl SessionLocks for Locks {
 
     fn acquire(&self, session: usize) -> bool {
         let mut inner = self.inner();
-        // No other client knows about a session that has not been saved yet.
         inner
             .key(session)
             .is_none_or(|key| inner.acquire(key).unwrap_or(false))

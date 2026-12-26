@@ -1,5 +1,3 @@
--- Native resources already have owners. Resolving a URI never starts a
--- process, creates a session or changes the destination of a draft.
 return function(resources)
   local function session_resource(field)
     return function(uri)

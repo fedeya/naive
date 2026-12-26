@@ -97,7 +97,6 @@ t.it("only reopens recovery after the last load has been idle for 100 ms", funct
   pending = {}
   local a, b = { graphic = "a" }, { graphic = "b" }
   local calls = 0
-  -- Every decoded PNG is immediately evicted under pressure.
   naive.image.cached = function()
     return false, true
   end
@@ -107,12 +106,12 @@ t.it("only reopens recovery after the last load has been idle for 100 ms", funct
   end
 
   images.resolve(a)
-  finish() -- t = 0
+  finish()
   local first = idle
   images.resolve(b)
-  finish() -- t = 95
+  finish()
   local last = idle
-  first() -- t = 100, simulate delivery of a superseded timer
+  first()
   for _ = 1, 256 do
     images.resolve(a)
     images.resolve(b)
@@ -120,7 +119,7 @@ t.it("only reopens recovery after the last load has been idle for 100 ms", funct
   t.eq(0, #pending)
   t.eq(2, calls)
 
-  last() -- t = 195
+  last()
   images.resolve(b)
   images.resolve(b)
   t.eq(1, #pending)

@@ -3,8 +3,6 @@ local pickers = require("naive.pickers")
 local sessions = require("naive.sessions")
 local windows = require("naive.windows")
 
--- Keep the bundled shortcuts available through both maps. Register the
--- normal shortcut last so it remains the default hint.
 local function shared(keys, action, opts)
   map("n", "<prefix>" .. keys, action, opts)
   map("n", "<leader>" .. keys, action, opts)
@@ -26,11 +24,9 @@ shared("t", pickers.shell)
 shared("e", pickers.editor)
 shared("gd", windows.diff_right)
 
--- Vim owns plain keys while the prompt has text. These leader keys work there too.
 shared("ay", naive.requests.approve, { desc = "Approve request" })
 shared("an", naive.requests.decline, { desc = "Decline request" })
 map("n", "n", naive.requests.decline)
--- Prefer the global shortcut in the activity footer while typing.
 map("n", "<C-c>", naive.sessions.interrupt, { desc = "Interrupt turn" })
 map("n", "<leader>x", sessions.interrupt)
 map("n", "<prefix>x", sessions.interrupt)

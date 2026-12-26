@@ -59,8 +59,6 @@ pub struct Submission {
     pub integration: Option<Box<serde_json::Value>>,
 }
 
-// The provider saves the full user message. Frame extra context separately
-// so history can recover the exact draft even if the context contains tags.
 impl Submission {
     pub fn attach_context(&mut self, context: &str) {
         self.text = format!(
@@ -305,7 +303,6 @@ pub struct Turn {
     pub prompt_status: ItemStatus,
     pub status: Status,
     pub items: Vec<Item>,
-    // Only active turns need a lookup table for interleaved updates.
     pub(crate) item_index: HashMap<String, usize>,
     pub requests: Vec<Request>,
     pub notice: Option<String>,
@@ -316,11 +313,9 @@ pub struct Turn {
     /// Increments when turn structure or item metadata changes, excluding plain text deltas.
     #[serde(skip)]
     pub structure_revision: u64,
-    // Submissions made by plugins can also lack a draft revision.
     #[serde(skip)]
     pub(crate) observed: bool,
     pub(crate) draft_revision: Option<u64>,
-    // Draft revision and index of the unacknowledged prompt item.
     /// The draft revision to restore on rejection, if it came from there.
     pub(crate) steering: Option<(Option<u64>, usize)>,
 }
@@ -604,7 +599,6 @@ impl Session {
 
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> String {
-        // There is one recoverable draft per session. Keep both unsent texts.
         if let Some(turn) = self.latest().filter(|t| t.status == Status::Queued) {
             return if self.draft.is_empty() {
                 turn.prompt.clone()
@@ -632,7 +626,6 @@ impl Session {
             session: self.id,
             index: self.turns.len(),
         };
-        // Only a submission from the composer can restore text there on failure.
         let revision = prompt.is_none().then_some(self.local.draft_revision);
         let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.local.draft));
         self.turns.push(Turn::new(run, text, revision));
@@ -691,7 +684,6 @@ impl Session {
         if !self.steerable() || prompt.as_ref().unwrap_or(&self.draft).trim().is_empty() {
             return None;
         }
-        // Like a new prompt, only the composer's text can return there.
         let revision = prompt.is_none().then_some(self.local.draft_revision);
         let text = prompt.unwrap_or_else(|| std::mem::take(&mut self.local.draft));
         let turn = self.turns.last_mut()?;
@@ -762,7 +754,6 @@ impl Session {
                 }
             }
             Change::Finished(outcome) => {
-                // A turn can end before either send is acknowledged.
                 if turn.status == Status::Sending {
                     if !turn.observed {
                         self.local.send_failed = matches!(outcome, Outcome::Failed(_));
@@ -783,12 +774,10 @@ impl Session {
                     self.local.draft.clone_from(&turn.prompt);
                 }
                 if turn.status == Status::Running {
-                    // The provider has a new turn, which this client already shows.
                     if self.segment == self.previous_conversations.len() {
                         self.segment_read += 1;
                     }
                     self.activity += 1;
-                    // A page requested earlier can predate the end of this turn.
                     if self.history != History::Loading {
                         self.seen_activity = self.activity;
                     }

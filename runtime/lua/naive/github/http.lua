@@ -1,5 +1,3 @@
--- Let gh select the active github.com account. Share its token across reads
--- for a minute, but always check the account again before a write.
 local cached
 local function forget() cached = nil end
 

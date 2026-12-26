@@ -63,7 +63,6 @@ enum Source {
 
 pub struct Connections {
     source: Source,
-    // The client that started the server is about to connect.
     grace: Option<Instant>,
     shared: Shared,
     stops: mpsc::Receiver<Stop>,
@@ -73,7 +72,6 @@ pub struct Connections {
 
 impl Connections {
     pub fn open(listener: Listener, control: Option<PathBuf>) -> io::Result<(Self, Tui)> {
-        // Listen last, so a client that connects finds a working server.
         let source = match listener {
             Listener::Once(stream) => Source::Once(stream),
             #[cfg(unix)]
@@ -145,14 +143,12 @@ impl Connections {
         self.last_id += 1;
         let (id, shared) = (self.last_id, self.shared.clone());
         self.tasks.spawn(async move {
-            // An error means that this terminal is gone. The workspace continues.
             let _ = shared.serve(id, stream).await;
         });
     }
 
     /// Let everyone read the farewell after the TUI is dropped.
     pub async fn close(mut self) {
-        // New clients start another server, which waits for this one to finish.
         self.source = Source::Once(None);
         let _ = timeout(Duration::from_secs(1), async {
             while self.tasks.join_next().await.is_some() {}
@@ -200,7 +196,6 @@ impl Shared {
         let (clipboard, copied) = mpsc::channel(8);
         let (resized, terminal) = watch::channel((area(size), kitty_cell));
         let mut pictures = self.pictures.clone();
-        // Whatever was drawn before now may belong to another layout.
         pictures.mark_unchanged();
         let view = View {
             size: terminal.borrow().0,
@@ -324,7 +319,6 @@ mod tests {
     }
 
     async fn attach(connections: &mut Connections, hello: Hello) -> DuplexStream {
-        // Smaller than a frame, so an idle reader blocks its connection.
         let (server, mut client) = tokio::io::duplex(256);
         connections.serve(server);
         protocol::send(&mut client, &Request::Attach(hello))
@@ -356,7 +350,7 @@ mod tests {
         let control_socket = PathBuf::from("/control");
         let (mut connections, mut tui) =
             Connections::open(Listener::Once(None), Some(control_socket.clone())).unwrap();
-        assert!(!connections.finished(false, true)); // The first terminal is on its way.
+        assert!(!connections.finished(false, true));
 
         let mut stalled = attach(&mut connections, hello((60, 20))).await;
         let mut active = attach(&mut connections, hello((80, 24))).await;
@@ -388,7 +382,6 @@ mod tests {
                 .await
                 .unwrap();
             until(&mut active, "firstsecondthird").await;
-            // The host copies in response to this paste.
             let paste = Request::Event(Event::Paste("copy".into()));
             protocol::send(&mut active, &paste).await.unwrap();
             until(&mut active, "\x1b]52;c;Y29waWVkIPCfjYo=\x07").await;

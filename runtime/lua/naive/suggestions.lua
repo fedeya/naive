@@ -1,4 +1,3 @@
--- Predictions stay outside the draft until the user accepts one.
 local M = {}
 local offers = {}
 local group = naive.group("suggestions", { clear = true })
@@ -18,7 +17,6 @@ group:on("session.signal", function(event)
   if data.kind ~= "prompt_suggestion" or type(data.text) ~= "string" then return end
   if s.status ~= "done" or s.background > 0 or s.provider ~= s.conversation_provider then return end
   local text = data.text:match("^%s*(.-)%s*$")
-  -- Ignore commands, control characters and punctuation-only replies.
   if text:sub(1, 1) == "/" or text:find("%c") or not text:find("[%w\128-\255]") or text == "…" then return end
   offers[s.id] = { text = text, provider = s.provider }
   naive.ui.redraw()
@@ -30,7 +28,6 @@ function M.for_draft(session)
   local id = session.id
   local offer = offers[id]
   if not offer or session.has_draft or session.status ~= "done" or session.provider ~= offer.provider then return end
-  -- Consume the binding, keeping the prediction for the next empty draft.
   local accepted = false
   return offer.text, {
     ["<Tab>"] = function(text)

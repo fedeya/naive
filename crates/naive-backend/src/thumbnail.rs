@@ -20,7 +20,6 @@ const SAMPLE_SIZE: (u32, u32) = (128, 80);
 const CACHE_BYTES: usize = 32 << 20;
 const MAX_SIDE: u32 = 8192;
 const MAX_BYTES: u64 = 16 << 20;
-// Encoded originals must fit in one frame of a client, next to other images.
 const MAX_ORIGINAL: usize = 24 << 20;
 
 fn open(path: &Path) -> Option<File> {
@@ -53,11 +52,8 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     reader.decode().ok()
 }
 
-// Identify the same file across history pages without reading its pixels.
-// Check again when the UI requests it, including after a symlink changes.
 fn file_key(file: &File) -> Option<String> {
     let meta = file.metadata().ok()?;
-    // The worker and the decoder can be different processes and builds.
     let mut hash = blake3::Hasher::new();
     hash.update(&meta.dev().to_le_bytes());
     hash.update(&meta.ino().to_le_bytes());
@@ -77,7 +73,6 @@ fn placeholder(lua: &Lua, path: &Path, file: File, color: [u8; 4]) -> Result<Opt
     let Some(key) = file_key(&file) else {
         return Ok(None);
     };
-    // image's JPEG decoder buffers the entire file even for into_dimensions.
     let Ok(size) = imagesize::reader_size(BufReader::new(file)) else {
         return Ok(None);
     };
@@ -143,8 +138,6 @@ pub(super) fn thumbnail(lua: &Lua, source: Table) -> Result<Option<Table>> {
         .transpose()
 }
 
-// One bounded queue per workspace. Reuse the same cache for provider
-// thumbnails and bytes from Lua, and keep the Lua VM on its owning thread.
 type Job = Box<dyn FnOnce() + Send>;
 
 /// Poll for admission and completion from the same suspendable Lua action.
@@ -226,7 +219,6 @@ pub fn decode_image(lua: &Lua, source: Value) -> Result<mlua::Function> {
                     return None;
                 }
                 let bytes = read(&file)?;
-                // Reject a concurrent write before publishing the pixels.
                 (file_key(&file)? == key).then_some(())?;
                 preview(&bytes)
             },
@@ -300,7 +292,6 @@ fn source(key: &str) -> Option<Arc<[u8]>> {
 
 fn original(key: &str) -> Option<(String, Graphic)> {
     let Some(source) = source(key) else {
-        // A small image was never scaled down, so its preview is complete.
         let cache = CACHE.lock().ok()?;
         let entry = cache.iter().find(|entry| entry.key == key)?;
         let image = entry.graphic.clone()?;
@@ -402,8 +393,6 @@ fn preview_table(lua: &Lua, entry: &Entry) -> Result<Table> {
     Ok(result)
 }
 
-// Keep display bytes out of item metadata and the per-frame Lua bridge. The
-// compact RGBA rendition remains usable after this process-local cache evicts.
 struct Entry {
     key: String,
     original: (u32, u32),
@@ -518,8 +507,6 @@ impl ImageHeader {
         input.read_exact(&mut png).await?;
         let mut source = vec![0; self.source];
         input.read_exact(&mut source).await?;
-        // A workspace runs its socket and input handlers on one thread.
-        // Keep large scans and copies off that thread, preserving event order.
         if png.len() + source.len() >= 256 << 10 {
             tokio::task::spawn_blocking(move || self.install(&png, &source))
                 .await
@@ -559,7 +546,6 @@ impl ImageHeader {
     }
 }
 
-// Apply the same two rounding steps when only the header is available.
 fn scaled_size(w: u32, h: u32, (width, height): (u32, u32)) -> (u32, u32) {
     let scale = (width as f64 / w as f64)
         .min(height as f64 / h as f64)
@@ -568,8 +554,6 @@ fn scaled_size(w: u32, h: u32, (width, height): (u32, u32)) -> (u32, u32) {
     (scaled(w), scaled(h))
 }
 
-// Filter before sampling so fine lines don't disappear at fractional scales.
-// Keep the decoded pixel format until after scaling, especially for grayscale.
 fn downsample(image: &DynamicImage, bounds: (u32, u32)) -> Option<DynamicImage> {
     let (w, h) = scaled_size(image.width(), image.height(), bounds);
     if (w, h) == (image.width(), image.height()) {
@@ -584,7 +568,6 @@ fn downsample(image: &DynamicImage, bounds: (u32, u32)) -> Option<DynamicImage> 
 }
 
 fn previews(image: &DynamicImage) -> (image::RgbaImage, Option<Graphic>) {
-    // Read a large source only once. Both renditions stay in the worker cache.
     let scaled = downsample(image, GRAPHIC_SIZE);
     let image = scaled.as_ref().unwrap_or(image);
     let small =
@@ -648,7 +631,6 @@ mod tests {
     #[test]
     fn saturated_decoder_waits_for_space_then_finishes_each_request_once() -> Result<()> {
         let lua = Lua::new();
-        // Stand in for a busy worker. Only this test can free a slot.
         let (send, mut jobs) = mpsc::channel::<Job>(4);
         for _ in 0..4 {
             send.try_send(Box::new(|| {})).unwrap();
@@ -666,7 +648,6 @@ mod tests {
             pending(&valid)?;
             pending(&invalid)?;
         }
-        // Let the preview in, then drain the four older jobs.
         for _ in 0..4 {
             jobs.try_recv().unwrap()();
             pending(&valid)?;
@@ -764,7 +745,6 @@ mod tests {
                 file_key(&open(&path).unwrap()).unwrap()
             );
             if ext == "png" {
-                // The header is enough to lay out a file, even if decode will fail.
                 let file = File::options().write(true).open(&path).unwrap();
                 file.set_len(24).unwrap();
                 assert!(thumbnail(&lua, source).unwrap().is_some());
@@ -797,7 +777,6 @@ mod tests {
         assert!(graphic(key).is_none());
     }
 
-    // Drive the real polling API while controlling exactly when the worker runs.
     fn run_decode(lua: &Lua, input: Table) -> Result<Option<Table>> {
         let (send, mut jobs) = mpsc::channel::<Job>(1);
         lua.set_app_data(send);
@@ -853,7 +832,6 @@ mod tests {
             if let Some(bytes) = transfer.source {
                 wire.extend_from_slice(&bytes);
             }
-            // Remove the sender's copies before receiving in the same process.
             evict(key);
             SOURCES.lock().unwrap().retain(|(id, _)| id != key);
             transfer.header.receive(&mut wire.as_slice()).await.unwrap();
@@ -940,7 +918,6 @@ mod tests {
     #[test]
     fn the_original_keeps_the_pixels_that_the_preview_lost() {
         let png = |width, height| {
-            // Noise does not compress, like a photo.
             let mut seed = 1u32;
             let image = DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |_, _| {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -961,7 +938,6 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!(decoded.as_bytes(), pixels.as_bytes());
 
-        // A complete preview already has them. Terminals keep the same copy.
         let (small, _) = png(30, 20);
         let entry = preview(&small).unwrap();
         let (key, image) = original(&entry.key).unwrap();

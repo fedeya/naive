@@ -10,7 +10,6 @@ function M.copy(text)
   end
 end
 
--- As in Vim, a named register leaves the clipboard alone.
 ---@param value {text: string}
 ---@param name? string
 function M.yanked(value, name)
@@ -18,7 +17,6 @@ function M.yanked(value, name)
   M.copy(value.text)
 end
 
--- Naive captures the mouse, so the terminal cannot offer its own selection.
 naive.group("clipboard", { clear = true }):on("selection.finish", function(event)
   M.copy(event.text)
 end, { desc = "Copy text selected with the mouse" })

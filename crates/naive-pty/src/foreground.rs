@@ -32,8 +32,6 @@ impl Foreground {
     pub fn name(&mut self) -> Option<String> {
         let pid = self.master.process_group_leader()?;
         let last = &mut self.last;
-        // The process group may exist just before exec. Refresh even
-        // if the PID stays the same (also handles a shell's exec builtin).
         if last
             .as_ref()
             .is_none_or(|(old, _, at)| *old != pid || at.elapsed() >= Duration::from_millis(250))

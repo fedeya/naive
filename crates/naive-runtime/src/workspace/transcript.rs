@@ -74,8 +74,6 @@ pub(super) fn status(spec: &Table, turn: &Turn) -> Result<()> {
     spec.set("error", error)
 }
 
-// Both a window footer and standalone text can inspect the current turn.
-// Bind the actions and item reader at draw time, even on a cached layout.
 pub(super) struct TurnView<'a> {
     pub lua: &'a Lua,
     pub lent: &'a Table,
@@ -106,8 +104,6 @@ impl TurnView<'_> {
         status(&ctx, turn)?;
         ctx.set("window", window.get())?;
         ctx.set("session", turn.id.session.index() + 1)?;
-        // A dialog or timer can outlive the draw. Enable its fixed targets
-        // only once the footer and all its visible spans have rendered.
         let draw = self.lua.create_table()?;
         if app.reading(window, turn.id.session) {
             let target = self.lua.create_any_userdata((window, turn.id.session))?;
@@ -146,7 +142,6 @@ impl TurnView<'_> {
             ctx.set("interrupt", interrupt)?;
         }
         let (rows, delay): (Option<Table>, Option<u32>) = self.lua.scope(|scope| {
-            // Inspect streaming output without copying item bodies into every frame.
             let latest = scope.create_function(|_, kind: String| {
                 let item = turn.items.iter().rev().find(|item| item.info.kind == kind);
                 Ok((
@@ -156,7 +151,7 @@ impl TurnView<'_> {
                 ))
             })?;
             ctx.set("latest_item", latest)?;
-            render.call(ctx)
+            super::rendering(self.lua, || render.call(ctx))
         })?;
         let Some(rows) = rows else {
             return Ok(Default::default());
@@ -343,7 +338,6 @@ fn parse(
             if key.is_empty() {
                 return Err(Error::runtime("Expected a nonempty block key"));
             }
-            // Two items of a turn can use the same key.
             let id = match scope {
                 Some(item) => Anchor::display_item(&format!("{item}\0{key}")),
                 None => Anchor::display_item(&key),

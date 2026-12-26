@@ -4,9 +4,8 @@ local M = {}
 
 ---@return Naive.Session?
 local function current()
-  for _, session in ipairs(naive.sessions.list()) do
-    if session.active then return session end
-  end
+  local session = naive.sessions.list({ active = true })[1]
+  if session then return session end
   naive.notify("Open a session first")
 end
 
@@ -76,9 +75,8 @@ function M.parent()
   local session = current()
   if not session then return end
   if not session.parent then return naive.notify("No parent session") end
-  for _, parent in ipairs(naive.sessions.list()) do
-    if parent.id == session.parent then return require("naive.subagents").focus(parent) end
-  end
+  local parent = naive.sessions.list({ id = session.parent })[1]
+  if parent then return require("naive.subagents").focus(parent) end
 end
 
 function M.children()

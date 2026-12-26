@@ -111,7 +111,6 @@ pub fn draw(
             }
             crate::graphics::draw_line(frame, &mut hits.graphics, rect, line, palette);
         }
-        // Show which end moves while extending a selection.
         if row.marked && selected && !area.is_empty() {
             frame.buffer_mut()[(area.x, area.y)].set_bg(palette.fg("visual"));
         }

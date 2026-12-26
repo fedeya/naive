@@ -1,4 +1,3 @@
--- The CLI test supplies a synthetic project with two screenshots.
 local function reply(markdown)
   local app = naive.headless.new({ width = 130, height = 80, cwd = "." })
   app:open("screens")
@@ -14,7 +13,6 @@ local top = assert(screen:find("▀", first))
 local second = assert(screen:find("After", top), screen)
 local bottom = assert(screen:find("▀", second), screen)
 assert(screen:find("Done", bottom))
--- A text link and the image below it share the same action dispatcher.
 app:lua([[
   naive.system = function(argv)
     if argv[1] == "uname" then return { code = 0, stdout = "Darwin" } end
@@ -47,10 +45,8 @@ local function assert_centered(width, height)
   assert(math.abs(top - (height - 1 - bottom)) <= 1)
 end
 assert_centered(130, 80)
--- A click can start a drag, so it leaves the viewer open.
 click("▀")
 assert(app:screen():find("Esc close"))
--- There is no scale to change without pixels.
 app:feed("+")
 assert(not app:screen():find("%%") and not app:screen():find("zoom"), app:screen())
 app:feed("<Esc>")
@@ -76,7 +72,6 @@ local skipped = reply([[
 assert(not skipped:screen():find("▀"))
 
 
--- The two files contain identical bytes. The gallery shows them once.
 app:resize(110, 40)
 app:submit("Next")
 app:notify("image", {
@@ -94,7 +89,6 @@ assert(app:screen():find("Image 2/2"), app:screen())
 app:feed("<Esc>")
 assert(app:screen():find("Ready"))
 
--- A terminal with graphics reports its cells, so the viewer knows the scale.
 local zoom = naive.headless.new({ width = 82, height = 32, cell = { 8, 16 } })
 zoom:open("/work/example")
 for _, name in ipairs({ "first", "second" }) do
@@ -111,8 +105,6 @@ zoom:feed(":images<CR>")
 local function status(text)
   assert(zoom:screen():find(text, 1, true), zoom:screen())
 end
--- An icon can fit well above the last preset. Neither direction should
--- jump back to that preset, even on the first step out of automatic fit.
 status("1×1 · 48000%")
 zoom:feed("+")
 status("1×1 · 52800%")
@@ -142,8 +134,6 @@ assert(not zoom:screen():find("zoom"), zoom:screen())
 zoom:feed("q")
 status("Done")
 
--- Measure the native crop as well as the title. The solid PNGs have the
--- dimensions of a screenshot and a long vertical strip.
 local function viewer(cell, png)
   local app = naive.headless.new({ width = 122, height = 42, cell = cell })
   app:open("/work/example")
@@ -159,7 +149,6 @@ local function layer(app)
   return assert(layers[1], app:screen())
 end
 
--- The scale applies to pixels even when the whole icon is smaller than a cell.
 for _, case in ipairs({
   { 16, { 20, 40 }, "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAQAAAAA3iMLMAAAADElEQVR4nGNgIA0AAAAwAAEWiZrRAAAAAElFTkSuQmCC" },
   { 32, { 10, 24 }, "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQAAAABbAUdZAAAADElEQVR4nGNgGNwAAACgAAGwBmIYAAAAAElFTkSuQmCC" },
@@ -220,8 +209,6 @@ for _, cell in ipairs({ { 20, 40 }, { 10, 24 } }) do
   app:feed("0")
   full(percent, width, height)
 
-  -- The pointer is 89.5 cells into the 120-column image. After zooming
-  -- it must still point at the same source pixel, to rounding precision.
   app:scroll(90, 20, "up")
   local crop = layer(app).source
   assert(math.abs(crop[1] + 89.5 / 120 * (crop[3] - 800)) <= 1)
@@ -243,7 +230,6 @@ local strip = viewer({ 8, 16 }, "iVBORw0KGgoAAAANSUhEUgAAAFAAAA+gAQAAAABFsKbwAAA
 strip:resize(82, 12)
 assert(strip:screen():find("80×4000 · 4%%"), strip:screen())
 strip:feed("+")
--- Zoom while the preview is visible. The original should keep that crop.
 local preview = layer(strip)
 assert(math.abs(preview.source[4] - preview.size[2] / 1.1) <= 1)
 for _ = 1, 100 do
@@ -258,8 +244,6 @@ assert(layer(strip).source[2] == 1940)
 strip:feed("0")
 assert(layer(strip).source[2] == 0)
 
--- Two strips share a line in both text and lists. The click column is local
--- to the list even with a separate pane before it.
 local pair = naive.headless.new({ width = 40, height = 8 })
 pair:open("/work/example")
 pair:lua([[
@@ -288,7 +272,6 @@ assert(pair:lua("=clicked") == "1")
 pair:feed("<CR>")
 assert(pair:lua("=clicked") == "-1")
 
--- Stop between measurement and decode so even a warm cache exercises both frames.
 for _, width in ipairs({ 120, 50 }) do
   local saved = naive.headless.new({ width = width, height = 46, cwd = ".", backend = "restored_images" })
   saved:open("screens")
@@ -302,8 +285,6 @@ for _, width in ipairs({ 120, 50 }) do
     end
   ]])
   saved:feed("<Esc><leader>asDesign<CR>")
-  -- The screenshot is on the older page, which can arrive after the reply.
-  -- Watch the same first pixel for the placeholder and the decoded image.
   local function wait_for_pixel(previous)
     for _ = 1, 100 do
       saved:wait(10)
@@ -326,8 +307,6 @@ for _, width in ipairs({ 120, 50 }) do
   assert(saved:screen():find("Esc close"), saved:screen())
 end
 
--- The fallback and native placement must end on the same row, even when
--- half-block rounding would add a row or the terminal has taller cells.
 for _, height in ipairs({ 0, 18, 24 }) do
   local cell = height > 0 and { 9, height } or nil
   local inline = naive.headless.new({ width = 94, height = 24, cell = cell })

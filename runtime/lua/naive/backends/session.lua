@@ -1,5 +1,3 @@
--- A Naive tool can return the session it started or reached. Record it on the
--- item, so its row opens that session.
 local worker = naive --[[@as Naive.Worker]]
 
 local function str(value)
@@ -17,7 +15,6 @@ return function(item, input)
   if not id or not id:match("^[%x%-]+$") then return item end
   input = type(input) == "table" and input or {}
   item.data = item.data or {}
-  -- Only a tool that started a session names its agent.
   local agent = str(result.agent)
   local title = str(input.title) or str(input.task) or str(input.prompt)
   if title then title = title:sub(1, (utf8.offset(title, 161) or #title + 1) - 1):gsub("%s+", " ") end

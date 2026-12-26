@@ -1,5 +1,3 @@
--- Ask GitHub about the pull requests that schedules wait for. It only says
--- whether something changed when asked.
 local schedules = require("naive.schedules")
 local M = {}
 
@@ -8,14 +6,11 @@ local M = {}
 ---@param lookup fun(url: string, done: fun(problem?: string)) Report what happened, then call `done`. A problem means that GitHub gave no answer.
 ---@param wanted? fun(entry: Naive.Schedule): boolean Leave out waits that cannot use an answer now.
 function M.new(kind, seconds, lookup, wanted)
-  -- Lookups that failed in a row, by URL. The user may have removed the pull
-  -- request or signed out of GitHub.
   ---@type table<string, integer>
   local failures = {}
-  local checked = 0 -- When the last round of lookups started.
+  local checked = 0
   local polling = false
 
-  -- Say why a wait is stuck where the agent and the user list it.
   local function report(url, problem)
     for _, entry in ipairs(schedules.waiting(kind)) do
       if entry.wait.key == url and entry.wait.problem ~= problem then
@@ -25,7 +20,6 @@ function M.new(kind, seconds, lookup, wanted)
     end
   end
 
-  -- One lookup at a time.
   local function poll(urls)
     polling = true
     local function check(i)
@@ -51,14 +45,12 @@ function M.new(kind, seconds, lookup, wanted)
     check(1)
   end
 
-  -- Ask again while a session that is not paused waits.
   local function scan()
     if naive.g.schedules == false or naive.g.github == false then return end
     local urls, seen, waiting, hold = {}, {}, false, false
     for _, entry in ipairs(schedules.waiting(kind)) do
       local url = entry.wait.key
       waiting = true
-      -- A pull request that cannot be read must not keep the workspace up forever.
       hold = hold or (failures[url] or 0) < 3
       if not seen[url] and (not wanted or wanted(entry)) then
         seen[url] = true

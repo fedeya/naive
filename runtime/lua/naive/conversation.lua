@@ -1,4 +1,3 @@
--- How a session looks in lists and previews.
 local mentions = require("naive.mentions")
 local ui = require("naive.ui")
 
@@ -61,7 +60,6 @@ function M.agent_label(session)
   return label
 end
 
--- Share the same chat filter between handoffs and history tools.
 function M.each_message(turn, visit)
   visit("User", turn.prompt)
   for _, item in ipairs(turn.items) do
@@ -73,7 +71,6 @@ function M.each_message(turn, visit)
   end
 end
 
--- Quote only recent chat messages. Leave tool output and reasoning behind.
 ---@param turns Naive.Turn[]
 ---@param budget? integer Maximum bytes for a cross-agent handoff.
 function M.excerpt(turns, budget)
@@ -85,7 +82,6 @@ function M.excerpt(turns, budget)
   local text = table.concat(messages, "\n")
   if budget then
     if #text <= budget then return text, false end
-    -- Keep the opening request even when one long answer fills the window.
     local gap = "\n[… omitted …]\n"
     if budget < #gap + 8 then
       local first = utf8.offset(text, 0, #text - budget + 1)
@@ -131,8 +127,6 @@ local function summary(item)
   return row
 end
 
--- A dialog renders in every frame, also while an agent writes. Formatting takes
--- most of that time, so keep the rows of recent previews and messages.
 ---@type {width: integer, format: string?, rows: table<string, Naive.Line[]>, count: integer}
 local formatted = { width = 0, rows = {}, count = 0 }
 
@@ -154,7 +148,6 @@ local function preview(session, width)
       lines[#lines + 1] = { ui.span(line, style, bold) }
     end
   end
-  -- Separate blocks with one empty line. Consecutive tools stay together.
   ---@type string?
   local previous
   ---@param kind string
@@ -237,7 +230,6 @@ local function preview(session, width)
     end
   end
   if #lines == 0 then return { { ui.span("No messages yet.", "muted") } } end
-  -- Floats paint a limited number of lines, and the last ones matter here.
   return table.move(lines, math.max(1, #lines - 499), #lines, 1, {})
 end
 
@@ -245,8 +237,6 @@ end
 local previews = {}
 local preview_count = 0
 
--- The end of a conversation, with each tool on one line. The result stays the
--- same table until the conversation changes.
 ---@param session Naive.Session
 ---@param size Naive.PreviewSize
 ---@return Naive.Lines

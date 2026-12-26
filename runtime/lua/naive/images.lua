@@ -1,13 +1,9 @@
 local ui = require("naive.ui")
 local M = {}
 
--- The worker measured restored files without decoding them. Only request
--- pixels for the part of the transcript being laid out, after this frame.
 local previews, recent, running = {}, {}, 0
 local generation = 0
 
--- Retain the images still being laid out even in a very large turn.
--- Otherwise each redraw could evict and request the same files forever.
 local function remember(key)
   recent[#recent + 1] = key
   if #recent > 128 then
@@ -31,19 +27,14 @@ local function cached(thumbnail)
   return thumbnail
 end
 
--- A viewer can keep a decoded table after the transcript has discarded
--- the placeholder. Remember the measured source without pinning the image.
 local files = setmetatable({}, { __mode = "k" })
 
--- A turn can exceed the entire PNG budget. Repair each miss once across
--- the redraws caused by this batch, then allow future evictions to recover.
 local repairs, attempts = {}, 0
 local latest_idle
 
 local function finished()
   running = running - 1
   if attempts > 0 and running == 0 then
-    -- Only the last completion can start a full idle interval.
     local function idle()
       if latest_idle ~= idle or running > 0 then return end
       repairs, attempts, latest_idle = {}, 0, nil
@@ -55,6 +46,21 @@ local function finished()
   ui.redraw()
 end
 
+local repair = ui.loader(function(key, input)
+  if repairs[key] ~= nil or running >= 2 or attempts >= 128 then return end
+  local image, file = input.image, input.file
+  local present, retained = naive.image.cached(image.graphic)
+  if present then return end
+  attempts = attempts + 1
+  running = running + 1
+  repairs[key] = true
+  local decoded = retained and naive.image.decode(image)
+  if not decoded and file then decoded = naive.image.decode(file) end
+  if file and not decoded and previews[key] then previews[key].failed = true end
+  repairs[key] = false
+  finished()
+end, 2)
+
 local function recover(image, source)
   if type(image.graphic) ~= "string" then return image end
   local present, retained = naive.image.cached(image.graphic)
@@ -65,55 +71,47 @@ local function recover(image, source)
   local key = file and file.key or image.graphic
   local entry = file and previews[key]
   if entry and entry.failed and not retained then return image end
-  -- Bound bookkeeping even if new images keep arriving without a pause.
   if repairs[key] == nil and attempts >= 128 then return image end
   if repairs[key] == nil and running < 2 then
-    attempts = attempts + 1
-    running = running + 1
-    repairs[key] = true
-    naive.defer(0, function()
-      local decoded = retained and naive.image.decode(image)
-      if not decoded and file then decoded = naive.image.decode(file) end
-      if entry and not decoded then entry.failed = true end
-      repairs[key] = false
-      finished()
-    end)
+    repair(key, { image = image, file = file })
   end
-  -- Keep the samples and click target. The viewer waits on a source
-  -- until the original can be requested from the refreshed cache.
   if file and repairs[key] ~= false then
     return setmetatable({ source = file }, { __index = image })
   end
   return image
 end
 
-function M.resolve(thumbnail)
+local request = ui.loader(function(key, thumbnail)
+  if previews[key] or running >= 2 then return end
   local source = thumbnail.source
-  if not source then return recover(thumbnail, files[thumbnail]) end
-  local key = source.key
-  if not previews[key] and running < 2 then
-    running = running + 1
-    local entry = { used = generation }
-    previews[key] = entry
-    naive.defer(0, function()
-      if source.video then
-        local bytes = require("naive.video").frame(source.path, key)
-        if bytes then entry.image = naive.image.decode(bytes) end
-      else
-        local image = naive.image.decode(source)
-        if image and image.width == thumbnail.width and image.height == thumbnail.height then
-          entry.image = image
-          files[image] = source
-        end
-      end
-      entry.done = true
-      remember(key)
-      finished()
-    end)
+  running = running + 1
+  local entry = { used = generation }
+  previews[key] = entry
+  if source.video then
+    local bytes = require("naive.video").frame(source.path, key)
+    if bytes then entry.image = naive.image.decode(bytes) end
+  else
+    local image = naive.image.decode(source)
+    if image and image.width == thumbnail.width and image.height == thumbnail.height then
+      entry.image = image
+      files[image] = source
+    end
   end
-  if previews[key] then previews[key].used = generation end
+  entry.done = true
+  remember(key)
+  finished()
+end, 2)
+
+function M.resolve(thumbnail)
+  if not thumbnail.source then return recover(thumbnail, files[thumbnail]) end
+  local key = thumbnail.source.key
+  if previews[key] then
+    previews[key].used = generation
+  elseif running < 2 then
+    request(key, thumbnail)
+  end
   local image = cached(thumbnail)
-  if image and image ~= thumbnail then return recover(image, source) end
+  if image and image ~= thumbnail then return recover(image, thumbnail.source) end
   return image
 end
 
@@ -121,7 +119,6 @@ function M.action(thumbnail)
   return thumbnail.graphic and ("image:" .. thumbnail.graphic) or nil
 end
 
--- Keep one copy of images that appear in both a tool and the reply.
 local function collect(turns)
   local images, positions = {}, {}
   local function add(thumbnail)
@@ -158,19 +155,15 @@ function M.open(key)
   return M.show(images, key and positions[key] or #images)
 end
 
--- Terminal pixels per image pixel for the keys that zoom in steps.
 M.presets = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8 }
 M.wheel = 1.1
 
 function M.show(images, index)
   local spec
-  -- Without a zoom, the image fits the view. x and y are the visible center.
   local zoom, x, y = nil, 0.5, 0.5
-  -- Size of the view and of its cells in the last frame.
   local columns, rows, cell = 1, 1, nil
   local original, original_index, loading
 
-  -- Match the range ui.image can draw so its crop and our pointer math agree.
   local function supported(scale)
     return math.max(0.001, math.min(1000, scale))
   end
@@ -180,7 +173,6 @@ function M.show(images, index)
     return supported(math.min(columns * cell.width / image.width, rows * cell.height / image.height))
   end
 
-  -- Stop at the edges of the image. A side that fits stays centered.
   local function clamp(at, size, room)
     local half = room / (2 * zoom * size)
     return half >= 0.5 and 0.5 or math.min(1 - half, math.max(half, at))
@@ -192,17 +184,14 @@ function M.show(images, index)
     y = clamp(to_y, image.height, rows * cell.height)
   end
 
-  -- Keep the image point at this distance from the center in place.
   local function set_zoom(value, from_x, from_y)
     if not cell then return end
     local image, old = images[index], zoom or fit()
-    -- Stop when even the longer side is down to a single pixel.
     zoom = supported(math.max(value, 1 / math.max(image.width, image.height)))
     local shift = 1 / old - 1 / zoom
     move(x + (from_x or 0) * shift / image.width, y + (from_y or 0) * shift / image.height)
   end
 
-  -- Opposite wheel steps can leave a rounding error at fit or a preset.
   local function same_scale(a, b)
     return math.abs(a - b) <= b * 1e-12
   end
@@ -213,8 +202,6 @@ function M.show(images, index)
       local now = zoom or fit()
       local first, last = 1, #M.presets
       if direction < 0 then first, last = last, first end
-      -- Fit can be far outside the presets. Approach the nearest one
-      -- gradually instead of jumping from a large icon straight to 800%.
       local next_scale = now * M.wheel ^ direction
       for i = first, last, direction do
         local preset = M.presets[i]
@@ -242,9 +229,7 @@ function M.show(images, index)
     original, original_index = nil, nil
   end
 
-  -- Show the preview while the original loads. Only one loads at a time.
   local function load()
-    -- The first frame tells whether this terminal can show more than the preview.
     naive.sleep(10)
     while ui.is_open(spec) and original_index ~= index do
       release()
@@ -271,7 +256,6 @@ function M.show(images, index)
   end
 
   local function start()
-    -- A running loader follows index changes. Keep its handle until it exits.
     if not loading then loading = naive.task.spawn(load) end
   end
 
@@ -336,7 +320,6 @@ function M.show(images, index)
       end
       hints[#hints + 1] = "Esc close"
       local function footer() return " " .. table.concat(hints, "   ") .. " " end
-      -- In a narrow window, keep the way out.
       while #hints > 1 and utf8.len(footer()) > ctx.width - 2 do table.remove(hints, 1) end
       return {
         width = ctx.width, height = ctx.height,
@@ -348,7 +331,6 @@ function M.show(images, index)
               if not cell then return end
               local now = zoom or fit()
               local value = now * M.wheel ^ -steps
-              -- Stop at the actual size on the way, where pixels stay sharp.
               if same_scale(value, 1) or (now - 1) * (value - 1) < 0 then value = 1 end
               set_zoom(value,
                 (at.x - at.width / 2) * cell.width, (at.y - at.height / 2) * cell.height)
@@ -364,7 +346,6 @@ function M.show(images, index)
     end,
   }
   ui.float(spec)
-  -- Callers continue with their own action while it loads.
   start()
 end
 

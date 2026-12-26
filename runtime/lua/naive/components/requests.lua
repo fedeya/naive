@@ -20,7 +20,6 @@ local function display_keys(keys)
   return keys and keys:gsub("^<leader>", function() return leader == " " and "Space " or leader end)
 end
 
--- Only present direct answers when the whole question and all labels fit.
 local function answers(item, page, room, keys, clipped)
   local choices = { ui.span("  ") }
   local hint_width = keys and width(keys) + 2 or 0
@@ -57,7 +56,6 @@ local function answers(item, page, room, keys, clipped)
   return choices
 end
 
--- The question stays above the draft without taking focus.
 ---@param ctx Naive.Context
 ---@param item Naive.Request|Naive.CheckoutApproval
 ---@param hint? string
@@ -65,7 +63,6 @@ local function question(ctx, item, hint)
   local keys = display_keys(hint)
   local page, index, total = questions.current(ctx.session.id, item)
   local progress = total > 1 and ("%d/%d"):format(index, total)
-  -- One cell outside and two inside on each side.
   local inner = math.max(1, ctx.width - 6)
   if page.approval and width(page.title) + width("  Approval") <= inner then progress = "Approval" end
   local room = math.max(1, inner - (progress and width(progress) + 2 or 0))
@@ -113,7 +110,6 @@ local function question(ctx, item, hint)
   }
 end
 
--- One action list per session, shared by all of its transcript splits.
 ---@param ctx Naive.Context
 ---@return Naive.Node?
 return function(ctx)

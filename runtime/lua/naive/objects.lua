@@ -32,10 +32,7 @@ end
 
 local function resolve(key, a, b)
   local spec = objects[key]
-  local session
-  for _, item in ipairs(naive.sessions.list()) do
-    if item.active then session = item break end
-  end
+  local session = naive.sessions.list({ active = true })[1]
   if not session then naive.notify("Open a session first") return end
   local opts = { output = spec.output }
   if not spec.all then opts.through, opts.last = b, b - a + 1 end

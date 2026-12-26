@@ -1,4 +1,3 @@
--- File and hunk folds inherit the detail level until explicitly toggled.
 local order = require("naive.review.order")
 local M = {}
 
@@ -54,8 +53,6 @@ local function reveal(pr, target)
   return target.key
 end
 
--- Use the range on GitHub's side of the patch. A deletion and its replacement
--- can have the same line number but refer to different rows.
 function M.reveal_thread(pr, thread)
   if thread.isOutdated then return nil, "Outdated thread · no current line" end
   for position, file in ipairs(pr.files or {}) do
@@ -72,7 +69,6 @@ function M.reveal_thread(pr, thread)
   return nil, "Line unavailable in this patch · open on GitHub"
 end
 
--- Jump in the order on screen even when the destination file is folded.
 function M.jump(pr, item, step)
   local changes, rank = {}, {}
   for index, position in ipairs(order.positions(pr)) do

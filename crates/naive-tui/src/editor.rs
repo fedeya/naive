@@ -15,7 +15,6 @@ pub struct Editors {
     fields: HashMap<PanelId, Input>,
 }
 
-// A command can change text independently of the editor's local cursor.
 fn sync<'a>(input: &'a mut Input, text: &str) -> &'a mut Input {
     if input.value() != text {
         *input = Input::from(text);
@@ -129,7 +128,6 @@ pub enum Edit {
 }
 
 fn paste(input: &mut Input, text: &str) {
-    // Pasted newlines are spaces in this single-line editor, never key bindings.
     let text = text.replace("\r\n", "\n").replace(char::is_control, " ");
     let cursor = input.cursor();
     let mut value = input.value().to_owned();

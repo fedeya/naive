@@ -1,13 +1,10 @@
--- Transcript items for the tools of Claude Code.
 local worker = naive --[[@as Naive.Worker]]
 local diffs = require("naive.backends.diff")
 local session = require("naive.backends.session")
 local M = {}
 
 M.declined = "The user declined this action."
--- Claude Code uses this text when an interruption or another client declines.
 local rejected = "The user doesn't want to proceed with this tool use"
--- Previews read the file to show line numbers. Skip very large ones.
 local LIMIT = 1 << 20
 
 ---@param value unknown
@@ -69,7 +66,6 @@ local function join(hunks)
   return table.concat(lines, "\n")
 end
 
--- What an edit is about to do. The file has not changed yet.
 ---@param tool string
 ---@param input table
 ---@param live boolean
