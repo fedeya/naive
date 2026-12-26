@@ -364,7 +364,15 @@ Uncommitted changes stay in the project. Set `opts.base` to start from another r
 
 A session with a title such as **Fix sidebar scroll** starts on `naive/fix-sidebar-scroll`. This also applies to delegated tasks and sessions moved to a worktree. A matching local or remote-tracking branch adds a short random suffix.
 
-Without a title, Naive starts immediately on a branch such as `naive/4167aabe`. The [title request](persistence.md#session-titles) for the first prompt also asks for a short English branch name. Naive renames the local branch in place if it is still checked out there and Git knows of no upstream or matching remote branch. The directory keeps its original path. With titles disabled, no supported provider or no usable suggestion, the ID stays. Later title edits leave Git alone.
+For an untitled session with a queued prompt, Naive asks the selected agent for a [title](persistence.md#session-titles) and a short English branch name together. The request starts alongside the fetch, before the worktree exists. When the base is ready, Naive waits up to ten more seconds for a name. It passes the final branch to Git or Worktrunk at creation. For example, `naive/fix-sidebar-scroll` gives a directory named `naive-fix-sidebar-scroll` with the Git source. Worktrunk uses your path template.
+
+Naive uses an ID like `naive/4167aabe` if setup starts before the first prompt, titles are disabled, or no usable name arrives in time. A late answer can still update the sidebar. The branch and directory stay as created.
+
+Set the maximum extra wait in milliseconds in `init.lua`.
+
+```lua
+require("naive.titles").branch_wait = 10000
+```
 
 Replace `checkouts.branch(session, root)` to choose a fixed name. The session is optional for sources invoked directly. Wrappers around a checkout source should forward the fourth argument, the session snapshot, to enable automatic naming.
 
