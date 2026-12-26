@@ -7,17 +7,25 @@ local fields = { command = true, args = true, env = true, url = true, headers = 
 
 ---What a relay passes to carry MCP over streamable HTTP. Change it before
 ---the first conversation to let another header through.
----@type {methods: string[], forward: string[], claim: string[], max_bytes: integer}
+---@type {methods: string[], forward: string[], claim: string[], max_bytes: integer, timeout: integer}
 M.transport = {
   methods = { "GET", "POST", "DELETE" },
   forward = { "accept", "content-type", "last-event-id", "mcp-*" },
   -- A session belongs to the conversation that started it.
   claim = { "mcp-session-id" },
   max_bytes = 8 * 1024 * 1024,
+  -- A server can hold its whole answer until a long tool call ends. The agent
+  -- usually gives up first, which also ends the request.
+  timeout = 60 * 60 * 1000,
 }
 
+---@class Naive.McpRoute
+---@field url string The address of the server that it was opened for.
+---@field relay Naive.Relay
+---@field last? Naive.McpStatus
+
 -- The open relays and what each last heard, by session and server.
----@type table<integer, table<string, {relay: Naive.Relay, last?: Naive.McpStatus}>>
+---@type table<integer, table<string, Naive.McpRoute>>
 local routes = {}
 
 ---Copy only what an adapter may read. Empty lists stay out so they never
@@ -100,21 +108,34 @@ function M.list()
   return names
 end
 
+---@param ctx Naive.AgentContext
+---@return table<string, Naive.McpServer> servers, table<string, true> failed, any problem The first one.
+local function read(ctx)
+  local servers, failed, problem = {}, {}, nil
+  for _, entry in ipairs(entries) do
+    local ok, spec = pcall(function()
+      local spec = entry.source
+      if type(spec) == "function" then spec = spec(ctx) end
+      return spec and check(entry.name, spec) or nil
+    end)
+    if ok then
+      servers[entry.name] = spec
+    else
+      failed[entry.name] = true
+      problem = problem or spec or "unknown error"
+    end
+  end
+  return servers, failed, problem
+end
+
 ---The servers of a session as you wrote them. `relay` is true for the ones
 ---that go through Naive. This opens nothing, so inspectors can call it.
 ---@param ctx Naive.AgentContext
 ---@return table<string, Naive.McpServer>? servers Nil when the session gets none.
 function M.resolve(ctx)
-  local servers
-  for _, entry in ipairs(entries) do
-    local spec = entry.source
-    if type(spec) == "function" then spec = spec(ctx) end
-    if spec then
-      servers = servers or {}
-      servers[entry.name] = check(entry.name, spec)
-    end
-  end
-  return servers
+  local servers, _, problem = read(ctx)
+  if problem then error(problem, 0) end
+  return next(servers) and servers or nil
 end
 
 ---What one answer says about a server. Replace it to word or weigh answers
@@ -128,7 +149,8 @@ function M.judge(result)
     -- The last cause is the specific one, such as a refused connection.
     return false, "not reachable", error:match(".* · (.*)$") or error
   end
-  if status < 300 then return true end
+  -- "Not modified" also comes from a server that works.
+  if status < 300 or status == 304 then return true end
   if status == 401 or status == 403 then
     return false, ("credentials refused (%d)"):format(status), "check its headers"
   end
@@ -140,56 +162,83 @@ function M.judge(result)
   return false, ("request refused (%d)"):format(status)
 end
 
----@param name string
 ---@param spec Naive.McpServer
 ---@param ctx Naive.AgentContext
 ---@return Naive.RelayOptions
-local function request(name, spec, ctx)
+local function request(spec, ctx)
   local options = { url = spec.url, headers = spec.headers, session = ctx.session }
   for key, value in pairs(M.transport) do options[key] = value end
+  return options
+end
+
+---@param name string
+---@param spec Naive.McpServer
+---@param ctx Naive.AgentContext
+---@return Naive.McpRoute
+local function connect(name, spec, ctx)
+  ---@type Naive.McpRoute
+  local route = { url = spec.url }
+  local options = request(spec, ctx)
   options.on_result = function(result)
-    local route = (routes[ctx.session] or {})[name]
     local ok, problem, hint = M.judge(result)
-    if route and ok ~= nil then route.last = { ok = ok, problem = problem, hint = hint, at = os.time() } end
+    if ok ~= nil then route.last = { ok = ok, problem = problem, hint = hint, at = os.time() } end
   end
   -- The host ended it with its session.
   options.on_close = function()
     local open = routes[ctx.session]
-    if open and open[name] and open[name].relay.closed then open[name] = nil end
+    if open and open[name] == route then open[name] = nil end
     if open and not next(open) then routes[ctx.session] = nil end
   end
-  return options
+  local relay, reason = naive.net.relay(options)
+  -- Never fall back to handing the headers to the provider.
+  if not relay then error(("MCP server %s · could not open its relay · %s"):format(name, reason), 0) end
+  route.relay = relay
+  return route
 end
 
 ---What the provider of a session receives. A relayed server keeps its name
----and points at Naive, which holds the real address and headers. The address
----and its credential stay the same for as long as the session has the server.
+---and points at Naive, which holds the real address and headers. The local
+---address and its credential stay the same until the session loses the server
+---or the server gets another `url`.
 ---@param ctx Naive.AgentContext
 ---@return table<string, Naive.McpServer>? servers
 function M.prepare(ctx)
-  local servers = M.resolve(ctx)
-  local open, kept = routes[ctx.session] or {}, {}
-  for name, spec in pairs(servers or {}) do
-    if spec.relay then
-      local route, reason = open[name], nil
-      -- Open another if the host no longer has this one.
-      if route and not route.relay:set(request(name, spec, ctx)) then route = nil end
-      if not route then
-        local relay
-        relay, reason = naive.net.relay(request(name, spec, ctx))
-        route = relay and { relay = relay }
-      end
-      -- Never fall back to handing the headers to the provider.
-      if not route then error(("MCP server %s · could not open its relay · %s"):format(name, reason), 0) end
-      kept[name] = route
-      servers[name] = { url = route.relay.url, headers = { Authorization = "Bearer " .. route.relay.token } }
-    end
+  local servers, failed, problem = read(ctx)
+  local open, opened = routes[ctx.session] or {}, {}
+  routes[ctx.session] = open
+  local function close(name)
+    local route = open[name]
+    open[name] = nil
+    route.relay:close()
   end
+  -- This comes first, so that no failure keeps a removed server reachable. A
+  -- server that cannot be read now was not removed. Another address is another
+  -- server, which has to receive neither the token nor the MCP sessions.
   for name, route in pairs(open) do
-    if kept[name] ~= route then route.relay:close() end
+    local spec = servers[name]
+    if not failed[name] and not (spec and spec.relay and spec.url == route.url) then close(name) end
   end
-  routes[ctx.session] = next(kept) and kept or nil
-  return servers
+  local ok, reason = pcall(function()
+    if problem then error(problem, 0) end
+    for _, name in ipairs(M.list()) do
+      local spec = servers[name]
+      if spec and spec.relay then
+        -- Open another if the host no longer has this one.
+        if open[name] and not open[name].relay:set(request(spec, ctx)) then close(name) end
+        if not open[name] then
+          open[name] = connect(name, spec, ctx)
+          opened[#opened + 1] = name
+        end
+        local relay = open[name].relay
+        servers[name] = { url = relay.url, headers = { Authorization = "Bearer " .. relay.token } }
+      end
+    end
+  end)
+  -- No provider hears about the new ones.
+  if not ok then for _, name in ipairs(opened) do close(name) end end
+  if not next(open) then routes[ctx.session] = nil end
+  if not ok then error(reason, 0) end
+  return next(servers) and servers or nil
 end
 
 ---What the relayed servers of a session last answered, by name. A server is
