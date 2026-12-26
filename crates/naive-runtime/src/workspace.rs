@@ -251,7 +251,14 @@ impl Scene {
         }
     }
 
-    fn rebuild(&mut self, lua: &Lua, app: &mut App, width: u16, height: u16) -> Result<Table> {
+    fn rebuild(
+        &mut self,
+        lua: &Lua,
+        app: &mut App,
+        width: u16,
+        height: u16,
+        cell: Option<(u16, u16)>,
+    ) -> Result<Table> {
         app.remember_capture();
         self.split_focus = None;
         app.clear_layout_splits();
@@ -451,6 +458,14 @@ impl Scene {
                         Some(ItemId::Integer(i)) => Some(*i),
                         _ => None,
                     };
+                    let pixels = if let Some((width, height)) = cell {
+                        let size = lua.create_table_with_capacity(0, 2)?;
+                        size.set("width", width)?;
+                        size.set("height", height)?;
+                        Some(size)
+                    } else {
+                        None
+                    };
                     let mount: Function = ui.get("_document")?;
                     let spec: Table = mount.call((
                         node,
@@ -461,6 +476,7 @@ impl Scene {
                         old_id(previous.and_then(|l| l.cursor.as_ref())),
                         old_id(previous.and_then(|l| l.anchor.as_ref())),
                         previous.and_then(|l| l.wheel.map(|step| step as i64)),
+                        pixels,
                     ))?;
                     let old = self
                         .sources
@@ -919,7 +935,10 @@ impl Workspace for Runtime {
     }
 
     fn set_cell(&mut self, cell: Option<(u16, u16)>) {
-        self.cell = cell;
+        if self.cell != cell {
+            self.cell = cell;
+            self.scene.refresh();
+        }
     }
 
     fn float(&mut self, app: &mut App, width: u16, height: u16) -> Option<FloatView> {
@@ -1036,7 +1055,7 @@ impl Workspace for Runtime {
             let previous = lua.remove_app_data::<Lists>();
             let result = (|| -> Result<()> {
                 let mut layout = (scene.size != size)
-                    .then(|| scene.rebuild(lua, app, width, height))
+                    .then(|| scene.rebuild(lua, app, width, height, self.cell))
                     .transpose()?;
                 scene.render(lua, app)?;
                 // Revealing a hidden tab can restore focus to a different conversation.
@@ -1045,7 +1064,7 @@ impl Workspace for Runtime {
                 if before != app.current().map(|s| s.id)
                     || scene.split_focus.is_some_and(|seen| seen != focused)
                 {
-                    layout = Some(scene.rebuild(lua, app, width, height)?);
+                    layout = Some(scene.rebuild(lua, app, width, height, self.cell)?);
                     scene.render(lua, app)?;
                 }
                 let token = lua.create_table()?;

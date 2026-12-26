@@ -3,12 +3,13 @@
 use super::{Cursor, Selection, Source};
 use naive_client::modal::{ModalAction, Shape};
 use std::ops::Range;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 struct Line {
     base: usize,
-    text: String,
+    text: Arc<String>,
     // Grapheme starts plus one end sentinel, in source bytes and display cells.
     stops: Vec<(usize, usize)>,
 }
@@ -175,8 +176,36 @@ impl Document {
         stops.push((base + text.len(), col));
         self.rows.push(base + start..base + text.len());
         rows.push((start, display));
-        self.lines.push(Line { base, text, stops });
+        self.lines.push(Line {
+            base,
+            text: Arc::new(text),
+            stops,
+        });
         rows
+    }
+
+    /// Reuse a wrapped line when earlier placeholders change height.
+    pub fn append_indexed(&mut self, other: &Self, number: usize) -> Option<()> {
+        let line = other.lines.get(number)?;
+        let base = self.lines.last().map_or(0, |l| l.end() + 1);
+        let shift = |offset: usize| base + (offset - line.base);
+        let first = other.row(line.base);
+        let last = other.row(line.end());
+        self.rows.extend(
+            other.rows[first..=last]
+                .iter()
+                .map(|r| shift(r.start)..shift(r.end)),
+        );
+        self.lines.push(Line {
+            base,
+            text: Arc::clone(&line.text),
+            stops: line
+                .stops
+                .iter()
+                .map(|&(byte, col)| (shift(byte), col))
+                .collect(),
+        });
+        Some(())
     }
 
     fn number(&self, p: usize) -> usize {
@@ -338,6 +367,35 @@ mod tests {
         let range = doc.resolve(&mut c, &command("inner:w")).unwrap();
         assert_eq!(doc.copy(&range), "result");
         assert!(doc.reads.get() < 32);
+    }
+
+    #[test]
+    fn indexed_lines_keep_wraps_and_grapheme_boundaries_after_a_height_change() {
+        let mut original = Document::default();
+        let mut expected = Document::default();
+        let mut resized = Document::default();
+        original.append("longer header".into(), 5);
+        for doc in [&mut expected, &mut resized] {
+            doc.append(String::new(), 5);
+        }
+        for (i, text) in ["a\t界e\u{301} two words", "", "last line"]
+            .iter()
+            .enumerate()
+        {
+            original.append_wrapped(String::from(*text), 5, true);
+            expected.append_wrapped(String::from(*text), 5, true);
+            resized.append_indexed(&original, i + 1).unwrap();
+            assert!(Arc::ptr_eq(
+                &original.lines[i + 1].text,
+                &resized.lines[i + 1].text
+            ));
+        }
+        assert_eq!(resized.rows, expected.rows);
+        for at in 0..=expected.size() {
+            assert_eq!(resized.before(at), expected.before(at));
+            assert_eq!(resized.after(at), expected.after(at));
+            assert_eq!(resized.column(at), expected.column(at));
+        }
     }
 
     #[test]

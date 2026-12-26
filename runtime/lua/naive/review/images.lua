@@ -104,14 +104,15 @@ function M.new(changed)
     local function append(item, n, image, open)
       local indent = 1 + naive.str.width(item.line.indent or "")
       local sizes = {}
-      local function fit(width)
+      local function fit(width, cell)
+        local w, h = cell and cell.width, cell and cell.height
         local column = math.max(0, math.min(indent, width - 1))
         local room = math.max(1, width - column)
         for _, size in ipairs(sizes) do
-          if size.room == room then return size.lines, column end
+          if size.room == room and size.w == w and size.h == h then return size.lines, column end
         end
-        local lines = ui.image_rows(image, room, M.height)
-        table.insert(sizes, 1, { room = room, lines = lines })
+        local lines = ui.image_rows(image, room, M.height, cell)
+        table.insert(sizes, 1, { room = room, w = w, h = h, lines = lines })
         sizes[5] = nil
         return lines, column
       end

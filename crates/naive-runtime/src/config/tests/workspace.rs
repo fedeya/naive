@@ -2234,3 +2234,150 @@ fn warm_document_motion_reuses_both_layouts_and_binds_the_presented_selection() 
         .unwrap();
     assert_eq!(runtime.lua.globals().get::<usize>("wraps").unwrap(), start);
 }
+
+#[test]
+fn document_cell_changes_remeasure_placeholders_without_rewrapping_text() {
+    let mut runtime = parse(
+        r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "photos")
+        local image = {id="image", foldable=false, lines={}}
+        for i=1,6 do image.lines[i]={id=tostring(i),text=""} end
+        limits, wraps, clicks = 0, 0, {}
+        local function geometry(width, cell)
+          assert(width == 40)
+          return cell and (cell.width.."x"..cell.height) or "text"
+        end
+        image.line_limit = function(width, cell)
+          limits = limits + 1
+          measured = geometry(width, cell)
+          return ({["9x18"]=6, ["10x18"]=5, ["10x24"]=3, text=4})[measured]
+        end
+        b:replace { {id="title",lines={{id="title",text="Photos"}}}, image,
+          {id="after",lines={{id="caption",spans={{text="After 界"}, {text=" label"}}}}} }
+        naive.keymap.set("n", "<CR>", function(ctx)
+          table.insert(clicks, ctx.mount.."/"..ctx.target.item.."/"..ctx.target.line)
+        end, {buffer=b, target="item"})
+        ui.root(function()
+          return ui.row {
+            ui.document {key="a",buffer=b,activate_on_click=true,decorate=function(pos,width,cell)
+              if pos.item == "image" then drawn = geometry(width, cell) end
+            end},
+            ui.document {key="b",buffer=b,activate_on_click=true}
+          }
+        end)
+    "#,
+    )
+    .unwrap()
+    .runtime;
+    runtime
+        .lua
+        .load(
+            r#"
+        local lent = ...
+        local wrap = lent.wrap_source
+        lent.wrap_source = function(text,...)
+          if text ~= "" then wraps = wraps + 1 end
+          return wrap(text,...)
+        end
+    "#,
+        )
+        .call::<()>(&runtime.lent)
+        .unwrap();
+    let mut app = App::default();
+    let mut rows = |cell, count: usize, label, limits| {
+        runtime.set_cell(cell);
+        let panes = runtime.compose(&mut app, 80, 20);
+        let mut hits = vec![];
+        for pane in panes {
+            let rows = &pane.list.as_ref().unwrap().rows;
+            assert_eq!(rows.len(), count + 2, "{label}");
+            for row in &rows[count..] {
+                hits.push(Command::ClickItem(pane.id, row.key.clone(), 0));
+            }
+        }
+        assert_eq!(hits.len(), 4);
+        for action in hits {
+            run(&mut runtime, &mut app, action);
+            runtime.compose(&mut app, 80, 20);
+        }
+        runtime.lua.load(r#"
+          local label, count, expected = ...
+          assert(measured == label and drawn == label)
+          assert(limits == expected and wraps == 4, limits.."/"..wraps)
+          assert(table.concat(clicks,",") == "a/image/"..count..",a/after/caption,b/image/"..count..",b/after/caption",table.concat(clicks,","))
+          clicks = {}
+        "#).call::<()>((label,count,limits)).unwrap();
+    };
+    rows(None, 4, "text", 2);
+    rows(Some((9, 18)), 6, "9x18", 4);
+    rows(Some((9, 18)), 6, "9x18", 4);
+    rows(Some((10, 18)), 5, "10x18", 6);
+    rows(Some((10, 24)), 3, "10x24", 8);
+    rows(None, 4, "text", 10);
+}
+
+#[test]
+fn cell_reflow_keeps_each_readers_folds_selection_and_scroll_anchor() {
+    let config = parse(r#"
+        local ui = naive.ui
+        local b = naive.buffers.get_or_create(naive.resources.create {render=function() end}, "report")
+        local image = {id="chart", parent="section", foldable=false, lines={}}
+        for i=1,6 do image.lines[i]={id=tostring(i),text=""} end
+        calls = 0
+        image.line_limit = function(_,cell)
+          calls = calls+1
+          return cell and cell.height == 24 and 3 or 6
+        end
+        local items = {{id="section",lines={{id="header",text="Chart"}}},image}
+        for i=1,15 do
+          items[#items+1]={id=tostring(i),lines={{id="body",text="Text 界 sample "..i}}}
+        end
+        b:replace(items)
+        local revision = b.revision
+        naive.keymap.set({"n","x"}, "X", function(ctx)
+          assert(b.revision == revision)
+          local a,c = ctx.anchor,ctx.cursor
+          snapshot = table.concat({ctx.mount,tostring(ctx.reader:folded("section")),
+            ctx.top.item,c.item,c.line,c.byte,a and a.byte or "-"}, "/")
+        end,{buffer=b})
+        ui.root(function()
+          return ui.row {ui.document {key="a",buffer=b},ui.document {key="b",buffer=b}}
+        end)
+    "#).unwrap();
+    let mut runtime = config.runtime;
+    let mut app = App::default();
+    app.keymap = config.keymap;
+    runtime.set_cell(Some((9, 18)));
+    let panes = runtime.compose(&mut app, 80, 8);
+    let (a, b) = (panes[0].id, panes[1].id);
+    let mut check = |panel, cell, keys: &str, expected| {
+        runtime.set_cell(cell);
+        runtime.compose(&mut app, 80, 8);
+        run(&mut runtime, &mut app, Command::FocusPanel(panel));
+        runtime.compose(&mut app, 80, 8);
+        let mut pending = PendingKeys::default();
+        for key in keys.chars() {
+            if let Some(command) = pending.push_for(&app, key, |_| panic!("unexpected binding")) {
+                run(&mut runtime, &mut app, command);
+                runtime.compose(&mut app, 80, 8);
+            }
+        }
+        assert_eq!(
+            runtime.lua.globals().get::<String>("snapshot").unwrap(),
+            expected
+        );
+    };
+    check(b, Some((9, 18)), "zaX", "b/true/section/section/header/0/-");
+    check(a, Some((9, 18)), "G0wwviwX", "a/false/8/15/body/14/9");
+    check(a, Some((10, 24)), "X", "a/false/8/15/body/14/9");
+    check(a, None, "Xy", "a/false/8/15/body/14/9");
+    check(a, None, "gg6jX", "a/false/section/chart/6/0/-");
+    check(a, Some((10, 24)), "X", "a/false/section/chart/3/0/-");
+    check(b, Some((10, 24)), "X", "b/true/section/section/header/0/-");
+    runtime
+        .lua
+        .load("assert(calls == 5, calls); assert(require('naive.objects').get().text == 'sample')")
+        .exec()
+        .unwrap();
+}

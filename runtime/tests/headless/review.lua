@@ -175,8 +175,8 @@ app:lua([[
   end
   local fit = naive.ui.image_rows
   widths = {}
-  naive.ui.image_rows = function(source, width, rows)
-    local lines = fit(source, width, rows)
+  naive.ui.image_rows = function(source, width, rows, cell)
+    local lines = fit(source, width, rows, cell)
     widths[width] = lines[1].width
     return lines
   end
@@ -202,6 +202,21 @@ app:lua([[
   original = at
   local doc = require("naive.review.document")
   local row = shared.targets[at]
+  local sample, cells = naive.ui.image_rows, {}
+  naive.ui.image_rows = function(source, width, rows, cell)
+    cells[#cells+1] = cell and cell.width.."x"..cell.height or "text"
+    return sample(source, width, rows, cell)
+  end
+  local text = row.fit(51)
+  local cell = {width=9, height=18}
+  local first_fit = row.fit(51,cell)
+  cell.width = 10
+  row.fit(51,cell)
+  cell.height = 24
+  row.fit(51,cell)
+  assert(row.fit(51,{width=9,height=18}) == first_fit and row.fit(51) == text)
+  assert(table.concat(cells,",") == "text,9x18,10x18,10x24")
+  naive.ui.image_rows = sample
   local state = first.state
   -- Revalidate a presented image against an unrelated title change. A
   -- different URL under the same caption cannot reuse that target.

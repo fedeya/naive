@@ -413,7 +413,7 @@
 
 ---@class Naive.DocumentMount: Naive.Size
 ---@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
----@field decorate? fun(pos: Naive.DocumentPosition, width: integer): Naive.StyledLine?
+---@field decorate? fun(pos: Naive.DocumentPosition, width: integer, cell: {width: integer, height: integer}?): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
 ---@field key string

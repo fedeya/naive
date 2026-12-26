@@ -118,8 +118,8 @@ function M.get(pr)
         parent = row.parent,
         foldable = false,
         lines = lines,
-        line_limit = function(width)
-          return #row.fit(width)
+        line_limit = function(width, cell)
+          return #row.fit(width, cell)
         end,
       }
     end
@@ -217,10 +217,10 @@ function M.mount(pr)
     buffer = doc.buffer,
     activate_on_click = true,
     navigate = pr.navigation[doc.buffer],
-    decorate = function(pos, width)
+    decorate = function(pos, width, cell)
       local row = doc.targets[pos.item]
       if row.fit then
-        local strips, column = row.fit(width)
+        local strips, column = row.fit(width, cell)
         return { graphics = { { column = column, pixels = strips[tonumber(pos.line)].pixels } } }
       end
       if row.line.clock then

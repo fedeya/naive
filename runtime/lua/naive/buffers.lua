@@ -193,12 +193,31 @@ return function(lent, entry_for)
     end
   end
 
-  -- A layout contains only data. Never retain the renderer or action
-  -- closures of an earlier scene. A fold changes just this reader's layout.
-  local function layout(data, width, folds)
+  local function measure(item, width, cell)
+    local count = item.line_limit(width, cell)
+    assert(math.type(count) == "integer" and count >= 1 and count <= #item.lines, "invalid placeholder height")
+    return count
+  end
+
+  local function layout(data, width, folds, cell, previous, limits)
     local source = lent.source()
     local rows, by_id, lines, logical, first = {}, {}, {}, {}, {}
     local hidden, closed, rendered, starts, foldable = {}, {}, {}, {}, {}
+    limits = limits or {}
+    local function reuse(item, index, line)
+      local number = previous.first[item.id] + index - 1
+      lent.reuse_source(source, previous.source, number)
+      logical[#logical + 1] = previous.logical[number]
+      local wraps = {}
+      lines[item.id][line.id] = wraps
+      for i, old in ipairs(previous.lines[item.id][line.id]) do
+        serial = serial + 1
+        local row = { id = serial, index = #rows + 1, number = #logical, item = item.id, line = line.id,
+          byte = old.byte, text = old.text, indent = old.indent, style = old.style, preview = old.preview }
+        rows[row.index], wraps[i], by_id[serial] = row, row, row
+        rendered[row.index] = previous.rendered[old.index]
+      end
+    end
     local function append(item)
       local item_lines = {}
       first[item.id], starts[item.id] = #logical + 1, #rows + 1
@@ -211,8 +230,12 @@ return function(lent, entry_for)
       local can_fold = item.children or #item.lines > 1
       local count = folded and 1 or #item.lines
       if item.line_limit then
-        count = item.line_limit(width)
-        assert(math.type(count) == "integer" and count >= 1 and count <= #item.lines, "invalid placeholder height")
+        count = limits[item.id] or measure(item, width, cell)
+        limits[item.id] = count
+      elseif previous then
+        for n = 1, count do reuse(item, n, item.lines[n]) end
+        foldable[item.id], closed[item.id] = previous.foldable[item.id], folded
+        return
       end
       for n = 1, count do
         local line = item.lines[n]
@@ -281,7 +304,22 @@ return function(lent, entry_for)
       end
     end
     return { source = source, first = first, logical = logical, revision = data.revision, width = width,
+      limits = limits,
       rows = rows, by_id = by_id, lines = lines, hidden = hidden, closed = closed, rendered = rendered, starts = starts, foldable = foldable }
+  end
+
+  local function remeasure(data, view, folds, cell)
+    local limits, changed = {}, false
+    for _, item in ipairs(data.items) do
+      local old = view.limits[item.id]
+      if old then
+        local count = measure(item, view.width, cell)
+        limits[item.id] = count
+        if old ~= count then changed = true end
+      end
+    end
+    if changed then return layout(data, view.width, folds, cell, view, limits) end
+    return view
   end
 
   local function locate(view, pos)
@@ -323,7 +361,7 @@ return function(lent, entry_for)
     return table.concat(text)
   end
 
-  function ui._document(node, host, key, width, height, cursor, anchor, wheel)
+  function ui._document(node, host, key, width, height, cursor, anchor, wheel, cell)
     local buffer = node.buffer
     local data = model(buffer)
     local slot = slots[key]
@@ -348,8 +386,11 @@ return function(lent, entry_for)
       end
     end
     local active = presented[key]
+    local w, h = cell and cell.width, cell and cell.height
     if not active or active.buffer ~= buffer or prior.fold_changed or not view or view.width ~= width or view.revision ~= data.revision then
-      view = layout(data, width, folds)
+      view = layout(data, width, folds, cell)
+    elseif next(view.limits) and (prior.cell_width ~= w or prior.cell_height ~= h) then
+      view = remeasure(data, view, folds, cell)
     end
     local rows = view.rows
     -- Adopt pending motion only from this reader's last published rows.
@@ -363,7 +404,15 @@ return function(lent, entry_for)
     if requested and view.starts[jump.item] then
       old, mark = rows[view.starts[jump.item]], nil
     end
-    local at, start = locate(view, old), locate(view, mark)
+    local function restore(pos)
+      local index = locate(view, pos)
+      if not index and pos and view.limits[pos.item] and prior.layout
+        and prior.layout.revision == view.revision and prior.layout.limits[pos.item] then
+        return view.starts[pos.item] + view.limits[pos.item] - 1
+      end
+      return index
+    end
+    local at, start = restore(old), restore(mark)
     -- If an edit shortened a line, keep a valid grapheme boundary.
     local function clamp(pos, index)
       if not index then return end
@@ -389,10 +438,10 @@ return function(lent, entry_for)
       old = rows[at]
     end
     local last_top = math.max(1, #rows - height + 1)
-    local previous_top = locate(view, prior.top)
+    local previous_top = restore(prior.top)
     local top = math.min(previous_top or 1, last_top)
     local scrolling = wheel and wheel ~= 0
-    local reveal = locate(view, prior.reveal)
+    local reveal = restore(prior.reveal)
     if reveal then
       top = math.min(last_top, math.max(1, math.min(top, reveal), reveal - height + 1))
     end
@@ -413,6 +462,7 @@ return function(lent, entry_for)
     local origin = top == previous_top and clamp(prior.top, top) or rows[top]
     local state = motion or prior
     local reader = {
+      cell_width = w, cell_height = h,
       navigation = jump, shape = start and state.shape, column = state.column or false, find = state.find,
       goal = state.goal, display = state.display,
       cursor = position(old), anchor = start and position(mark), top = position(origin), index = at,
@@ -440,7 +490,7 @@ return function(lent, entry_for)
     function spec.render(row, flags)
       local result = { view.rendered[row.index] or { ui.span(row.text, row.style) } }
       if node.decorate then
-        local style = node.decorate(position(row), width)
+        local style = node.decorate(position(row), width, cell)
         if style then
           local line = { table.unpack(result[1]) }
           line.background, line.graphics, line.pixels = style.background, style.graphics, style.pixels

@@ -189,6 +189,17 @@ pub fn install(lua: &Lua, lent: &Table, grammar: Rc<Grammar>) -> Result<()> {
         )?,
     )?;
     lent.set(
+        "reuse_source",
+        lua.create_function(|_, (to, from, number): (AnyUserData, AnyUserData, usize)| {
+            let source = from.borrow::<Index>()?;
+            let mut target = to.borrow_mut::<Index>()?;
+            number
+                .checked_sub(1)
+                .and_then(|i| target.0.append_indexed(&source.0, i))
+                .ok_or_else(|| mlua::Error::runtime("invalid source line"))
+        })?,
+    )?;
+    lent.set(
         "display_byte",
         lua.create_function(
             |_, (index, row, byte, text): (AnyUserData, usize, usize, mlua::BorrowedStr)| {

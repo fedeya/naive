@@ -336,7 +336,7 @@
 ---@field parent? string ID of an earlier item.
 ---@field folded? boolean Initial fold state in each reader.
 ---@field foldable? boolean Set false to disable folding this item.
----@field line_limit? fun(width: integer): integer Visible height of a nonfolding item of empty lines.
+---@field line_limit? fun(width: integer, cell: {width: integer, height: integer}?): integer Visible height of a nonfolding item of empty lines.
 ---@field wrap_words? boolean Prefer breaks after spaces.
 ---@field gutter? {open: Naive.Span, closed?: Naive.Span, leaf?: Naive.Span}
 ---@field preview? Naive.Span Suffix on a folded one-row preview.
