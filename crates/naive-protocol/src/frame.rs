@@ -1,4 +1,6 @@
 //! A big-endian u32 length followed by that many bytes of UTF-8 JSON.
+//! For a header with a binary payload, append the raw bytes directly to the
+//! encoded frame and consume them with payload or image before the next header.
 //! Slice-based decoding lets blocking and asynchronous transports share the
 //! same parser. A partial frame consumes nothing. Discard the stream on error.
 use crate::ImageHeader;
@@ -36,15 +38,20 @@ pub fn decode<T: DeserializeOwned>(input: &mut &[u8]) -> io::Result<Option<T>> {
     Ok(Some(message))
 }
 
+/// Consume exactly the raw bytes advertised by a PTY or file header.
+pub fn payload<'a>(input: &mut &'a [u8], len: u32) -> io::Result<Option<&'a [u8]>> {
+    let Some((bytes, rest)) = input.split_at_checked(checked_len(len)?) else {
+        return Ok(None);
+    };
+    *input = rest;
+    Ok(Some(bytes))
+}
+
 /// After Image, consume the binary payload before decoding another frame.
 pub fn image<'a>(
     input: &mut &'a [u8],
     header: &ImageHeader,
 ) -> io::Result<Option<(&'a [u8], &'a [u8])>> {
-    let len = checked_len(header.png.saturating_add(header.source))?;
-    let Some((bytes, rest)) = input.split_at_checked(len) else {
-        return Ok(None);
-    };
-    *input = rest;
-    Ok(Some(bytes.split_at(header.png as usize)))
+    let len = header.png.saturating_add(header.source);
+    Ok(payload(input, len)?.map(|bytes| bytes.split_at(header.png as usize)))
 }

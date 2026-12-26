@@ -57,8 +57,14 @@ impl SharedLiveTurn {
     }
 
     /// Observe a turn without consuming a matching local draft.
-    pub fn adopt(self, workspace: &mut Workspace, id: SessionId) -> Option<RunId> {
-        workspace.sessions.get_mut(id.0)?.adopt(self.0, false)
+    pub fn adopt(mut self, workspace: &mut Workspace, id: SessionId) -> Option<RunId> {
+        let session = workspace.sessions.get_mut(id.0)?;
+        let outcome = self.0.outcome.take();
+        let run = session.adopt(self.0, false)?;
+        if let Some(outcome) = outcome {
+            session.apply(run, Change::Finished(outcome));
+        }
+        Some(run)
     }
 }
 
@@ -242,6 +248,7 @@ impl Session {
             ..
         } = live;
         turn.id = run;
+        turn.observed = !recover_draft;
         if let Some(before) = live.activity {
             self.activity = before;
         }

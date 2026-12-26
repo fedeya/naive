@@ -413,11 +413,12 @@ naive.g.titles = false
 
 ## Development
 
-The monorepo uses a [Cargo workspace](../Cargo.toml) with nine crates and one executable, `naive`. Run development commands from the repository root. See [Contributing](../CONTRIBUTING.md) for tool versions, hooks and cached builds.
+The monorepo uses a [Cargo workspace](../Cargo.toml) with one executable, `naive`. Run development commands from the repository root. See [Contributing](../CONTRIBUTING.md) for tool versions, hooks and cached builds.
 
 | Crate | Responsibility |
 | --- | --- |
 | [naive-core](../crates/naive-core/src/lib.rs) | Tracks session identity, working directories, draft revisions, turns, transcript items and pending requests. Uses `serde_json` for backend-defined item metadata. |
+| [naive-protocol](../crates/naive-protocol/src/lib.rs) | Defines the workspace daemon protocol for local and remote clients, including JSON frames and binary image, terminal and file payloads. |
 | [naive-client](../crates/naive-client/src/lib.rs) | Manages modes, focus, navigation history, dialog input, and commands. Depends only on `naive-core`. |
 | [naive-runtime](../crates/naive-runtime/src/lib.rs) | Loads Lua 5.4 configuration and bundled modules, runs callbacks and composes workspace views. |
 | [naive-ui](../crates/naive-ui/src/lib.rs) | Computes pane geometry with Taffy and defines list navigation and visible content for frontends. |

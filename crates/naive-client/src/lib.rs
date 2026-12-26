@@ -894,6 +894,19 @@ impl App {
         live.adopt(&mut self.projection.workspace, id)
     }
 
+    /// Apply a broadcast follow-up to the local run returned by observe_turn.
+    /// The daemon already sent it, so no agent effect is dispatched.
+    pub fn observe_steer(&mut self, run: RunId, text: String, origin: Option<Origin>) -> bool {
+        let workspace = &mut self.projection.workspace;
+        if !workspace
+            .get(run.session)
+            .is_some_and(|s| s.is_latest_run(run))
+        {
+            return false;
+        }
+        workspace.steer(run.session, Some(text), origin).is_some()
+    }
+
     /// Every slot by index, including those of deleted sessions.
     pub fn sessions(&self) -> &[Session] {
         self.projection.workspace.sessions()
@@ -2443,11 +2456,54 @@ mod async_tests {
         assert_eq!(viewer.anchor(id), Some(anchor));
         assert_eq!(author.anchor(id), None);
         assert_eq!(author.current().unwrap().draft, "");
+        assert!(!viewer.sessions()[id.index()].send_failed);
+        event(
+            &mut author,
+            submission.run,
+            Change::Finished(Outcome::Failed("rejected".into())),
+        );
+        assert!(author.current().unwrap().send_failed);
         viewer.dispatch(Command::Alternate);
         let session = viewer.current().unwrap();
         assert_eq!(session.uuid, author.current().unwrap().uuid);
         assert_eq!(session.draft, "same text");
         assert_eq!(viewer.take_draft_edits(session), ["", "private"]);
+    }
+
+    #[test]
+    fn observing_a_finished_turn_and_a_follow_up_keeps_the_private_draft() {
+        let mut viewer = App::default();
+        viewer.open("/work".into());
+        let id = viewer.current().unwrap().id;
+        viewer.edit_draft(id, "private".into());
+        let joined = || {
+            LiveTurn::joined(
+                RunId::session(id),
+                ConversationRef {
+                    provider: "p".into(),
+                    native_id: "n".into(),
+                },
+                "hello".into(),
+            )
+        };
+        let mut finished = joined();
+        finished.apply(Change::Finished(Outcome::Completed));
+        let old = viewer.observe_turn(id, finished.into()).unwrap();
+        let session = viewer.current().unwrap();
+        assert!(session.active_turn().is_none());
+        assert_eq!(
+            session.latest().unwrap().status,
+            Status::Finished(Outcome::Completed)
+        );
+
+        let run = viewer.observe_turn(id, joined().into()).unwrap();
+        assert!(!viewer.observe_steer(old, "stale".into(), None));
+        assert!(viewer.observe_steer(run, "follow up".into(), None));
+        let session = viewer.current().unwrap();
+        assert_eq!(session.active_turn().unwrap().items[0].text, "follow up");
+        assert_eq!(session.draft_for_save(), "private");
+        event(&mut viewer, run, Change::Steered(Err("rejected".into())));
+        assert_eq!(viewer.current().unwrap().draft, "private");
     }
 
     #[test]

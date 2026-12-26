@@ -12,8 +12,8 @@
 pub mod frame;
 
 use naive_core::{
-    AgentEvent, Capabilities, ConversationRef, HistoricalTurn, LastResult, OptionSpec, Origin,
-    Response, Session, Settings, Setup, Status, Workspace,
+    AgentEvent, Capabilities, ContextWindow, ConversationRef, HistoricalTurn, LastResult,
+    OptionSpec, Origin, Session, Settings, Setup, Status, Workspace,
 };
 pub use naive_core::{SharedLiveTurn, Uuid};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,7 @@ pub struct HostPath(#[serde(with = "naive_core::path")] pub PathBuf);
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Provider {
     pub name: String,
+    pub offline: Option<String>,
     pub capabilities: Capabilities,
     pub options: Vec<OptionSpec>,
 }
@@ -62,6 +63,11 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     pub needs_input: bool,
     pub unread: bool,
+    pub completed_at: i64,
+    pub background: usize,
+    pub context: Option<ContextWindow>,
+    pub conversation: Option<ConversationRef>,
+    pub setup_error: Option<String>,
     pub activity: usize,
     pub updated_at: i64,
     pub backend: Option<String>,
@@ -100,6 +106,14 @@ impl SessionSummary {
                 .active_turn()
                 .is_some_and(|turn| !turn.requests.is_empty()),
             unread: session.summary.unread(),
+            completed_at: session.summary.completed_at,
+            background: session.background(),
+            context: session.context,
+            conversation: session.conversation.clone(),
+            setup_error: match &session.setup {
+                Some(Setup::Failed(reason)) => Some(reason.clone()),
+                _ => None,
+            },
             activity: session.activity,
             updated_at: session.updated_at,
             backend: session.backend.clone(),
@@ -118,6 +132,8 @@ impl SessionSummary {
 pub struct SessionSnapshot {
     pub session: Uuid,
     pub turns: Vec<HistoricalTurn>,
+    /// Submitted prompt awaiting checkout, visible only to subscribers.
+    pub queued_prompt: Option<String>,
     pub live: Option<Box<SharedLiveTurn>>,
     pub has_older: bool,
 }
@@ -144,32 +160,46 @@ pub struct Terminal {
     pub rows: u16,
 }
 
-/// Queue PTY events before taking this snapshot. Replay the raw suffix once,
-/// then discard queued output whose first byte precedes next_offset. The host
-/// appends entire chunks atomically. A suffix can begin inside an escape code.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalExit {
+    Code(u32),
+    Signal(String),
+}
+
+/// Queue PTY events before taking this snapshot. Output, resize and exit
+/// share one increasing sequence per terminal. Replay the raw suffix once,
+/// then skip queued events below next_seq. A suffix may start mid-escape.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
     pub terminal: Terminal,
-    pub bytes: Vec<u8>,
-    pub next_offset: u64,
+    #[serde(deserialize_with = "TerminalSnapshot::checked")]
+    pub len: u32,
+    pub next_seq: u64,
+    /// An exit can have no known status. In that case exited is still true.
     pub exited: bool,
+    pub status: Option<TerminalExit>,
 }
 
 impl TerminalSnapshot {
-    pub const MAX_REPLAY: usize = 1 << 20;
+    pub const MAX_REPLAY: u32 = 1 << 20;
 
-    fn checked<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let snapshot = Self::deserialize(input)?;
-        if snapshot.bytes.len() > Self::MAX_REPLAY
-            || snapshot.bytes.len() as u64 > snapshot.next_offset
-        {
+    fn checked<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+        let len = u32::deserialize(input)?;
+        if len > Self::MAX_REPLAY {
             return Err(serde::de::Error::custom("invalid terminal replay length"));
         }
-        Ok(snapshot)
+        Ok(len)
     }
 
-    pub fn includes_output(&self, offset: u64) -> bool {
-        offset < self.next_offset
+    pub fn includes_event(&self, event: &DaemonEvent) -> bool {
+        match event {
+            DaemonEvent::TerminalOutput { id, seq, .. }
+            | DaemonEvent::TerminalResized { id, seq, .. }
+            | DaemonEvent::TerminalExited { id, seq, .. } => {
+                *id == self.terminal.id && *seq < self.next_seq
+            }
+            _ => false,
+        }
     }
 }
 
@@ -215,6 +245,11 @@ pub enum ClientRequest {
     CachedImages(Vec<String>),
     /// The daemon tracks a separate cursor for each subscription.
     LoadOlder(Uuid),
+    /// Acknowledge only the completed_at value the reader has seen.
+    MarkRead {
+        session: Uuid,
+        through: i64,
+    },
     CreateSession {
         cwd: HostPath,
         project: Option<HostPath>,
@@ -243,7 +278,10 @@ pub enum ClientRequest {
     },
     RespondRequest {
         session: Uuid,
-        response: Response,
+        run: usize,
+        request: String,
+        action: String,
+        text: Option<String>,
     },
     SetOption {
         session: Uuid,
@@ -307,7 +345,7 @@ pub enum ClientRequest {
     DetachTerminal(u64),
     TerminalInput {
         id: u64,
-        bytes: Vec<u8>,
+        len: u32,
     },
     TerminalResize {
         id: u64,
@@ -340,14 +378,14 @@ pub enum DaemonReply {
     ResolvedPath(HostPath),
     Files(Vec<HostPath>),
     File {
-        bytes: Vec<u8>,
+        len: u32,
         eof: bool,
     },
     /// Git porcelain v1, NUL-delimited, preserving arbitrary path bytes.
     GitStatus(Vec<u8>),
     Importable(Vec<Importable>),
     /// OpenTerminal and AttachTerminal both establish an output subscription.
-    TerminalOpened(#[serde(deserialize_with = "TerminalSnapshot::checked")] TerminalSnapshot),
+    TerminalOpened(TerminalSnapshot),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -376,8 +414,14 @@ pub enum DaemonEvent {
     TerminalOpened(Terminal),
     TerminalOutput {
         id: u64,
-        offset: u64,
-        bytes: Vec<u8>,
+        seq: u64,
+        len: u32,
+    },
+    TerminalResized {
+        id: u64,
+        seq: u64,
+        cols: u16,
+        rows: u16,
     },
     TerminalTitle {
         id: u64,
@@ -385,7 +429,8 @@ pub enum DaemonEvent {
     },
     TerminalExited {
         id: u64,
-        code: Option<i32>,
+        seq: u64,
+        status: Option<TerminalExit>,
     },
     Plugin(PluginMessage),
 }

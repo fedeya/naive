@@ -330,10 +330,18 @@ impl App {
     }
 
     pub fn saved_state(&self) -> SavedState {
+        // Focus indices refer to the compacted local list, not workspace slots.
+        let saved_index = |id| {
+            self.sessions()
+                .iter()
+                .filter(|s| s.host.is_none())
+                .position(|s| s.id == id)
+        };
         SavedState {
             sessions: self
                 .sessions()
                 .iter()
+                .filter(|s| s.host.is_none())
                 .map(|s| SavedSession {
                     directory: s.directory.clone(),
                     project: s.project.clone(),
@@ -356,7 +364,11 @@ impl App {
                     options: s.options.clone(),
                     backend: s.backend.clone(),
                     uuid: s.uuid,
-                    parent_uuid: s.parent.map(|id| self.sessions()[id.index()].uuid),
+                    parent_uuid: s
+                        .parent
+                        .map(|id| &self.sessions()[id.index()])
+                        .filter(|parent| parent.host.is_none())
+                        .map(|parent| parent.uuid),
                     stage: s.stage.clone(),
                     links: s.links.clone(),
                     context: s.context,
@@ -373,8 +385,8 @@ impl App {
                     }),
                 })
                 .collect(),
-            active: self.view.active.map(SessionId::index),
-            previous: self.view.previous.map(SessionId::index),
+            active: self.view.active.and_then(saved_index),
+            previous: self.view.previous.and_then(saved_index),
         }
     }
 }
@@ -384,6 +396,29 @@ mod tests {
     use super::*;
     use crate::{AgentEvent, Bounds, ItemStatus, Msg, Outcome};
     use naive_core::{HistoricalTurn, ItemInfo, ItemSnapshot};
+
+    #[test]
+    fn saved_state_skips_remote_slots_and_remaps_focus() {
+        let mut app = App::default();
+        let remote = app.projection.workspace.restore_on_host(
+            Some("lab".into()),
+            "/work".into(),
+            Record::default(),
+        );
+        let local = app.projection.workspace.create("/work".into());
+        app.view.active = Some(local);
+        app.view.previous = Some(remote);
+        let saved = app.saved_state();
+        assert_eq!(saved.sessions.len(), 1);
+        assert_eq!(saved.sessions[0].uuid, app.sessions()[local.index()].uuid);
+        assert_eq!(saved.active, Some(0));
+        assert_eq!(saved.previous, None);
+        app.view.active = Some(remote);
+        app.view.previous = Some(local);
+        let saved = app.saved_state();
+        assert_eq!(saved.active, None);
+        assert_eq!(saved.previous, Some(0));
+    }
 
     #[test]
     fn resolve_legacy_and_id_anchors_after_a_window_has_mounted() {

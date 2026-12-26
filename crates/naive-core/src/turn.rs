@@ -316,6 +316,9 @@ pub struct Turn {
     /// Increments when turn structure or item metadata changes, excluding plain text deltas.
     #[serde(skip)]
     pub structure_revision: u64,
+    // Submissions made by plugins can also lack a draft revision.
+    #[serde(skip)]
+    pub(crate) observed: bool,
     pub(crate) draft_revision: Option<u64>,
     // Draft revision and index of the unacknowledged prompt item.
     /// The draft revision to restore on rejection, if it came from there.
@@ -364,6 +367,7 @@ impl Turn {
             item_index: HashMap::new(),
             requests: Vec::new(),
             notice: None,
+            observed: false,
             draft_revision,
             steering: None,
             progress: None,
@@ -730,7 +734,9 @@ impl Session {
                 if self.title.is_none() {
                     self.title = crate::title_from_prompt(&turn.prompt);
                 }
-                self.local.send_failed = false;
+                if !turn.observed {
+                    self.local.send_failed = false;
+                }
                 self.updated_at = crate::now_micros();
                 if let Some(old) = &self.conversation
                     && old != &reference
@@ -758,7 +764,9 @@ impl Session {
             Change::Finished(outcome) => {
                 // A turn can end before either send is acknowledged.
                 if turn.status == Status::Sending {
-                    self.local.send_failed = matches!(outcome, Outcome::Failed(_));
+                    if !turn.observed {
+                        self.local.send_failed = matches!(outcome, Outcome::Failed(_));
+                    }
                     turn.prompt_status = if matches!(outcome, Outcome::Failed(_)) {
                         ItemStatus::Failed
                     } else {
