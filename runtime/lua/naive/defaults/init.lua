@@ -2,6 +2,12 @@ local ui = require("naive.ui")
 local layout = require("naive.defaults.layout")
 local M = {}
 local remove_hints
+
+naive.pack.register("epic", {
+  module = "naive.epic",
+  desc = "Coordinate tasks and share notes",
+})
+
 require("naive.handoff")
 require("naive.idle")
 require("naive.moves")

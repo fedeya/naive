@@ -138,6 +138,7 @@ end
 naive.instructions = require("naive.instructions")
 naive.tools = require("naive.tools")
 naive.skills = require("naive.skills")
+naive.pack = require("naive.pack")
 local options = require("naive.options")
 naive.o, naive.bo = options.global, options.buffer
 naive.commands = require("naive.commands")

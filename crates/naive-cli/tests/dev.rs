@@ -193,7 +193,7 @@ fn epics_follow_their_tasks_and_share_notes() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = dir.path().join("epic.lua");
-    fs::write(&config, "require('naive.epic').setup()").unwrap();
+    fs::write(&config, "naive.pack.enable('epic')").unwrap();
     dev(
         dir.path(),
         &[

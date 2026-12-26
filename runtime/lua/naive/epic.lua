@@ -1,4 +1,4 @@
--- Off until init.lua calls require("naive.epic").setup().
+-- Enable with :plugins or naive.pack.enable("epic") in init.lua.
 -- "Turn this into an epic"      the agent starts one from the current session.
 -- :epic Move login to the API   does the same from a command, or from scratch.
 -- :epics                        shows the tasks and notes, or lists every epic.
@@ -931,6 +931,8 @@ local options = {
 }
 local enabled = false
 
+function M.is_enabled() return enabled end
+
 ---Turn epics on, with any of the options at the top of this file. Call it
 ---again to change them.
 ---@param opts? table
@@ -940,16 +942,16 @@ function M.setup(opts)
     assert(type(value) == options[name], ("Expected a %s for the epic option %s"):format(options[name], name))
   end
   for name, value in pairs(opts or {}) do M[name] = value end
-  register()
-  if enabled then return end
-  enabled = true
+  if enabled then return register() end
   naive.resources.register("epic", resource)
   naive.commands.add("epic", function(text) start(text and squash(text) or "") end,
     { desc = "Turn this session into an epic", args = "optional" })
   naive.commands.add("epics", show, { desc = "Show the tasks and notes of an epic" })
+  register()
   organize.decorators.epic = decorate
   naive.instructions.add("epic", instruct)
   naive.group("epic", { clear = true }):on("session.before_submit", inform, { desc = "Give each task the notes of its epic" })
+  enabled = true
 end
 
 return M

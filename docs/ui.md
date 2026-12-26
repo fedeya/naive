@@ -22,6 +22,31 @@ The global `naive` defaults to `Naive.Host` in editor tooling. Use `Naive.Contex
 
 Run `lua-language-server --check=. --checklevel=Hint` from the repository root to check the Lua files. Rust still validates plugin input at runtime.
 
+## Optional plugins
+
+Type `:plugins` to see the optional plugins in this workspace. Select one and press Enter to enable it until restart. This affects the whole workspace. Agents already running may need a new conversation to receive new tools and instructions.
+
+To enable [Epic](projects.md#coordinate-an-epic) before Naive restores your windows, put this in `init.lua`. Remove the line and restart to turn it off. An existing `require("naive.epic").setup()` still works.
+
+```lua
+naive.pack.enable("epic")
+```
+
+Register a trusted local module the same way Naive registers Epic. For example, put `board.lua` in the `lua/` directory next to `init.lua` or add its [plugin directory](#plugin-directories) first. In `init.lua`, add the following.
+
+```lua
+naive.pack.register("board", {
+  module = "board",
+  desc = "Share notes across sessions",
+})
+```
+
+Registration adds the name to `:plugins` without loading the module. `naive.pack.list()` returns copies of the entries sorted by name, each with `name`, `module`, `desc` and `enabled`. Naive does not download plugins.
+
+The picker calls `naive.pack.enable("board")`. This requires the module and calls its `setup(opts)` once. Accept nil for the default options. To pass options, enable it yourself with a call like `naive.pack.enable("board", { title = "Work" })`. Repeating the call without options does nothing. Passing options after activation raises an error. A module that also supports direct setup can expose `is_enabled()` so the picker recognizes it.
+
+If setup fails, the manager reports the error and allows a retry. The plugin is responsible for cleaning up any changes it made before the error.
+
 ## Plugin directories
 
 A plugin is a directory. Add it in `init.lua` and require its module.
