@@ -106,6 +106,26 @@ local function status(text)
   assert(zoom:screen():find(text, 1, true), zoom:screen())
 end
 status("1×1 · 48000%")
+local function paint(expected, reset)
+  zoom:begin_frame(reset)
+  local _, bytes, _, _, visible = zoom:end_frame()
+  assert(visible == expected, zoom:screen())
+  return bytes
+end
+local function reveal(reset)
+  zoom:lua([[
+    remove = naive.ui.float { focusable = false, width = 32, height = 4, view = naive.ui.text("Panel") }
+  ]])
+  paint(0, reset)
+  zoom:scroll(40, 15, "down")
+  status("1×1 · 48000%")
+  zoom:lua("remove()")
+  return paint(1)
+end
+paint(1, true)
+local warm = reveal()
+local cold = reveal(true)
+assert(warm < cold, ("Expected upload reuse, got %d warm and %d cold bytes"):format(warm, cold))
 zoom:feed("+")
 status("1×1 · 52800%")
 zoom:feed("-")
@@ -329,4 +349,18 @@ for _, height in ipairs({ 0, 18, 24 }) do
   local x, y, w, h = table.unpack(layers[1].destination)
   assert(x == left * cw and y == top * ch)
   assert(w == (right - left + 1) * cw and h == (bottom - top + 1) * ch, inline:screen())
+  inline:lua(([[
+    remove = naive.ui.float {
+      focusable = false, x = %d, y = %d, width = 8, height = 2, view = naive.ui.text("Panel"),
+    }
+  ]]):format(left, top))
+  local _, covered = inline:native()
+  assert(#covered == 0 and inline:screen():find("Panel"), inline:screen())
+  inline:click(left, top)
+  inline:lua("remove()")
+  assert(not inline:screen():find("Esc close"), inline:screen())
+  local _, restored = inline:native()
+  assert(#restored == 1)
+  inline:click(left, top)
+  assert(inline:screen():find("Esc close"), inline:screen())
 end

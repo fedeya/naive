@@ -414,7 +414,7 @@ const MAX_CACHED_PIXELS: u64 = (6 << 20) / 4;
 pub(crate) struct Graphics {
     cell: Option<(u16, u16)>,
     next: u32,
-    visible: BTreeMap<String, Upload>,
+    active: BTreeMap<String, Upload>,
     recent: VecDeque<(String, u32)>,
 }
 
@@ -424,23 +424,36 @@ struct Upload {
     reusable: bool,
 }
 
-fn placements<'a>(
-    strips: &'a [Strip],
-    buffer: &mut Buffer,
-    cell: (u16, u16),
-) -> BTreeMap<String, (&'a Strip, Vec<Placement>)> {
+impl Strip {
+    pub(crate) fn keep_when_covered(&self) -> bool {
+        !matches!(self.layout, Layout::Embedded { .. })
+    }
+
+    fn upload(&self, screen: Rect, cell: (u16, u16)) -> Option<(String, usize, Placement)> {
+        let place = self.place(screen, cell)?;
+        let (key, bytes) = match place.fit {
+            Fit::Raster(w, h) => (
+                format!("raster:{w}x{h}:{}", self.image.key),
+                (w * h * 4).div_ceil(3) as usize * 4,
+            ),
+            _ => (self.image.key.clone(), self.image.data.len()),
+        };
+        Some((key, bytes, place))
+    }
+}
+
+#[derive(Default)]
+struct Plan<'a> {
+    visible: BTreeMap<String, (&'a Strip, Vec<Placement>)>,
+    remaining: usize,
+}
+
+fn placements<'a>(strips: &'a [Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Plan<'a> {
     let mut wanted = BTreeMap::new();
     let mut budget = 32 << 20;
     for strip in strips {
-        let Some(place) = strip.place(buffer.area, cell) else {
+        let Some((key, bytes, place)) = strip.upload(buffer.area, cell) else {
             continue;
-        };
-        let (key, bytes) = match place.fit {
-            Fit::Raster(w, h) => (
-                format!("raster:{w}x{h}:{}", strip.image.key),
-                (w * h * 4).div_ceil(3) as usize * 4,
-            ),
-            _ => (strip.image.key.clone(), strip.image.data.len()),
         };
         if !wanted.contains_key(&key) {
             if bytes > budget {
@@ -462,7 +475,10 @@ fn placements<'a>(
             .1
             .push(place);
     }
-    wanted
+    Plan {
+        visible: wanted,
+        remaining: budget,
+    }
 }
 
 pub struct NativeImage {
@@ -476,7 +492,7 @@ pub struct NativeImage {
 pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Vec<NativeImage> {
     let mut layers = Vec::new();
     let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
-    for (strip, places) in placements(strips, buffer, cell).into_values() {
+    for (strip, places) in placements(strips, buffer, cell).visible.into_values() {
         let image = &strip.image;
         if !matches!(image.pixels, Pixels::Png) {
             continue;
@@ -512,7 +528,14 @@ impl Graphics {
     }
 
     pub fn visible_images(&self) -> usize {
-        self.visible.len()
+        self.active
+            .values()
+            .filter(|upload| !upload.places.is_empty())
+            .count()
+    }
+
+    pub fn has_active_uploads(&self) -> bool {
+        !self.active.is_empty()
     }
 
     pub fn set_cell(&mut self, cell: Option<(u16, u16)>) {
@@ -522,15 +545,36 @@ impl Graphics {
     pub fn paint(
         &mut self,
         strips: &[Strip],
+        covered: &[Strip],
         buffer: &mut Buffer,
         resized: bool,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
-        let wanted = self
+        let Plan {
+            visible: wanted,
+            mut remaining,
+        } = self
             .cell
             .map(|cell| placements(strips, buffer, cell))
             .unwrap_or_default();
-        let mut old = std::mem::take(&mut self.visible);
+        let mut old = std::mem::take(&mut self.active);
+        if let Some(cell) = self.cell {
+            for strip in covered {
+                if let Some((key, bytes, _)) = strip.upload(buffer.area, cell)
+                    && bytes <= remaining
+                    && !wanted.contains_key(&key)
+                    && let Some(mut upload) = old.remove(&key)
+                {
+                    remaining -= bytes;
+                    if !upload.places.is_empty() {
+                        write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
+                        upload.places.clear();
+                    }
+                    upload.reusable = false;
+                    self.active.insert(key, upload);
+                }
+            }
+        }
         if resized || self.cell.is_none() {
             let gone = old
                 .extract_if(.., |key, _| !wanted.contains_key(key))
@@ -547,7 +591,7 @@ impl Graphics {
             let id = if let Some(previous) = old.remove(&key) {
                 let id = previous.id;
                 if !resized && places == previous.places {
-                    self.visible.insert(
+                    self.active.insert(
                         key,
                         Upload {
                             reusable,
@@ -556,7 +600,9 @@ impl Graphics {
                     );
                     continue;
                 }
-                write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                if !previous.places.is_empty() {
+                    write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\")?;
+                }
                 id
             } else if let Some(index) = self.recent.iter().position(|(k, _)| k == &key) {
                 self.recent.remove(index).unwrap().1
@@ -607,7 +653,7 @@ impl Graphics {
                 }
                 write!(out, "\x1b\\")?;
             }
-            self.visible.insert(
+            self.active.insert(
                 key,
                 Upload {
                     id,
@@ -739,7 +785,7 @@ mod tests {
         let mut paint = |strips: &[Strip]| {
             let mut out = vec![];
             graphics
-                .paint(strips, &mut buffer, false, &mut out)
+                .paint(strips, &[], &mut buffer, false, &mut out)
                 .unwrap();
             out
         };
@@ -787,7 +833,9 @@ mod tests {
         assert!(term.kitty_graphics().unwrap().image(1).is_none());
         assert!(term.kitty_graphics().unwrap().image(2).is_some());
         let mut reset = vec![];
-        graphics.paint(&[], &mut buffer, true, &mut reset).unwrap();
+        graphics
+            .paint(&[], &[], &mut buffer, true, &mut reset)
+            .unwrap();
         term.vt_write(&reset);
         assert!(term.kitty_graphics().unwrap().image(2).is_none());
     }
@@ -856,7 +904,7 @@ mod tests {
                 let pixels = (f64::from(side) * zoom).round() as u32;
                 let mut bytes = vec![];
                 graphics
-                    .paint(&strips, &mut buffer, false, &mut bytes)
+                    .paint(&strips, &[], &mut buffer, false, &mut bytes)
                     .unwrap();
                 assert_eq!(buffer[(39, 11)].bg, Color::Blue);
                 term.vt_write(&bytes);
@@ -871,7 +919,7 @@ mod tests {
                 assert_eq!(top, (24 * u32::from(cell.1) - pixels) / 2);
                 bytes.clear();
                 graphics
-                    .paint(&strips, &mut buffer, false, &mut bytes)
+                    .paint(&strips, &[], &mut buffer, false, &mut bytes)
                     .unwrap();
                 assert!(bytes.is_empty());
             }
@@ -908,7 +956,7 @@ mod tests {
             )];
             let mut bytes = vec![];
             graphics
-                .paint(&strips, &mut buffer, false, &mut bytes)
+                .paint(&strips, &[], &mut buffer, false, &mut bytes)
                 .unwrap();
             assert_eq!(
                 String::from_utf8_lossy(&bytes).contains("a=t,"),
@@ -985,11 +1033,11 @@ mod tests {
         let mut out = Vec::new();
         let strips = [strip];
         Graphics::default()
-            .paint(&strips, &mut buffer, false, &mut out)
+            .paint(&strips, &[], &mut buffer, false, &mut out)
             .unwrap();
         assert!(out.is_empty());
         Graphics::new(Some((8, 16)))
-            .paint(&strips, &mut buffer, false, &mut out)
+            .paint(&strips, &[], &mut buffer, false, &mut out)
             .unwrap();
         let data = String::from_utf8(out).unwrap();
         assert!(data.contains(&format!(

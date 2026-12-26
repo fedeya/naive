@@ -381,6 +381,11 @@ impl Tui {
             }
             let prefix = (self.preview_at.is_none() && !self.pending.prefix().is_empty())
                 .then(|| (self.pending.prefix(), self.pending.is_global()));
+            let mut graphics = std::mem::take(match &mut self.hits.dialog {
+                Some(dialog) => &mut dialog.graphics,
+                None => &mut self.hits.graphics,
+            });
+            let mut covered = Vec::new();
             if self.hits.completion.is_none() || prefix.is_some() {
                 let area = frame.area();
                 let (views, delay) = workspace.passive_floats(app, area.width, area.height, prefix);
@@ -389,33 +394,26 @@ impl Tui {
                 }
                 self.hits.prefix_visible = prefix.is_some() && !views.is_empty();
                 let palette = palette::Palette(workspace.theme());
-                let graphics = match &mut self.hits.dialog {
-                    Some(dialog) => &mut dialog.graphics,
-                    None => &mut self.hits.graphics,
-                };
                 for view in views {
                     let layer = float::draw(frame, None, &view, &mut self.editors, &palette);
                     self.hits.passive.push(layer.area);
-                    graphics.retain(|strip| !strip.area.intersects(layer.area));
+                    covered
+                        .extend(graphics.extract_if(.., |strip| strip.area.intersects(layer.area)));
                     graphics.extend(layer.graphics);
                 }
             }
             let keys = app.mode() == Mode::Terminal && app.float().is_none();
-            let graphics = if self.hits.completion.is_none() {
-                if let Some(dialog) = &mut self.hits.dialog {
-                    std::mem::take(&mut dialog.graphics)
-                } else {
-                    std::mem::take(&mut self.hits.graphics)
-                }
-            } else {
-                Vec::new()
-            };
+            if self.hits.completion.is_some() {
+                covered.append(&mut graphics);
+            }
+            covered.retain(graphics::Strip::keep_when_covered);
             let shape = self.hits.cursor_shape.filter(|_| keys);
             screen::Extras {
                 terminal_keys: keys,
                 cursor_shape: shape,
                 decorations: std::mem::take(&mut self.hits.decorations),
                 graphics,
+                covered,
             }
         });
         let captured = Self::captured(app);
