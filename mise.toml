@@ -2,6 +2,7 @@
 rust = { version = "1.99.0", components = "rustfmt,clippy" }
 zig = { version = "0.17.1", os = ["linux"] }
 mr-boxington = "2.5.1"
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
 hk = "2.18.0"
 pkl = "0.33.2"
 stylua = "2.7.0"
@@ -21,7 +22,7 @@ run = "hk check --all"
 run = "mbx clippy --locked --workspace --all-targets -- -D warnings"
 
 [tasks.test]
-run = "mbx test --locked --workspace"
+run = "mbx nextest run --locked --workspace"
 
 [tasks.ci]
 run = [{task = "fmt"}, {task = "lint"}, {task = "test"}]
