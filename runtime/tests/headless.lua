@@ -1900,7 +1900,17 @@ review:click(98, 1)
 review:lua('assert(naive.ui.cursor().id == "Checks")')
 assert(review:screen():find("1/1 passed", 1, true) and review:screen():find("Build  success"), review:screen())
 assert(not review:screen():find("src/main.lua"), review:screen())
-review:feed("jlh")
+review:lua([[
+  external = require("naive.links").external
+  require("naive.links").external = function(url) opened = url end
+]])
+review:feed("jgo")
+review:lua([[
+  assert(opened == "https://github.com/example/repo/pull/12")
+  require("naive.links").external = external
+  assert(naive.ui.cursor().id == 2)
+]])
+review:feed("lh")
 review:lua('assert(naive.ui.cursor().id == 2)')
 review:click(74, 1)
 review:click(77, 3)

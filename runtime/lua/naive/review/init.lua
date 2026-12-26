@@ -425,7 +425,7 @@ function M.menu()
     items[#items + 1] = { label, reading_order, "gk" }
   end
   items[#items + 1] = { "Refresh", pr.reload, "R" }
-  items[#items + 1] = { "Open on GitHub", browser }
+  items[#items + 1] = { "Open PR on GitHub", browser, "go" }
   items[#items + 1] = { "Close", close, "q" }
   items[#items + 1] = { "Post comment…", function() write(pr, "comments") end, "c" }
   if mergeable(pr) then
@@ -509,6 +509,7 @@ end
 
 local function shortcuts(pr, buffer)
   local keys = {
+    go = function() browser(pr) end,
     gh = function() return switch(pr, "Commits") end,
     gd = function(item) return go_diff(pr, item) end,
     gc = function(item) return go_comments(pr, item) end,

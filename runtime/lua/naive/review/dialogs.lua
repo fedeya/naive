@@ -187,14 +187,14 @@ function M.help()
   local lines = {
     row("j/k", "Move down/up"), row("Tab", "Toggle fold"),
     row("h/l", "Previous/next tab"), row("Enter", "Open image or toggle fold"),
-    row("gd", "Diff · follow thread to code"),
+    row("go", "Open PR on GitHub"), row("gd", "Diff · follow thread to code"),
     row("gc", "Comments · follow code to thread"),
     row("gh", "Commits · Enter toggles patch"), row("gs", "Checks · Enter expands workflow"), row("gb", "Overview"),
-    row("1–4", "Diff · fold all / files / hunks / patch"),
+    row("1–4", "Diff · all / files / hunks / patch"),
     row("gk", "Diff · reading order from an agent"),
     row("[k / ]k", "Previous / next step"),
     row("[c / ]c", "Previous / next hunk"), row("v", "Select rows · y copies"),
-    row("c", "Post a comment…"), row("r", "Reply to thread…"), row("a", "Approve…"), row("m", "Merge…"),
+    row("c / r", "Comment / reply to thread…"), row("a / m", "Approve / merge…"),
     row("u", "Update branch…"), row("f", "Resolve conflicts with agent…"), row("M", "Merge native stack…"),
     row("R / q", "Refresh / close panel"), row(":review", "Action menu"),
   }

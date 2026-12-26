@@ -280,6 +280,7 @@ The following shortcuts apply while the review list has focus. Press `?` for a r
 | `h` / `l` | Previous or next review tab, wrapping at the ends. |
 | `gd` | Switch to Diff. From a thread, reveal its line or file. Outdated threads stay in Comments. |
 | `gc` | Switch to Comments. From a commented line or inline reply, open the corresponding thread. When several threads share a line, return to the one used for `gd`. |
+| `go` | Open the current PR in the browser from any review tab. |
 | `gh` | Switch to Commits. Enter expands or closes the selected patch. |
 | `gs` / `gb` | Switch to Checks or Overview. |
 | `Tab` | Toggle the file list, file, hunk, thread or bot report. Inside a hunk or thread, fold it and return to its header. |
