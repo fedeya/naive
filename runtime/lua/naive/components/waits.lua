@@ -36,7 +36,31 @@ local function scheduled(entry, sessions)
   return item
 end
 
-local function reasons(session, sessions)
+-- Count direct reports for ordinary delegations. The epic view also includes
+-- nested tasks and keeps open pull requests in review until they merge.
+local function summary(session, sessions, pending, width)
+  local done, total = 0, pending
+  if session.links and session.links["epic:notes"] then
+    local epic = require("naive.epic")
+    local tasks = epic.tasks(sessions, session.id)
+    done, total = epic.done(tasks), #tasks
+  else
+    for _, child in ipairs(sessions) do
+      if child.parent == session.id and child.links and child.links["naive:report"] == "sent" then
+        total = total + 1
+        if child.status == "done" or child.status == "saved" then done = done + 1 end
+      end
+    end
+  end
+  local label = "Waiting for " .. pending .. " agents"
+  local progress = (" · %d of %d completed"):format(done, total)
+  if naive.str.width(label .. progress) + 6 > width then progress = (" · %d/%d"):format(done, total) end
+  if naive.str.width(label .. progress) + 6 > width then progress = "" end
+  if naive.str.width(label) + 6 > width then label = pending .. " agents" end
+  return { text = label .. progress .. " ▸", standalone = true, click = require("naive.subagents").pick }
+end
+
+local function reasons(session, sessions, width)
   -- Show requests and lookup failures even if only one row fits.
   local items, warnings = {}, 0
   local function add(item)
@@ -44,7 +68,17 @@ local function reasons(session, sessions)
     table.insert(items, item.warning and warnings or #items + 1, item)
   end
   local children = idle.pending(sessions)[session.id] or {}
-  for _, child in ipairs(children) do add(target(child)) end
+  if #children >= 3 then
+    for _, child in ipairs(children) do
+      if child.status == "needs_input" or child.send_failed then
+        add(target(child))
+        break
+      end
+    end
+    add(summary(session, sessions, #children, width))
+  else
+    for _, child in ipairs(children) do add(target(child)) end
+  end
   local count = session.background or 0
   if count > 0 then
     add({ text = count .. " background task" .. (count == 1 and "" or "s") })
@@ -64,14 +98,14 @@ return function(ctx, notice)
     if s.id == ctx.session then session = s break end
   end
   if not session or session.busy or session.send_failed then return end
-  local items, agents = reasons(session, ctx.sessions)
+  local items, agents = reasons(session, ctx.sessions, ctx.width)
   if #items == 0 then return end
 
   -- Keep history visible even when many tasks are running.
   local rows = {}
   if ctx.height >= 3 then rows[1] = notice or "" end
   local limit = math.min(4, math.max(1, ctx.height - #rows - 1))
-  local grouped = agents > 1 and agents == #items and limit >= 3 and ctx.width >= 26
+  local grouped = agents == 2 and agents == #items and limit >= 3 and ctx.width >= 26
   if grouped then
     rows[#rows + 1] = { ui.span("  ◷ ", "special"), ui.span("Waiting for " .. agents .. " agents", "muted") }
     limit = limit - 1

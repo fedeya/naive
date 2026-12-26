@@ -166,6 +166,8 @@ Inside a project, each session sits under a heading for what it needs.
 
 When a turn ends with work pending, look above the prompt for what the agent is waiting for. Click a task or session to open its conversation, or click a PR to open its review. The footer updates as results arrive and clears when work resumes. A [PR watch](agent-tools.md#watch-a-pull-request) can continue after the agent delivers its result, so it appears in the footer without keeping the session under **Waiting**.
 
+With three or more pending agents, click the summary or press `<leader>as` to search the full list. The footer keeps one request for input visible even when the list is closed. Progress counts direct delegated tasks in the session. For an epic it uses the epic panel’s progress, including nested tasks.
+
 A session and its visible tasks stay together, under the first heading that fits any of them. Children appear under their parent. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity.
 
 Press `Enter` on a heading or click it to fold or unfold it. Folds last until you close Naive.

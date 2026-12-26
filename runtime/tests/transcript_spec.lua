@@ -225,6 +225,30 @@ t.describe("Activity footer", function()
     t.eq(nil, activity(ctx))
   end)
 
+  t.it("summarizes large groups, preserving requests and the epic's nested progress", function()
+    local parent = { id = 1, links = {} }
+    local sessions = { parent }
+    local ctx = { session = 1, width = 60, height = 10, status = "done", sessions = sessions }
+    for id = 2, 6 do
+      sessions[id] = { id = id, title = "Task " .. id, status = id <= 4 and "working" or "done",
+        parent = id == 6 and 2 or 1,
+        links = { ["naive:subagent"] = "spawn", ["naive:report"] = id <= 4 and "pending" or "sent" } }
+    end
+    local rows = activity(ctx)
+    t.eq(2, #rows)
+    t.eq("Waiting for 3 agents · 1 of 4 completed ▸", rows[2][2].text)
+    assert(rows[2][2].on_click == require("naive.subagents").pick)
+    parent.links["epic:notes"] = "example"
+    t.eq("Waiting for 3 agents · 2 of 5 completed ▸", activity(ctx)[2][2].text)
+    sessions[4].status, ctx.width = "needs_input", 34
+    rows = activity(ctx)
+    t.eq(3, #rows)
+    t.eq("Needs your input · Task 4", rows[2][2].text)
+    t.eq("Waiting for 3 agents · 2/5 ▸", rows[3][2].text)
+    sessions[4].links["naive:report"] = "sent"
+    t.eq("Waiting for 2 agents", activity(ctx)[2][2].text)
+  end)
+
   t.it("follows the current session title and ignores timers and unrelated tasks", function()
     local session = { id = 1, links = {
       ["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"session","key":"other","name":"Old"}}',
