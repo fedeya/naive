@@ -23,6 +23,8 @@ For a conversation, try `scripts/preview start`, `scripts/preview type be`, `scr
 
 Use the actual binding, click or command. Check focus, cursor and input targets with `inspect`. Test the normal layout and a narrow one. Include loading, empty or error states when relevant. Save a useful sequence with `scripts/preview save` to a temporary JSON file. After edits, `scripts/preview reload` rebuilds and replays it in place. Replay the saved file to compare the same interaction.
 
+Verify the state or effect produced by the gesture. Try a case that should fail or leave state unchanged. A prepared screenshot alone cannot establish that the user can reach that state.
+
 ## Deliver
 
 Run the capture helper at each useful state. It prints a unique local image path and accepts preview options such as `--plugin examples/preview-plugin.lua`. Inspect the result for clipped text, missing glyphs and misplaced focus. Include the most informative frames inline in the first implementation report, with short labels and the gesture to reproduce them. Keep temporary paths out of PR descriptions.

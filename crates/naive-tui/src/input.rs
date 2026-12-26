@@ -23,8 +23,6 @@ pub struct Hits {
     /// Cells beneath passive floats, in paint order. Their bounds block clicks.
     pub passive: Vec<ratatui::buffer::Buffer>,
     pub dialog: Option<crate::float::Dialog>,
-    // Floating leaves are painted last and precede the background in
-    // hit order. Their entire rectangle occludes both clicks and wheels.
     pub(crate) overlays: Vec<Rect>,
     pub(crate) overlay_panels: usize,
     pub(crate) overlay_targets: usize,
@@ -361,16 +359,11 @@ fn key_command(
 
 pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Command> {
     match action {
-        // At an edge the program still owns the chord (e.g. Ctrl-L clears a shell).
         Binding::Panel(direction) if app.mode() == Mode::Terminal => hits.navigate(app, direction),
-        Binding::Panel(direction) => {
-            // Consume the chord at an edge too. Ctrl-h and Ctrl-k would
-            // otherwise reach the line editor and delete draft text.
-            Some(
-                hits.navigate(app, direction)
-                    .unwrap_or(Command::FocusPanel(app.panel())),
-            )
-        }
+        Binding::Panel(direction) => Some(
+            hits.navigate(app, direction)
+                .unwrap_or(Command::FocusPanel(app.panel())),
+        ),
         Binding::ToggleFold
         | Binding::FirstBlock
         | Binding::PreviousTool
@@ -386,7 +379,6 @@ pub fn binding_command(app: &App, hits: &Hits, action: Binding) -> Option<Comman
             .find(|(id, b, _)| *id == app.panel() && *b == action)
             .map(|(_, _, cmd)| cmd.clone()),
         Binding::Callback(id) => Some(Command::Callback(id)),
-        // Only terminal chords allow them, already resolved by the caller.
         Binding::Expression(_) => None,
         Binding::Pick => Some(Command::Pick),
         Binding::NewSession => Some(Command::NewSession),

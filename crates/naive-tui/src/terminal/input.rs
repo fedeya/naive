@@ -47,7 +47,6 @@ impl Input {
             .set_macos_option_as_alt(key::OptionAsAlt::True);
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
-                // Crossterm decodes a legacy Ctrl-backslash (0x1c) as Ctrl-4.
                 if let Some(prefix) = self.prefix.take() {
                     if k.code == KeyCode::Char('n') && k.modifiers == Mods::CONTROL {
                         return Ok(Action::Hide);
@@ -181,8 +180,6 @@ impl Input {
                 ScrollDown => 3,
                 _ => return Ok(Action::Ignore),
             };
-            // Full-screen programs have no history. Like other terminals, turn
-            // the wheel into arrow keys for those that do not use the mouse.
             if term.active_screen()? == Screen::Alternate {
                 return self.wheel_keys(term, m.kind);
             }
@@ -214,7 +211,6 @@ impl Input {
                 y: m.row.min(rows.saturating_sub(1)).into(),
             });
         let mut bytes = Vec::with_capacity(32);
-        // Crossterm reports cell coordinates. Use one unit per cell throughout.
         self.mouse
             .set_options_from_terminal(term)
             .set_size(mouse::EncoderSize {
@@ -318,7 +314,6 @@ mod tests {
                 "{kind:?}"
             );
         }
-        // A drag that ends below the pane still reaches the program.
         assert_eq!(
             send(mouse(24, Up(left))),
             Action::Write(b"\x1b[<0;4;24m".to_vec())

@@ -71,7 +71,6 @@ fn a_session_follows_its_agent_and_keeps_its_project() {
     team.settle();
     let next = follow_up(&mut team, "go on");
     assert_eq!(next.directory, Path::new("/trees/own"));
-    // A late report from an earlier turn says nothing about this one.
     assert_eq!(report(&mut team, first, "/work"), []);
 }
 
@@ -123,7 +122,6 @@ fn an_agent_moves_to_its_worktree_and_continues_there() {
         assert!(next.text.contains(part), "{}", next.text);
     }
     team.start(next.run);
-    // It is no longer in the project directory.
     assert!(team.call(team.lead, "move_to_worktree", json!({})).is_err());
     team.finish(next.run, "Done");
     assert_eq!(team.settle(), []);
@@ -179,7 +177,6 @@ fn a_failed_or_interrupted_move_stays_in_the_project() {
     let error = reply.try_recv().unwrap().unwrap_err();
     assert!(error.contains("Git repository with a commit"), "{error}");
 
-    // The user stops the turn after the worktree exists.
     let _reply = request(&mut team);
     let run = team.turn;
     team.change(run, Change::Finished(Outcome::Interrupted));

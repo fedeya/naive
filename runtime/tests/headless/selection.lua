@@ -11,7 +11,7 @@ local function find(text)
 end
 
 local function copied()
-  app:wait(20) -- Listeners run as separate actions.
+  app:wait(20)
   return app:inspect().clipboard
 end
 
@@ -50,23 +50,19 @@ build:
 
 See https://example.test/page now.]] })
 
--- Copy the source lines instead of the rows on screen.
 eq("deliberately long so that it wraps around", select("deliberately", "around"))
 assert(app:screen():find("Copied", 1, true))
 eq("• first item\n• second item", select("• first", "second item"))
 eq("cargo test --workspace\n./deploy --now", select("cargo test", "--now"))
 
--- A Makefile needs its tabs.
 eq("build:\n\tcargo build\t--release", select("build:", "--release"))
 
--- A drag over a link copies it. Only a click opens it.
 app:lua("naive.transcript.on_click = function(value) clicked = value end")
 eq("https://example.test/page", select("https://example", "/page"))
 eq("nil", app:lua("=clicked"))
 app:click(find("example.test"))
 assert(app:lua("=clicked"):find("https://example.test/page", 1, true))
 
--- Escape abandons the selection.
 local x, y = find("cargo test")
 mouse("Down", x, y)
 mouse("Drag", x + 4, y)
@@ -74,7 +70,6 @@ app:feed("<Esc>")
 mouse("Up", x + 4, y)
 eq("https://example.test/page", copied())
 
--- Yanks reach the clipboard too, except into a named register or when deleting.
 app:feed("yia")
 assert(copied():find("\n\tcargo build\t--release", 1, true))
 local answer = copied()
@@ -90,7 +85,6 @@ eq("two", copied())
 app:feed("dd")
 app:click(find("All tests"))
 
--- A plugin can decide what happens with the text. Failed actions copy nothing.
 app:lua([[
   naive.group("clipboard", { clear = true }):on("selection.finish", function(event)
     naive.clipboard.write("<" .. event.text .. ">")
@@ -100,7 +94,6 @@ eq("<cargo>", select("cargo", "cargo"))
 app:lua("naive.try_action(function() naive.clipboard.write('lost') error('failed') end)")
 eq("<cargo>", copied())
 
--- Output that arrives during the drag moves nothing under the pointer.
 app:submit("Continue")
 x, y = find("cargo test")
 mouse("Down", x, y)
@@ -112,7 +105,6 @@ mouse("Up", x + 4, y)
 eq("<cargo>", copied())
 assert(not app:screen():find("cargo test", 1, true))
 
--- A drag starts on the document. Overlapping hints may go away before release.
 app = naive.headless.new({ width = 60, height = 24 })
 app:lua('require("naive.defaults").setup { sidebar = false }')
 app:open("/work/selection")
@@ -135,7 +127,6 @@ mouse("Drag", left + #prose - 1, line)
 mouse("Up", left + #prose - 1, line)
 eq(prose, copied())
 
--- A dialog is its own selection surface, even when a hint covers its text.
 app:lua([[
   local ui = naive.ui
   ui.float { x = 3, y = 4, width = 33, height = 3, view = ui.text { "Dialog start", "Dialog content", "Dialog end" } }
@@ -144,7 +135,6 @@ app:lua([[
 find("Top hint")
 eq("Dialog start\nDialog content\nDialog end", select("Dialog start", "Dialog end"))
 
--- Built-in notifications cover part of the header during the whole drag.
 app = naive.headless.new({ width = 32, height = 24 })
 app:lua('require("naive.defaults").setup { sidebar = false }')
 app:open("/work/notifications")
@@ -160,7 +150,6 @@ app:wait(35)
 find("Desc ! Build")
 eq("ID\tDescription\n10\tabcd\n20\tefgh\n30\tijkl", select("ID", "ijkl"))
 
--- A table copies the text of its cells with tabs between them, and leaves its box.
 app = naive.headless.new({ width = 60, height = 24 })
 app:open("/work/gamma")
 app:submit("Compare")
@@ -182,7 +171,6 @@ eq(
 )
 eq("markdown.rs\tLays out replies while they", select("markdown.rs", "while they"))
 eq("out replies", select("out", "replies"))
--- A drag inside one column stays in it, down a cell or down the table.
 eq("Lays out replies while they arrive, and tables with them", select("Lays", "with them"))
 eq("File\nmarkdown.rs\nhtml.rs", select("File", "html.rs"))
 eq("824\n635", select("824", "635"))

@@ -1,5 +1,3 @@
--- Opt in for one trusted checkout. The agent never supplies an executable,
--- config file or working directory. Each call addresses the same preview.
 local M = {}
 
 function M.setup(root, plugin, opts)

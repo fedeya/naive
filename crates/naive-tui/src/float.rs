@@ -67,7 +67,6 @@ pub fn draw(
             Some(float)
         }
         Layer::Passive(covered) => {
-            // Clear just the footprint of this float, keeping what it covers for a drag.
             let buffer = frame.buffer_mut();
             let content = area
                 .positions()
@@ -116,7 +115,14 @@ pub fn draw(
                 );
                 if let Some(graphic) = thumbnail.graphic.clone() {
                     dialog.graphics.push(match viewport {
-                        Some(view) => Strip::viewport(graphic, image, area, *view),
+                        Some(view) => Strip::viewport(
+                            graphic,
+                            image,
+                            area,
+                            *view,
+                            thumbnail.clone(),
+                            palette.bg("float"),
+                        ),
                         None => Strip::centered(graphic, image, area),
                     });
                 }
@@ -126,7 +132,6 @@ pub fn draw(
                 if *clickable {
                     dialog.clicks.push((image, index));
                 }
-                // The margins belong to the view, so gestures can start there.
                 if *scrollable {
                     dialog.scrolls.push((area, index));
                 }
@@ -155,7 +160,6 @@ pub fn draw(
                     let height = usize::from(area.height);
                     let offset = usize::from(*offset);
                     if *from_end {
-                        // Walk backwards from the end, wrapping only enough lines to fill the viewport.
                         let target = offset.saturating_add(height);
                         let mut total = 0usize;
                         let mut slice = Vec::new();
@@ -181,7 +185,6 @@ pub fn draw(
                             area,
                         );
                     } else {
-                        // Walk forward, stopping once we have confirmed `offset + height` wrapped rows.
                         let target = offset.saturating_add(height);
                         let mut total = 0usize;
                         let mut counts = Vec::new();
@@ -272,7 +275,6 @@ fn border<'a>(
 fn rule(frame: &mut Frame, area: Rect, palette: &Palette) {
     let buffer = frame.buffer_mut();
     let left = area.x.checked_sub(1).map(|x| (x, "├"));
-    // Take the color of the border that the line touches.
     let mut color = palette.fg("line");
     for (x, joint) in left.into_iter().chain([(area.right(), "┤")]) {
         if let Some(cell) = buffer.cell_mut(Position::new(x, area.y))
@@ -381,7 +383,6 @@ pub fn event(
             Edit::Cursor => Reply::Redraw,
         };
     }
-    // A dialog without its own Escape can always be left.
     if matches!(event, Event::Key(key) if key.code == KeyCode::Esc) {
         return act(FloatAction::Close);
     }
@@ -399,7 +400,6 @@ fn pointer(
         found.map(|&(area, view)| (view, area))
     };
     if let MouseEventKind::Drag(MouseButton::Left) = mouse.kind {
-        // The gesture continues outside the view until the button is up.
         let (view, last) = drag.as_mut()?;
         let from = std::mem::replace(last, point);
         let moved = |to: u16, from: u16| i32::from(to) - i32::from(from);
@@ -480,7 +480,6 @@ mod tests {
         assert_eq!(send(MouseEventKind::Up(left), 0, 2), None);
         assert_eq!(send(MouseEventKind::Drag(left), 5, 3), None);
 
-        // The wheel reports where the pointer is inside the view.
         let at = Pointer {
             column: 3,
             row: 2,
@@ -504,7 +503,6 @@ mod tests {
             width: 6,
             height: 2,
         };
-        // Words leave gaps, so counting cells would predict fewer rows.
         let text = "aaaa bbbb cccc dddd";
         let span = Span {
             text: text.into(),

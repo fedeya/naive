@@ -1,6 +1,3 @@
--- What agents tell each other arrives as a prompt, because that is the only way
--- to wake one. Write those prompts and show each result or message as one row,
--- instead of as something that the user said.
 local ui = require("naive.ui")
 local conversation = require("naive.conversation")
 
@@ -87,12 +84,9 @@ local function summary(room, mark, title, detail, color)
   }
 end
 
--- One row per agent. The keys start with its position, so that opening the row
--- can find the session.
 local function rows(describe)
   return function(item, view)
     local text, blocks = view.text(), {}
-    -- Leave room for the gutters and the fold marker.
     local room = view.width - 2 * naive.transcript.gutter - 2
     for i, agent in ipairs(item.data.origin.data.agents) do
       local mark, title, detail, color, body = describe(agent, text:sub(agent.first, agent.last))

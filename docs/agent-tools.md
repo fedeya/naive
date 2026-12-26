@@ -164,9 +164,11 @@ Tell the agent to "see this PR through" or "fix the CI until it passes". It call
 | What happened | When the agent hears |
 | --- | --- |
 | Checks failed | Once per check and commit, with their names and links. After three commits in a row that fail, Naive tells you instead of waking it again. |
-| Checks passed | Once per commit, after two looks in a row, so that a check that starts late counts. |
+| Checks passed | After two consecutive polls see the same passing checks on the current commit. Rerunning checks on that commit can wake the session again. |
 | A comment or a review | Every new one, with the text and the inline comments. |
 | A conflict with the base | Once, until it is gone. |
+
+GitHub can still report checks from the previous commit immediately after a push. The watcher compares the commit and the identities of individual runs, so it can also detect a rerun that finishes between polls.
 
 - **Whose comments count.** Only those of the owner, members and collaborators of the repository, because anyone can comment on a public PR and the agent acts on what it reads. Comments from your own account never count, since agents write with it too. Add review bots by name. After five wakes in a row that only bots caused, their comments stop waking the agent until a person comments.
 - **During a turn.** Naive looks again when the turn ends. Several changes arrive in one prompt.

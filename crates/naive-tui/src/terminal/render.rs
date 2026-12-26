@@ -33,7 +33,6 @@ fn cursor_shape(snapshot: &Snapshot) -> Result<Option<SetCursorStyle>> {
         (CursorVisualStyle::Underline, false) => SteadyUnderScore,
         (CursorVisualStyle::Bar, true) => BlinkingBar,
         (CursorVisualStyle::Bar, false) => SteadyBar,
-        // The default set by `emulator` in the parent module.
         _ => return Ok(None),
     }))
 }
@@ -132,7 +131,6 @@ impl Shot {
         for at in self.buffer.area.positions().filter(|at| inside(*at)) {
             let cell = &self.buffer[at];
             buffer[moved(at)] = cell.clone();
-            // Half of a wide character would spill into the next pane.
             if at.x + 1 == area.width && cell.symbol().width() > 1 {
                 buffer[moved(at)].set_symbol(" ");
             }
@@ -180,11 +178,8 @@ impl Renderer {
         let mut buffer = Buffer::filled(area, blank);
         let mut decorations = Vec::new();
         let mut joins = Vec::new();
-        // A wide character that did not fit leaves a cell that is not a space.
         let mut spacer = false;
         let mut last_link: Option<Arc<str>> = None;
-        // Ratatui starts with an empty back buffer even when Ghostty has no
-        // dirty rows (for example, when returning to a hidden editor).
         let snapshot = self.state.update(term)?;
         let mut rows = self.rows.update(&snapshot)?;
         for y in 0..area.height {
@@ -203,7 +198,6 @@ impl Renderer {
                 let raw = cell.raw_cell()?;
                 spacer = raw.wide()? == CellWide::SpacerHead;
                 let target = &mut buffer[(x, y)];
-                // An erased cell can carry a background without a style.
                 match raw.content_tag()? {
                     CellContentTag::BgColorPalette => {
                         target.bg = colors.indexed(raw.bg_color_palette()?);
@@ -221,7 +215,6 @@ impl Renderer {
                     }
                     self.symbol.clear();
                     cell.graphemes_utf8(&mut self.symbol)?;
-                    // This character only reserves a cell for part of an image.
                     if self.symbol.starts_with('\u{10EEEE}') {
                         continue;
                     }
@@ -292,7 +285,6 @@ fn update_hyperlink(
     last_link: &mut Option<Arc<str>>,
 ) -> Result<()> {
     let cell = term.grid_ref(Point::Viewport(PointCoordinate { x, y: y.into() }))?;
-    // Longer addresses are data rather than something to click.
     let mut bytes = [0; 2048];
     let len = match cell.hyperlink_uri(&mut bytes) {
         Err(Error::OutOfSpace { .. }) => {
@@ -301,7 +293,6 @@ fn update_hyperlink(
         }
         len => len?,
     };
-    // This text ends up inside a control sequence of the outer terminal.
     let link = std::str::from_utf8(&bytes[..len])
         .ok()
         .filter(|link| !link.is_empty() && !link.contains(char::is_control));
@@ -405,7 +396,6 @@ mod tests {
             term.vt_write(bytes.as_bytes());
             renderer.capture(&term).unwrap().buffer[(x, 0)].clone()
         };
-        // Bold text keeps the background of the empty cells around it.
         assert_eq!(cell("\x1b[1;31mX", 0).bg, rgb(black));
         assert_eq!(cell("", 0).fg, Color::Indexed(1));
         assert_eq!(cell("", 5).bg, rgb(black));

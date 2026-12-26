@@ -65,8 +65,6 @@ pub fn render(
             hits.absorb(child.draw(frame, area, captured, palette));
         }
     }
-    // Conversation and terminal rendering is deferred. Paint floating leaves
-    // last, with their hit targets before those of the covered widgets.
     if !overlays.is_empty() {
         let mut outlines = std::collections::BTreeMap::<PanelId, Rect>::new();
         for (pane, area) in &overlays {
@@ -126,7 +124,6 @@ pub fn render(
     }
     hits.report(app);
     if let Some(dialog) = draw_dialog(frame, app, layout, editors, palette, appearance) {
-        // Only the dialog contributes input targets while it is visible.
         hits = Hits {
             dialog: Some(dialog),
             ..Hits::default()
@@ -157,7 +154,6 @@ fn draw_dialog(
 ) -> Option<crate::float::Dialog> {
     let area = frame.area();
     let view = layout.float(app, area.width, area.height)?;
-    // Lua can fail to draw the dialog, which closes it.
     let float = app.float()?;
     let skip = Rect::new(
         area.x + view.bounds.x,
@@ -182,7 +178,6 @@ fn draw_dialog(
     ))
 }
 
-// A running program can outlive its tab or start outside the session checkout.
 fn focused_directory(app: &App) -> Option<&std::path::Path> {
     app.focused_terminal()
         .map(|term| term.spec.cwd.as_path())
@@ -239,7 +234,6 @@ fn dim_background(palette: &Palette, buffer: &mut Buffer, area: Rect, skip: Rect
             if matches!(cell.fg, Color::Rgb(..)) {
                 cell.fg = blend_scaled(cell.fg, bg, fg_scale);
             } else {
-                // Embedded programs may use the terminal palette instead of RGB.
                 cell.modifier.insert(ratatui::style::Modifier::DIM);
             }
             cell.bg = blend_scaled(cell.bg, target, bg_scale);
@@ -273,8 +267,6 @@ fn dim_inactive(
             if overlays.iter().any(|overlay| overlay.contains(pos)) {
                 continue;
             }
-            // Text keeps its colors so an unfocused panel stays readable.
-            // Highlights with their own background stay distinct too.
             let cell = &mut buffer[pos];
             if cell.bg == original_bg {
                 cell.bg = bg;
@@ -285,7 +277,6 @@ fn dim_inactive(
     }
 }
 
-// Keep the directory name visible even when a long root doesn't fit.
 fn path_line(palette: &Palette, frame: &mut Frame, line: Line, area: Rect) {
     if line.width() > usize::from(area.width) {
         frame.render_widget(line.right_aligned(), area);
@@ -457,7 +448,6 @@ fn workspace(
         } else if id == app.panels.native_transcript() || app.panels.window(id).is_some() {
             conversations.push((id, area));
         } else if id == app.panels.native_prompt() {
-            // Minimal editor for the legacy surface and plugin error recovery.
             let view = InputView {
                 border: true,
                 label: "Prompt".into(),
@@ -499,7 +489,6 @@ fn workspace(
     }
     transcripts.finish_frame(app.previous_session());
     for (window, session, at_end) in std::mem::take(&mut hits.settled) {
-        // The footer was laid out first and may still offer to jump to the end.
         if app.settle_window(window, session, at_end) {
             hits.redraw_after(std::time::Duration::ZERO);
         }
@@ -508,7 +497,6 @@ fn workspace(
         mode_badge(palette, frame, app, area, visual);
     }
     if let Some(mut status) = status {
-        // A separate badge owns the mode, as a header owns the project.
         if badge.is_none() {
             let width = mode_label(app, palette, visual).0.len() as u16;
             let [badge, rest] = Layout::horizontal([Length(width), Fill(1)]).areas(status);
@@ -606,8 +594,6 @@ fn transcript(
         return;
     };
     if app.current().is_none_or(|s| s.id != current.id) {
-        // First focus the other conversation. Never route its tools or footer
-        // actions through the active conversation's composer.
         hits.targets.push((content, Command::FocusPanel(id)));
         if current.latest().is_some() {
             transcripts.draw(frame, content, app, id, hits, layout);
@@ -698,7 +684,6 @@ fn input_area(
     visual: Option<&'static str>,
 ) -> Rect {
     let focused = app.panel() == id;
-    // Keep the margin in the pane bounds so directional navigation crosses it.
     let mut area = area;
     area.y += u16::from(view.margin_top);
     area.height -= u16::from(view.margin_top);
@@ -736,7 +721,6 @@ fn input_area(
     let mut inner = area.inner(Margin::new(view.padding.into(), 0));
     inner.y += u16::from(view.top);
     inner.height -= u16::from(view.top) + u16::from(view.bottom);
-    // The caller draws the footer in the row below.
     inner.height -= u16::from(view.footer.is_some());
     inner
 }
@@ -754,7 +738,6 @@ fn input_footer(
     let used = left.width().min(row.width.into()) as u16;
     let right = Rect::new(row.x + used, row.y, row.width - used, 1);
     let line = palette.line(&footer.right);
-    // A line that is too long loses its start.
     let start = i32::from(right.right()) - line.width() as i32;
     let sides = [(i32::from(row.x), row, &left), (start, right, &line)];
     let mut index = 0;
@@ -950,7 +933,6 @@ fn status_line(
 ) -> Option<Rect> {
     frame.render_widget(Block::new().bg(palette.bg("panel")), area);
 
-    // Reserve a gap after the mode and keep the end of the directory visible.
     let gap = if has_header || app.notice().is_some() {
         0
     } else {
@@ -1195,7 +1177,6 @@ pub(super) mod tests {
         let active = (palette.fg("text"), palette.bg("base"));
         let (left, dimmed) = draw(first, Appearance::default());
         assert_eq!(left, active);
-        // Only the background changes, so unfocused text stays readable.
         assert_eq!(dimmed.0, palette.fg("text"));
         assert_ne!(dimmed.1, palette.bg("base"));
         assert_eq!(draw(second, Appearance::default()), (dimmed, active));
@@ -1423,7 +1404,6 @@ pub(super) mod tests {
         let original = frame_hits(&mut app, 100, &mut runtime);
         let panel = original.panels[0].0;
         runtime.update(&mut app, Msg::Command(Command::FocusPanel(panel)));
-        // The first visible row is session B. Move down to A, then swap them.
         send(&mut runtime, &mut app, &original, key(KeyCode::Char('j')));
         let swapped = frame_hits(&mut app, 90, &mut runtime);
         assert_eq!(app.panel(), panel);
@@ -1448,7 +1428,6 @@ pub(super) mod tests {
         for i in 0..20 {
             app.open(format!("/project-{i}").into());
         }
-        // Start at the oldest session at the bottom of the sidebar.
         app.dispatch(Command::Focus(app.sessions()[0].id));
         app.dispatch(Command::Insert);
         let mut runtime = one_project();
@@ -1463,7 +1442,6 @@ pub(super) mod tests {
             let cmd = input::command(app, hits, &mut Default::default(), &event).unwrap();
             runtime.update(app, Msg::Command(cmd));
         };
-        // Three queued wheel events can share a frame.
         let wheel = Event::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollUp,
             column: 2,
@@ -1474,7 +1452,6 @@ pub(super) mod tests {
             hits.wheel(&wheel).unwrap()[2],
             Command::ScrollList(_, -9)
         ));
-        // One step moves the session at row 2 from index 12 to 15.
         mouse(&mut app, &mut runtime, &hits, MouseEventKind::ScrollUp);
         hits = frame_hits(&mut app, 100, &mut runtime);
         assert_eq!(app.panel(), app.panels.prompt());
@@ -1789,7 +1766,6 @@ pub(super) mod tests {
         assert_eq!(*button, Rect::new(27, 0, 3, 1));
         let mut runtime = show_picker(&mut app, 1);
         let (dialog, _) = screen(&mut app, &mut runtime);
-        // The mode shown is the one that receives the keys.
         assert!(dialog.trim_end().ends_with("INSERT   /app"));
         assert!(dialog.contains("Choose project"));
         assert!(dialog.contains("Enter create"));
@@ -1892,11 +1868,9 @@ pub(super) mod tests {
                 float_event(app, &mut runtime, &mut editors, &mut keys, &hits, event);
             }
         };
-        // Letters that are mapped in normal mode are text while inserting.
         send(&mut app, "item jk\x1b");
         assert_eq!(app.float().unwrap().text, "item jk");
         assert_eq!(app.float().unwrap().mode, Mode::Normal);
-        // The motion after an operator belongs to Vim, even when it is mapped.
         send(&mut app, "db");
         assert_eq!(app.float().unwrap().text, "item k");
         send(&mut app, "dj");

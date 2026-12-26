@@ -38,7 +38,6 @@ return function(ctx)
       local label = prefix .. naive.str.truncate(name:gsub("%c", " "), math.max(0, size - #prefix - 1)) .. " "
       local span = ui.span(label, item.active and "tabs.active" or "tabs.inactive")
       span.on_click = function()
-        -- A background shell can exit between display and click.
         for index, live in ipairs(naive.tabs.list()) do
           if live.key == item.key then return naive.tabs.select(index) end
         end

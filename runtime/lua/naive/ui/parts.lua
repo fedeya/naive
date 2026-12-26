@@ -1,5 +1,3 @@
--- Each view owns its parts. Names stay in the order even when a renderer
--- returns nil, so an optional row can still be an anchor for another plugin.
 ---@class Naive.Parts
 ---@field private order string[]
 ---@field private renderers table<string, function>

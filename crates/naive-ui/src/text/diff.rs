@@ -97,8 +97,6 @@ pub fn parse_diff(text: &str) -> impl Iterator<Item = DiffLine<'_>> {
             _ if !row.in_hunk => "file",
             _ => "context",
         };
-        // Paths can come from a transcript adapter or a unified patch.
-        // For deletions keep the old path in place of /dev/null.
         let name = match row.kind {
             "file" => Some(line),
             "header" if line.starts_with("diff ") => {
@@ -137,7 +135,6 @@ const FILE: TextStyle = TextStyle {
 pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
     let last = text.lines().filter_map(Hunk::parse).map(|h| h.last()).max();
     let digits = last.map_or(0, |n| n.to_string().len());
-    // Line numbers are the first thing to go in a narrow window.
     let digits = if width < digits + 16 { 0 } else { digits };
     let blank_gutter = if digits > 0 {
         " ".repeat(digits + 1)
@@ -191,7 +188,10 @@ pub(super) fn rows(text: &str, width: usize) -> Vec<TextRow> {
     writer.rows
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Each diff line borrows its text and styles from the current hunk"
+)]
 fn content(
     writer: &mut Writer,
     line: &str,
@@ -204,7 +204,6 @@ fn content(
     grammar: Option<&limn::Grammar>,
     registry: &limn::Registry,
 ) {
-    // On a colored row only the sign needs its color.
     let sign = usize::from(background.is_some());
     let rest = if background.is_some() {
         TextStyle::default()
@@ -221,8 +220,6 @@ fn content(
     if let Some(grammar) = grammar
         && !glyphs.is_empty()
     {
-        // Highlight each changed line independently. Old and new lines
-        // are interleaved, and hunks can start in the middle of a file.
         super::syntax::highlight_with_grammar(&mut glyphs[1..], language, grammar, registry);
     }
     let gutter_len = gutter.map_or(0, str::len);
@@ -321,7 +318,6 @@ mod tests {
         let wrapped = ["1 +01234567890123456", "  78901"];
         assert_eq!(texts(&rows)[2..], wrapped);
         assert_eq!(rows[3].background, Some("diff.added"));
-        // Without room for numbers, or without a header, the text remains.
         assert_eq!(
             texts(&TextFormat::Diff.rows("@@ -1 +1 @@\n-a", 11))[1],
             "-a"

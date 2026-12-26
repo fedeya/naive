@@ -8,7 +8,6 @@ local function inside(path, dir)
   return path == dir or path:sub(1, #dir + 1) == dir .. "/"
 end
 
--- NUL records keep paths separate even when a name contains a newline. The first record is the main checkout.
 local function linked(root)
   local result = naive.system(
     { "git", "worktree", "list", "--porcelain", "-z" },
@@ -157,7 +156,6 @@ local function clean(root, row, policy)
       running[row.path] = nil
     end,
   })
-  -- A stale Git registration can point at a replacement directory or a symlink.
   local git = naive.system(
     { "git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir" },
     { cwd = row.path, timeout = 10000, binary = true }
@@ -165,7 +163,6 @@ local function clean(root, row, policy)
   if git.error or git.code ~= 0 or git.stdout ~= row.path .. "\n" .. root .. "/.git\n" then
     return false, "Checkout changed"
   end
-  -- Recheck after the picker, previous jobs and Git calls have all yielded.
   local rows, reason = linked(root)
   if not rows then
     return false, reason
@@ -225,12 +222,8 @@ local function command(arg)
   if arg and arg ~= "" and arg ~= "size" then
     return naive.notify("Use :worktrees or :worktrees size")
   end
-  local root
-  for _, s in ipairs(naive.sessions.list()) do
-    if s.active then
-      root = s.root
-    end
-  end
+  local active = naive.sessions.list({ active = true })[1]
+  local root = active and active.root
   if not root then
     return naive.notify("Open a project first")
   end
@@ -340,7 +333,6 @@ function M.setup(opts)
   for key in pairs(opts) do
     assert(key == "cleanup", "Unknown worktrees option: " .. tostring(key))
   end
-  -- Validate every project before registering anything so pack can retry a failed setup.
   local projects, automatic = {}, false
   for root, options in pairs(opts.cleanup or {}) do
     projects[root] = policy(root, options)

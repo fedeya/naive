@@ -1,4 +1,3 @@
--- Trusted code runs in the UI state, with the same permissions as init.lua.
 local M = { interactive = true }
 
 local function inspect(value, seen, depth)
@@ -38,7 +37,6 @@ function M.run(code, name)
     chunk, err = load((code:gsub("^%s*=", "return ", 1)), "=:lua", "t")
   end
   if not chunk then error(err, 0) end
-  -- Capture prints from required modules too, and restore the UI's printer on failure.
   local previous = print
   _G.print = function(...) write(false, ...) end
   local ok, failure = xpcall(function() write(true, chunk()) end, function(reason)

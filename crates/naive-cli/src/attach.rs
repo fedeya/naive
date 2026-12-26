@@ -28,7 +28,6 @@ pub async fn attach(stream: impl AsyncRead + AsyncWrite) -> io::Result<Option<Fa
     {
         return Ok(None);
     }
-    // Errors that prevent attaching belong on the normal screen.
     let first = match protocol::reply(&mut input).await {
         Ok(Some(Reply::Control(Control::Refused(reason)))) => {
             return Err(io::Error::other(reason));
@@ -58,17 +57,14 @@ pub async fn attach(stream: impl AsyncRead + AsyncWrite) -> io::Result<Option<Fa
     let listen = async {
         let mut cell = Console::kitty_cell();
         while let Some(event) = events.next().await? {
-            // Changing the font size also changes the grid.
             if matches!(event, Event::Resize(..)) && cell != Console::kitty_cell() {
                 cell = Console::kitty_cell();
-                // A closed connection also fails the event below.
                 let _ = protocol::send(&mut out, &Request::Cell(cell)).await;
             }
             if protocol::send(&mut out, &Request::Event(event))
                 .await
                 .is_err()
             {
-                // The other half reads why the connection ended.
                 std::future::pending::<()>().await;
             }
         }

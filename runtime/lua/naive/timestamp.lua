@@ -1,5 +1,3 @@
--- Convert ISO 8601 to Unix seconds. Interpret the date in UTC before applying
--- the explicit zone offset, because os.time alone assumes local time.
 ---@param value unknown
 ---@return number?
 return function(value)

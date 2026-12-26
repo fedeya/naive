@@ -1,4 +1,3 @@
--- Each spec registers its cases before the host supplies a fresh app to one of them.
 local M = { cases = {} }
 local prefix = ""
 
@@ -123,6 +122,20 @@ end
 function M.eq(expected, actual)
   local diff = mismatch(expected, actual, "value")
   if diff then error(diff, 2) end
+end
+
+function M.session_list(sessions)
+  return function(opts)
+    if not opts then return sessions end
+    local matched = {}
+    for _, session in ipairs(sessions) do
+      if (not opts.id or session.id == opts.id) and (not opts.active or session.active)
+          and (not opts.uuid or session.uuid == opts.uuid) then
+        matched[#matched + 1] = session
+      end
+    end
+    return matched
+  end
 end
 
 return M

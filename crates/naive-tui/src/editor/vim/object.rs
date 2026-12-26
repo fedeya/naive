@@ -54,7 +54,6 @@ pub(super) fn word(s: &str, i: usize, motion: char) -> usize {
     }
 }
 
-// Both operator-pending and visual mode use half-open grapheme ranges.
 pub(super) fn object(
     s: &str,
     i: usize,

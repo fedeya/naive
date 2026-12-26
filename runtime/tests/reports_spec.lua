@@ -12,7 +12,6 @@ local function item(prompt, status)
   return { kind = "prompt", status = status or "completed", data = { origin = prompt.origin } }
 end
 
--- Each row with the text below it.
 local function rows(prompt, width)
   local blocks = transcript.items.prompt(item(prompt), { width = width or 100, text = function() return prompt.text end })
   local result = {}
