@@ -970,9 +970,29 @@ fn retry_and_compaction_are_temporary_and_leave_notices_alone() {
     let compact = json!({"type":"contextCompaction","id":"c"});
     apply(&mut ws, p.receive(item_event("item/started", &compact)));
     assert_eq!(turn(&ws).activity.as_deref(), Some("compacting"));
+    assert_eq!(turn(&ws).items.len(), 2);
+    apply(&mut ws, p.receive(item_event("item/completed", &compact)));
     apply(&mut ws, p.receive(item_event("item/completed", &compact)));
     assert_eq!(turn(&ws).activity, None);
     assert_eq!(turn(&ws).notice.as_deref(), Some("Check permissions"));
+    assert_eq!(turn(&ws).items.len(), 3);
+    let marker = &turn(&ws).items[2];
+    assert_eq!(marker.info.kind, "compaction");
+
+    let (mut saved, id, mut p) = restored();
+    apply(
+        &mut saved,
+        p.receive(
+            json!({"id":1,"result":{"data":[{"status":"completed","items":[
+                {"type":"agentMessage","id":"before","text":"before"},compact,
+                {"type":"agentMessage","id":"after","text":"after"}
+            ]}]}}),
+        ),
+    );
+    let items = &saved.get(id).unwrap().turns[0].items;
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[1].info, marker.info);
+    assert_eq!(items[1].id, marker.id);
 }
 
 #[test]

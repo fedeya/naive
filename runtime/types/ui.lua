@@ -449,7 +449,7 @@ function ui.select(items, opts, choose) end
 ---@field kind string
 ---@field title string
 ---@field status Naive.ItemStatus
----@field data? table
+---@field data? table Prompt metadata can include origin, previous_provider and provider at a conversation boundary.
 
 ---@class Naive.TranscriptView
 ---@field live_preview boolean True for the folded tool at the end of an active turn.

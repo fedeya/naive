@@ -26,9 +26,15 @@ pub(super) fn prompt(lua: &Lua, turn: &Turn) -> Result<Table> {
     prompt.set("id", "")?;
     prompt.set("foldable", false)?;
     prompt.set("status", super::item_status(turn.prompt_status))?;
-    if let Some(origin) = &turn.origin {
+    if turn.origin.is_some() || turn.provider_change.is_some() {
         let data = lua.create_table()?;
-        data.set("origin", lua.to_value(&origin.0)?)?;
+        if let Some(origin) = &turn.origin {
+            data.set("origin", lua.to_value(&origin.0)?)?;
+        }
+        if let Some((from, to)) = &turn.provider_change {
+            data.set("previous_provider", from.as_str())?;
+            data.set("provider", to.as_str())?;
+        }
         prompt.set("data", data)?;
     }
     Ok(prompt)

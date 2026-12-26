@@ -288,6 +288,8 @@ pub enum Status {
 pub struct Turn {
     pub id: RunId,
     pub prompt: String,
+    /// Providers on either side of a native conversation boundary.
+    pub provider_change: Option<(String, String)>,
     pub origin: Option<Origin>,
     pub prompt_status: ItemStatus,
     pub status: Status,
@@ -339,6 +341,7 @@ impl Turn {
         Self {
             id,
             prompt,
+            provider_change: None,
             origin: None,
             prompt_status: ItemStatus::Running,
             status: Status::Queued,
@@ -606,15 +609,17 @@ impl Session {
                 }
                 self.send_failed = false;
                 self.updated_at = crate::now_micros();
-                if let Some(old) = self.conversation.replace(reference)
-                    && self.conversation.as_ref() != Some(&old)
+                if let Some(old) = &self.conversation
+                    && old != &reference
                 {
+                    turn.provider_change = Some((old.provider.clone(), reference.provider.clone()));
                     self.previous_conversations.push(Segment {
-                        conversation: old,
+                        conversation: old.clone(),
                         end: self.activity,
                     });
                     self.context = None;
                 }
+                self.conversation = Some(reference);
                 turn.status = Status::Running;
                 turn.progress = None;
                 turn.prompt_status = ItemStatus::Completed;

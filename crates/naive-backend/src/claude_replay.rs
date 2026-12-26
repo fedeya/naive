@@ -197,9 +197,12 @@ fn temporary_activity_clears_before_the_turn_ends() {
     assert!(agent.turn().notice.is_none());
     agent.receive(json!({"type":"system","subtype":"status","status":null}));
     assert_eq!(agent.turn().activity, None);
+    assert!(agent.turn().items.is_empty());
     agent.receive(compact);
     agent.receive(json!({"type":"system","subtype":"compact_boundary"}));
     assert_eq!(agent.turn().activity, None);
+    assert_eq!(agent.turn().items.len(), 1);
+    assert_eq!(agent.turn().items[0].info.kind, "compaction");
 
     agent.receive(json!({"type":"system","subtype":"api_retry","attempt":1,"max_retries":3}));
     agent.receive(json!({"type":"stream_event","event":{"type":"ping"}}));

@@ -220,6 +220,15 @@ A key only has to be unique within its item. `ui.item(item)` places the original
 
 At a block that you added, `anchor_key` in the [window snapshot](ui.md#opening-and-finding-windows) is its key and `anchor_item` the item it came from. A keybinding can use both to act on the selected row.
 
+### Conversation boundaries
+
+The full, compact and minimal views keep two kinds of separators in the conversation.
+
+- **Context compacted** appears where Codex or Claude Code reported a completed compaction. The backend restores the `compaction` item when the saved conversation includes that event. A temporary `compacting` activity alone leaves no marker. Override `naive.transcript.items.compaction` to change its appearance.
+- **Codex → Claude** appears above the first prompt accepted by a different agent. Picking an agent or retrying a failed delivery leaves the history unchanged until acceptance. The prompt keeps its usual formatting, including any plugin origin.
+
+When a prompt starts a new native conversation segment after another one, `item.data.previous_provider` and `item.data.provider` identify both providers. They can be the same when an agent starts a fresh thread. A prompt renderer can use them for a separator or to label the first prompt of each thread. They are also available on `turn.prompt_item` from `naive.sessions.turns`. The session restores them from its saved conversation segments.
+
 ### Prompts from plugins
 
 A plugin that wakes an agent with `naive.sessions.follow_up` or `steer` sends a prompt, which looks like something the user typed. Pass an `origin` to say what it is, and set `naive.transcript.origins[kind]` to draw the prompts of that kind.

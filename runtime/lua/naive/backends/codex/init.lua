@@ -89,6 +89,7 @@
 
 local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
+local compaction = require("naive.backends.compaction")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local command = require("naive.backends.codex.command")
@@ -317,7 +318,10 @@ local function connect(rpc)
       local item = p.item
       if type(item) ~= "table" then return end
       if item.type == "contextCompaction" then
-        return activity(a, method == "item/started" and "compacting" or nil)
+        if method == "item/started" then return activity(a, "compacting") end
+        activity(a, nil)
+        if type(item.id) == "string" and item.id:find("%S") then run:item(compaction(item.id)) end
+        return
       end
       if (method == "item/started" and item.type ~= "userMessage")
           or item.type == "agentMessage" or item.type == "reasoning" then

@@ -154,11 +154,35 @@ local items = {}
 ---@type table<string, Naive.ItemRenderer>
 local origins = {}
 
+local function separator(key, label, width)
+  local room = width - 2 * naive.transcript.gutter - naive.str.width(label) - 2
+  if room >= 2 then
+    local bar = string.rep("─", math.min(3, room // 2))
+    label = bar .. " " .. label .. " " .. bar
+  end
+  return ui.text(label, { key = key })
+end
+
+function items.compaction(item, view)
+  return { separator("compaction", item.title, view.width) }
+end
+
 function items.prompt(item, view)
-  local origin = type(item.data) == "table" and item.data.origin
+  local data = type(item.data) == "table" and item.data
+  if not data then return end
+  local origin = data.origin
   local render = origin and origins[origin.kind]
   -- Never hide the text of a prompt that did not arrive.
-  if render and (item.status == "running" or item.status == "completed") then return render(item, view) end
+  if item.status ~= "running" and item.status ~= "completed" then return end
+  local blocks = render and render(item, view)
+  if data.previous_provider and data.provider and data.previous_provider ~= data.provider then
+    local agent = require("naive.conversation").agent
+    local label = agent(data.previous_provider) .. " → " .. agent(data.provider)
+    local result = { separator("naive.handoff", label, view.width) }
+    blocks = blocks or { ui.item(item) }
+    return table.move(blocks, 1, #blocks, 2, result)
+  end
+  return blocks
 end
 
 -- Adjacent gaps collapse to the larger of the two.

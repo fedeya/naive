@@ -105,6 +105,7 @@
 
 local worker = naive --[[@as Naive.Worker]]
 local activity = require("naive.backends.activity")
+local compaction = require("naive.backends.compaction")
 local survey = require("naive.backends.questions")
 local thinking = require("naive.backends.thinking")
 local history = require("naive.backends.claude.history")
@@ -604,6 +605,7 @@ local function connect()
       end
     elseif kind == "system" and message.subtype == "compact_boundary" then
       activity(turn, nil)
+      turn.run:item(compaction(str(message.uuid) or uuid()))
       local tokens = type(message.compact_metadata) == "table" and message.compact_metadata.post_tokens
       if type(tokens) == "number" then context(conversation, tokens) end
     end

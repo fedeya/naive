@@ -21,6 +21,38 @@ t.describe("Delivery progress", function()
   end)
 end)
 
+t.describe("Conversation boundaries", function()
+  t.it("keeps compaction between messages in every view", function()
+    local prompt = { kind = "prompt" }
+    local before, after = { kind = "message" }, { kind = "message" }
+    local marker = { kind = "compaction", title = "Context compacted", status = "completed" }
+    local turn = { prompt = prompt, items = { before, marker, after }, status = "done" }
+    for _, name in ipairs { "full", "compact", "minimal" } do
+      local blocks = transcript.views[name](turn, { width = 50 })
+      t.eq(before, blocks[2].source)
+      t.eq(marker, blocks[3].source)
+      t.eq(after, blocks[4].source)
+    end
+    t.eq("─── Context compacted ───", transcript.items.compaction(marker, { width = 50 })[1].text)
+    t.eq("Context compacted", transcript.items.compaction(marker, { width = 22 })[1].text)
+  end)
+
+  t.it("keeps the original prompt or its plugin renderer after a provider change", function()
+    local data = { previous_provider = "codex", provider = "opencode" }
+    local item = { kind = "prompt", status = "completed", data = data }
+    local view = { width = 60 }
+    local blocks = transcript.items.prompt(item, view)
+    t.eq("─── Codex → OpenCode ───", blocks[1].text)
+    t.eq(naive.ui.item(item), blocks[2])
+    data.origin = { kind = "build" }
+    transcript.origins.build = function() return { naive.ui.text("Build finished", { key = "build" }) } end
+    blocks = transcript.items.prompt(item, view)
+    t.eq("Build finished", blocks[2].text)
+    data.provider = "codex"
+    t.eq(1, #transcript.items.prompt(item, view))
+  end)
+end)
+
 t.describe("Tool output", function()
   t.it("chooses a formatter from command and provider metadata", function()
     local bodies = transcript.bodies
