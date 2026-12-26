@@ -5,6 +5,7 @@ local ui = require("naive.ui")
 return function(ctx)
   local session = ctx.session
   if not session or not session.queued or ctx.height < 5 then return end
+  if require("naive.checkouts").pending(session) then return end
   local step = session.setup_step or (session.setup_seconds and "Preparing session" or "Message queued")
   local elapsed = session.setup_seconds and (" · %ds"):format(session.setup_seconds) or ""
   return ui.text(function(width)

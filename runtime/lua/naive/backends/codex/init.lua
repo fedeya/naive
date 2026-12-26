@@ -60,7 +60,7 @@
 ---@field requestedSchema? {properties?: table}
 ---@field networkApprovalContext? {host?: string}
 ---@field grantRoot? string
----@field tokenUsage? {last?: {totalTokens?: integer}, modelContextWindow?: integer}
+---@field tokenUsage? {last?: {totalTokens?: integer, cachedInputTokens?: integer}, total?: {totalTokens?: integer}, modelContextWindow?: integer}
 
 ---@class Naive.CodexConfig
 ---@field developer? string
@@ -79,6 +79,8 @@
 
 ---@class Naive.CodexTurnState: Naive.CodexOpening
 ---@field turn? string
+---@field last_total? integer
+---@field tokens? integer
 ---@field activity? string
 ---@field cwd string
 ---@field early? { [1]: Naive.CodexEvent, [2]: Naive.RpcId?, [3]: string }[]
@@ -386,6 +388,13 @@ local function connect(rpc, flags)
     elseif method == "thread/tokenUsage/updated" then
       local usage = type(p.tokenUsage) == "table" and p.tokenUsage or {}
       local used, limit = type(usage.last) == "table" and usage.last.totalTokens, usage.modelContextWindow
+      -- A thread total includes earlier turns. Count each new request once.
+      local total = type(usage.total) == "table" and usage.total.totalTokens
+      local cached = type(usage.last) == "table" and usage.last.cachedInputTokens
+      if type(total) == "number" and total ~= a.last_total and type(used) == "number"
+          and type(cached) == "number" and used >= cached then
+        a.last_total, a.tokens = total, (a.tokens or 0) + used - cached
+      end
       -- Codex omits the window of a model it does not know.
       if type(used) == "number" and type(limit) == "number" and limit > 0 then run:context(used, limit) end
     elseif method == "error" then
@@ -395,6 +404,7 @@ local function connect(rpc, flags)
     elseif method == "turn/completed" then
       active[thread] = nil
       release(thread)
+      if a.tokens then run:signal { kind = "token_usage", tokens = a.tokens } end
       if turn.status == "completed" or turn.status == "interrupted" then
         run:finish(turn.status)
         if not retiring and flags.prompt_suggestions and run.from_draft and turn.status == "completed" then

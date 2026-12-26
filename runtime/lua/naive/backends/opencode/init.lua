@@ -30,7 +30,7 @@ local function discover(publish)
       if line:match("^%S+/%S+$") then table.insert(models, { value = line, name = line }) end
     end,
     on_exit = function(exit)
-      if exit.code ~= 0 or #models == 0 then return end
+      if exit.code ~= 0 or #models == 0 then return publish({}) end
       publish({
         { id = "model", name = "Model", type = "select", options = models },
         { id = "mode", name = "Mode", type = "select", options = {
@@ -44,6 +44,7 @@ end
 return acp {
   name = "OpenCode",
   program = "opencode",
+  full_detail = "Allow each request once when offered",
   reasoning = "effort",
   discover = discover,
   history = require("naive.backends.opencode.history"),

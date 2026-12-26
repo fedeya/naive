@@ -127,3 +127,21 @@ t.it("selects one project by root or unique name before paging and reading histo
   t.eq(0, #call("read_session", { project = "other", session_id = row.session_id }).turns)
   assert(not pcall(call, "read_session", { project = "/one", session_id = row.session_id }))
 end)
+
+t.it("caps oversized session and turn requests and continues from the returned offset", function()
+  local call, sessions, turns = fixture()
+  for id = 4, 53 do
+    sessions[id] = { id = id, uuid = tostring(id), root = "/one", cwd = "/one", updated_at = id, links = {} }
+  end
+  local first = call("list_sessions", { limit = 200 })
+  t.eq(50, #first.sessions)
+  t.eq(50, first.next_offset)
+  t.eq(2, #call("list_sessions", { limit = 200, offset = first.next_offset }).sessions)
+  for i = 3, 12 do turns[i] = { prompt = tostring(i), status = "done", items = {} } end
+  local args = { session_id = sessions[3].uuid, limit = 20 }
+  local recent = call("read_session", args)
+  t.eq(10, #recent.turns)
+  t.eq(10, recent.next_offset)
+  args.offset = recent.next_offset
+  t.eq(2, #call("read_session", args).turns)
+end)

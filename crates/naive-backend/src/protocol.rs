@@ -228,6 +228,7 @@ fn options(specs: Table) -> Result<Vec<OptionSpec>> {
                 )));
             }
             Ok(OptionSpec {
+                strict: spec.get("strict")?,
                 name: required(&spec, "name")?,
                 default: spec
                     .get::<Option<_>>("default")?

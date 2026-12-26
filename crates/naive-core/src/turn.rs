@@ -593,6 +593,11 @@ impl Session {
         self.background.1
     }
 
+    /// The backend can keep working even when the transcript leaves the history cache.
+    pub fn background_run(&self) -> Option<RunId> {
+        self.background.0.filter(|_| self.background() > 0)
+    }
+
     /// Keep unacknowledged input recoverable across restarts until the user edits again.
     pub fn draft_for_save(&self) -> String {
         // There is one recoverable draft per session. Keep both unsent texts.
