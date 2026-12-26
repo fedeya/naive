@@ -47,10 +47,14 @@ function M.agent(backend)
 end
 
 ---@param session Naive.Session
+function M.switching(session)
+  return session.conversation_provider ~= nil and session.conversation_provider ~= session.provider
+end
+
+---@param session Naive.Session
 function M.agent_label(session)
   local label = M.agent(session.provider)
-  if session.conversation_provider and session.conversation_provider ~= session.provider then
-    label = M.agent(session.conversation_provider) .. " → " .. label
+  if M.switching(session) then
     return naive.dispatch("session.agent_label", { session = session, label = label }).label
   end
   return label

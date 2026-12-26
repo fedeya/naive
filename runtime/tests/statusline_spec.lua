@@ -36,6 +36,8 @@ t.it("puts Git next to the mode, activity on the right and the agent in the comp
   t.eq({ 1, links, 2, activity }, layout())
   session.links = {}
   t.eq({ 2, activity }, layout())
+  session.conversation_provider, session.status = "claude", "sending"
+  t.eq("  ◌ Sending · ↗ 1 running  ", layout()[2][3])
   ctx.width = 45
   t.eq("surface", statusline(ctx).kind)
 

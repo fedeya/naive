@@ -325,7 +325,7 @@ naive.ui.panel { title = "Review", text = "Check the API\nRun cargo test" }
 
 ### Choose an agent
 
-New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](backends.md#opencode), [Antigravity](backends.md#antigravity) or another registered agent. The status line shows the pending change, for example `Codex → Claude`. When space is tight, the agent moves to the composer. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
+New sessions use Codex. Between turns, press `<leader>ag` or type `:agent` to choose Claude Code, [OpenCode](backends.md#opencode), [Antigravity](backends.md#antigravity) or another registered agent. The composer shows the selected agent. After you send, the spinner shows `Handing off…` until the new agent accepts the prompt. The transcript then marks the switch, for example `Codex → Claude`. You can change your mind as often as you like. **Naive prepares the handoff only when you send a prompt.**
 
 Use [command arguments](ui.md#command-arguments) to skip the pickers. For example, `:new agent=claude, project=naive` opens a new session in the named project. In an existing session, type `:agent claude model=` to see Claude's models. Press `Tab` to complete a value or `Enter` to apply the selection.
 

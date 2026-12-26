@@ -273,6 +273,7 @@ return {
   spinner = { interval = 90, frames = frames },
   progress = {
     sending = { ui.span("Sending…", "muted") },
+    handoff = { ui.span("Handing off…", "muted") },
     connecting = { ui.span("Connecting…", "muted") },
     resuming = { ui.span("Resuming…", "muted") },
     working = { ui.span("Working…", "muted") },

@@ -1,5 +1,6 @@
 local ui = require("naive.ui")
 local width = naive.str.width
+local conversation = require("naive.conversation")
 local waits = require("naive.components.waits")
 local interrupt = require("naive.sessions").interrupt
 
@@ -56,7 +57,16 @@ local function activity(ctx)
   if ctx.status ~= "sending" and ctx.status ~= "working" then return end
   local config = naive.transcript
   local spinner = not ctx.waiting and config.spinner
-  local progress = config.progress[ctx.progress or ctx.activity]
+  local key = ctx.progress or ctx.activity
+  if ctx.status == "sending" and ctx.sessions then
+    for _, session in ipairs(ctx.sessions) do
+      if session.id == ctx.session then
+        if conversation.switching(session) then key = "handoff" end
+        break
+      end
+    end
+  end
+  local progress = config.progress[key]
   if not (spinner or progress or ctx.interrupt) then return end
 
   local label = ctx.interrupt and interrupt_label(ctx)
