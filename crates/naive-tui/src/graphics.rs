@@ -420,6 +420,7 @@ pub(crate) struct Graphics {
 
 struct Upload {
     id: u32,
+    bytes: usize,
     places: Vec<Placement>,
     reusable: bool,
 }
@@ -444,7 +445,7 @@ impl Strip {
 
 #[derive(Default)]
 struct Plan<'a> {
-    visible: BTreeMap<String, (&'a Strip, Vec<Placement>)>,
+    visible: BTreeMap<String, (&'a Strip, usize, Vec<Placement>)>,
     remaining: usize,
 }
 
@@ -471,8 +472,8 @@ fn placements<'a>(strips: &'a [Strip], buffer: &mut Buffer, cell: (u16, u16)) ->
         }
         wanted
             .entry(key)
-            .or_insert_with(|| (strip, Vec::new()))
-            .1
+            .or_insert_with(|| (strip, bytes, Vec::new()))
+            .2
             .push(place);
     }
     Plan {
@@ -492,7 +493,7 @@ pub struct NativeImage {
 pub(super) fn layers(strips: &[Strip], buffer: &mut Buffer, cell: (u16, u16)) -> Vec<NativeImage> {
     let mut layers = Vec::new();
     let (cw, ch) = (u32::from(cell.0), u32::from(cell.1));
-    for (strip, places) in placements(strips, buffer, cell).visible.into_values() {
+    for (strip, _, places) in placements(strips, buffer, cell).visible.into_values() {
         let image = &strip.image;
         if !matches!(image.pixels, Pixels::Png) {
             continue;
@@ -560,12 +561,15 @@ impl Graphics {
         let mut old = std::mem::take(&mut self.active);
         if let Some(cell) = self.cell {
             for strip in covered {
-                if let Some((key, bytes, _)) = strip.upload(buffer.area, cell)
-                    && bytes <= remaining
+                if let Some((key, _, _)) = strip.upload(buffer.area, cell)
                     && !wanted.contains_key(&key)
                     && let Some(mut upload) = old.remove(&key)
                 {
-                    remaining -= bytes;
+                    if upload.bytes > remaining {
+                        write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", upload.id)?;
+                        continue;
+                    }
+                    remaining -= upload.bytes;
                     if !upload.places.is_empty() {
                         write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", upload.id)?;
                         upload.places.clear();
@@ -584,7 +588,7 @@ impl Graphics {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
         }
-        for (key, (strip, places)) in wanted {
+        for (key, (strip, bytes, places)) in wanted {
             let image = &strip.image;
             let reusable = matches!(strip.layout, Layout::Inline { .. })
                 && u64::from(image.width) * u64::from(image.height) <= MAX_CACHED_PIXELS;
@@ -657,6 +661,7 @@ impl Graphics {
                 key,
                 Upload {
                     id,
+                    bytes,
                     places,
                     reusable,
                 },
@@ -764,6 +769,51 @@ mod tests {
         assert_eq!(last.cells, strip.area);
         assert_eq!((last.y, last.height), (90, 10));
         assert!(strip.place(screen, (8, 20)).is_none());
+    }
+
+    #[test]
+    fn covered_handles_cost_the_bytes_already_uploaded() {
+        let area = Rect::new(0, 0, 4, 1);
+        let row = |key: &str, data: &str| Strip {
+            image: Arc::new(Graphic {
+                key: key.into(),
+                width: 1,
+                height: 1,
+                pixels: Pixels::Rgb,
+                data: data.into(),
+            }),
+            area,
+            layout: Layout::Inline {
+                first: 0,
+                total: 1,
+                cell: (8, 16),
+            },
+        };
+        let mut graphics = Graphics::new(Some((8, 16)));
+        let mut buffer = Buffer::empty(area);
+        let mut out = Vec::new();
+        graphics
+            .paint(&[row("image", "AAAA")], &[], &mut buffer, false, &mut out)
+            .unwrap();
+        graphics
+            .paint(&[], &[row("image", "")], &mut buffer, false, &mut out)
+            .unwrap();
+        assert_eq!(graphics.active["image"].bytes, 4);
+        assert_eq!(graphics.visible_images(), 0);
+        graphics.active.get_mut("image").unwrap().bytes = 32 << 20;
+        out.clear();
+        graphics
+            .paint(
+                &[row("panel", "AQID")],
+                &[row("image", "")],
+                &mut buffer,
+                false,
+                &mut out,
+            )
+            .unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("d=I,i=1,"));
+        assert_eq!(graphics.visible_images(), 1);
+        assert!(!graphics.active.contains_key("image"));
     }
 
     #[test]
