@@ -1,5 +1,7 @@
 //! The backend supplies presentation metadata separately from the streamed body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemStatus {
     Running,
     Completed,
@@ -8,7 +10,7 @@ pub enum ItemStatus {
     Interrupted,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemInfo {
     pub kind: String,
     pub status: ItemStatus,
@@ -31,7 +33,7 @@ impl ItemInfo {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemSnapshot {
     pub id: String,
     pub info: ItemInfo,
@@ -39,7 +41,7 @@ pub struct ItemSnapshot {
     pub text: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub info: ItemInfo,

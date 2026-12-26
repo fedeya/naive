@@ -1,0 +1,525 @@
+//! Turns that outlive the client that started them. The process that runs the
+//! agents records each one, so that another client can continue it.
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Action, AgentEvent, Change, ConversationRef, HistoricalTurn, Outcome, RunId, Session,
+    SessionId, Status, Submission, Turn, Uuid, Workspace, turn::original_prompt,
+};
+
+/// Local slots for the sessions of another process. An ID never changes hands.
+#[derive(Default)]
+pub struct Slots(Vec<Uuid>);
+
+impl Slots {
+    pub fn id(&mut self, uuid: Uuid) -> SessionId {
+        SessionId(self.0.iter().position(|u| *u == uuid).unwrap_or_else(|| {
+            self.0.push(uuid);
+            self.0.len() - 1
+        }))
+    }
+
+    pub fn uuid(&self, id: SessionId) -> Uuid {
+        self.0[id.0]
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LiveTurn {
+    activity: Option<usize>,
+    pub provider: String,
+    /// Known once the provider accepts the prompt.
+    conversation: Option<ConversationRef>,
+    turn: Turn,
+    /// The end of the turn, until a client has seen it.
+    pub outcome: Option<Outcome>,
+}
+
+impl LiveTurn {
+    pub fn submitted(provider: String, submission: &Submission) -> Self {
+        let (_, text) = crate::Origin::detach(submission.text.clone());
+        let prompt = original_prompt(&text).unwrap_or(&text);
+        let mut turn = Turn::new(submission.run, prompt.into(), None);
+        turn.origin = submission.origin.clone();
+        turn.draft_revision = submission.from_draft.then_some(0);
+        turn.status = Status::Sending;
+        turn.progress = Some("sending".into());
+        Self {
+            activity: Some(submission.activity),
+            provider,
+            conversation: None,
+            turn,
+            outcome: None,
+        }
+    }
+
+    /// A turn that was already running when a client asked to follow it.
+    pub fn joined(run: RunId, conversation: ConversationRef, prompt: String) -> Self {
+        let (origin, prompt) = crate::Origin::detach(prompt);
+        let mut turn = Turn::new(run, prompt, None);
+        turn.origin = origin;
+        turn.accept();
+        Self {
+            activity: None,
+            provider: conversation.provider.clone(),
+            conversation: Some(conversation),
+            turn,
+            outcome: None,
+        }
+    }
+
+    pub fn run(&self) -> RunId {
+        self.turn.id
+    }
+
+    /// Record what a client asked of this turn.
+    pub fn request(&mut self, action: &Action) {
+        match action {
+            Action::Steer { text, .. } => {
+                let (origin, text) = crate::Origin::detach(text.clone());
+                self.turn
+                    .steer(text, origin.as_ref(), origin.is_none().then_some(0));
+            }
+            Action::Respond(response) => {
+                for request in &mut self.turn.requests {
+                    request.responding |= request.id == response.request;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn apply(&mut self, change: Change) {
+        let Err(change) = self.turn.update(change) else {
+            return;
+        };
+        match *change {
+            Change::Started(reference) => {
+                self.conversation = Some(reference);
+                self.turn.accept();
+            }
+            Change::Steered(result) => {
+                self.turn.settle_steer(result);
+            }
+            Change::Finished(outcome) => self.outcome = Some(outcome),
+            _ => {}
+        }
+    }
+}
+
+impl Action {
+    /// Address the same session in another process.
+    pub fn readdress(&mut self, to: RunId) {
+        match self {
+            Self::LoadHistory { session, .. } => *session = to.session,
+            Self::Submit(s) => s.run = to,
+            Self::Steer { run, .. } | Self::Interrupt(run) => *run = to,
+            Self::Respond(response) => response.run = to,
+        }
+    }
+
+    /// The turn this action belongs to, except when it only reads history.
+    pub fn run(&self) -> Option<RunId> {
+        match self {
+            Self::LoadHistory { .. } => None,
+            Self::Submit(s) => Some(s.run),
+            Self::Steer { run, .. } | Self::Interrupt(run) => Some(*run),
+            Self::Respond(response) => Some(response.run),
+        }
+    }
+}
+
+impl AgentEvent {
+    pub fn session(&self) -> SessionId {
+        match self {
+            Self::Title { session, .. } | Self::History { session, .. } => *session,
+            Self::Background { run, .. }
+            | Self::Signal { run, .. }
+            | Self::Context { run, .. }
+            | Self::Directory { run, .. }
+            | Self::Turn { run, .. } => run.session,
+        }
+    }
+
+    pub fn readdress(&mut self, to: RunId) {
+        match self {
+            Self::Title { session, .. } | Self::History { session, .. } => *session = to.session,
+            Self::Background { run, .. }
+            | Self::Signal { run, .. }
+            | Self::Context { run, .. }
+            | Self::Directory { run, .. }
+            | Self::Turn { run, .. } => *run = to,
+        }
+    }
+}
+
+impl RunId {
+    /// Address a session as a whole.
+    pub fn session(session: SessionId) -> Self {
+        Self { session, index: 0 }
+    }
+}
+
+impl Session {
+    /// The provider's history can already contain part of the running turn.
+    pub(crate) fn drop_live(&self, page: &mut Vec<HistoricalTurn>) {
+        if let Some(live) = self.active_turn()
+            && self.segment == self.previous_conversations.len()
+            && self.segment_read == 0
+            && page.last().is_some_and(|last| {
+                // An earlier completed answer can have the exact same prompt.
+                let (origin, prompt) = crate::Origin::detach(last.prompt.clone());
+                live.status == Status::Running
+                    && last.outcome == Outcome::Interrupted
+                    && (self.summary.result != Some(crate::LastResult::Interrupted)
+                        || last
+                            .items
+                            .iter()
+                            .any(|item| live.item_index.contains_key(&item.id)))
+                    && origin == live.origin
+                    && original_prompt(&prompt).unwrap_or(&prompt) == live.prompt
+            })
+        {
+            page.pop();
+        }
+    }
+
+    fn adopt(&mut self, live: LiveTurn) -> Option<RunId> {
+        // Nothing else can have started in a session that was just restored.
+        // SQLite may already have committed this turn before the host received Forget.
+        if !self.turns.is_empty()
+            || self.deleted
+            || live.activity.is_some_and(|before| self.activity > before)
+        {
+            return None;
+        }
+        let run = RunId {
+            session: self.id,
+            index: 0,
+        };
+        let LiveTurn {
+            conversation,
+            mut turn,
+            ..
+        } = live;
+        turn.id = run;
+        if let Some(before) = live.activity {
+            self.activity = before;
+        }
+        // Text in transit was saved as a draft in case it never arrived.
+        let steer = turn.steering.map(|(_, index)| &turn.items[index].text);
+        if (turn.draft_revision.is_some() && self.draft == turn.prompt)
+            || steer == Some(&self.draft)
+        {
+            self.draft.clear();
+        }
+        turn.draft_revision = turn
+            .draft_revision
+            .filter(|_| turn.status == Status::Sending)
+            .map(|_| self.draft_revision);
+        self.background = (Some(run), 0);
+        if let Some((revision, _)) = &mut turn.steering {
+            *revision = revision.map(|_| self.draft_revision);
+        }
+        let progress = turn.progress.take();
+        turn.status = Status::Sending;
+        self.turns.push(turn);
+        self.revision += 1;
+        if let Some(reference) = conversation {
+            // The previous client may have stopped before saving this.
+            let known = self.conversation.as_ref() == Some(&reference);
+            let updated_at = self.updated_at;
+            self.apply(run, Change::Started(reference));
+            if known {
+                self.updated_at = updated_at;
+            }
+        }
+        self.turns[0].progress = progress;
+        Some(run)
+    }
+}
+
+impl Workspace {
+    /// Continue a turn that another process kept running.
+    pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
+        self.sessions.get_mut(id.0)?.adopt(live)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        History, ItemInfo, ItemSnapshot, ItemStatus, Record, Request, RequestAction, Response,
+    };
+
+    fn reference() -> ConversationRef {
+        ConversationRef {
+            provider: "local".into(),
+            native_id: "thread".into(),
+        }
+    }
+
+    fn past(prompt: &str, outcome: Outcome) -> HistoricalTurn {
+        HistoricalTurn {
+            prompt: prompt.into(),
+            items: vec![],
+            outcome,
+        }
+    }
+
+    fn history(ws: &mut Workspace, session: SessionId, turns: Vec<HistoricalTurn>) {
+        assert!(ws.load_history(session).is_some());
+        assert!(ws.apply(AgentEvent::History {
+            session,
+            conversation: reference(),
+            older: None,
+            result: Ok(turns),
+        }));
+    }
+
+    /// A session with one accepted turn that streamed text and needs an answer.
+    fn running() -> (Workspace, LiveTurn) {
+        let mut ws = Workspace::default();
+        let id = ws.create("/work".into());
+        ws.set_draft(id, "Fix it".into());
+        let submission = ws.submit(id).unwrap();
+        let mut live = LiveTurn::submitted("local".into(), &submission);
+        for change in [
+            Change::Started(reference()),
+            Change::Delta {
+                item: "a".into(),
+                text: "Look".into(),
+            },
+            Change::Delta {
+                item: "a".into(),
+                text: "ing".into(),
+            },
+            Change::Requested(Request {
+                data: serde_json::Value::Null,
+                id: "run".into(),
+                kind: "approval".into(),
+                title: "Approval".into(),
+                description: "cargo test".into(),
+                actions: vec![RequestAction {
+                    id: "approve".into(),
+                    label: "Approve".into(),
+                    detail: None,
+                }],
+                responding: false,
+            }),
+        ] {
+            live.apply(change);
+        }
+        // What reaches the next client crossed a socket.
+        let live = serde_json::from_slice(&serde_json::to_vec(&live).unwrap()).unwrap();
+        (ws, live)
+    }
+
+    fn restored(draft: &str, conversation: Option<ConversationRef>) -> (Workspace, SessionId) {
+        let mut ws = Workspace::default();
+        ws.create("/other".into());
+        let record = Record {
+            draft: draft.into(),
+            conversation,
+            ..Record::new()
+        };
+        let id = ws.restore("/work".into(), record);
+        (ws, id)
+    }
+
+    #[test]
+    fn an_adopted_turn_keeps_streaming_and_accepts_the_pending_answer() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("Next idea", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        history(
+            &mut ws,
+            id,
+            vec![
+                past("Before", Outcome::Completed),
+                // Providers save a running turn as soon as it starts.
+                past("Fix it", Outcome::Interrupted),
+            ],
+        );
+        let session = ws.get(id).unwrap();
+        let prompts: Vec<_> = session.turns.iter().map(|t| t.prompt.as_str()).collect();
+        assert_eq!(prompts, ["Before", "Fix it"]);
+        assert_ne!(session.turns[0].id, run);
+        assert_eq!(session.active_turn().unwrap().id, run);
+        assert_eq!(session.draft, "Next idea");
+        assert!(
+            ws.respond(Response {
+                run,
+                request: "run".into(),
+                action: "approve".into(),
+                text: None,
+            })
+            .is_some()
+        );
+        for change in [
+            Change::Resolved("run".into()),
+            Change::Delta {
+                item: "a".into(),
+                text: " again".into(),
+            },
+            Change::Finished(Outcome::Completed),
+        ] {
+            assert!(ws.apply(AgentEvent::Turn { run, change }));
+        }
+        let session = ws.get(id).unwrap();
+        assert_eq!(session.turns[1].items[0].text, "Looking again");
+        assert!(session.summary.unread() && !session.outdated());
+    }
+
+    #[test]
+    fn a_committed_turn_is_not_counted_again_after_a_lost_acknowledgement() {
+        let (_, mut live) = running();
+        live.apply(Change::Finished(Outcome::Completed));
+        let mut ws = Workspace::default();
+        let id = ws.restore(
+            "/work".into(),
+            Record {
+                activity: 1,
+                conversation: Some(reference()),
+                ..Record::new()
+            },
+        );
+        assert!(ws.adopt(id, live).is_none());
+        assert_eq!(ws.get(id).unwrap().activity, 1);
+    }
+
+    #[test]
+    fn a_repeated_prompt_keeps_the_previous_answer() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        ws.adopt(id, live).unwrap();
+        history(&mut ws, id, vec![past("Fix it", Outcome::Completed)]);
+        let turns = &ws.get(id).unwrap().turns;
+        assert_eq!(turns.len(), 2);
+        assert!(turns[1].active());
+    }
+
+    #[test]
+    fn a_missing_history_never_hides_the_running_turn() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        ws.adopt(id, live).unwrap();
+        ws.load_history(id).unwrap();
+        ws.apply(AgentEvent::History {
+            session: id,
+            conversation: reference(),
+            older: None,
+            result: Err("Not saved yet".into()),
+        });
+        let session = ws.get(id).unwrap();
+        assert_eq!(session.history, History::Ready);
+        assert!(session.active_turn().is_some() && session.older_failed);
+    }
+
+    #[test]
+    fn a_turn_that_ends_during_the_first_read_is_read_again() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        ws.load_history(id).unwrap();
+        ws.apply(AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Completed),
+        });
+        ws.apply(AgentEvent::History {
+            session: id,
+            conversation: reference(),
+            older: None,
+            result: Ok(vec![past("Fix it", Outcome::Interrupted)]),
+        });
+        assert!(ws.get(id).unwrap().outdated());
+    }
+
+    #[test]
+    fn text_in_transit_returns_to_the_draft_only_if_the_agent_rejects_it() {
+        let mut ws = Workspace::default();
+        let id = ws.create("/work".into());
+        ws.set_draft(id, "Hello".into());
+        let submission = ws.submit(id).unwrap();
+        let saved = ws.get(id).unwrap().draft_for_save();
+        assert_eq!(saved, "Hello");
+        let live = LiveTurn::submitted("local".into(), &submission);
+        let (mut ws, id) = restored(&saved, None);
+        let run = ws.adopt(id, live).unwrap();
+        assert_eq!(ws.get(id).unwrap().draft, "");
+        ws.apply(AgentEvent::Turn {
+            run,
+            change: Change::Finished(Outcome::Failed("Offline".into())),
+        });
+        assert_eq!(ws.get(id).unwrap().draft, "Hello");
+
+        // The same applies to a follow-up while the agent works.
+        let (_, mut live) = running();
+        live.request(&Action::Steer {
+            run: live.run(),
+            text: "Faster".into(),
+        });
+        let (mut ws, id) = restored("Faster", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        assert_eq!(ws.get(id).unwrap().draft, "");
+        ws.apply(AgentEvent::Turn {
+            run,
+            change: Change::Steered(Err("Busy".into())),
+        });
+        assert_eq!(ws.get(id).unwrap().draft, "Faster");
+    }
+
+    #[test]
+    fn a_thread_accepted_before_the_last_save_is_linked() {
+        let (_, live) = running();
+        let (mut ws, id) = restored("Fix it", None);
+        ws.adopt(id, live).unwrap();
+        let session = ws.get(id).unwrap();
+        assert_eq!(session.conversation, Some(reference()));
+        assert_eq!(session.title.as_deref(), Some("Fix it"));
+        assert_eq!(session.draft, "");
+    }
+
+    #[test]
+    fn an_answered_request_is_not_offered_again_and_items_keep_their_state() {
+        let (_, mut live) = running();
+        live.request(&Action::Respond(Response {
+            run: live.run(),
+            request: "run".into(),
+            action: "approve".into(),
+            text: None,
+        }));
+        live.apply(Change::Item(ItemSnapshot {
+            id: "tool".into(),
+            info: ItemInfo::message(ItemStatus::Completed),
+            text: Some("done".into()),
+        }));
+        let (mut ws, id) = restored("", Some(reference()));
+        let run = ws.adopt(id, live).unwrap();
+        let turn = ws.get(id).unwrap().active_turn().unwrap();
+        assert!(turn.requests[0].responding);
+        assert_eq!(turn.items[1].info.status, ItemStatus::Completed);
+        // Item positions survive, so later chunks reach the right one.
+        ws.apply(AgentEvent::Turn {
+            run,
+            change: Change::Delta {
+                item: "a".into(),
+                text: "!".into(),
+            },
+        });
+        assert_eq!(ws.get(id).unwrap().turns[0].items[0].text, "Looking!");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_without_a_unicode_name_reaches_the_other_process() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut ws = Workspace::default();
+        let id = ws.create(std::ffi::OsString::from_vec(vec![b'/', 0xff]).into());
+        ws.set_draft(id, "Hello".into());
+        let action = Action::Submit(ws.submit(id).unwrap());
+        let wire = serde_json::to_vec(&action).unwrap();
+        assert_eq!(serde_json::from_slice::<Action>(&wire).unwrap(), action);
+    }
+}

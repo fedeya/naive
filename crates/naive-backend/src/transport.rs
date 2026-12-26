@@ -22,6 +22,7 @@ use crate::{
     Provider, Registry,
     process::Processes,
     protocol::{Output, Protocol},
+    runtimepath::Sources,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -35,12 +36,14 @@ pub enum Event {
 
 pub struct Host {
     pub registry: Registry,
+    sources: Sources,
     workers: HashMap<String, mpsc::Sender<Action>>,
     shutdown: Vec<oneshot::Receiver<()>>,
     events: mpsc::Sender<Event>,
 }
 
-fn failure(action: Action, reason: String) -> Box<AgentEvent> {
+/// Report an action that could not reach its agent.
+pub fn failure(action: Action, reason: String) -> Box<AgentEvent> {
     Box::new(match action {
         Action::LoadHistory {
             session,
@@ -80,6 +83,7 @@ impl Host {
         (
             Self {
                 registry,
+                sources: Sources::default(),
                 workers: HashMap::new(),
                 shutdown: vec![],
                 events,
@@ -115,6 +119,11 @@ impl Host {
             })
     }
 
+    /// A workspace restart must pick up edited modules and replace failed workers.
+    pub fn reusable(&self) -> bool {
+        self.workers.values().all(|worker| !worker.is_closed()) && self.sources.unchanged()
+    }
+
     /// Start the worker unless it already exists.
     pub fn connect(&mut self, name: &str) -> Result<(), String> {
         if !self.workers.contains_key(name) {
@@ -124,13 +133,14 @@ impl Host {
             let (tx, rx) = mpsc::channel(32);
             let (done, wait) = oneshot::channel();
             let events = self.events.clone();
+            let sources = self.sources.clone();
             let worker = thread::Builder::new()
                 .name(format!("naive-{name}"))
                 .spawn(move || {
                     let result = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
-                        .and_then(|rt| rt.block_on(run(&provider, rx, &events)));
+                        .and_then(|rt| rt.block_on(run(&provider, rx, &events, sources)));
                     if let Err(error) = result {
                         let reason = format!("{} · {error} · Restart Naive", provider.name);
                         let _ = events.blocking_send(Event::Disconnected(provider.name, reason));
@@ -165,8 +175,9 @@ async fn run(
     provider: &Provider,
     actions: mpsc::Receiver<Action>,
     events: &mpsc::Sender<Event>,
+    sources: Sources,
 ) -> io::Result<()> {
-    let mut protocol = Protocol::new(provider).map_err(lua_error)?;
+    let mut protocol = Protocol::tracked(provider, sources).map_err(lua_error)?;
     if events
         .send(Event::Capabilities(
             provider.name.clone(),

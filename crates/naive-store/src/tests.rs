@@ -551,6 +551,27 @@ fn steering_only_probes_the_lock_for_a_running_turn() {
 }
 
 #[tokio::test]
+async fn a_turn_reserves_its_session_after_the_writer_dies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = Client::open(dir.path()).await;
+    owner.app.open("/work".into());
+    owner.edit(0, "draft");
+    owner.save().await;
+    let turn = reserve_turn(dir.path(), owner.app.current().unwrap().uuid).unwrap();
+    drop(owner);
+    let mut other = Client::open(dir.path()).await;
+    let id = other.app.current().unwrap().id;
+    assert!(other.app.read_only(id));
+    other.edit(0, "overwrite");
+    assert_eq!(other.drafts(), ["draft"]);
+    assert_eq!(other.app.dispatch(Command::Submit), Effect::None);
+    drop(turn);
+    assert!(!other.app.read_only(id));
+    other.edit(0, "allowed");
+    assert_eq!(other.drafts(), ["allowed"]);
+}
+
+#[tokio::test]
 async fn one_client_writes_a_session_until_it_exits() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = Client::open(dir.path()).await;

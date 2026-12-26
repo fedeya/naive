@@ -15,7 +15,7 @@ use tokio::time::{Duration, Instant, sleep};
 
 mod locks;
 mod sessions;
-pub use locks::Locks;
+pub use locks::{Locks, reserve_turn};
 #[cfg(test)]
 mod tests;
 

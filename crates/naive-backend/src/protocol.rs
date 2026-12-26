@@ -579,8 +579,15 @@ pub(crate) struct Protocol {
 }
 
 impl Protocol {
+    #[cfg(test)]
     pub fn new(provider: &Provider) -> Result<Self> {
-        let (lua, module) = provider.load()?;
+        Self::tracked(provider, Default::default())
+    }
+
+    pub fn tracked(provider: &Provider, sources: crate::runtimepath::Sources) -> Result<Self> {
+        let lua = Lua::new();
+        lua.set_app_data(sources);
+        let (lua, module) = provider.load_in(lua)?;
         let api = lua.globals().get::<Table>("naive")?;
         api.set("system", lua.create_function(system)?)?;
         Self::connect(provider, (lua, module))

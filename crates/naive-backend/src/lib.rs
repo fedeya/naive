@@ -11,7 +11,7 @@ pub use fs::fs_api;
 pub use process::file_stdin;
 pub use protocol::InMemory;
 pub use thumbnail::{OriginalImage, decode_image, graphic, original_image};
-pub use transport::{Event, Host};
+pub use transport::{Event, Host, failure};
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -21,7 +21,7 @@ use std::{
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
 use naive_core::Settings;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Provider {
     pub name: String,
     module: String,
@@ -205,6 +205,21 @@ impl Registry {
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
         self.providers.get(id)
+    }
+
+    pub fn providers(&self) -> Vec<Provider> {
+        self.providers.values().cloned().collect()
+    }
+}
+
+/// Another process ran init.lua. Defaults and options stay there.
+impl From<Vec<Provider>> for Registry {
+    fn from(providers: Vec<Provider>) -> Self {
+        Self {
+            default: String::new(),
+            options: HashMap::new(),
+            providers: providers.into_iter().map(|p| (p.name.clone(), p)).collect(),
+        }
     }
 }
 

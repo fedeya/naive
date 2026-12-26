@@ -173,6 +173,7 @@ impl Runtime {
                 .ok()
                 .and_then(|p| p.into_os_string().into_string().ok()),
         )?;
+        api.set("keeps_agents", false)?;
         let strings = lua.create_table()?;
         strings.set(
             "lower",
@@ -464,6 +465,12 @@ impl Runtime {
             loads: vec![],
             submissions: vec![],
         })
+    }
+
+    /// Agents run in another process, so `naive.restart` leaves them working.
+    pub fn keep_agents(&self) -> mlua::Result<()> {
+        let api: Table = self.lua.globals().get("naive")?;
+        api.set("keeps_agents", true)
     }
 
     /// Bundled UI modules that a file in the runtimepath replaces.

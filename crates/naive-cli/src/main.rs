@@ -1,4 +1,5 @@
 //! Local host. Run the workspace, execute its I/O requests and attach terminals to it.
+mod agents;
 mod attach;
 mod cli;
 #[cfg(unix)]
@@ -18,7 +19,8 @@ use std::{
     process::ExitCode,
 };
 
-use naive_backend::{Event as BackendEvent, Host};
+use agents::{Agents, Call};
+use naive_backend::Event as BackendEvent;
 use naive_client::{App, Command, Effect, Msg, ProcessEvent, Setup};
 use naive_runtime::{Runtime, config};
 use naive_tui::{Farewell, Tui};
@@ -189,30 +191,57 @@ async fn run(
     app.default_backend = config.backends.default.clone();
     app.option_defaults = config.backends.options.clone();
     let control = ipc::Server::start()?;
+    #[cfg(unix)]
+    let shared = match &listener {
+        server::Listener::Shared(lock) => Some(lock.agents()),
+        server::Listener::Once(_) => None,
+    };
     let (mut connections, mut tui) = server::Connections::open(listener, control.path.clone())?;
     tui.appearance = config.appearance;
-    let (mut host, events) = Host::new(config.backends);
+    #[cfg(unix)]
+    let opened = match shared {
+        Some(prefix) => Agents::shared(config.backends, &prefix, &mut app).await?,
+        None => Agents::local(config.backends, control.directory.path())?,
+    };
+    #[cfg(not(unix))]
+    let opened = Agents::local(config.backends, Path::new(""))?;
+    let (mut agents, events, calls) = opened;
+    if agents.persistent() {
+        config
+            .runtime
+            .keep_agents()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+    }
     let result = tokio::select! {
-        result = shutdown => result,
-        result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut host, events, control, &mut connections) => result,
+        result = shutdown => result.map(|()| Ending::Stop),
+        result = event_loop(&mut tui, &mut app, (config.runtime, first), (saves, synced), &mut agents, (events, calls), control, &mut connections) => result,
     };
     drop(tui);
     // Restore the terminals before waiting for agents to exit.
     connections.close().await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), host.shutdown()).await;
-    writer.await??;
-    result
+    let saved = writer.await?;
+    if saved.is_ok() {
+        agents.committed(&app, u64::MAX);
+    }
+    agents
+        .close(matches!(result, Ok(Ending::Restart)) || saved.is_err())
+        .await;
+    saved?;
+    result.map(drop)
+}
+
+/// Why the workspace closes. Only a restart leaves agents running.
+enum Ending {
+    Stop,
+    Restart,
 }
 
 /// Give providers a short chance to record the interruption before closing
 /// their transports. Preserve acknowledgements that arrive during shutdown.
-async fn interrupt(app: &mut App, host: &mut Host, events: &mut mpsc::Receiver<BackendEvent>) {
+async fn interrupt(app: &mut App, agents: &mut Agents, events: &mut mpsc::Receiver<BackendEvent>) {
     for session in app.sessions() {
         if let Some(turn) = session.active_turn() {
-            let _ = host.send(
-                app.backend(session.id),
-                naive_client::Action::Interrupt(turn.id),
-            );
+            let _ = agents.send(app, naive_client::Action::Interrupt(turn.id));
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), async {
@@ -229,17 +258,29 @@ async fn interrupt(app: &mut App, host: &mut Host, events: &mut mpsc::Receiver<B
     .await;
 }
 
-/// Describe what would stop with this workspace.
+/// How long a restart waits for programs started from Lua. Most only take a
+/// moment, such as reading the branch for the status line.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+fn turns(app: &App) -> usize {
+    let sessions = app.sessions().iter();
+    sessions.filter(|s| s.active_turn().is_some()).count()
+}
+
+/// Describe the work in this workspace.
 fn running(app: &App, processes: usize) -> Option<String> {
+    describe(app, processes, turns(app))
+}
+
+fn describe(app: &App, processes: usize, agents: usize) -> Option<String> {
     let count = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(format!("1 {one}")),
         n => Some(format!("{n} {many}")),
     };
-    let agents = app.sessions().iter().filter(|s| s.active_turn().is_some());
     let parts: Vec<_> = [
         count(app.terminals().len(), "terminal", "terminals"),
-        count(agents.count(), "agent", "agents"),
+        count(agents, "agent", "agents"),
         count(processes, "process", "processes"),
     ]
     .into_iter()
@@ -273,7 +314,6 @@ fn agent_config(
     runtime: &Runtime,
     app: &App,
     id: naive_client::SessionId,
-    server: &naive_mcp::Server,
 ) -> Result<Box<serde_json::Value>, String> {
     let (tools, instructions) = runtime.agent_config(app, id).map_err(|e| e.to_string())?;
     let mut config = serde_json::json!({});
@@ -281,7 +321,7 @@ fn agent_config(
         config["instructions"] = text.into();
     }
     if !tools.is_empty() {
-        config["server"] = server.configuration(id, tools).map_err(|e| e.to_string())?;
+        config["tools"] = tools.into();
     }
     Ok(Box::new(config))
 }
@@ -292,19 +332,19 @@ async fn event_loop(
     app: &mut App,
     (mut runtime, first): (Runtime, Command),
     (saves, mut synced): (storage::Saves, storage::Synced),
-    host: &mut Host,
-    mut events: mpsc::Receiver<BackendEvent>,
+    agents: &mut Agents,
+    (mut events, mut calls): (mpsc::Receiver<BackendEvent>, mpsc::Receiver<Call>),
     mut control: ipc::Server,
     connections: &mut server::Connections,
-) -> io::Result<()> {
-    #[cfg(unix)]
-    let mut mcp = naive_mcp::Server::start(control.directory.path())?;
+) -> io::Result<Ending> {
     let mut jobs = JoinSet::new();
     let executable = std::env::current_exe()?;
     let mut processes = process::Processes::new();
     let mut sockets = net::Net::new();
     let (terminal_tx, mut terminal_rx) = mpsc::channel(64);
     let mut quit_armed = None;
+    // Restart data and when to give up on programs that are still running.
+    let mut restart: Option<(Option<String>, Instant)> = None;
     let mut frames = Frames::default();
     let mut msg = Msg::Command(first);
     loop {
@@ -315,15 +355,25 @@ async fn event_loop(
                 | Msg::Net(..)
         );
         let command = matches!(msg, Msg::Command(_));
+
+        let settled = match &msg {
+            Msg::Agent(naive_client::AgentEvent::Turn {
+                run,
+                change: naive_client::Change::Finished(_) | naive_client::Change::Joined(..),
+            }) => Some(*run),
+            _ => None,
+        };
         let update = runtime.update(app, msg);
         // Typing a second :quit opens and edits a dialog before requesting exit.
         if command && app.float().is_none() && !matches!(update.effect, Effect::Quit) {
             quit_armed = None;
         }
-        if update.persist {
-            #[cfg(unix)]
-            mcp.retain(|id| app.sessions().get(id.index()).is_some_and(|s| !s.deleted));
-            saves.send_replace(std::sync::Arc::new(app.saved_state()));
+        if update.persist || settled.is_some() {
+            agents.retain(app);
+            let revision = saves.queue(app);
+            if let Some(run) = settled {
+                agents.settle(app, run, revision);
+            }
         }
         if update.redraw {
             frames.request(Instant::now(), immediate);
@@ -343,17 +393,18 @@ async fn event_loop(
             Effect::Restart { force, data } => {
                 if !cfg!(unix) || !executable.is_file() {
                     app.notify("Cannot restart this executable".into());
-                } else if !force && let Some(work) = running(app, processes.len()) {
-                    app.notify(format!("Cannot restart · {work} still running"));
-                } else if !app.storage_failed() && tui.is_attached() {
-                    if force {
-                        app.notify("Restarting Naive…".into());
-                        tui.draw(app, &mut runtime);
-                        interrupt(app, host, &mut events).await;
-                        saves.send_replace(std::sync::Arc::new(app.saved_state()));
+                } else if app.storage_failed() || !tui.is_attached() {
+                } else if force {
+                    app.notify("Restarting Naive…".into());
+                    tui.draw(app, &mut runtime);
+                    if !agents.persistent() {
+                        interrupt(app, agents, &mut events).await;
                     }
+                    saves.queue(app);
                     tui.restart(&executable, data);
-                    return Ok(());
+                    return Ok(Ending::Restart);
+                } else {
+                    restart = Some((data, Instant::now() + PATIENCE));
                 }
             }
             // Only this terminal leaves. Everything else continues without it.
@@ -367,12 +418,12 @@ async fn event_loop(
             Effect::Quit if !app.terminals().is_empty() => {
                 let now = Instant::now();
                 if quit_armed.is_some_and(|deadline| deadline > now) {
-                    return Ok(());
+                    return Ok(Ending::Stop);
                 }
                 quit_armed = Some(now + Duration::from_secs(3));
                 app.notify("Live terminals · quit again within 3s to stop them".into());
             }
-            Effect::Quit => return Ok(()),
+            Effect::Quit => return Ok(Ending::Stop),
             Effect::Terminal(spec, placement) => tui.open_terminal(
                 app,
                 spec,
@@ -397,13 +448,13 @@ async fn event_loop(
                 });
             }
             Effect::Connect(name) => {
-                // Sending a prompt reports the same failure without losing it.
-                let _ = host.connect(&name);
+                agents.connect(&name);
             }
+            #[cfg_attr(not(unix), allow(unused_mut))]
             Effect::Agent(mut action) => {
                 #[cfg(unix)]
                 if let naive_client::Action::Submit(submit) = &mut action {
-                    match agent_config(&runtime, app, submit.run.session, &mcp) {
+                    match agent_config(&runtime, app, submit.run.session) {
                         Ok(config) => submit.integration = Some(config),
                         Err(error) => {
                             msg = Msg::Agent(naive_client::AgentEvent::Turn {
@@ -418,14 +469,7 @@ async fn event_loop(
                         }
                     }
                 }
-                // Never block the UI waiting for a full or disconnected transport.
-                let provider = match &action {
-                    naive_client::Action::LoadHistory { conversation, .. } => {
-                        conversation.provider.clone()
-                    }
-                    _ => app.backend(action.session()).to_owned(),
-                };
-                if let Err(event) = host.send(&provider, action) {
+                if let Err(event) = agents.send(app, action) {
                     msg = Msg::Agent(*event);
                     continue;
                 }
@@ -434,12 +478,30 @@ async fn event_loop(
             Effect::None => {}
         }
         msg = loop {
+            if let Some((data, deadline)) = &mut restart {
+                let turns = if agents.persistent() { 0 } else { turns(app) };
+                let lasting = describe(app, 0, turns);
+                let work = describe(app, processes.len(), turns);
+                if !tui.is_attached() {
+                    restart = None;
+                } else if let Some(work) = work {
+                    if lasting.is_some() || *deadline <= Instant::now() {
+                        app.notify(format!("Cannot restart · {work} still running"));
+                        frames.request(Instant::now(), true);
+                        restart = None;
+                    }
+                } else {
+                    tui.restart(&executable, data.take());
+                    return Ok(Ending::Restart);
+                }
+            }
+
             let idle = running(app, processes.len()).is_none()
                 && jobs.is_empty()
                 && !runtime.keep_alive()
                 && !sockets.keep_alive();
             if connections.finished(tui.is_attached(), idle) {
-                return Ok(());
+                return Ok(Ending::Stop);
             }
             // Check every iteration, including when the stream is always ready.
             if frames.take_due(Instant::now()) {
@@ -453,40 +515,39 @@ async fn event_loop(
             tokio::select! {
                 _ = sleep_until(timer.unwrap_or_else(Instant::now)), if timer.is_some() => break Msg::Timer,
                 _ = sleep_until(frames.due.unwrap_or_else(Instant::now)), if frames.due.is_some() => {}
+                _ = sleep_until(restart.as_ref().map_or_else(Instant::now, |r| r.1)), if restart.is_some() => {}
                 // Keep the elapsed time of a visible setup moving.
                 _ = sleep(Duration::from_secs(1)), if preparing => frames.request(Instant::now(), true),
                 stop = connections.next() => match (stop, running(app, processes.len())) {
                     (None, _) => {}
+                    (Some(stop), _) if !stop.force && agents.unavailable() => {
+                        let _ = stop.refused.send("An agent process did not respond · try :restart or `naive stop --force`".into());
+                    }
                     (Some(stop), Some(work)) if !stop.force => {
                         let _ = stop.refused.send(format!(
                             "{work} still running · `naive stop --force` ends that work"
                         ));
                     }
-                    _ => return Ok(()),
+                    _ => return Ok(Ending::Stop),
                 },
                 _ = saves.closed(), if !app.storage_failed() => break Msg::StorageFailed,
-                Some(rows) = synced.recv() => break Msg::Synced(rows),
+                Some(event) = synced.recv() => match event {
+                    storage::SyncEvent::Rows(rows) => break Msg::Synced(rows),
+                    storage::SyncEvent::Committed(revision) => agents.committed(app, revision),
+                },
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => break result?,
                 (id, event) = processes.next() => break Msg::Process(id, event),
                 (id, event) = sockets.next() => break Msg::Net(id, event),
-                Some(event) = events.recv() => break match event {
-                    BackendEvent::Capabilities(name, caps) => Msg::BackendCapabilities(name, caps),
-                    BackendEvent::Options(name, options) => Msg::BackendOptions(name, options),
-                    BackendEvent::Agent(event) => Msg::Agent(event),
-                    BackendEvent::Disconnected(provider, reason) => Msg::Disconnected(provider, reason),
-                },
-                Some(call) = async {
-                    #[cfg(unix)]
-                    { mcp.calls.recv().await }
+                Some(event) = events.recv() => break agents.message(app, event),
+                Some(call) = calls.recv() => {
                     #[cfg(not(unix))]
-                    { std::future::pending::<Option<()>>().await }
-                } => {
+                    match call {}
                     #[cfg(unix)]
                     if !call.reply.is_closed() {
                         let before = app.organized();
                         let result = runtime.call_tool(app, call.session, &call.name, call.args);
                         if app.organized() != before {
-                            saves.send_replace(std::sync::Arc::new(app.saved_state()));
+                            saves.queue(app);
                             frames.request(Instant::now(), true);
                         }
                         match result {

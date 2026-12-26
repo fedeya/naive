@@ -97,6 +97,7 @@
 ---@field error? string
 
 ---@class Naive.AgentIntegration
+---@field refresh? boolean Reapply the integration after a workspace restart.
 ---@field server? { command: string, args: string[], env: table<string,string> } Private to the provider process.
 ---@field instructions? string
 

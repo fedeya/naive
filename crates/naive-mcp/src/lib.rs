@@ -1,4 +1,4 @@
-//! The daemon serves MCP on authenticated Unix streams. The adapter process
+//! The process that hosts the agents serves MCP on authenticated Unix streams. The adapter process
 //! forwards stdio so it never has to load Lua, open SQLite or look up focus.
 #![cfg(unix)]
 
@@ -60,13 +60,13 @@ type Grants = Arc<Mutex<HashMap<String, Grant>>>;
 
 pub struct Server {
     path: PathBuf,
+    executable: PathBuf,
     grants: Grants,
-    pub calls: mpsc::Receiver<Call>,
 }
 
 impl Server {
     /// The workspace owns the private directory and removes it on shutdown.
-    pub fn start(dir: &Path) -> io::Result<Self> {
+    pub fn start(dir: &Path) -> io::Result<(Self, mpsc::Receiver<Call>)> {
         let path = dir.join("mcp.sock");
         let listener = UnixListener::bind(&path)?;
         let (tx, calls) = mpsc::channel(32);
@@ -85,11 +85,14 @@ impl Server {
                 }
             }
         });
-        Ok(Self {
+        let server = Self {
             path,
+            // An update can replace this file while agents run. On Linux the
+            // name would no longer resolve after that.
+            executable: std::env::current_exe()?,
             grants,
-            calls,
-        })
+        };
+        Ok((server, calls))
     }
 
     /// Keep the same credential across turns of a long-lived provider process.
@@ -105,7 +108,7 @@ impl Server {
         };
         grants.insert(token.clone(), Grant { session, tools });
         Ok(json!({
-            "command":std::env::current_exe()?,
+            "command":self.executable,
             "args":["mcp"],
             "env":{(SOCKET):self.path,(TOKEN):token}
         }))

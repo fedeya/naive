@@ -1414,6 +1414,34 @@ fn returning_to_codex_reuses_its_thread_after_another_agent_answers() {
 }
 
 #[test]
+fn codex_resumes_a_cached_thread_with_new_instructions() {
+    let mut p = Protocol::default();
+    let mut ws = Workspace::default();
+    let id = ws.open("/app".into());
+    submit(&mut ws, id, &mut p);
+    p.receive(json!({"id":1,"result":{"thread":{"id":"native"}}}));
+    apply(
+        &mut ws,
+        p.receive(json!({"id":2,"result":{"turn":{"id":"turn"}}})),
+    );
+    apply(
+        &mut ws,
+        p.receive(
+            json!({"method":"turn/completed","params":{"threadId":"native",
+        "turn":{"id":"turn","status":"completed","items":[]}}}),
+        ),
+    );
+    let mut next = ws.follow_up(id, "after".into(), None).unwrap();
+    next.integration = Some(Box::new(json!({"refresh":true,"instructions":"New rules"})));
+    let [Output::Send(req)] = &p.command(Action::Submit(next))[..] else {
+        panic!()
+    };
+    assert_eq!(req["method"], "thread/resume");
+    assert_eq!(req["params"]["threadId"], "native");
+    assert_eq!(req["params"]["developerInstructions"], "New rules");
+}
+
+#[test]
 fn a_thread_can_continue_in_another_session_after_its_turn_ends() {
     let mut p = Protocol::default();
     let mut ws = Workspace::default();

@@ -10,6 +10,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const VERSION: u32 = 4;
 // Large enough for any paste or frame, small enough to reject garbage.
 const LIMIT: u32 = 64 << 20;
+/// A whole conversation can travel in one message from its agent.
+#[cfg(unix)]
+pub const AGENTS: u32 = 1 << 30;
 const JSON: u8 = 0;
 const PAINT: u8 = 1;
 
@@ -65,13 +68,16 @@ async fn write(out: &mut (impl AsyncWrite + Unpin), kind: u8, payload: &[u8]) ->
 }
 
 /// Return None at a clean end of stream. Dropping this future can lose part of a frame.
-async fn read(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<(u8, Vec<u8>)>> {
+async fn read(
+    input: &mut (impl AsyncRead + Unpin),
+    limit: u32,
+) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut kind = [0];
     if input.read(&mut kind).await? == 0 {
         return Ok(None);
     }
     let len = input.read_u32().await?;
-    if len > LIMIT {
+    if len > limit {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
     let mut payload = Vec::new();
@@ -87,12 +93,24 @@ fn parse<T: DeserializeOwned>(payload: &[u8]) -> io::Result<T> {
     serde_json::from_slice(payload).map_err(io::Error::from)
 }
 
-pub async fn send(out: &mut (impl AsyncWrite + Unpin), request: &Request) -> io::Result<()> {
-    write(out, JSON, &serde_json::to_vec(request)?).await
+pub async fn send(out: &mut (impl AsyncWrite + Unpin), message: &impl Serialize) -> io::Result<()> {
+    send_encoded(out, &serde_json::to_vec(message)?).await
+}
+
+pub async fn send_encoded(out: &mut (impl AsyncWrite + Unpin), json: &[u8]) -> io::Result<()> {
+    write(out, JSON, json).await
 }
 
 pub async fn request(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Request>> {
-    match read(input).await? {
+    receive(input, LIMIT).await
+}
+
+/// Read a message up to `limit` bytes long. Return None at a clean end of stream.
+pub async fn receive<T: DeserializeOwned>(
+    input: &mut (impl AsyncRead + Unpin),
+    limit: u32,
+) -> io::Result<Option<T>> {
+    match read(input, limit).await? {
         Some((JSON, payload)) => parse(&payload).map(Some),
         Some(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
         None => Ok(None),
@@ -108,7 +126,7 @@ pub async fn control(out: &mut (impl AsyncWrite + Unpin), control: &Control) -> 
 }
 
 pub async fn reply(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Reply>> {
-    match read(input).await? {
+    match read(input, LIMIT).await? {
         Some((PAINT, payload)) => Ok(Some(Reply::Paint(payload))),
         Some((JSON, payload)) => parse(&payload).map(|c| Some(Reply::Control(c))),
         Some(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),

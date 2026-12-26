@@ -27,9 +27,9 @@ pub use windows::{Bounds, Divider, ViewState, WindowAction, WindowLayout, Window
 
 pub use naive_core::{
     Action, AgentEvent, Capabilities, Change, ContextWindow, ConversationRef, HistoricalTurn,
-    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, OptionChoice, OptionSpec,
-    Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment, Session,
-    SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid, valid_title,
+    History, Item, ItemInfo, ItemSnapshot, ItemStatus, LastResult, LiveTurn, OptionChoice,
+    OptionSpec, Origin, Outcome, Request, RequestAction, ResourceId, Response, RunId, Segment,
+    Session, SessionId, Settings, Setup, Status, Submission, Summary, Turn, Uuid, valid_title,
 };
 use naive_core::{Record, Workspace};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -693,6 +693,11 @@ impl App {
                         .any(|&id| self.window_session(id).is_some_and(|s| s.id == session));
                 let older = self.workspace.get(session).is_some_and(|s| s.loading_older);
                 let before = self.workspace.get(session).map_or(0, |s| s.turns.len());
+                // An adopted turn can be here before the first page.
+                let empty = self
+                    .workspace
+                    .get(session)
+                    .is_none_or(|s| s.turns.len() == usize::from(s.active_turn().is_some()));
                 if let AgentEvent::History { result, .. } = &event {
                     if self.prefetching == Some(session) {
                         self.prefetching = None;
@@ -749,7 +754,7 @@ impl App {
                             session,
                             self.sessions()[session.index()].turns.len() - before,
                         );
-                    } else if before == 0 {
+                    } else if empty {
                         self.resolve_anchor(session);
                     }
                     self.prune_views(session);
@@ -831,6 +836,15 @@ impl App {
                 .workspace
                 .get(id)
                 .is_some_and(|s| s.conversation.is_none() && s.title.is_none())
+    }
+
+    /// Continue a turn that kept running while no client was attached.
+    pub fn adopt(&mut self, id: SessionId, live: LiveTurn) -> Option<RunId> {
+        // Nothing else resumes this conversation while its agent works.
+        if !self.claim_row(id) {
+            return None;
+        }
+        self.workspace.adopt(id, live)
     }
 
     /// Every slot by index, including those of deleted sessions.
@@ -1089,9 +1103,11 @@ impl App {
     }
 
     pub fn read_only(&self, id: SessionId) -> bool {
-        self.locks
-            .as_ref()
-            .is_some_and(|locks| locks.busy(id.index()))
+        self.reserved(id)
+            || self
+                .locks
+                .as_ref()
+                .is_some_and(|locks| locks.busy(id.index()))
     }
 
     pub fn set_link(&mut self, id: SessionId, key: String, state: Option<String>) -> bool {
@@ -1624,7 +1640,11 @@ impl App {
         self.panels.set_transcript(None);
         self.focus_panel(self.panels.native_transcript());
         self.mode = Mode::Normal;
-        self.notice = self.read_only(id).then(|| state::IN_USE.into());
+        self.notice = if self.reserved(id) {
+            Some("Agent in shared workspace · read only".into())
+        } else {
+            self.read_only(id).then(|| state::IN_USE.into())
+        };
         let start = self
             .on_enter
             .as_ref()
