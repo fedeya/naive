@@ -216,6 +216,56 @@ https://github.com/demo/naive/blob/abc1234/path.lua#L1-L4
   t.eq("`path.lua:1-4`\n**P1  Check**", preview)
 end)
 
+local timeout = 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout'
+
+t.it("retries the same GitHub query once before reporting a handshake timeout", function()
+  local api = require("naive.review.api")
+  local retry, request, result
+  naive.defer = function(ms, run)
+    assert(ms > 0 and not retry)
+    retry = run
+  end
+  naive.system = function(_, opts, done)
+    if not request then
+      request = opts.stdin
+      return done({ code = 1, stderr = timeout })
+    end
+    t.eq(request, opts.stdin)
+    done({ code = 0, stdout = '{"data":{"repository":{"pullRequest":{"headRefOid":"abc"}}}}' })
+  end
+  api.activity({ repo = "demo/app", number = 1 }, function(pull, err)
+    assert(not result and not err, err)
+    result = pull.headRefOid
+  end)
+  assert(retry and not result)
+  retry()
+  t.eq("abc", result)
+end)
+
+t.it("bounds REST retries and never repeats writes or certificate failures", function()
+  local api = require("naive.review.api")
+  local pr = { repo = "demo/app", number = 1 }
+  local calls, message, errors = 0, timeout, {}
+  naive.defer = function(_, run)
+    t.eq(1, calls)
+    run()
+  end
+  naive.system = function(_, _, done)
+    calls = calls + 1
+    done({ code = 1, stderr = message })
+  end
+  local function failed(err) errors[#errors + 1] = err end
+  local function files(_, err) failed(err) end
+  api.files(pr, files)
+  t.eq(2, calls)
+  api.reply("thread", "Hello", failed)
+  api.write(pr, "comments", { body = "Hello" }, failed)
+  message = "tls: failed to verify certificate"
+  api.files(pr, files)
+  t.eq(5, calls)
+  t.eq({ timeout, timeout, timeout, message }, errors)
+end)
+
 t.it("rejects an incomplete or mixed revision instead of publishing a partial overview", function()
   local api = require("naive.review.api")
   local second = "b"

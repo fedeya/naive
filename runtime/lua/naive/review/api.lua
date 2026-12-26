@@ -1,11 +1,15 @@
 local M = {}
 -- A link can target a different repository from the active checkout.
-local function run(argv, done, payload)
+local function run(argv, done, payload, retry)
   naive.system(argv, {
     stdin = payload and naive.json.encode(payload),
     cwd = "/", timeout = 30000, env = { GH_PROMPT_DISABLED = "1", GH_HOST = "github.com" },
   }, function(result)
     if result.error or result.code ~= 0 then
+      local reason = result.error or result.stderr
+      if retry and reason:find("TLS handshake timeout", 1, true) then
+        return naive.defer(1000, function() run(argv, done, payload) end)
+      end
       return done(nil, result.error or result.stderr:match("[^\r\n]+") or "GitHub request failed")
     end
     local data = naive.json.decode(result.stdout)
@@ -14,19 +18,24 @@ local function run(argv, done, payload)
   end)
 end
 
+-- Only GETs and GraphQL queries can be replayed safely.
+local function get(path, done, ...)
+  run({ "gh", "api", path, ... }, done, nil, true)
+end
+
 local function endpoint(pr, resource)
   return "repos/" .. pr.repo .. "/pulls/" .. pr.number .. "/" .. resource
 end
 
 function M.files(pr, done)
-  run({ "gh", "api", endpoint(pr, "files") .. "?per_page=100", "--paginate", "--slurp" }, function(pages, err)
+  get(endpoint(pr, "files") .. "?per_page=100", function(pages, err)
     if err then return done(nil, err) end
     local items = {}
     for _, page in ipairs(pages) do
       for _, item in ipairs(page) do items[#items + 1] = item end
     end
     done(items)
-  end)
+  end, "--paginate", "--slurp")
 end
 
 local function graphql(query, variables, done)
@@ -34,7 +43,7 @@ local function graphql(query, variables, done)
     if err then return done(nil, err) end
     if result.errors or type(result.data) ~= "table" then return done(nil, "GitHub query failed") end
     done(result.data)
-  end, { query = query, variables = variables })
+  end, { query = query, variables = variables }, query:match("^%s*query") ~= nil)
 end
 
 local activity = [[
@@ -162,7 +171,7 @@ end
 
 function M.patch(pr, oid, done)
   local path = "repos/" .. pr.repo .. "/commits/" .. oid .. "?per_page=100"
-  run({ "gh", "api", path, "--paginate", "--slurp" }, function(pages, err)
+  get(path, function(pages, err)
     if err then return done(nil, err) end
     local files = {}
     for _, page in ipairs(pages) do
@@ -170,7 +179,7 @@ function M.patch(pr, oid, done)
       for _, file in ipairs(page.files) do files[#files + 1] = file end
     end
     done(files)
-  end)
+  end, "--paginate", "--slurp")
 end
 
 function M.read(pr, done)
@@ -342,7 +351,7 @@ local function merge_prefix(pr, target, method, done)
       return done("Merge pending · check GitHub")
     end
     attempts = attempts + 1
-    naive.defer(2000, function() run({ "gh", "api", path .. "/" .. uuid }, result) end)
+    naive.defer(2000, function() get(path .. "/" .. uuid, result) end)
   end
   run({ "gh", "api", path, "-X", "PUT", "--input", "-" }, result, { sha = target.headRefOid, merge_method = method })
 end
