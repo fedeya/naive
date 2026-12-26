@@ -17,11 +17,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A shared main group would drop pending builds when several merges land.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
+  # Rebuild workspace tests quickly while keeping the per-package optimizations.
+  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -94,8 +97,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/mbx-tests
-          key: tests-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-keys: tests-v1-${{ runner.os }}-${{ runner.arch }}-
+          key: tests-v1-${{ runner.os }}-${{ runner.arch }}-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-${{ hashFiles('mise.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: |
+            tests-v1-${{ runner.os }}-${{ runner.arch }}-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-
+            tests-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Import test build
         continue-on-error: true
         if: matrix.task == 'test' && steps.restore.outputs.cache-matched-key != ''
