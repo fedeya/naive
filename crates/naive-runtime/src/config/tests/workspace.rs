@@ -903,6 +903,24 @@ fn a_plugin_can_hide_a_keyed_terminal_tree_and_restore_its_zoom_and_focus() {
 }
 
 #[test]
+fn moving_a_divider_preserves_draft_input() {
+    use naive_client::{Direction, WindowAction};
+    let mut rt = parse("").unwrap().runtime;
+    let mut app = App::default();
+    app.open("/project".into());
+    rt.compose(&mut app, 80, 24);
+    rt.try_window_action(&mut app, WindowAction::SplitRight)
+        .unwrap();
+    rt.compose(&mut app, 80, 24);
+    run(&mut rt, &mut app, Command::Insert);
+    let prompt = app.panel();
+    rt.try_window_action(&mut app, WindowAction::ResizeCells(Direction::Left, 5))
+        .unwrap();
+    rt.compose(&mut app, 80, 24);
+    assert_eq!((app.panel(), app.mode()), (prompt, Mode::Insert));
+}
+
+#[test]
 fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     use naive_client::{Direction::*, TerminalSpec, TerminalSplit, WindowAction::*};
     let mut rt = parse("").unwrap().runtime;

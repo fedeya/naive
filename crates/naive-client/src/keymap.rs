@@ -110,6 +110,7 @@ struct Mapping {
     hint: String,
     action: Binding,
     description: Option<String>,
+    repeat_ms: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +208,7 @@ impl Keymap {
             hint,
             action,
             description: None,
+            repeat_ms: None,
         });
     }
 
@@ -291,11 +293,20 @@ impl Keymap {
             .find_map(|(keys, action)| keys.strip_prefix(prefix).map(|rest| (rest, *action)))
     }
 
-    pub fn describe(&mut self, keys: &str, description: String) {
+    pub fn configure(&mut self, keys: &str, description: Option<String>, repeat_ms: Option<u16>) {
         let keys = self.keys(keys);
         if let Some(mapping) = self.bindings.iter_mut().find(|m| m.keys == keys) {
-            mapping.description = Some(description.replace(char::is_control, " "));
+            mapping.description = description.map(|s| s.replace(char::is_control, " "));
+            mapping.repeat_ms = repeat_ms;
         }
+    }
+
+    pub fn repeatable(&self, ch: char) -> Option<(Binding, u16)> {
+        self.bindings.iter().find_map(|m| {
+            let ms = m.repeat_ms?;
+            let suffix = m.keys.sequence(true)?.strip_prefix(self.leader)?;
+            suffix.chars().eq([ch]).then_some((m.action, ms))
+        })
     }
 
     /// Matches after leader expansion, conflicts and deletions. The caller

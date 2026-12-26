@@ -134,6 +134,7 @@ impl App {
                 previous: None,
                 resume: matches!(resource, ResourceId::Terminal(_)).then_some((id, Mode::Terminal)),
                 tree: Tree::Leaf(id),
+                dividers: Vec::new(),
                 area: Bounds::default(),
                 selected: id,
                 zoom: false,
@@ -495,6 +496,56 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_targets_the_pressed_split_even_across_nested_splits() {
+        let mut app = App::default();
+        app.open("/work".into());
+        let root = ResourceId::Conversation(app.current().unwrap().id);
+        let mount = |app: &mut App| {
+            let layout = app
+                .mount_group(
+                    root,
+                    "work".into(),
+                    "Work".into(),
+                    None,
+                    Bounds {
+                        x: 10,
+                        y: 1,
+                        width: 101,
+                        height: 20,
+                    },
+                )
+                .unwrap();
+            app.reconcile_focus(layout.windows.iter().map(|&(id, _)| id));
+            layout
+        };
+        mount(&mut app);
+        app.window_action(WindowAction::SplitRight).unwrap();
+        mount(&mut app);
+        app.window_action(WindowAction::SplitRight).unwrap();
+        let layout = mount(&mut app);
+        let focused = app.panel();
+        let outer = app.divider_at(60, 3).unwrap();
+        let inner = app.divider_at(layout.separators[1].x, 3).unwrap();
+        for x in [55, 48] {
+            app.window_action(WindowAction::DragDivider(outer, x, 9))
+                .unwrap();
+        }
+        assert_eq!(mount(&mut app).separators[0].x, 48);
+        app.window_action(WindowAction::DragDivider(inner, 80, 4))
+            .unwrap();
+        let moved = mount(&mut app);
+        assert_eq!((moved.separators[0].x, moved.separators[1].x), (48, 80));
+        assert_eq!(app.panel(), focused);
+        app.window_action(WindowAction::Zoom).unwrap();
+        mount(&mut app);
+        assert!(app.divider_at(80, 4).is_none());
+        app.window_action(WindowAction::DragDivider(inner, 90, 4))
+            .unwrap();
+        app.window_action(WindowAction::Zoom).unwrap();
+        assert_eq!(mount(&mut app), moved);
+    }
 
     #[test]
     fn rebinding_a_leaf_preserves_geometry_and_retires_old_widgets() {
