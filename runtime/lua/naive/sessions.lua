@@ -1,5 +1,6 @@
 -- How sessions are organized. The host only stores the name of a stage.
 local conversation = require("naive.conversation")
+local idle = require("naive.idle")
 local projects = require("naive.projects")
 
 local M = {}
@@ -93,16 +94,11 @@ end
 ---@type table<Naive.Status, true>
 local busy = { preparing = true, sending = true, working = true, needs_input = true }
 
----Whether a session belongs in the sidebar. A subagent leaves when it is done,
----and its parent still opens it. Replace this function to change the rule.
+---Show subagents on demand or when the user has to intervene.
 ---@param session Naive.Session
 ---@return boolean
 function M.listed(session)
-  if not session.parent or not session.links["naive:subagent"] then return true end
-  if session.active or busy[session.status] or session.queued or session.has_draft
-    or (session.background or 0) > 0 then return true end
-  -- Only the user hears about a task that does not report to its parent.
-  return not session.links["naive:report"] and (session.unread or session.send_failed)
+  return not idle.subagent(session) or session.active or session.status == "needs_input" or session.send_failed == true
 end
 
 ---@class Naive.Decoration
@@ -118,11 +114,13 @@ M.decorators = {}
 ---@param sessions Naive.Session[]
 ---@return Naive.Session[] open
 ---@return Naive.Session[] settled
----@return Naive.Session[] done Subagents that are done.
+---@return Naive.Session[] done Sessions left out of the sidebar.
 function M.split(sessions)
+  local pending = idle.pending(sessions)
   local by_id, listed = {}, {}
   for _, session in ipairs(sessions) do by_id[session.id] = session end
   for _, session in ipairs(sessions) do
+    session.waiting = idle.waiting(session, pending)
     if M.listed(session) then
       -- A task keeps the ones that started it.
       while session and not listed[session.id] do
@@ -153,11 +151,14 @@ M.sections = {
   {
     name = "Needs you", mark = conversation.icons.needs_input,
     match = function(session)
-      if session.send_failed or session.unread then return true end
+      if session.send_failed or (session.unread and not session.waiting) then return true end
       return not session.finished and (session.status == "needs_input" or session.status == "error")
     end,
   },
-  { name = "Working", mark = conversation.icons.working, match = function(session) return busy[session.status] end },
+  {
+    name = "Working", mark = conversation.icons.working,
+    match = function(session) return session.waiting or busy[session.status] end,
+  },
   { name = "Idle", match = function() return true end },
 }
 
@@ -266,7 +267,7 @@ end
 ---@field rooted boolean The sidebar shows one project alone.
 ---@field root? Naive.ProjectGroup That project, while it has open sessions.
 ---@field settled Naive.Session[]
----@field done Naive.Session[] Subagents that are done.
+---@field done Naive.Session[] Sessions left out of the sidebar.
 
 -- The project that the sidebar unfolds, when it is not the current one.
 ---@type string?

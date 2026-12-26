@@ -113,6 +113,7 @@
 ---@field uuid string Stable UUIDv7 across clients and restarts.
 ---@field parent? Naive.SessionId Direct parent in this client.
 ---@field depth? integer Indentation assigned by the bundled session list.
+---@field waiting? boolean Work continues automatically, assigned by the bundled session list.
 ---@field section? Naive.SessionSection Which one it matches, assigned by the bundled session list.
 ---@field active boolean
 ---@field title? string
@@ -582,7 +583,8 @@
 ---@field outcome Naive.Outcome
 
 ---@class Naive.IdleEvent: Naive.FinishEvent
----@field delegated boolean Another session was waiting for this turn, not the user.
+---@field delegated boolean Another session was waiting for this turn.
+---@field announce boolean Whether the bundled sounds and notifications should announce this result.
 
 ---@class Naive.MergeEvent
 ---@field session Naive.Session

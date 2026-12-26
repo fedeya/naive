@@ -76,7 +76,7 @@ An agent mention alone stays in the current chat. For example, `@claude Review t
 
 The parent stays focused and can keep working. The child gets the task text without the parent conversation. Both agents can edit the same files, so give them separate tasks. Wait for checkout setup to finish before delegating. To choose a model, add it after a colon, as in `/spawn claude:opus Review the error handling`. `Tab` completes the models that the agent offers.
 
-Open the child from the sidebar or `:children` to see its reply. It [leaves the sidebar](#subagents-in-the-sidebar) after you read it. You can also answer requests or send more instructions. Use `:parent` to return.
+Use `<leader>as` or `:children` to open the [background task](#subagents-in-the-sidebar) and see its reply. You can also answer requests or send more instructions. Use `:parent` to return.
 
 Agents can also [delegate to other agents and models](agent-tools.md#delegate-tasks) when you ask them to.
 
@@ -157,13 +157,13 @@ Inside a project, each session sits under a heading for what it needs.
 
 | Section | Sessions |
 |---|---|
-| **Needs you** | A pending request, a result that you have not read or a prompt that failed to send. |
+| **Needs you** | A pending request, a final result that you have not read or a prompt that failed to send. |
 | **Conflicts** | An open PR that GitHub cannot merge into its base. |
-| **Working** | A turn in progress, or a checkout in preparation. |
+| **Working** | An active turn, checkout setup, background work, pending task reports or a prompt [waiting for a PR or another session](agent-tools.md#wait-for-a-pull-request-or-another-session). |
 | **In review** | An open PR that can still change. This section starts folded. |
 | **Idle** | Everything else. |
 
-A session and the tasks below it stay together, under the first heading that fits any of them. Children appear under their parent. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity.
+A session and its visible tasks stay together, under the first heading that fits any of them. Children appear under their parent. Creating a session, editing its draft, or starting or finishing a turn moves it to the top among its siblings. Reading a conversation leaves the order unchanged. Sessions without a recorded update appear newest first below those with known activity.
 
 Press `Enter` on a heading or click it to fold or unfold it. Folds last until you close Naive.
 
@@ -198,9 +198,9 @@ Press `<leader>d` when you are done with a session. It moves to **Settled**, a l
 
 ### Subagents in the sidebar
 
-A subagent leaves the sidebar when it is done. It stays while it works, waits for you, has a draft, left background work running or has a task below it that does. The current session is always on the list. A task that you started with `/spawn` stays until you read its result, because it does not report to the parent.
+Subagents, including tasks started with `/spawn`, stay out of the sidebar and its counts. A task appears with its ancestors when you open it, when it needs your input or when its prompt failed to send. While the parent waits for a report, it stays under **Working** even if you have not read its latest message.
 
-Nothing is deleted. Open it again from its row in the parent's transcript, `<leader>as`, `:children` or `<leader>s`. To keep finished subagents in the sidebar, replace the rule in `init.lua`.
+Nothing is deleted. Open it again from its row in the parent's transcript, `<leader>as`, `:children` or `<leader>s`. To show all subagents in the sidebar, replace the rule in `init.lua`.
 
 ```lua
 require("naive.sessions").listed = function(session) return true end
@@ -500,7 +500,7 @@ A shortcut for the next session needing attention (`ga`) is planned.
 
 ## Find a session
 
-`<leader>s` lists every session with its status, title and project. Open sessions follow the sidebar's section order across all projects, so **Needs you** comes first even when the project is folded. Within each section, recent activity comes first and tasks stay with their parent. Settled sessions and [subagents that are done](#subagents-in-the-sidebar) come last. Type words from the title or the project in any order to rank matches.
+`<leader>s` lists every session with its status, title and project. Open sessions follow the sidebar's section order across all projects, so **Needs you** comes first even when the project is folded. Within each section, recent activity comes first and tasks stay with their parent. Settled sessions and [hidden subagents](#subagents-in-the-sidebar) come last. Type words from the title or the project in any order to rank matches.
 
 The preview shows the last turns of the highlighted conversation, starting from the end. Replies are [formatted](transcript.md#text-formats) and tools take one line each. It keeps following an agent that is working, including its pending requests. Use `Ctrl-b` and `Ctrl-f` to scroll.
 

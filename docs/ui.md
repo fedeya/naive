@@ -378,7 +378,7 @@ end)
 
 ### Notifications
 
-Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. One that ended its turn with work still running says that it is waiting. A [delegated task](agent-tools.md#delegate-tasks) shows neither, because its parent hears about it. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
+Use `naive.notify(content, opts)` to show a short message without moving focus. Up to three notices stack at the top right, with the latest update first. Their timers start when first shown. A dialog or key preview hides them without pausing timers that already started. An agent that finished shows a check mark and includes the session name for background turns. Subagents and [sessions waiting for work to finish](projects.md#the-sidebar) stay quiet. Call `naive.group("notifications"):clear()` to disable these completion notices independently of sounds.
 
 The default provider accepts a string or a view built from the [dialog widgets](#build-your-own-dialog). For example, a command can replace its spinner with two lines of styled content. The bundled `:update` and `:update!` commands also reuse one toast across steps.
 
@@ -584,7 +584,7 @@ Listeners share a table. Treat the following notifications as read-only. Session
 | `session.directory` | `session`, `cwd` | An agent [reports](backends.md#turn-events) that it works in `cwd` now. The session is still in `session.cwd`. |
 | `session.signal` | `session`, `data` | A backend sent [temporary data](backends.md#turn-events) from the session’s latest run. |
 | `session.moved` | `session`, `from`, `followed` | A session changed its directory from `from` to `session.cwd`. `followed` is true if its agent was already there. |
-| `session.idle` | `session`, `outcome`, `delegated` | A turn ended and nothing that it started is still running. The outcome is that of the turn. Use it to call the user back, unless `delegated` is true. In that case the parent session was waiting for the turn. |
+| `session.idle` | `session`, `outcome`, `delegated`, `announce` | A turn ended and its backend reports no background work. `delegated` records whether the parent expected a report. Use `event.announce` for completion alerts. It is true for successful results outside subagents with no pending reports or prompts waiting on events. Timers and recurring PR watches can outlive a task and do not delay the alert. |
 | `github.scan` | Empty table | A scheduled PR check is due. |
 | `github.link` | `session_id`, `url` | An agent links a PR with automatic tracking enabled. |
 | `github.merged` | `session`, `urls` | A check finds previously open PRs that merged. |

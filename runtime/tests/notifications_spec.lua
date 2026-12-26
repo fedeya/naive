@@ -52,6 +52,7 @@ end)
 
 t.it("identifies completed background turns and ignores interruptions", function()
   naive.group("github"):clear()
+  naive.sessions.list = function() return {} end
   naive.group("delegation"):clear()
   naive.group("schedules"):clear()
   naive.group("sounds"):clear()
@@ -65,7 +66,8 @@ t.it("identifies completed background turns and ignores interruptions", function
   t.eq("Agent finished · Review parser", views[1].view[2].text)
 end)
 
-t.it("tells finished agents from those with background work", function()
+t.it("waits silently for background work to finish", function()
+  naive.sessions.list = function() return {} end
   naive.group("delegation"):clear()
   naive.group("schedules"):clear()
   naive.group("github"):clear()
@@ -73,15 +75,14 @@ t.it("tells finished agents from those with background work", function()
   naive.defer = function(ms, callback) if ms == 0 then callback() end end
   local session = { id = 1, title = "Review parser", active = false, background = 1 }
   naive.emit("session.finish", { session = session, outcome = "completed" })
-  local views = render()
-  t.eq(1, #views)
-  t.eq("Agent waiting on background work · Review parser", views[1].view[2].text)
+  t.eq(nil, render())
   session.background = 0
   naive.emit("session.background", { session = session })
   t.eq("Agent finished · Review parser", render()[1].view[2].text)
 end)
 
-t.it("leaves a delegated task to its parent until it has reported", function()
+t.it("keeps subagent results silent even after a report", function()
+  naive.sessions.list = function() return {} end
   naive.group("delegation"):clear()
   naive.group("schedules"):clear()
   naive.group("github"):clear()
@@ -98,11 +99,15 @@ t.it("leaves a delegated task to its parent until it has reported", function()
   session.links["naive:report"], session.background = "sent", 0
   naive.emit("session.background", { session = session })
   t.eq(nil, render())
-  -- The user continued the task, and its parent will not hear about it.
+  -- A subagent stays silent even after its first report.
+  session.parent, session.links["naive:subagent"] = 2, "spawn"
+  finish()
+  t.eq(nil, render())
+  session.parent, session.links = nil, {}
   finish()
   t.eq("Agent finished · Review parser", render()[1].view[2].text)
   -- Other listeners hear about every turn.
-  t.eq({ true, true, false }, delegated)
+  t.eq({ true, true, false, false }, delegated)
 end)
 
 t.it("starts expiry on display and brings updated work to the front", function()
@@ -130,6 +135,7 @@ end)
 
 t.it("uses the installed provider for commands and agent completions", function(app)
   naive.group("github"):clear()
+  naive.sessions.list = function() return {} end
   naive.group("delegation"):clear()
   naive.group("schedules"):clear()
   naive.group("sounds"):clear()

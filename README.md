@@ -99,7 +99,7 @@ Ask Codex to read a file in your project. The [transcript](docs/transcript.md) s
 
 ## Agent sounds
 
-Naive plays a sound when an agent asks for approval or input and a different one when a turn succeeds. Both work across sessions. If Claude Code leaves commands or subagents running, the sound waits until it answers the last one. A [delegated task](docs/agent-tools.md#delegate-tasks) that finishes makes no sound, since it reports to its parent. Failed and interrupted turns stay quiet.
+Naive plays a sound when an agent asks for approval or input and a different one when the main session finishes successfully. Subagent results stay silent. The main session waits for background work, delegated results and [prompts that depend on a PR or another session](docs/agent-tools.md#wait-for-a-pull-request-or-another-session). Failed and interrupted turns stay quiet.
 
 Completions play two soft rising notes. Requests play two falling ones. Try another completion sound with `:sounds tap`, `:sounds marimba`, `:sounds rise` or `:sounds bowl`. The command plays it, turns sounds on and uses it until the workspace stops. Keep your choice in `~/.config/naive/init.lua`:
 

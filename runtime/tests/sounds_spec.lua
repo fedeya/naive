@@ -11,6 +11,7 @@ local function finish()
 end
 
 local function record()
+  naive.sessions.list = function() return {} end
   naive.group("github"):clear()
   naive.group("delegation"):clear()
   naive.group("schedules"):clear()
@@ -65,6 +66,30 @@ t.describe("Agent sounds", function()
     t.eq(2, rendered)
     os.remove(path)
     os.remove(temporary)
+  end)
+
+  t.it("only plays the final result after delegation and a scheduled wait", function()
+    local commands = record()
+    sounds.completed = { "player", "done.wav" }
+    local parent = { id = 1, links = {} }
+    local child = { id = 2, parent = 1, links = { ["naive:subagent"] = "spawn", ["naive:report"] = "pending" } }
+    naive.sessions.list = function() return { parent, child } end
+    local function complete(session)
+      naive.emit("session.finish", { session = session, outcome = "completed" })
+      while #queue > 0 do table.remove(queue, 1)() end
+    end
+    complete(parent)
+    complete(child)
+    child.links["naive:report"] = "sent"
+    complete(child)
+    child.links["naive:report"] = nil
+    complete(child)
+    parent.links["naive:schedule:1"] = '{"action":"prompt","wait":{"on":"pull_request","key":"pr"}}'
+    complete(parent)
+    t.eq(0, #commands)
+    parent.links = {}
+    complete(parent)
+    t.eq({ { "player", "done.wav" } }, commands)
   end)
 
   t.it("waits for background work and stays quiet when a new prompt replaces it", function()

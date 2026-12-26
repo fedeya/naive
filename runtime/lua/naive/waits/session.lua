@@ -1,16 +1,9 @@
 -- Let a schedule wait until another session finishes a turn.
 local schedules = require("naive.schedules")
+local idle = require("naive.idle")
 local M = {}
 local kind = "session"
 local outcomes = { done = "completed", interrupted = "interrupted", error = "failed" }
-
--- A session that delegated tasks gets another turn with their results.
-local function expects(sessions, id)
-  for _, child in ipairs(sessions) do
-    if child.parent == id and child.links["naive:report"] == "pending" then return true end
-  end
-  return false
-end
 
 local function named(title)
   return title and title:gsub("[%s%c]+", " ") or "Untitled session"
@@ -42,7 +35,7 @@ end
 ---@param outcome Naive.Outcome
 ---@return integer count
 function M.finished(target, outcome)
-  if outcome == "completed" and expects(naive.sessions.list(), target.id) then return 0 end
+  if outcome == "completed" and idle.pending(naive.sessions.list())[target.id] then return 0 end
   return schedules.happened(kind, target.uuid, ended(target, outcome))
 end
 
@@ -71,6 +64,7 @@ end
 function M.check()
   if naive.g.schedules == false then return end
   local sessions = naive.sessions.list()
+  local pending = idle.pending(sessions)
   for _, entry in ipairs(schedules.waiting(kind)) do
     local wait, target = entry.wait, nil
     for _, other in ipairs(sessions) do
@@ -84,7 +78,7 @@ function M.check()
       wait.state = { running = true }
       schedules.save(entry.session.id, entry)
     elseif not target.busy and running and outcomes[target.status]
-      and not (target.status == "done" and expects(sessions, target.id)) then
+      and not (target.status == "done" and pending[target.id]) then
       schedules.happened(kind, this, ended(target, outcomes[target.status]))
     end
   end
