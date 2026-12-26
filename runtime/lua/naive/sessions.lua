@@ -105,6 +105,15 @@ function M.listed(session)
   return not session.links["naive:report"] and (session.unread or session.send_failed)
 end
 
+---@class Naive.Decoration
+---@field mark? Naive.Span Shown before the title.
+---@field detail? string Shown at the end of the row.
+
+---Named functions that add to a session's row in the sidebar. They run while
+---it draws, so keep them quick and free of side effects.
+---@type table<string, fun(session: Naive.Session, sessions: Naive.Session[]): Naive.Decoration?>
+M.decorators = {}
+
 ---The lists follow the order of the sidebar, which leaves out the last one.
 ---@param sessions Naive.Session[]
 ---@return Naive.Session[] open

@@ -76,6 +76,7 @@
 ---@field item fun(self: Naive.Run, snapshot: Naive.ItemSnapshot)
 ---@field session integer Zero-based worker session index.
 ---@field progress fun(self: Naive.Run, key: string) Report progress without confirming delivery.
+---@field activity fun(self: Naive.Run, key: string?) Set or clear temporary activity during a running turn.
 ---@field started fun(self: Naive.Run, native_id: string)
 ---@field delta fun(self: Naive.Run, item: string, text: string)
 ---@field final fun(self: Naive.Run, item: string, text: string)

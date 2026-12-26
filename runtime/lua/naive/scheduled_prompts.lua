@@ -4,25 +4,35 @@ local ui = require("naive.ui")
 local schedules = require("naive.schedules")
 local M = {}
 
+---Start a turn in an idle session, for an action of a schedule.
+---@param session Naive.Session
+---@param intro string Who sends the prompt and why.
+---@param text string
+---@param label? string What happened, for the row in the transcript.
+---@return integer? seconds Try again after this time. Nothing was sent.
+function M.send(session, intro, text, label)
+  local id = session.id
+  if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
+  -- Loading takes time. The user may have sent a prompt meanwhile.
+  for _, now in ipairs(naive.sessions.list({ writable = true })) do
+    if now.id == id and now.busy then return 5 end
+  end
+  -- Try again later instead of losing a run to a slow provider.
+  if not naive.sessions.turns(id, { last = 1, items = 0 }) then return 300 end
+  naive.sessions.follow_up(id, intro .. text, {
+    origin = { kind = "naive.schedule", data = { first = #intro + 1, label = label } },
+  })
+end
+
 schedules.register("prompt", {
   -- A prompt needs the turn to be over.
   ready = function(_, session) return not session.busy end,
   describe = function(entry) return entry.args.prompt end,
   run = function(entry, session)
-    local id = session.id
-    if not naive.sessions.turns(id, { last = 1, items = 0 }) then naive.sessions.load(id) end
-    -- Loading takes time. The user may have sent a prompt meanwhile.
-    for _, now in ipairs(naive.sessions.list({ writable = true })) do
-      if now.id == id and now.busy then return 5 end
-    end
-    -- Try again later instead of losing a run to a slow provider.
-    if not naive.sessions.turns(id, { last = 1, items = 0 }) then return 300 end
     -- A prompt that waited says what happened.
     local event = entry.event or {}
     local intro = "Naive: scheduled prompt " .. entry.id .. "." .. (event.text and " " .. event.text or "") .. "\n\n"
-    naive.sessions.follow_up(id, intro .. entry.args.prompt, {
-      origin = { kind = "naive.schedule", data = { first = #intro + 1, label = event.label } },
-    })
+    return M.send(session, intro, entry.args.prompt, event.label)
   end,
 })
 

@@ -64,8 +64,9 @@ local function marks(projects)
 end
 
 ---@param rooted boolean
+---@param sessions Naive.Session[]
 ---@return fun(item: Naive.Session|Naive.SidebarSection|Naive.SidebarProject|Naive.SidebarUp, state: Naive.RowState): Naive.ListRows
-local function renderer(rooted)
+local function renderer(rooted, sessions)
   -- One project alone needs no room for the level above.
   local indent = rooted and "" or "  "
   return function(item, state)
@@ -84,7 +85,7 @@ local function renderer(rooted)
       local label = ui.span(item.section.name, state.selected and "accent" or "muted")
       return rows.heading(item.section, label, item.count, state, { indent = indent })
     end
-    return rows.session(item, state, { indent = indent, right = details(item) })
+    return rows.session(item, state, { indent = indent, right = details(item), sessions = sessions })
   end
 end
 
@@ -142,7 +143,7 @@ return function(ctx)
     items = items,
     active = ctx.active,
     follow_active = true,
-    render = renderer(outline.rooted),
+    render = renderer(outline.rooted, ctx.sessions),
     keys = {
       -- Step into the project under the cursor, and back out of it.
       ["."] = function(item)

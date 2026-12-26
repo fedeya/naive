@@ -174,7 +174,8 @@ The [default composer](ui.md#draft-inputs) listens for `run:signal { kind = "pro
 - Stream text with `run:delta(item_id, text)`. Use `run:final(item_id, text)` to replace partial text with the complete message.
 - Publish a [transcript item](#transcript-items) with `run:item(snapshot)`.
 - Use [interactive requests](#interactive-requests) to offer a choice during a turn.
-- Use `run:notice(message)` for a nonfatal issue.
+- During a running turn, call `run:activity("compacting")` to set a temporary activity key and `run:activity(nil)` when it ends. The key can be any nonempty string. The [activity row](ui.md#colors-and-message-layout) gives prompt delivery priority while a follow-up is pending. Finishing the turn clears the activity.
+- Use `run:notice(message)` for a nonfatal issue that should remain visible when activity changes.
 - End the turn once with `run:finish("completed")`, `run:finish("interrupted")` or `run:finish("failed", reason)`. Failures preserve the draft unless the user has edited it since submission.
 - If the agent starts to work in another directory, call `run:directory(path)` with the absolute path, even after `run:finish`. Naive [follows it](projects.md#when-a-session-moves) from the next turn on. Reports from earlier runs are ignored. The `cwd` of a later prompt can also differ from the one where the conversation started, because Naive can move a session too.
 - If the agent can leave commands or subagents running, call `run:background(count)` whenever their number changes, even after `run:finish`. Report it before finishing so that `session.finish` carries the right count. Include the answer that follows a finished task, and return to zero when nothing is left. A later prompt starts from zero and ignores reports from earlier runs.

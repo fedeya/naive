@@ -36,6 +36,9 @@ return function(ctx)
       first = first - 1
     end
     fields[first].style = "special"
+    if first == 1 and (not session.conversation_provider or session.conversation_provider == session.provider) then
+      fields[first].style = "agent." .. session.provider
+    end
     local right = { fields[first] }
     for i = first + 1, #fields do
       right[#right + 1] = ui.span(" · ", "muted")

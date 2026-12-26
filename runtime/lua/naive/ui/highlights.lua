@@ -11,6 +11,9 @@ return function(c, light)
   groups["sidebar.current"] = { link = "selected" }
   groups.dim = { bg = light and "#ffffff" or "#000000" }
   groups["transcript.new_messages"] = { link = "surface", bold = true }
+  groups["agent.claude"] = { fg = light and "#aa4618" or "#f28c55" }
+  groups["agent.codex"] = { link = "info" }
+  groups["agent.opencode"] = { link = "accent" }
   groups.prompt = { bg = "surface" }
   groups.composer = { bg = blend(c.accent, c.surface, 0.06) }
   groups.question = { bg = blend(c.accent, c.base, light and 0.08 or 0.1) }

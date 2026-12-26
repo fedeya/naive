@@ -33,7 +33,9 @@ return function(ctx)
         return rows.heading(section, ui.span(section.name, state.selected and "accent" or "muted"), #settled, state)
       end
       local _, label = organize.group(item)
-      return rows.session(item, state, { right = several and { ui.span(label, "sidebar.detail") } or nil })
+      return rows.session(item, state, {
+        right = several and { ui.span(label, "sidebar.detail") } or nil, sessions = ctx.sessions,
+      })
     end,
     copy = function(selected)
       local titles = {}

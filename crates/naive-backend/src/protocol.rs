@@ -280,6 +280,12 @@ impl UserData for Run {
             }
             run.emit(lua, Change::Progress(key))
         });
+        methods.add_method("activity", |lua, run, key: Option<String>| {
+            if key.as_ref().is_some_and(|key| key.trim().is_empty()) {
+                return Err(mlua::Error::runtime("Expected an activity key"));
+            }
+            run.emit(lua, Change::Activity(key))
+        });
         methods.add_method_mut("started", |lua, run, native_id: String| {
             if native_id.is_empty() || run.expected.as_ref().is_some_and(|id| id != &native_id) {
                 return Err(mlua::Error::runtime(

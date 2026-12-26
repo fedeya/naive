@@ -36,6 +36,11 @@ impl Default for Appearance {
 pub enum TranscriptBlock {
     Item(usize),
     Text(Rc<TranscriptText>),
+    /// Preformatted rows from a plugin. Each occupies one terminal line.
+    Lines {
+        id: usize,
+        lines: Rc<[Line]>,
+    },
     Fold {
         id: usize,
         summary: Rc<[Span]>,
