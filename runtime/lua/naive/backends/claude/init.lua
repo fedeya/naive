@@ -765,9 +765,10 @@ local function connect(_, flags)
     if not conversation or conversation.id ~= native_id then
       if conversation and conversation.process then conversation.process:kill() end
       conversation = { id = native_id, cwd = cwd, tasks = {}, used = 0, controls = {} }
-      conversation.integration = integration
       conversations[run.session] = conversation
     end
+    -- A running process keeps its servers. Any later one starts with these.
+    conversation.integration = integration
     local moved = cwd ~= conversation.cwd and cwd ~= conversation.located
     if moved then conversation.located = nil end
     conversation.cwd = cwd

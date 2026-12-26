@@ -81,6 +81,13 @@ impl Agent {
         run
     }
 
+    fn submit_with(&mut self, text: &str, integration: Value) {
+        self.workspace.set_draft(self.session, text.into());
+        let mut submission = self.workspace.submit(self.session).unwrap();
+        submission.integration = Some(Box::new(integration));
+        self.act(Action::Submit(submission));
+    }
+
     fn receive(&mut self, mut message: Value) {
         message["session_id"] = CONVERSATION.into();
         let event = Event::Message(message);
@@ -971,6 +978,76 @@ fn claude_receives_shared_servers_without_their_private_values_in_the_command_li
     assert_eq!(launch.env["NAIVE_MCP_VALUE_3"], "Bearer header-secret");
     assert!(!launch.argv.join(" ").contains("secret"));
     assert!(pair(launch, "--append-system-prompt").is_none());
+}
+
+/// The servers and private values that a process of Claude started with.
+fn servers(spec: &Spec) -> (Value, Vec<&str>) {
+    let config: Value = serde_json::from_str(pair(spec, "--mcp-config").unwrap()).unwrap();
+    let values = spec.env.values().map(String::as_str).collect();
+    (config["mcpServers"].clone(), values)
+}
+
+#[test]
+fn every_restart_of_claude_uses_the_latest_servers() {
+    let docs = |version: &str| {
+        json!({"servers":{"docs":{"url":format!("https://example.com/{version}"),
+            "headers":{"Authorization":format!("Bearer {version}")}}}})
+    };
+    let expected = |version: &str| {
+        json!({"docs":{"type":"http","url":format!("https://example.com/{version}"),
+            "headers":{"Authorization":"${NAIVE_MCP_VALUE_1}"}}})
+    };
+    let mut agent = Agent::new();
+    let session = agent.session;
+    let mut first = docs("v1");
+    first["servers"]["removed"] = json!({"command":"old","env":{"KEY":"old-key"}});
+    agent.submit_with("one", first);
+    agent.begin();
+    agent.finish();
+
+    // A process that stays keeps the servers it started with.
+    agent.submit_with("two", docs("v2"));
+    assert_eq!((agent.started.len(), agent.killed.len()), (1, 0));
+    agent.begin();
+    agent.finish();
+
+    agent
+        .workspace
+        .set_option(session, "model".into(), "haiku".into());
+    agent.submit_with("three", docs("v3"));
+    agent.exit(Exit::default());
+    assert_eq!(
+        servers(&agent.started[1]),
+        (expected("v3"), vec!["Bearer v3"])
+    );
+    agent.begin();
+    agent.finish();
+
+    agent.workspace.relocate(session, "/trees/own".into());
+    agent.submit_with("four", docs("v4"));
+    agent.exit(Exit::default());
+    assert_eq!(
+        servers(&agent.started[2]),
+        (expected("v4"), vec!["Bearer v4"])
+    );
+    agent.begin();
+    agent.finish();
+
+    // The process ended by itself between two prompts.
+    agent.exit(Exit::default());
+    agent.submit_with("five", docs("v5"));
+    assert_eq!(
+        servers(&agent.started[3]),
+        (expected("v5"), vec!["Bearer v5"])
+    );
+    agent.begin();
+    agent.finish();
+
+    // Without any server left, nothing remains of the earlier ones.
+    agent.exit(Exit::default());
+    agent.submit("six");
+    assert!(pair(&agent.started[4], "--mcp-config").is_none());
+    assert!(agent.started[4].env.is_empty());
 }
 
 #[test]
