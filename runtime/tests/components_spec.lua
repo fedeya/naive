@@ -8,11 +8,11 @@ naive.keymap.set("n", "<leader>r", action)
 naive.keymap.del("n", "<leader>n")
 naive.keymap.del("n", "<prefix>n")
 
-t.it("starts the sidebar at 30 cells and scales it like other splits", function(app)
+t.it("keeps the sidebar at 30 cells across terminal sizes", function(app)
   app:open("/work")
   t.eq(30, app:panes(80, 24)[1].bounds.width)
-  t.eq(37, app:panes(100, 24)[1].bounds.width)
-  t.eq(75, app:panes(200, 24)[1].bounds.width)
+  t.eq(30, app:panes(100, 24)[1].bounds.width)
+  t.eq(30, app:panes(200, 24)[1].bounds.width)
 end)
 
 t.it("allows hiding and replacing default components", function(app)
@@ -65,4 +65,24 @@ t.it("grows the modal composer at its actual width and caps visible rows", funct
   t.eq(4, height(("🍊"):rep(34), 100))
   t.eq(3, height(("🍊"):rep(34), 120))
   t.eq(7, height(("x\n"):rep(25), 120))
+end)
+
+t.it("lets plugins nest a vertical workspace split outside a window group", function(app)
+  local transcript = require("naive.components.transcript")
+  ui.root(function(ctx)
+    return ui.split {
+      key = "files", size = 20,
+      ui.text("Files"),
+      ui.split {
+        key = "results", direction = "down", size = 0.5,
+        transcript(ctx), ui.text("Search results"),
+      },
+    }
+  end)
+  app:open("/work")
+  local panes = app:panes(100, 24)
+  t.eq(nil, app:notice())
+  t.eq({ x = 0, y = 0, width = 20, height = 24 }, panes[1].bounds)
+  t.eq({ x = 21, y = 0, width = 79, height = 12 }, panes[2].bounds)
+  t.eq({ x = 21, y = 13, width = 79, height = 11 }, panes[3].bounds)
 end)

@@ -537,22 +537,17 @@ fn splits_keep_identity_geometry_focus_and_history_across_sessions() {
     let three = windows(&mut rt, &mut app, 120, 26);
     assert_eq!(three.len(), 3);
     let bottom = app.panel();
-    let zoomed = Bounds {
-        x: 0,
-        width: 120,
-        ..full
-    };
     assert_eq!(three[1].0, bottom);
     assert_eq!(three[0].1.height + 1 + three[1].1.height, full.height);
     assert_eq!(windows(&mut rt, &mut app, 60, 8).len(), 1);
     assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
     key(&mut rt, &mut app, ",wz");
-    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, zoomed)]);
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
     run(&mut rt, &mut app, Command::Focus(a));
     assert_eq!(windows(&mut rt, &mut app, 120, 26).len(), 1);
     assert_ne!(app.panel(), bottom);
     run(&mut rt, &mut app, Command::Focus(b));
-    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, zoomed)]);
+    assert_eq!(windows(&mut rt, &mut app, 120, 26), [(bottom, full)]);
     assert_eq!(app.panel(), bottom);
     key(&mut rt, &mut app, ",wz");
     assert_eq!(windows(&mut rt, &mut app, 120, 26), three);
@@ -948,8 +943,6 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
         panes.iter().find(|p| p.id == app.panel()).unwrap().bounds
     };
     let mut full = bounds(&mut rt, &mut app);
-    full.width += full.x;
-    full.x = 0;
     // A zoomed terminal also occupies the rows used by the conversation's draft.
     full.height += rt
         .compose(&mut app, 202, 45)
@@ -982,10 +975,15 @@ fn terminal_resize_uses_cells_on_the_requested_axis_and_preserves_capture() {
     assert_eq!(resized.y + 3, before.y);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), full);
-    assert!(
-        rt.try_window_action(&mut app, ResizeCells(Left, 2))
-            .is_err()
-    );
+    // The outer layout divider is still visible while the inner tree is zoomed.
+    rt.try_window_action(&mut app, ResizeCells(Left, 2))
+        .unwrap();
+    let wider = bounds(&mut rt, &mut app);
+    assert_eq!((wider.x + 2, wider.width - 2), (full.x, full.width));
+    assert!(rt.try_window_action(&mut app, ResizeCells(Up, 2)).is_err());
+    rt.try_window_action(&mut app, ResizeCells(Right, 2))
+        .unwrap();
+    assert_eq!(bounds(&mut rt, &mut app), full);
     rt.try_window_action(&mut app, Zoom).unwrap();
     assert_eq!(bounds(&mut rt, &mut app), resized);
     rt.try_window_action(&mut app, ResizeCells(Down, u16::MAX))
@@ -1636,7 +1634,7 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
         run(&mut rt, &mut app, Command::Normal);
         assert_eq!(run(&mut rt, &mut app, open()), Effect::None);
         rt.compose(&mut app, 120, 30);
-        assert_eq!(app.window_leaves().len(), 3, "{:?}", app.notice());
+        assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
         assert_eq!(app.window_terminal(app.panel()).unwrap().resource, resource);
         assert_eq!(app.mode(), Mode::Terminal);
     }
@@ -1647,13 +1645,13 @@ fn windows_open_shares_one_live_terminal_between_tabs_and_rejects_retired_handle
     assert_ne!(first, app.panel());
     assert_eq!(app.window_terminal(app.panel()).unwrap().resource, resource);
     assert_eq!(app.terminals().len(), 1);
-    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 2);
+    assert_eq!(app.window_leaves().iter().filter(|w| w.visible).count(), 1);
     app.terminal_exited(resource);
     rt.compose(&mut app, 120, 30);
     assert_eq!(app.panel(), home);
     run(&mut rt, &mut app, open());
     assert!(app.notice().unwrap().contains("Terminal has exited"));
-    assert_eq!(app.window_leaves().len(), 2);
+    assert_eq!(app.window_leaves().len(), 1);
 }
 
 #[test]
@@ -1714,7 +1712,7 @@ fn restart_restores_opted_in_views_by_uuid_and_preserves_the_callers_payload() {
         rt.lua.globals().get::<String>("restored").unwrap(),
         "Reopened"
     );
-    assert_eq!(app.window_leaves().len(), 3, "{:?}", app.notice());
+    assert_eq!(app.window_leaves().len(), 2, "{:?}", app.notice());
     assert!(app.panels.get(app.panel()).unwrap().list.is_some());
 }
 
@@ -1839,7 +1837,7 @@ fn cross_session_windows_keep_the_tree_and_reject_stale_draft_submissions() {
     assert_eq!(app.sessions()[second.index()].draft, "two");
     assert!(app.delete(first));
     rt.compose(&mut app, 141, 30);
-    assert_eq!(app.window_leaves().len(), 2);
+    assert_eq!(app.window_leaves().len(), 1);
     assert!(app.panels.get(other_input).is_none());
     assert_eq!(app.panels.prompt(), parent_input);
 }

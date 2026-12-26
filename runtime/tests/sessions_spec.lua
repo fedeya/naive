@@ -314,7 +314,7 @@ t.it("settles the session under the cursor without moving focus", function(app)
     t.eq("Settled · task " .. step[1], app:notice())
     t.eq(step[2], t.sessions(app))
     t.eq(2, app:current().id)
-    assert(app:focused():match("^@window:%d+:sessions$"))
+    t.eq("sessions", app:focused())
   end
   app:select("sessions", "section:work:Idle")
   app:feed(" D")

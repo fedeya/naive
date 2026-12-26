@@ -5,7 +5,7 @@ app:submit("question")
 app:notify("reply", { session = 1, text = "answer" })
 app:feed("<Esc><Esc><C-h>gg")
 local function cursor(id, anchor)
-  local at = app:lua(('local at = naive.ui.cursor(); assert(at.list:match("^@window:%d+:results$")); return tostring(at.id) .. " " .. tostring(at.anchor)'))
+  local at = app:lua(('local at = naive.ui.cursor(); assert(at.list == "results"); return tostring(at.id) .. " " .. tostring(at.anchor)'))
   assert(at:find(id .. " " .. tostring(anchor), 1, true), at)
 end
 local function register(text)
