@@ -1,4 +1,6 @@
 local ui = require("naive.ui")
+local images = require("naive.review.images")
+local checks = require("naive.review.checks")
 local rows = require("naive.review.rows")
 local order = require("naive.review.order")
 local M = {}
@@ -26,18 +28,30 @@ local function gutter(row, parts)
   return { open = ui.span(prefix, row.line.background or "muted") }
 end
 
+-- Git paths and patch bodies may contain control bytes. Only sanitize
+-- the presentation. Keys and structured copies use the original values.
+local function display(text)
+  return (text:gsub("[%z\1-\8\10-\31\127]", "�"):gsub("\194[\128-\159]", "�"))
+end
+
 function M.get(pr)
   local key = M.key(pr)
   local cached = pr.documents[key]
   if cached then
     return cached
   end
-  local doc = { buffer = pr.buffers[key], rows = rows(pr), targets = {}, ends = {}, data = pr.data }
+  local doc = { buffer = pr.buffers[key], rows = rows(pr), images = {}, targets = {}, ends = {}, data = pr.data }
   local items = {}
   for i, row in ipairs(doc.rows) do
     doc.targets[row.id] = row
+    for _, url in ipairs(row.line.images or {}) do
+      local image = images.source(url)
+      if image then
+        doc.images[image] = true
+      end
+    end
     local parts = { table.unpack(row.line) }
-    if not row.line.graphics and not row.line.pixels then
+    if not row.source then
       table.remove(parts, 1)
     end
     local marker = gutter(row, parts)
@@ -50,7 +64,7 @@ function M.get(pr)
     if fold and row.thread then
       closed = row.hunk ~= nil or row.thread.isResolved or row.thread.isOutdated
     end
-    local source = row.source and row.source.text
+    local source = row.source and (row.source.raw or row.source.text)
     if source then
       doc.ends[row.hunk] = row.id
       -- Syntax presentation can expand tabs. Keep the exact patch bytes.
@@ -61,6 +75,13 @@ function M.get(pr)
       end
       if table.concat(text) ~= body then
         parts = { ui.span(body) }
+      end
+    end
+    for j, part in ipairs(parts) do
+      local safe = display(part.text)
+      if safe ~= part.text then
+        parts[j] = ui.span(safe, part.style, part.bold)
+        parts[j].italic = part.italic
       end
     end
     items[i] = {
@@ -74,12 +95,27 @@ function M.get(pr)
           id = "text",
           spans = parts,
           version = source,
-          prefix = row.line.prefix and ui.span(row.line.prefix, "muted"),
-          continuation = row.line.continuation and ui.span(row.line.continuation, "muted"),
+          prefix = row.line.prefix and ui.span(display(row.line.prefix), "muted"),
+          continuation = row.line.continuation and ui.span(display(row.line.continuation), "muted"),
           fill = row.line.rule and ui.span("─", "muted"),
         },
       },
     }
+    if row.fit then
+      local lines = {}
+      for n = 1, images.height do
+        lines[n] = { id = tostring(n), text = "" }
+      end
+      items[i] = {
+        id = row.id,
+        parent = row.parent,
+        foldable = false,
+        lines = lines,
+        line_limit = function(width)
+          return #row.fit(width)
+        end,
+      }
+    end
   end
   doc.buffer:replace(items)
   pr.documents[key] = doc
@@ -103,6 +139,8 @@ function M.same_thread(old, new)
     and new.id == old.id
     and new.path == old.path
     and new.line == old.line
+    and new.startLine == old.startLine
+    and new.originalLine == old.originalLine
     and new.diffSide == old.diffSide
     and new.isOutdated == old.isOutdated
 end
@@ -129,11 +167,16 @@ function M.current(pr, doc, item)
     or current.action ~= item.action
     or current.commit ~= item.commit
     or current.reply ~= item.reply
+    or current.image ~= item.image
   then
     return false
   end
-  if item.open_image then
-    return false
+  if item.discussions then
+    for i, thread in ipairs(item.discussions) do
+      if not M.same_thread(thread, current.discussions and current.discussions[i]) then
+        return false
+      end
+    end
   end
   if item.thread then
     return M.same_thread(item.thread, current.thread)
@@ -167,12 +210,19 @@ function M.mount(pr)
     buffer = doc.buffer,
     activate_on_click = true,
     navigate = pr.navigation[doc.buffer],
-    decorate = function(pos)
+    decorate = function(pos, width)
       local row = doc.targets[pos.item]
+      if row.fit then
+        local strips, column = row.fit(width)
+        return { graphics = { { column = column, pixels = strips[tonumber(pos.line)].pixels } } }
+      end
+      if row.line.clock then
+        return { suffix = ui.span("  " .. checks.elapsed(row.line.clock, os.time()), "muted") }
+      end
       if row.line.images then
         pr.gallery.load(row)
       end
-      if row.line.background or row.line.graphics or row.line.pixels then
+      if row.line.background then
         return row.line
       end
     end,
@@ -180,17 +230,16 @@ function M.mount(pr)
       if pr.documents[M.key(pr)] ~= doc or doc ~= pr.document or not M.same_revision(pr, doc.data) then
         return
       end
-      local patch = doc.targets[lines[1].item].source and doc.targets[lines[#lines].item].source
-      local out = {}
+      local patch, prose = {}, {}
       for _, line in ipairs(lines) do
-        local row = doc.targets[line.item]
-        if row.source then
-          out[#out + 1] = row.source.text
-        elseif not patch or not row.thread then
-          out[#out + 1] = line.text
+        local source = doc.targets[line.item].source
+        if source then
+          patch[#patch + 1] = source.raw or source.text
+        else
+          prose[#prose + 1] = line.text
         end
       end
-      return table.concat(out, "\n")
+      return table.concat(#patch > 0 and patch or prose, "\n")
     end,
   }
 end

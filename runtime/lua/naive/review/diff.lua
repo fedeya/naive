@@ -2,13 +2,44 @@
 local order = require("naive.review.order")
 local M = {}
 
-function M.index(files)
+-- The parser normalizes CRLF for display. Line exports also need the
+-- original bytes between LF separators, including trailing CRs.
+function M.parse(patch)
+  local lines = naive.diff.parse(patch)
+  if patch:find("\r", 1, true) then
+    local start = 1
+    for _, line in ipairs(lines) do
+      local stop = patch:find("\n", start, true) or #patch + 1
+      line.raw = patch:sub(start, stop - 1)
+      start = stop + 1
+    end
+  end
+  return lines
+end
+
+-- A new revision must get fresh source records and thread targets. Only
+-- the presentation of byte-identical hunks can cross that boundary.
+local function reusable(hunk, old)
+  if not old or not old.highlighted or #old.lines ~= #hunk.lines then return false end
+  for i, line in ipairs(hunk.lines) do
+    local cached = old.lines[i]
+    if cached.text ~= line.text or cached.kind ~= line.kind or cached.new_line ~= line.new_line
+      or cached.old_line ~= line.old_line then return false end
+  end
+  return true
+end
+
+function M.index(files, previous)
+  local prior = {}
+  for _, file in ipairs(previous or {}) do
+    for _, hunk in ipairs(file.hunks) do prior[hunk.key] = hunk end
+  end
   for i, file in ipairs(files) do
     file.key = "file:" .. file.filename
     file.hunks = {}
     if type(file.patch) == "string" then
       local hunk
-      for _, line in ipairs(naive.diff.parse(file.patch)) do
+      for _, line in ipairs(M.parse(file.patch)) do
         if not hunk or line.kind == "hunk" then
           local old, new = line.text:match("^@@ %-(%d+)[^ ]* %+(%d+)")
           local location = old and old .. "," .. new or "part" .. (#file.hunks + 1)
@@ -17,6 +48,10 @@ function M.index(files)
           file.hunks[#file.hunks + 1] = hunk
         end
         hunk.lines[#hunk.lines + 1] = line
+      end
+      for _, part in ipairs(file.hunks) do
+        local old = prior[part.key]
+        if reusable(part, old) then part.highlighted, part.renderer = old.highlighted, old.renderer end
       end
     end
   end

@@ -2,7 +2,7 @@
 -- service. Validate each redirect separately and never forward credentials.
 local ui = require("naive.ui")
 local viewer = require("naive.images")
-local M = {}
+local M = { height = 10 }
 
 local hosts = {
   ["user-images.githubusercontent.com"] = true,
@@ -31,6 +31,8 @@ local function fetch(url, method, done)
   return naive.net.request(url, { method = method, redirect = false, timeout = 15000 }, done)
 end
 
+M.source = source
+
 function M.new(changed)
   local cache, running, count, closed = {}, 0, 0, false
   local gallery = {}
@@ -43,7 +45,7 @@ function M.new(changed)
       if result.status == 200 and not result.error then entry.image = naive.image.decode(result.body) end
       running = running - 1
       if closed then return end
-      changed()
+      changed(entry.image and source(url))
     end
     if not resolve then
       entry.request = fetch(url, "GET", finish)
@@ -57,7 +59,7 @@ function M.new(changed)
     end)
   end
 
-  -- Called only by ui.list for visible rows. Finish the frame before
+  -- Called only by the document renderer for visible rows. Finish the frame before
   -- starting any requests and leave the original label on failure.
   function gallery.load(item)
     for _, url in ipairs(item.line.images) do
@@ -80,7 +82,7 @@ function M.new(changed)
 
   -- Keep original item IDs stable as downloads complete. Each strip shares
   -- the navigation and thread actions of the caption above it.
-  function gallery.insert(items, cells)
+  function gallery.insert(items)
     if count == 0 then return items end
     local rows, images, positions = {}, {}, {}
 
@@ -97,84 +99,36 @@ function M.new(changed)
       return image, function() viewer.show(images, index) end
     end
 
-    local function append(item, suffix, line, open)
+    -- One stable placeholder per image. Fit strips to each reader and keep
+    -- a bounded cache so alternating widths do not resample every frame.
+    local function append(item, n, image, open)
+      local indent = 1 + naive.str.width(item.line.indent or "")
+      local sizes = {}
+      local function fit(width)
+        local column = math.max(0, math.min(indent, width - 1))
+        local room = math.max(1, width - column)
+        for _, size in ipairs(sizes) do
+          if size.room == room then return size.lines, column end
+        end
+        local lines = ui.image_rows(image, room, M.height)
+        table.insert(sizes, 1, { room = room, lines = lines })
+        sizes[5] = nil
+        return lines, column
+      end
       rows[#rows + 1] = {
-        id = "image:" .. item.id .. ":" .. suffix,
-        line = line, thread = item.thread, parent = item.parent, file = item.file, hunk = item.hunk,
-        open_image = open,
+        id = "image:" .. item.id .. ":" .. n,
+        line = {}, thread = item.thread, parent = item.parent, file = item.file, hunk = item.hunk,
+        open_image = open, image = image, fit = fit,
       }
     end
 
-    local function comparison(first, last, columns)
-      local item = items[last]
-      local prefix = " " .. (item.line.indent or "")
-      local start = naive.str.width(prefix)
-      local frame = prefix .. string.rep(" ", columns[1].column - 2) .. "│"
-      local strips, captions = {}, {}
-      for _, cell in ipairs(columns) do
-        frame = frame .. string.rep(" ", cell.width + 2) .. "│"
-        local offset = start + cell.column
-        local height = 0
-        for _, url in ipairs(cell.images) do
-          local image, open = preview(url)
-          if image then
-            local target = { left = offset, right = offset + cell.width, open = open }
-            captions[#captions + 1] = target
-            for _, line in ipairs(ui.image_rows(image, cell.width, 10)) do
-              height = height + 1
-              local strip = strips[height] or { graphics = {}, targets = {} }
-              strips[height] = strip
-              table.insert(strip.graphics, {
-                column = offset + (cell.width - line.width) // 2, pixels = line.pixels,
-              })
-              table.insert(strip.targets, target)
-            end
-          end
-        end
-      end
-      if #strips == 0 then return end
-      -- Enter reopens the chosen cell after leaving the viewer.
-      local selected
-      local function activate(targets)
-        return function(column)
-          for _, target in ipairs(targets) do
-            if column and column >= target.left and column < target.right then
-              selected = target
-              return target.open()
-            end
-            if not column and target == selected then return target.open() end
-          end
-          if not column then return targets[1].open() end
-        end
-      end
-      local open = activate(captions)
-      for i = first, last do items[i].open_image = open end
-      for i, strip in ipairs(strips) do
-        append(item, "row:" .. i, { ui.span(frame, "muted"), graphics = strip.graphics }, activate(strip.targets))
-      end
-    end
-
-    local first = 1
-    for index, item in ipairs(items) do
+    for _, item in ipairs(items) do
       rows[#rows + 1] = item
-      local columns = item.line.cells
-      if columns then
-        if index == 1 or items[index - 1].line.cells ~= columns then first = index end
-        if not items[index + 1] or items[index + 1].line.cells ~= columns then comparison(first, index, columns) end
-      else
-        for n, url in ipairs(item.line.images or {}) do
-          if not positions[source(url)] then
-            local image, open = preview(url)
-            if image then
-              item.open_image = item.open_image or open
-              local prefix = " " .. (item.line.indent or "")
-              local width = math.max(1, cells + 1 - naive.str.width(prefix))
-              for i, line in ipairs(ui.image_rows(image, width, 10)) do
-                line[1] = ui.span(prefix, "muted")
-                append(item, n .. ":" .. i, line, open)
-              end
-            end
-          end
+      for n, url in ipairs(item.line.images or {}) do
+        local image, open = preview(url)
+        if image then
+          if not item.open_image then item.open_image, item.image = open, image end
+          append(item, n, image, open)
         end
       end
     end

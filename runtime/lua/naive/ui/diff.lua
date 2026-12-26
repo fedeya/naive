@@ -12,7 +12,7 @@ return function(patch, width, opts)
       local number = line.new_line or line.old_line
       if number then digits = math.max(digits, #tostring(number)) end
     end
-    if width < digits + 16 then digits = 0 end
+    if not opts.logical and width < digits + 16 then digits = 0 end
   end
 
   local rows = {}
@@ -28,9 +28,9 @@ return function(patch, width, opts)
     if digits > 0 and number then
       gutter = string.format("%" .. digits .. "d ", number)
     end
-    local sign = width > 1 and code and line.text:match("^[+%- ]") or ""
-    local room = math.max(1, width - #gutter - #sign)
-    if opts.logical then room = nil end
+    local sign = (opts.logical or width > 1) and code and line.text:match("^[+%- ]") or ""
+    local room
+    if not opts.logical then room = math.max(1, width - #gutter - #sign) end
     local parts = naive.syntax.highlight(line.text:sub(#sign + 1), language, room)
     for part, row in ipairs(parts) do
       local used = #gutter + #sign

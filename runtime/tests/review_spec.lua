@@ -447,12 +447,12 @@ t.it("places previews after wrapped captions and browses images in document orde
   local items = rows(pr, 32)
   local count = 0
   for index, item in ipairs(items) do
-    if item.open_image and not item.line.pixels then
+    if item.open_image and not item.fit then
       count = count + 1
       local line = item.line
       if count == 1 then assert(line[#line].text:find("caption")) end
       local image = items[index + 1]
-      assert(image.line.pixels)
+      assert(image.fit(32)[1].pixels)
       image.open_image()
       t.eq(count, opened)
     end
@@ -478,36 +478,26 @@ t.it("keeps each table preview under its own heading even when the captions wrap
   for _, item in ipairs(rows(pr, 64)) do
     if item.line.images then gallery.load(item) end
   end
-  for _, width in ipairs({ 64, 50, 36 }) do
-    local items = rows(pr, width)
-    local heights, columns = { 0, 0 }, nil
-    for i, item in ipairs(items) do
-      local strips = item.line.graphics
-      if strips then
-        assert(item.line[1].text:match("│ +│ +│$"))
-        if not columns then
-          local caption = items[i - 1]
-          columns = caption.line.cells
-          t.eq(2, #strips)
-          t.eq(8, columns[1].width) -- As wide as "Expanded", even in the wide view.
-          assert(columns[2].width > columns[1].width)
-          caption.open_image(strips[2].column)
-          t.eq(2, opened)
-          opened = nil
-          item.open_image()
-          t.eq(2, opened)
-        end
-        for _, strip in ipairs(strips) do
-          local n = strip.column == columns[1].column + 1 and 1 or 2
-          t.eq(columns[n].column + 1, strip.column)
-          heights[n] = heights[n] + 1
-          item.open_image(strip.column)
-          t.eq(n, opened)
-        end
+  local items = rows(pr)
+  local count = 0
+  for i, item in ipairs(items) do
+    if item.fit then
+      count = count + 1
+      local caption = items[i - 1]
+      local label = count == 1 and "Before" or "After"
+      assert(caption.line[2].text == label, caption.line[2].text)
+      caption.open_image()
+      t.eq(count, opened)
+      opened = nil
+      for _, width in ipairs({ 64, 50, 36, 5 }) do
+        local strips, offset = item.fit(width)
+        assert(#strips > 0 and strips[1].width + offset <= width)
       end
+      item.open_image()
+      t.eq(count, opened)
     end
-    assert(heights[1] > 0 and heights[2] > heights[1])
   end
+  t.eq(2, count)
 end)
 
 local order = require("naive.review.order")

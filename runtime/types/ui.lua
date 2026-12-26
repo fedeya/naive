@@ -20,6 +20,7 @@
 ---@alias Naive.TextRenderer fun(width: integer, height: integer): Naive.Line[]
 
 ---@class Naive.StyledLine
+---@field suffix? Naive.Span Visible after the final wrap when returned by document decoration.
 ---@field prefix? string Structural prefix on a logical Markdown line.
 ---@field continuation? string Equal-width prefix after a soft break.
 ---@field rule? boolean A horizontal line sized by the reader.
@@ -411,7 +412,7 @@
 ---@field focusable? boolean
 
 ---@class Naive.DocumentMount: Naive.Size
----@field navigate? {item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
+---@field navigate? {from?: Naive.Document, item?: string, folds?: table<string, boolean>, reset?: boolean} One request per table identity.
 ---@field decorate? fun(pos: Naive.DocumentPosition, width: integer): Naive.StyledLine?
 ---@field export_lines? fun(lines: {item: string, line: string, text: string}[]): string?
 ---@field activate_on_click? boolean Invoke the normal Enter item callback on click.
@@ -441,9 +442,9 @@
 ---@field buffer fun(opts?: {expanded?: table<Naive.Id, boolean>, default_open?: fun(id: Naive.Id): boolean}): Naive.Buffer
 ---@field markdown fun(text: string, width: integer?, opts?: {bold?: boolean, styles?: table<string, Naive.Style>, logical?: boolean}): Naive.StyledLine[]
 ---@field code fun(text: string, language: string, width: integer): Naive.StyledLine[]
----@field diff fun(patch: string|Naive.DiffLine[], width: integer, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
+---@field diff fun(patch: string|Naive.DiffLine[], width: integer?, opts?: {path?: string, language?: string, numbers?: boolean, logical?: boolean}): Naive.DiffRow[]
 ---@field scroll fun(spec: Naive.Scroll): Naive.Node
----@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string): string?)
+---@field input (fun(spec: Naive.Input): Naive.Node)|(fun(prompt: string, initial?: string): string?)
 ---@field surface fun(id: integer, opts?: Naive.Size): Naive.Node
 ---@field item fun(item: Naive.TranscriptItem): Naive.Node
 ---@field fold fun(spec: Naive.Fold): Naive.Node

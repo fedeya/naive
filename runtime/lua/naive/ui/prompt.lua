@@ -1,9 +1,9 @@
 local ui = require("naive.ui")
 local tasks = require("naive.task")
 
-return function(prompt)
+return function(prompt, initial)
   return tasks.wait(function(done)
-    local text = ""
+    local text = initial or ""
     local function submit()
       ui.close()
       done(text)
@@ -14,6 +14,7 @@ return function(prompt)
     end
     local keys = { ["<CR>"] = submit, ["<C-c>"] = cancel, ["<Esc>"] = cancel }
     local spec = {
+      text = text,
       keys = { i = keys, n = keys },
       on_change = function(value) text = value end,
       on_close = function() done(nil) end,

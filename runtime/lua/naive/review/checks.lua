@@ -68,7 +68,7 @@ function M.collect(data)
   return { summary = summary, items = items, badge = badge, pending = pending > 0 }
 end
 
-local function elapsed(item, now)
+function M.elapsed(item, now)
   if not item.start or (not item.finish and outcome(item.status) ~= "pending") then return "" end
   local seconds = math.floor(math.max(0, (item.finish or now) - item.start))
   if seconds >= 3600 then return ("%dh %02dm"):format(seconds // 3600, seconds // 60 % 60) end
@@ -79,11 +79,13 @@ end
 function M.render(checks, buffer)
   local now = os.time()
   local function line(item, prefix)
-    local icon, duration = icons[outcome(item.status)], elapsed(item, now)
+    local icon = icons[outcome(item.status)]
+    local duration = item.finish and M.elapsed(item, now) or ""
     local status = "  " .. item.status:lower():gsub("_", " ")
     local name = item.name:gsub("%c", " ")
     return { span(prefix, "muted"), icon, span(name, "text", item.jobs ~= nil), span(status, "muted"),
-      span(duration ~= "" and "  " .. duration or "", "muted") }
+      span(duration ~= "" and "  " .. duration or "", "muted"),
+      clock = not item.finish and item.start and outcome(item.status) == "pending" and item or nil }
   end
   for _, item in ipairs(checks.items) do
     if item.jobs then

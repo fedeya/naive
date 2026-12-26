@@ -263,7 +263,7 @@ During an update or `naive.restart`, Naive passes the PR reference and selected 
 - **Diff** shows per-file additions and deletions. Expand a file to read its numbered diff with syntax highlighting for recognized extensions. Current threads appear beneath the last wrapped row of the matching addition, deletion or context line, even when the panel hides line numbers.
 - **Comments** shows open review threads first, with file locations, authors and replies. Resolved and outdated threads start folded. General PR comments and reviews appear below in chronological order.
 - **Commits** lists each SHA, author and subject. Press Enter or click a commit to fetch and expand its own patch. The **Diff** tab keeps the full PR diff and discussions.
-- **Checks** groups GitHub Actions jobs by workflow run. Press Enter or click a workflow to expand it, then activate a job with a GitHub Actions link to open its logs in the browser. Other checks appear individually. Durations span the first job start to the last job completion, so parallel jobs count once. Running clocks advance every second between status refreshes. A job without a start time has no duration yet. On wider panels, the tab bar shows the CI status and the number of open threads.
+- **Checks** groups GitHub Actions jobs by workflow run. Press Enter or click a workflow to expand it, then activate a job with a GitHub Actions link to open its logs in the browser. Other checks appear individually. Durations span the first job start to the last job completion, so parallel jobs count once. Running clocks advance every second between status refreshes. They stay outside the selectable text, so a tick preserves your selection. A job without a start time has no duration yet. On wider panels, the tab bar shows the CI status and the number of open threads.
 
 #### Stacked pull requests
 
@@ -271,7 +271,7 @@ For [native GitHub stacks](https://docs.github.com/en/pull-requests/get-started/
 
 For other PRs, the [review API](../runtime/lua/naive/review/api.lua) follows base and head branches to show a **PR chain** for navigation. It stops at the default branch and excludes unrelated heads from forks. A long-lived branch such as `develop` can appear at the bottom. The walk costs about one GitHub request per level, or one for a standalone PR. Naive repeats it on a revision change, every two minutes while Overview is visible and when you press `R`. It lists up to 12 PRs and points to GitHub for the rest.
 
-The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables use labeled records, with a fixed grid for image comparisons, details appear expanded, and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
+The [review plugin](../runtime/lua/naive/review/rows.lua) requests GitHub’s rendered HTML for descriptions, comments, reviews and thread replies. It looks like the Markdown in agent replies, with highlighted code, colored diffs and alerts. Tables use labeled records. Before and After images appear below their respective captions and fit each window independently. Details appear expanded and checklists retain their state. A band marks the main sections. Change its color with the highlight group `review.heading`, and the background of code blocks with `review.code`. If HTML is unavailable, the panel uses the original Markdown. Open GitHub for complex layouts.
 
 The [image loader](../runtime/lua/naive/review/images.lua) uses [`naive.net.request`](ui.md#send-http-requests) to fetch visible GitHub attachments and raw GitHub images in the background. Click a preview or press Enter to open it in the [image viewer](transcript.md#image-previews), which can zoom. Use `h` / `l` to browse loaded images in this tab and Esc to return to the same row. The panel caches up to 16 distinct image requests per open review and runs at most two at a time. Closing the last view cancels pending downloads. The loader sends no GitHub credentials. Unsupported hosts, private files that require sign-in and failed downloads keep their text labels.
 
@@ -281,7 +281,7 @@ Click the repository name to open GitHub for missing patches. The panel refreshe
 
 Each tab uses a [shared document](ui.md#shared-read-only-documents). Use `j` and `k` for logical lines, `gj` and `gk` for display rows, `h` and `l` for columns and `f` followed by a character to find it. Counts work across tabs. Use `gK` to request a reading order. Conflict resolution starts with `gf` and requires confirmation.
 
-Use `v`, `V` or `Ctrl-v` for character, line or block selection and `y` to copy. In a patch, `viwy` copies a word without its sign. Linewise copies such as `yy` and `Vjy` keep the original signs and omit numbers and soft breaks. On an expanded hunk, `vih` selects it and `yih` copies the header and patch, skipping inline discussions.
+Use `v`, `V` or `Ctrl-v` for character, line or block selection and `y` to copy. In a patch, `viwy` copies a word without its sign. In Diff and Commits, any linewise selection containing a patch line or hunk header exports **only the selected visible patch lines**, in display order. This applies even if the range starts or ends on prose or crosses files. Copies keep the original signs and control bytes between LF separators. They skip file titles, statistics, discussions, line numbers and soft breaks. Review never adds missing headers or expands folded content, so the result can be a patch fragment. Without patch lines, a linewise selection copies the selected text. On an expanded hunk, `vih` selects it and `yih` copies its header and patch. Character and block selections use the safe display text without gutters.
 
 The following shortcuts apply while the review document has focus. Press `?` for a reminder.
 
@@ -307,6 +307,8 @@ The following shortcuts apply while the review document has focus. Press `?` for
 | `m` | Open merge options for a single PR or the stack picker for a native stack. |
 | `R` / `q` | Refresh or close the panel. |
 
+If the PR or thread changes while you type a reply, Review cancels the send. Use **Recover reply** in `:review` to reopen the text locally. Enter saves edits locally, clearing the field and pressing Enter discards it, and Esc leaves it unchanged. Rejected replies stay in memory until you close the last view of this review or restart. Recovery leaves the session draft and clipboard alone.
+
 For a single PR squash merge, press `m` then `s`. The other methods are merge commit (`m`) and rebase (`r`). For merge commits and squash, press `t` to edit the title or `b` to edit the single-line commit message. Enter saves the field and returns to the menu. Leave either field blank for GitHub's default.
 
 **Enter in the merge menu requests an immediate merge** using your signed-in `gh` account and the displayed head SHA. Esc cancels. GitHub can reject a changed head, a disallowed method or unmet requirements. For a single PR, use GitHub for merge queues.
@@ -319,7 +321,7 @@ Every file stays in the list. Those the agent left out appear under **Other file
 
 Nothing is sent until you press `gK`. The [plugin](../runtime/lua/naive/review/order.lua) then sends the title, description, paths and patches of the pull request to [your default agent](ui.md#ask-an-agent), which can consume quota. Long patches are shortened, and the panel says when the agent saw only part of the diff. The order lasts until the head or base commit changes.
 
-While the agent works, a line below the list shows the elapsed time and you can keep reading. The reading order and patch order each remember a position. Press `gK` to cancel. Closing the review or a new commit cancels too. After a failure, the reason stays on that line and `gK` tries again.
+While the agent works, a line below the list shows the elapsed time and you can keep reading. When the answer arrives, each Diff window follows its current line and folds into the new order. A selection survives if its lines remain contiguous and unchanged in the same order. Subsequent switches restore each order’s own position. Press `gK` to cancel. Closing the review or a new commit cancels too. After a failure, the reason stays on that line and `gK` tries again.
 
 The author of a pull request can write text that influences the titles and the order, so treat them as a guide. To change how it groups files, edit the prompt.
 

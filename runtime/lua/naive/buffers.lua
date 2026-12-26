@@ -75,6 +75,10 @@ return function(lent, entry_for)
         lines[#lines + 1] = source
       end
       assert(#lines > 0, "expected at least one line")
+      if item.line_limit then
+        assert(type(item.line_limit) == "function" and item.foldable == false, "expected a nonfolding placeholder")
+        for _, line in ipairs(lines) do assert(line.text == "", "expected empty placeholder lines") end
+      end
       local gutter = item.gutter or {}
       if item.gutter then
         local width = naive.str.width(gutter.open.text)
@@ -82,7 +86,7 @@ return function(lent, entry_for)
           assert(naive.str.width(marker.text) == width, "expected equal gutter widths")
         end
       end
-      local copy = { id = key, lines = lines, parent = item.parent, folded = item.folded == true,
+      local copy = { id = key, lines = lines, line_limit = item.line_limit, parent = item.parent, folded = item.folded == true,
         prefix = span(gutter.open), closed = span(gutter.closed), leaf = span(gutter.leaf),
         preview = span(item.preview), wrap_words = item.wrap_words == true, foldable = item.foldable ~= false }
       seen[key], snapshot[#snapshot + 1] = copy, copy
@@ -205,8 +209,13 @@ return function(lent, entry_for)
       local prefix = item.prefix
       local gutter = prefix and math.min(math.max(0, width - 1), naive.str.width(prefix.text)) or 0
       local can_fold = item.children or #item.lines > 1
-      for n, line in ipairs(item.lines) do
-        if n > 1 and folded then break end
+      local count = folded and 1 or #item.lines
+      if item.line_limit then
+        count = item.line_limit(width)
+        assert(math.type(count) == "integer" and count >= 1 and count <= #item.lines, "invalid placeholder height")
+      end
+      for n = 1, count do
+        local line = item.lines[n]
         local inset = line.prefix and naive.str.width(line.prefix.text) or 0
         if inset >= width - gutter then inset = 0 end
         local indent = gutter + inset
@@ -319,17 +328,20 @@ return function(lent, entry_for)
     local data = model(buffer)
     local slot = slots[key]
     local prior = slot and slot.readers[buffer] or {}
-    local folds, view = prior.folds or {}, prior.layout
     -- A request may target a different projection or a presently hidden
     -- item. Consume it only when this reader is successfully published.
     local jump = node.navigate
-    if jump and jump ~= prior.navigation and jump.folds then
+    local requested = jump and jump ~= prior.navigation
+    local from = requested and jump.from and slot and slot.readers[jump.from]
+    if from then prior = from end
+    local folds, view = prior.folds or {}, prior.layout
+    if from or (requested and (jump.folds or jump.reset)) then
       folds = {}
       if not jump.reset then
         for k, v in pairs(prior.folds or {}) do folds[k] = v end
       end
-      if jump.reset then view = nil end
-      for k, v in pairs(jump.folds) do
+      if from or jump.reset then view = nil end
+      for k, v in pairs(jump.folds or {}) do
         assert(type(v) == "boolean", "expected a fold state")
         if folds[k] ~= v then view = nil end
         folds[k] = v
@@ -348,7 +360,7 @@ return function(lent, entry_for)
     end
     local motion = prior.motion
     if motion then old, mark = motion.cursor, motion.anchor end
-    if jump and jump ~= prior.navigation and view.starts[jump.item] then
+    if requested and view.starts[jump.item] then
       old, mark = rows[view.starts[jump.item]], nil
     end
     local at, start = locate(view, old), locate(view, mark)
@@ -363,7 +375,7 @@ return function(lent, entry_for)
     end
     -- A resize can change a closed preview's visible prefix without
     -- changing its logical identity. Reproject the endpoints in that case.
-    if start and (prior.fold_changed or prior.layout.revision ~= view.revision)
+    if start and (from or prior.fold_changed or prior.layout.revision ~= view.revision)
       and not unchanged(prior, view, at, start) then
       -- Never export a range covering replacement text.
       start = nil
@@ -432,6 +444,10 @@ return function(lent, entry_for)
         if style then
           local line = { table.unpack(result[1]) }
           line.background, line.graphics, line.pixels = style.background, style.graphics, style.pixels
+          local following = rows[row.index + 1]
+          if style.suffix and (not following or following.number ~= row.number) then
+            line[#line + 1] = span(style.suffix)
+          end
           result[1] = line
         end
       end

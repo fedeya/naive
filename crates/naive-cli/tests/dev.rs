@@ -196,6 +196,7 @@ headless!(selection, "runtime/tests/headless/selection.lua");
 headless!(mounts, "runtime/tests/headless/mounts.lua");
 headless!(footer, "runtime/tests/headless/footer.lua");
 headless!(preview, "runtime/tests/headless/preview.lua");
+headless!(review, "runtime/tests/headless/review.lua");
 headless!(plugins, "runtime/tests/headless/plugins.lua");
 headless!(sidebar, "runtime/tests/headless/sidebar.lua");
 headless!(worktrunk, "runtime/tests/headless/worktrunk.lua");

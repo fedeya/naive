@@ -3,7 +3,7 @@ local order = require("naive.review.order")
 local ui = require("naive.ui")
 local checks = require("naive.review.checks")
 local compact = require("naive.review.bots")
-local span, width = ui.span, naive.str.width
+local span = ui.span
 
 local function text(value, fallback)
   if type(value) == "string" and value ~= "" then return value end
@@ -44,29 +44,17 @@ local function decorate(lines)
   return lines
 end
 
-local function body_rows(item, cells)
+local function body_rows(item)
   local html = text(item.bodyHTML)
   if html:find("%S") then
-    -- Comparison galleries need the table's cell coordinates.
-    local comparison = html:find("<table") and html:find("<img")
-    local lines, seen = ui.html(html, cells, { logical = not comparison }), {}
-    -- A wrapped label repeats its image. Keep the last row, where the preview goes.
-    for i = #lines, 1, -1 do
-      local images = lines[i].images or {}
-      for j = #images, 1, -1 do
-        local url = images[j]
-        if seen[url] then table.remove(images, j) end
-        seen[url] = true
-      end
-    end
-    return decorate(lines)
+    return decorate(ui.html(html, nil, { logical = true }))
   end
   local body = text(item.body)
   if not body:gsub("<!%-%-.-%-%->", ""):find("%S") then return {} end
   return decorate(ui.markdown(body, nil, { logical = true }))
 end
 
-local function message(item, cells, emit, guide, label, report)
+local function message(item, emit, guide, label, report)
   local date = text(item.createdAt, text(item.submittedAt)):sub(1, 10)
   local marker = report and "  ▾ "
   local left = { span(guide or marker or "    ", "muted"), span(author(item.author), "special", true) }
@@ -74,8 +62,7 @@ local function message(item, cells, emit, guide, label, report)
   if report then left[#left + 1] = span("  " .. report.preview:gsub("%s+", " "), "muted") end
   emit(join(left, { span(date, "muted") }), "author")
   local prefix = guide and "    │  " or "    "
-  local available = math.max(1, cells - width(prefix))
-  local lines = body_rows(item, available)
+  local lines = body_rows(item)
   if report and report.links then
     for _, line in ipairs(ui.markdown(report.links, nil, { logical = true })) do table.insert(lines, line) end
   end
@@ -95,7 +82,7 @@ local function location(thread)
   return path .. ":" .. range .. last
 end
 
-local function discussion(thread, add, cells, hunk)
+local function discussion(thread, add, hunk)
   local comments = thread.comments.nodes
   local inactive = thread.isResolved or thread.isOutdated
   local key = diff.thread_key(thread, hunk)
@@ -119,7 +106,7 @@ local function discussion(thread, add, cells, hunk)
     span(title, inactive and "muted" or "info", true),
   }, right))
   for i, comment in ipairs(comments) do
-    message(comment, cells, function(line, part) emit(line, comment.id .. ":" .. part) end,
+    message(comment, function(line, part) emit(line, comment.id .. ":" .. part) end,
       i == 1 and "    ╭  " or "    ├  ")
   end
   local last = { span("    ╰─", "muted") }
@@ -148,7 +135,7 @@ local function merge_status(data)
 end
 
 -- List the stack in the order it can merge. Enter on a row opens that pull request.
-local function stack(pr, add, cells)
+local function stack(pr, add)
   local entries = pr.stack and pr.stack.entries or {}
   if #entries < 2 and not (pr.stack and pr.stack.number) then return end
   local position = 0
@@ -175,7 +162,7 @@ local function stack(pr, add, cells)
   if pr.stack.more then add("  More on GitHub", "warning") end
 end
 
-local function comments(pr, add, cells)
+local function comments(pr, add)
   local pending, closed = {}, {}
   for _, thread in ipairs(pr.threads or {}) do
     table.insert((thread.isResolved or thread.isOutdated) and closed or pending, thread)
@@ -183,7 +170,7 @@ local function comments(pr, add, cells)
   local label = pr.threads and (#pending .. (#pending == 1 and " open thread" or " open threads")) or "Threads"
   add(join({ span("  " .. label, "info", true) }, { review_status(pr) }), nil, nil, "Comments")
   for _, group in ipairs({ pending, closed }) do
-    for _, thread in ipairs(group) do discussion(thread, add, cells) end
+    for _, thread in ipairs(group) do discussion(thread, add) end
   end
   if not pr.threads then add("    " .. (pr.errors.threads or "Loading threads…"), "muted") end
   local conversation = {}
@@ -199,10 +186,10 @@ local function comments(pr, add, cells)
     for index, item in ipairs(conversation) do
       if index > 1 then add("") end
       local label = item.state and item.state:lower():gsub("_", " ")
-      local preview, links = compact(list(item.author).login or "", text(item.body), cells - 4)
+      local preview, links = compact(list(item.author).login or "", text(item.body), math.huge)
       local key = preview and "report:" .. (item.id or item.url or index)
       local report = key and { preview = preview, links = links }
-      message(item, cells, function(line, part)
+      message(item, function(line, part)
         if not key then add(line, nil, nil, "message:" .. (item.id or item.url or index) .. ":" .. part) return end
         local header = part == "author"
         local row = add(line, nil, header and key or nil, header and key or key .. ":" .. part)
@@ -217,8 +204,18 @@ local function attach(buffer, row, threads)
   for _, thread in ipairs(threads or {}) do buffer:mark(thread.id, row) end
 end
 
-local function patch_rows(file, hunk, add, cells, anchors, buffer)
-  local lines = ui.diff(hunk.lines, cells, { path = file.filename, logical = true })
+-- The indexed patch belongs to one revision. Both orders and thread
+-- updates can reuse its immutable syntax spans.
+local function highlighted(file, part)
+  if not part.highlighted or part.renderer ~= ui.diff then
+    part.highlighted = ui.diff(part.lines, nil, { path = file.filename, logical = true })
+    part.renderer = ui.diff
+  end
+  return part.highlighted
+end
+
+local function patch_rows(file, hunk, add, anchors, buffer)
+  local lines = highlighted(file, hunk)
   for index, line in ipairs(lines) do
     local first = index == 1
     local side = line.new_line and "R" .. line.new_line or line.old_line and "L" .. line.old_line
@@ -236,12 +233,12 @@ local function patch_rows(file, hunk, add, cells, anchors, buffer)
         for _, thread in ipairs(right) do discussions[#discussions + 1] = thread end
       end
       attach(buffer, row, discussions)
-      for _, thread in ipairs(discussions or {}) do discussion(thread, add, cells, hunk) end
+      for _, thread in ipairs(discussions or {}) do discussion(thread, add, hunk) end
     end
   end
 end
 
-local function files(pr, add, cells, buffer)
+local function files(pr, add, buffer)
   if not pr.files then return add("    " .. (pr.errors.files or "Loading files…"), "muted") end
   if order.shown(pr) and pr.guide.partial then add("   The agent saw only part of this diff", "muted", nil, "order") end
   local anchors = {}
@@ -266,7 +263,7 @@ local function files(pr, add, cells, buffer)
     }, changes), function()
       if #file.hunks == 0 then add("    No patch available · open on GitHub", "muted") end
       for _, hunk in ipairs(file.hunks) do
-        patch_rows(file, hunk, add, cells, anchors[path], buffer)
+        patch_rows(file, hunk, add, anchors[path], buffer)
       end
     end)
     header.file = position
@@ -287,7 +284,7 @@ local function files(pr, add, cells, buffer)
   if #pr.files < pr.data.changedFiles then add("    More files on GitHub", "warning") end
 end
 
-local function commits(pr, add, cells, buffer)
+local function commits(pr, add, buffer)
   add({ span("Commits", "info", true), span("   Enter toggles diff", "muted") }, nil, nil, "Commits")
   if not pr.commits then return add(pr.errors.commits or "Loading commits…", "muted") end
   if #pr.commits == 0 then return add("No commits", "muted") end
@@ -313,12 +310,12 @@ local function commits(pr, add, cells, buffer)
           local key = row.id .. ":" .. file.filename
           add(join({ span(file.filename, "info", true) }, stats(file)), nil, nil, key)
           if type(file.patch) == "string" then
-            local parsed = naive.diff.parse(file.patch)
+            file.lines = file.lines or diff.parse(file.patch)
             local hunk
-            for index, line in ipairs(ui.diff(parsed, cells, { path = file.filename, logical = true })) do
+            for index, line in ipairs(highlighted(file, file)) do
               local patch = add(line, nil, nil, "commit-patch:" .. index .. ":" .. key)
               if index == 1 or line.kind == "hunk" then hunk = patch.id end
-              patch.source, patch.hunk = parsed[index], hunk
+              patch.source, patch.hunk = file.lines[line.source], hunk
             end
           else add("Patch unavailable on GitHub", "muted") end
         end
@@ -331,7 +328,7 @@ end
 -- Build every child once, including folded ones. The document reader owns
 -- visibility. Marks connect GitHub discussions to their original patch lines.
 return function(pr)
-  local data, cells = pr.data, 120
+  local data = pr.data
   local buffer = { marks = {}, ids = {} }
   function buffer:mark(key, row) self.marks[key] = row.id end
   function buffer:resolve(key) return self.marks[key] end
@@ -366,16 +363,16 @@ return function(pr)
   end
   if not data then
     add(pr.error and "Could not load pull request" or "Loading pull request…", "muted")
-    if pr.error then buffer:append(ui.markdown(pr.error, cells)) end
+    if pr.error then buffer:append(ui.markdown(pr.error, nil, { logical = true })) end
   elseif pr.tab == "Commits" then
-    commits(pr, add, cells, buffer)
+    commits(pr, add, buffer)
   elseif pr.tab == "Diff" then
     buffer:fold("Changes", join({
       span("▾ ", "muted"), span("Files", "info", true),
       span(" (" .. data.changedFiles .. ")", "muted"),
-    }, stats(data)), function() files(pr, add, cells, buffer) end)
+    }, stats(data)), function() files(pr, add, buffer) end)
   elseif pr.tab == "Comments" then
-    comments(pr, add, cells)
+    comments(pr, add)
   elseif pr.tab == "Checks" then
     add(join({ span("  CI results", "info", true) }, { pr.checks.summary }), nil, nil, "Checks")
     checks.render(pr.checks, buffer)
@@ -398,18 +395,18 @@ return function(pr)
       local label = pr.branch_action == "fix" and "gf  Resolve with agent…" or "u  Update branch…"
       add(label, "info", nil, "branch").action = pr.branch_action
     end
-    stack(pr, add, cells)
+    stack(pr, add)
     if pr.errors and pr.errors.stack then add(pr.errors.stack, "warning") end
     add("")
-    local lines = body_rows(data, cells)
+    local lines = body_rows(data)
     if #lines == 0 then add("No description.", "muted") end
     buffer:append(lines)
   end
   local illustrated = false
   for _, item in ipairs(buffer) do
     if item.line.images then illustrated = true end
-    table.insert(item.line, 1, span(" "))
+    if not item.source then table.insert(item.line, 1, span(" ")) end
   end
-  if illustrated and pr.gallery then pr.gallery.insert(buffer, cells) end
+  if illustrated and pr.gallery then pr.gallery.insert(buffer) end
   return buffer
 end

@@ -70,8 +70,8 @@ function ui.markdown(text, width, opts)
 end
 
 local input = constructor("input")
-function ui.input(spec)
-  if type(spec) == "string" then return require("naive.ui.prompt")(spec) end
+function ui.input(spec, initial)
+  if type(spec) == "string" then return require("naive.ui.prompt")(spec, initial) end
   if spec.conceal then
     local render = spec.conceal
     local node = {}
