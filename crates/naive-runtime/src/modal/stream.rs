@@ -764,6 +764,14 @@ impl TextStream for Stream {
             .then(|| self.queue[0].0)
             .or_else(|| self.reply.borrow().tail.front().map(|k| k.0))
     }
+    fn pop_literal(&mut self) -> Option<char> {
+        if !self.more {
+            return None;
+        }
+        let (ch, _) = self.queue.pop_front()?;
+        self.more = !self.queue.is_empty();
+        Some(ch)
+    }
     fn pending(&self) -> bool {
         self.queued().is_some()
             || !self.queue.is_empty()

@@ -107,6 +107,31 @@ fn missing_init_keeps_defaults_and_lua_can_remap_them() {
 }
 
 #[test]
+fn text_expressions_leave_workspace_bindings_to_their_own_modes() {
+    let config = parse(
+        r#"
+        local map = naive.keymap.set
+        map("n", "j", function() error("superseded") end)
+        map("n", "j", function(ctx) return ctx.count_given and "j" or "gj" end, {expr = true})
+        map("n", "K", function() end)
+        map("t", "<C-g>", function() return "panels.left" end, {expr = true})
+    "#,
+    )
+    .unwrap();
+    let map = config.keymap;
+    let mut pending = PendingKeys::default();
+    assert_eq!(pending.push(&map, 'j'), Some(Binding::Down));
+    assert!(matches!(
+        pending.push(&map, 'K'),
+        Some(Binding::Callback(_))
+    ));
+    assert!(matches!(
+        map.terminal_control('g'),
+        Some(Binding::Expression(_))
+    ));
+}
+
+#[test]
 fn prefix_edits_are_independent_and_use_the_final_settings() {
     let map = parse(
         r#"

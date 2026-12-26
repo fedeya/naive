@@ -79,3 +79,9 @@ end
 refuses("<Cmd>", "n", "X", "transcript.follow")
 refuses("<Cmd>", "n", "X", "quit")
 refuses("require a function", "t", "<C-h>", "panels.left", { expr = true })
+for _, key in ipairs { "<C-g>", "<CR>", "<Tab>", "<prefix>g" } do
+  refuses("printable", "n", key, "dw")
+  refuses("printable", "n", key, function() return "dw" end, { expr = true })
+  refuses("printable", "n", key, naive.motions.down)
+end
+map("n", "W", "w.e")

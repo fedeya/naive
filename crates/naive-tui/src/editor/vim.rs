@@ -172,7 +172,8 @@ impl Vim {
     pub fn busy(&self) -> bool {
         self.visual()
             || !self.pending.is_empty()
-            || self.stream.as_ref().is_some_and(|s| s.pending())
+            // A queued command after Escape starts a new dot recording.
+            || self.stream.as_ref().is_some_and(|s| s.pending() && s.queued().is_none())
     }
 
     /// Edit the active draft. Workspace keys pass through when Vim has no use for them.
@@ -196,7 +197,17 @@ impl Vim {
             self.cancel();
             return None;
         }
-        let editing = self.press(insert, true, event)?;
+        let mut editing = self.press(insert, true, event)?;
+        // Finish the insert part of a mapping in this draft before publishing
+        // the edit. Never route its literals through shortcuts or submission.
+        while editing && let Some(ch) = self.stream.as_mut().and_then(|s| s.pop_literal()) {
+            let key = match ch {
+                '\x1b' => Esc.into(),
+                '\r' | '\n' => crossterm::event::KeyEvent::new(Char('n'), KeyModifiers::CONTROL),
+                _ => Char(ch).into(),
+            };
+            editing = self.press(true, true, &Event::Key(key))?;
+        }
         if let Some(action) = self.binding.take() {
             return Some(
                 crate::input::binding_command(app, hits, action)

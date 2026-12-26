@@ -84,6 +84,7 @@ fn parse_config(source: &str, file: Option<&Path>) -> mlua::Result<Config> {
     let (settings, finish): (Table, Function) = lua.load(include_str!("keymap.lua")).call((
         DEFAULT_LEADER.to_string(),
         Keymap::DEFAULT_INSERT_TIMEOUT_MS,
+        lua.create_function(|_, name: String| Ok(naive_client::Binding::named(&name).is_ok()))?,
     ))?;
     let mut runtime = Runtime::load(lua.clone())?;
     naive_backend::Registry::install(&lua)?;

@@ -247,3 +247,83 @@ wrapped:feed("gg0jZ")
 wrapped:lua([[assert(byte==row)]])
 wrapped:feed("gg01jZ")
 wrapped:lua([[assert(byte==122)]])
+
+-- Insert literals belong to the draft, even when the mapping is recursive.
+local edit = naive.headless.new { width = 90, height = 22 }
+edit:open("/work/change")
+edit:lua([[
+  local map = naive.keymap.set
+  naive.keymap.del("n", "w") -- The fixture binds w to a callback.
+  map("n", "Z", "ciwNEW<Esc>")
+  map("n", "B", "A!<Esc>")
+  map("n", "H", "iabc<Esc>", { remap = true })
+  map("n", "a", function() error("insert literal reached a shortcut") end)
+  map("n", "K", function()
+    calls = (calls or 0) + 1
+    return "ciwX<Esc>w"
+  end, { expr = true })
+  map("n", "L", "A<CR>café<Esc>")
+  map("n", "M", "w.e")
+  map("n", "N", "i未")
+  map("n", "P", "i!<Esc>Qix<Esc>", { remap = true })
+  map("n", "Q", function() naive.windows.split("right") end)
+]])
+local function changed(keys, expected, mode)
+  edit:feed(keys)
+  assert(edit:inspect().mode == (mode or "Normal"), edit:screen())
+  edit:lua(("assert(naive.sessions.draft(1) == %q, naive.sessions.draft(1))"):format(expected))
+end
+local original = "one two three"
+changed("ione two three<Esc>gg0Z", "NEW two three")
+changed("w.", "NEW NEW three")
+changed("uu", original)
+changed("0B", original .. "!")
+changed(".", original .. "!!")
+changed("uu0H", "abc" .. original)
+changed("u0K", "X two three")
+changed(".", "X X three")
+edit:lua("assert(calls == 1)")
+changed("uu0L", original .. "\ncafé")
+changed("u0Z0M", "NEW NEW three")
+changed("uu0N", "未" .. original, "Insert")
+changed("完<Esc>u", original)
+changed("0P", "!" .. original)
+changed("<C-h>", "!" .. original)
+
+-- A read-only reader consumes the edit attempt and its whole suffix.
+app:lua([[
+  local map = naive.keymap.set
+  map("n", "Z", "ciwNEW<Esc>", { buffer = words, remap = true })
+  map("n", "N", function() hit = "leaked" end, { buffer = words })
+  map("n", "M", "w.e", { buffer = words })
+  for _, key in ipairs { "<C-g>", "<Tab>" } do
+    assert(not pcall(map, "n", key, "dw", { buffer = words }))
+  end
+  assert(not pcall(map, "n", "Z", "panels.left", { buffer = words }))
+  map("n", "<CR>", "w", { buffer = words })
+]])
+expect("gg0ZX", "new:0")
+expect("<CR>X", "new:4")
+app:lua([[copied("new")]])
+
+-- Indexed lists still own their movement when an expression remaps text.
+local list = naive.headless.new()
+list:open("/work/list")
+list:feed("<Esc>")
+list:lua([[
+  naive.keymap.set("n", "j", function(ctx)
+    called = true
+    return ctx.count_given and "j" or "gj"
+  end, { expr = true })
+  naive.windows.open(naive.resources.create {
+    render = function()
+      return naive.ui.list {
+        key = "letters", items = { { id = "a" }, { id = "b" } },
+        render = function(item) return item.id end,
+        on_activate = function(item) activated = item.id end,
+      }
+    end,
+  }, { split = "right" })
+]])
+list:feed("j<CR>")
+list:lua([[assert(activated == "b" and not called, tostring(activated))]])

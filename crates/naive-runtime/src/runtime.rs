@@ -583,6 +583,9 @@ impl Runtime {
                 continue;
             }
             let action = match edit.get::<Value>(2)? {
+                // Text expressions expand to keys in the modal stream, just
+                // like string destinations. Only terminals choose bindings.
+                Value::Function(_) if mode == "n" && edit.get::<bool>("expr")? => None,
                 Value::Function(callback) if edit.get::<bool>("expr")? => {
                     let id = self.next_callback + added.len();
                     added.insert(id, callback);

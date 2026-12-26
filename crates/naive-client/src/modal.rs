@@ -167,6 +167,8 @@ pub trait TextStream {
     /// Some(true) keeps draining, Some(false) consumes, None starts a new command.
     fn discard(&mut self, generation: i64, ch: char) -> Option<bool>;
     fn queued(&self) -> Option<char>;
+    /// Consume a queued literal without trying normal-mode mappings.
+    fn pop_literal(&mut self) -> Option<char>;
     fn pending(&self) -> bool;
     fn take_motion(&mut self) -> Option<ModalAction>;
 }

@@ -1307,7 +1307,12 @@ map({"n", "x"}, "k", function(ctx)
   return ctx.count_given and "k" or "gk"
 end, {expr = true})
 map("n", "<leader>h", "<Cmd>panels.left<CR>")
+map("n", "Z", "ciwNEW<Esc>w")
 ```
+
+Use printable keys and `<leader>` on the left of global text remaps, expressions and motions. Named keys such as `<C-g>`, `<CR>` and `<Tab>` are rejected there. A document can also map standalone `<CR>` locally. Workspace actions and terminal bindings keep their own shortcuts.
+
+In a draft, `Z` above changes the current word to `NEW` and moves to the next word. Inserted characters are literal even with `remap = true`. In that part of the sequence, `<CR>` inserts a newline and `<Esc>` resumes normal commands. Omitting `<Esc>` leaves the draft in insert mode. Undo and dot treat the change as one edit. A read-only document discards the edit and its remaining keys.
 
 Strings and synchronous `expr` results expand through defaults only. Set `remap = true` to resolve user and local bindings too. Expansion stops at 64 substitutions or a 4096-key queue. Keep expressions and readers free of side effects. Counts are applied by the engine once. `ctx.count` defaults to one and `ctx.count_given` distinguishes an explicit one. Arguments after `f F t T r` and the register prefix are literal. Terminal expressions retain their [action contract](terminal.md#choose-an-action-when-a-key-is-pressed).
 

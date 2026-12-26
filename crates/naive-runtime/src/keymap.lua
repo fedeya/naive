@@ -2,7 +2,7 @@
 ---@alias Naive.KeyEdit { [1]: string, [2]: (Naive.Mapping|"<Esc>")?, [3]: string?, mode: "n"|"i"|"t"|"x"|"o", expr: boolean, repeat_ms?: integer, object?: boolean, scope?: Naive.Scope }
 ---@class Naive.KeyBatch
 ---@field edits? Naive.KeyEdit[]
-local leader, timeout = ...
+local leader, timeout, named_binding = ...
 local settings = { mapleader = leader, default_tab = "agent", prefix = "<C-a>", insert_timeout = timeout }
 ---@type Naive.KeyBatch?
 local startup = {}
@@ -22,14 +22,31 @@ local function map(mode, keys, command, opts)
     opts = opts or {}
     assert(not (opts.buffer and opts.default), "choose buffer or default")
     assert(not (opts.scope and (opts.buffer or opts.default)), "scope is for legacy mappings only")
+    local modes = type(mode) == "table" and mode or { mode }
+    assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
+    for _, name in ipairs(modes) do
+        if name ~= "t" and name ~= "i" then
+            local action = type(command) == "string" and command:match("^<Cmd>(.-)<CR>$")
+            local sequence = type(command) == "string" and not action
+            if sequence then
+                assert(not command:find("<Cmd>", 1, true), "expected <Cmd>command<CR>")
+                if named_binding(command) or command == "request.decline" then
+                    error("command names now require <Cmd>" .. command .. "<CR> or a function")
+                end
+            end
+            if not opts.buffer and (sequence or opts.expr or primitive[command]) then
+                local printable = keys:gsub("<leader>", "")
+                assert(not keys:find("%c") and not printable:find("<[^>]+>"),
+                       "text mappings require printable keys or <leader>")
+            end
+        end
+    end
     if opts.buffer then return naive.buffers._map(mode, keys, command, opts, primitive[command]) end
     local batch = startup or assert(host.pending(), "set keymaps in init.lua or an action callback")
-    local modes = type(mode) == "table" and mode or { mode }
     assert(#modes > 0, "expected at least one mode")
     local scope = opts and opts.scope
     assert(not scope or scope == "draft" or scope == "conversation" or scope == "list",
            "expected draft, conversation or list scope")
-    assert(type(keys) == "string" and keys ~= "", "expected a key sequence")
     local expr = opts and opts.expr == true or false
     assert(not expr or type(command) == "function", "expr mappings require a function")
 
@@ -60,12 +77,7 @@ local function map(mode, keys, command, opts)
         if type(rhs) == "string" and name ~= "i" then
             local action = rhs:match("^<Cmd>(.-)<CR>$")
             if name == "t" then rhs = action or rhs
-            else
-                assert(action or not rhs:find("<Cmd>", 1, true), "expected <Cmd>command<CR>")
-                if not action and (rhs == "quit" or rhs:match("^[%a_]+%.[%a_]+$")) then
-                    error("command names now require <Cmd>" .. rhs .. "<CR> or a function")
-                end
-                if action == "request.decline" then rhs = naive.requests.decline end
+            elseif action == "request.decline" then rhs = naive.requests.decline
             end
         end
         version = version + 1

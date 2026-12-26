@@ -95,9 +95,6 @@ return function(lent, entry_for)
   function api._map(mode, keys, callback, opts, motion)
     local data = model(opts.buffer)
     assert(not opts.expr or type(callback) == "function", "expr mappings require a function")
-    if type(callback) == "string" then
-      assert(callback ~= "quit" and not callback:match("^[%a_]+%.[%a_]+$"), "use <Cmd>command<CR>")
-    end
     assert(not opts.target or opts.target == "item", "expected item target")
     local printable = keys:gsub("<leader>", "")
     assert(keys ~= "" and not keys:find("%c") and (keys == "<CR>" or not printable:find("<[^>]+>")),
